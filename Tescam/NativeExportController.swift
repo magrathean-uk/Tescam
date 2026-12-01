@@ -550,7 +550,8 @@ final class NativeExportController: ObservableObject {
 
   func revealOutput(for snapshot: ExportJobSnapshot? = nil) {
     guard let job = snapshot ?? currentJob else { return }
-    let urls = [job.outputURL] + job.evidenceFileURLs
+    let urls = job.savedOutputURLs
+    guard !urls.isEmpty else { return }
     #if os(macOS)
     NSWorkspace.shared.activateFileViewerSelecting(urls)
     #else
@@ -893,14 +894,13 @@ final class NativeExportController: ObservableObject {
     evidenceError: String? = nil
   ) {
     updateSession {
-      if let evidenceError {
-        // The video is complete; surface the evidence failure in the job detail.
-        $0.failureCategory = .outputWrite
-        $0.failureReason = evidenceError
-      }
+      // A cancellation request can arrive after the movie or manifest is committed.
+      $0.failureCategory = evidenceError == nil ? nil : .outputWrite
+      $0.failureReason = evidenceError
+      $0.isCancelled = false
       $0.evidenceFileURLs = evidenceFiles
       $0.phase = .completed
-      $0.phaseLabel = "Export complete"
+      $0.phaseLabel = evidenceError == nil ? "Export complete" : "Video saved"
       $0.progress = 1.0
       $0.finishedAt = Date()
       $0.completedParts = request.totalParts
@@ -912,7 +912,7 @@ final class NativeExportController: ObservableObject {
       $0.canRetry = true
       $0.isIndeterminate = false
     }
-    if let evidenceError { lastError = evidenceError }
+    lastError = evidenceError ?? ""
     appendLog("\nDone: \(outputURL.path)\n")
     appendStructuredLogEvent("export_completed", fields: ["output": outputURL.path])
     debug("completed \(outputURL.lastPathComponent)", category: "export")
@@ -1059,7 +1059,7 @@ final class NativeExportController: ObservableObject {
       $0.phaseLabel = category == .cancelled ? "Export cancelled" : "Export failed"
       $0.finishedAt = Date()
       $0.failureCategory = category
-      $0.failureReason = message
+      $0.failureReason = category == .cancelled ? "Export cancelled. No partial video was saved." : message
       $0.isTerminal = true
       $0.canRetry = true
       $0.canRevealWorkingFiles = true
@@ -1088,7 +1088,9 @@ final class NativeExportController: ObservableObject {
       $0.phaseLabel = keptPartial ? "Export cancelled — partial saved" : "Export cancelled"
       $0.finishedAt = Date()
       $0.failureCategory = .cancelled
-      $0.failureReason = "Export cancelled by user."
+      $0.failureReason = keptPartial
+        ? "Export cancelled. A partial video was saved."
+        : "Export cancelled. No partial video was saved."
       $0.isTerminal = true
       $0.canRetry = true
       $0.canRevealOutput = keptPartial
