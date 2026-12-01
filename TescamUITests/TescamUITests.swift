@@ -47,7 +47,9 @@ final class TescamUITests: XCTestCase {
     exportButton.tap()
     #endif
     XCTAssertTrue(app.descendants(matching: .any)["export-overlay"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.descendants(matching: .any)["Export Complete"].waitForExistence(timeout: 60))
+    let exportTitle = app.descendants(matching: .any)["export-overlay-title"]
+    expectation(for: NSPredicate(format: "label ==[c] %@", "Export complete"), evaluatedWith: exportTitle)
+    waitForExpectations(timeout: 60)
   }
 
   @MainActor
