@@ -205,6 +205,30 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
             self.assertTrue(alias.is_symlink())
             self.assertEqual(target.read_bytes(), b"fake")
 
+    def test_overwrite_symlink_to_mov_normalises_referent_extension(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "clips"
+            source.mkdir()
+            (source / "2026-01-01_00-00-00-front.mp4").write_bytes(b"clip")
+            target = root / "saved.mov"
+            target.write_bytes(b"old movie")
+            alias = root / "alias.mp4"
+            try:
+                alias.symlink_to(target)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            with patch("tescam_cli.cli.resolve_tools", return_value=(Path("ffmpeg"), Path("ffprobe"))), \
+                 patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()), \
+                 patch("tescam_cli.composer.FfmpegRunner", return_value=FakeRunner()), \
+                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                result = main([str(source), "-o", str(alias), "--output-conflict", "overwrite"])
+            self.assertEqual(result, 0)
+            self.assertTrue(alias.is_symlink())
+            self.assertEqual(os.readlink(alias), str(target))
+            self.assertEqual(target.read_bytes(), b"old movie")
+            self.assertEqual((root / "saved.mp4").read_bytes(), b"fake")
+
     def test_unique_skips_numbered_source_alias(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
