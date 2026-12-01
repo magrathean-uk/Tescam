@@ -161,6 +161,7 @@ private struct MacEventRow: View {
           Text("\(TescamFormatters.timelineSameDay.string(from: event.timestamp)) · \(event.reasonTitle)")
             .font(TescamTheme.Typography.body)
             .foregroundStyle(TescamTheme.Colors.textSecondary)
+            .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 0)
