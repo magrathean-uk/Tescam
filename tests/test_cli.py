@@ -16,6 +16,7 @@ from tescam_cli.cli import (
     resolve_output_path,
     unique_output_path,
 )
+from tescam_cli.domain_contract import write_manifest_json
 from tescam_cli.composer import RenderConcatStarted, RenderPartStarted, RenderStarted, compose
 from tescam_cli.models import (
     Camera,
@@ -252,6 +253,47 @@ class CliPathTests(unittest.TestCase):
                             self.assertEqual(set(target.parent.iterdir()), before)
                             if target in (alias, root / "dangling.json"):
                                 self.assertTrue(target.is_symlink())
+
+    def test_manifest_write_and_flush_failures_leave_no_partial_file(self):
+        from tempfile import NamedTemporaryFile
+
+        class FailingOutput:
+            def __init__(self, output, failure):
+                self.output = output
+                self.name = output.name
+                self.failure = failure
+
+            def __enter__(self):
+                return self
+
+            def write(self, payload):
+                self.output.write(payload[:5])
+                if self.failure == "write":
+                    raise OSError("synthetic write failure")
+
+            def __exit__(self, exc_type, exc, traceback):
+                self.output.close()
+                if self.failure == "flush" and exc is None:
+                    raise OSError("synthetic flush failure")
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            existing = root / "existing"
+            existing.write_bytes(b"preserve")
+            target = root / "manifest.json"
+            for failure in ("write", "flush"):
+                with self.subTest(failure=failure):
+                    def failing_file(**kwargs):
+                        return FailingOutput(NamedTemporaryFile(**kwargs), failure)
+
+                    with patch("tescam_cli.domain_contract.tempfile.NamedTemporaryFile", side_effect=failing_file):
+                        with self.assertRaisesRegex(RuntimeError, "Cannot write manifest"):
+                            write_manifest_json({"schema_version": 1}, str(target))
+                    self.assertEqual(set(root.iterdir()), {existing})
+                    self.assertEqual(existing.read_bytes(), b"preserve")
+                    write_manifest_json({"schema_version": 1}, str(target))
+                    self.assertEqual(json.loads(target.read_text()), {"schema_version": 1})
+                    target.unlink()
 
     def test_manifest_fresh_file_and_stdout_are_schema_v1_json(self):
         with TemporaryDirectory() as temp_dir:

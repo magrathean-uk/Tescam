@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
+from .safe_output import _publish_without_replacing
 from .models import (
     Camera,
     Dimensions,
@@ -201,24 +201,18 @@ def write_manifest_json(manifest: Mapping[str, Any], target: str) -> None:
     path = Path(target).expanduser()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if os.name == "nt":
-            # Windows exclusive open follows a dangling symlink. Rename does not
-            # replace an existing directory entry, including a dangling link.
-            stage = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=path.parent, delete=False
-                ) as output:
-                    stage = Path(output.name)
-                    output.write(payload)
-                stage.rename(path)
-                stage = None
-            finally:
-                if stage is not None:
-                    stage.unlink(missing_ok=True)
-        else:
-            with path.open("x", encoding="utf-8") as output:
+        stage = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent, delete=False
+            ) as output:
+                stage = Path(output.name)
                 output.write(payload)
+            _publish_without_replacing(stage, path)
+            stage = None
+        finally:
+            if stage is not None:
+                stage.unlink(missing_ok=True)
     except FileExistsError as exc:
         raise RuntimeError(f"Manifest destination already exists: {path}. Choose a new path.") from exc
     except OSError as exc:
