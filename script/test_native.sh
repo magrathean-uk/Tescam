@@ -1,6 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  printf 'Usage: %s [TEST_SELECTOR]\n' "$0"
+  printf '%s\n' 'Default: TescamTests. To run a specific UI test, pass TescamUITests/Class/testMethod.'
+}
+
+if (( $# > 1 )); then
+  usage >&2
+  exit 2
+fi
+
+TEST_SELECTOR="${1-TescamTests}"
+case "$TEST_SELECTOR" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  TescamTests|TescamTests/*|TescamUITests|TescamUITests/*) ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 cd "$ROOT"
@@ -65,34 +88,5 @@ xcodebuild \
   -parallel-testing-enabled NO \
   -maximum-parallel-testing-workers 1 \
   ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"} \
-  build-for-testing
-
-xcodebuild \
-  -project Tescam.xcodeproj \
-  -scheme Tescam \
-  -configuration Debug \
-  -derivedDataPath "$DERIVED_DATA" \
-  -destination 'platform=macOS' \
-  -parallel-testing-enabled NO \
-  -maximum-parallel-testing-workers 1 \
-  ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"} \
-  -only-testing:TescamTests \
-  test-without-building
-
-# Optional: TESCAM_SKIP_UI_TESTS=1 skips the UI tests (they drive the app's UI on screen).
-if [[ "${TESCAM_SKIP_UI_TESTS:-}" == "1" ]]; then
-  echo "Skipping TescamUITests (TESCAM_SKIP_UI_TESTS=1)."
-  exit 0
-fi
-
-xcodebuild \
-  -project Tescam.xcodeproj \
-  -scheme Tescam \
-  -configuration Debug \
-  -derivedDataPath "$DERIVED_DATA" \
-  -destination 'platform=macOS' \
-  -parallel-testing-enabled NO \
-  -maximum-parallel-testing-workers 1 \
-  ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"} \
-  -only-testing:TescamUITests \
-  test-without-building
+  "-only-testing:$TEST_SELECTOR" \
+  test

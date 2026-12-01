@@ -6,10 +6,15 @@ Purpose: multi-camera dashcam footage browser and exporter for macOS, iPhone and
 ## Commands
 - Python CLI: `python3 -m pip install -e .`, then `./tescam-cli`
 - Python tests: `python3 -m unittest discover tests` (shared contract only: `python3 -m unittest tests.test_domain_contract`)
-- Native tests: `script/test_native.sh`; build and run: `script/build_and_run.sh`
+- Native unit tests: `script/test_native.sh`. Pass one Xcode test selector for a focused run. Build and launch with `script/build_and_run.sh`.
 - Regenerate shared fixtures: `python3 script/regen_fixtures.py`
 - Check: `git diff --check`. There is no lint, formatter or type-check config.
 - Native commands need `TESCAM_BUILD_ENV` or the project-supported local build environment; build output goes to `$CLEAN_DEV_BUILDS` (see `.clean-development.json`).
+
+## Verification budget
+- Use the smallest existing check that exercises the changed behaviour. Documentation-only changes need `git diff --check`. Add regression coverage only when the existing checks would miss a material failure.
+- If a batch needs an integrated suite, run it once for the affected stack. Use a passing CI or local receipt when it covers the code and platform in question. After a fix, rerun the failed or newly affected check. Verify separately when platform behaviour actually differs, such as Windows file publication or a signed sandbox flow.
+- Use one direct app check or one named UI test for a changed interaction. Carry that evidence forward while the behaviour and environment it establishes are unchanged. Run physical-device and Store checks once for the signed release boundary.
 
 ## Conventions
 - `Tescam/` is the shared native engine, platform UI, export, playback and resources; native export is the shipping export implementation. Tests: `TescamTests/`, `TescamUITests/`.

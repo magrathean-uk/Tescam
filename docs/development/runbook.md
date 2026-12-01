@@ -22,15 +22,15 @@ This scans and writes a plan without rendering. The CLI defaults to `evidence-he
 
 ## Validation
 
-Choose checks for the changed boundary:
+Choose the smallest existing check for the changed boundary. If a batch needs an integrated suite, run it once for the affected stack. A passing CI or local result counts when it covers the same code, platform and behaviour. After a fix, rerun the affected check and reuse the rest of the evidence.
 
 | Change | Check |
 | --- | --- |
 | Shared scan, layout, selection or output rules | `python3 -m unittest tests.test_domain_contract` |
-| Python CLI or rendering | `python3 -m unittest discover tests` |
-| FFmpeg integration | `python3 -m unittest tests.test_integration` |
-| Native app | `script/test_native.sh` |
-| Whitespace | `git diff --check` |
+| Python CLI or rendering | Affected `unittest` module for a small fix. `python3 -m unittest discover tests` for the integrated change, including FFmpeg integration when relevant. |
+| Native app | `script/test_native.sh TEST_SELECTOR` for a small fix. `script/test_native.sh` for the integrated macOS unit suite. |
+| Changed app interaction | One direct check on the affected platform or one named UI test. |
+| Documentation or whitespace | `git diff --check` |
 
 Integration tests require FFmpeg and FFprobe; tests with missing tools can be skipped. Real-footage tests have additional source and render opt-ins described in `tests/test_integration.py`. Check the test output before claiming that a lane passed.
 
@@ -54,7 +54,7 @@ hostload run --pool xcode --label tescam-tests --strict -- env TESCAM_XCODE_JOBS
 hostload run --pool xcode --label tescam-build --strict -- script/build_and_run.sh
 ```
 
-The test script builds for testing, runs `TescamTests`, then runs `TescamUITests`. The run script stops an existing Tescam process, builds the macOS app and launches it. `.codex/environments/environment.toml` uses that run script.
+The test script invokes Xcode once and defaults to `TescamTests`. Supply a selector to run only a test or target. For example, `script/test_native.sh TescamUITests/TescamUITests/testSampleMacEventBrowserNavigates` runs the named Mac interaction test. The run script stops an existing Tescam process, builds the macOS app and launches it. `.codex/environments/environment.toml` uses that run script.
 
 The project contains `Tescam` and `Tescam iPad` schemes. The local scripts above target macOS. For mobile UI boundaries and source registration, see [the iOS/iPadOS guide](../architecture/ios-ipados-app.md).
 
@@ -72,7 +72,7 @@ python3 script/make_incident_sample.py "$TMPDIR/tescam-incident-sample"
 
 The destination must be a new directory outside a Git checkout; choose a different name or remove your own disposable sample before re-running. Open its `four-camera` or `six-camera` folder with the app's normal Open Folder action. Each contains two synthetic events, with the second missing one angle. The first trigger is `2026-01-01 00:00:06`, so a five-second pre/post selection spans `00:00:01` to `00:00:11`; the second trigger is `00:00:26`. The coloured moving blocks, camera labels and frame/time markers are generated, with no real footage, location or device identifiers. Event times and structure are repeatable; encoded bytes can vary with FFmpeg versions. Keep generated media outside Git.
 
-For playback, layout or export changes, verify the affected flow with representative footage: source selection, gaps and duplicates, camera selection, range selection, export, cancellation and output conflicts. Mobile UI changes also need checks in portrait and landscape with safe areas intact. Keep the manual codec picker and Engrave telemetry control.
+For playback, layout or export changes, verify the affected step with representative footage. Reuse the recorded incident journey for steps that still match. Repeat on another platform, orientation or appearance when it would exercise a different path or layout affected by the patch. Use the signed-device sitting for behaviour the local evidence cannot establish, such as the physical source grant or device Share.
 
 ## Existing CI
 

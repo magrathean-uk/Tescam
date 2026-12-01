@@ -98,19 +98,19 @@ script/test_native.sh
 script/build_and_run.sh
 ```
 
-The native test script uses `TESCAM_BUILD_ENV` when set. Otherwise it checks for `build-env.sh` in `BOLYKI_SOURCE_ROOT` (default `~/dev/source`), then `~/dev/machine/bin`. It needs a compatible environment and a routed DerivedData path before invoking `xcodebuild`. The test lane builds the macOS app and runs `TescamTests` and `TescamUITests`.
+The native test script uses `TESCAM_BUILD_ENV` when set. Otherwise it checks for `build-env.sh` in `BOLYKI_SOURCE_ROOT` (default `~/dev/source`), then `~/dev/machine/bin`. It needs a compatible environment and a routed DerivedData path. It runs `TescamTests` by default. Pass a single Xcode test selector to run a focused unit or UI test.
 
 The `Tescam` and `Tescam iPad` schemes are the maintained app schemes. Keep new Swift files registered for both app targets when they are shared. The iOS/iPadOS UI must continue to bind through the existing `AppState` surface.
 
 ## Verification
 
-Run the Python suite from the repository root:
+For an integrated Python change, use the suite from the repository root:
 
 ```sh
 python3 -m unittest discover tests
 ```
 
-Run the native lane when the Xcode build environment is available:
+For an integrated macOS change, use the native unit lane:
 
 ```sh
 script/test_native.sh
@@ -122,7 +122,7 @@ For whitespace-only hygiene:
 git diff --check
 ```
 
-There is no dedicated lint, formatter, or Python typecheck configuration in this repository. Shared domain changes must keep the [domain contract](docs/architecture/domain-contract.md), `fixtures/domain/cases/`, the Python tests, and native parity tests aligned.
+Use an existing targeted check for a small fix and reuse passing CI or local checks that cover the same code and platform. Shared domain changes must keep the [domain contract](docs/architecture/domain-contract.md), `fixtures/domain/cases/`, the Python tests, and native parity tests aligned. [Verification runbook](docs/development/runbook.md#validation)
 
 ## Documentation
 
