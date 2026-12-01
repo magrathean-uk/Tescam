@@ -312,6 +312,7 @@ private struct IOSWorkspace: View {
   @ObservedObject var state: AppState
   @ObservedObject var playback: MultiCamPlaybackController
   @ObservedObject var playbackUI: PlaybackUIState
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let size: CGSize
   let isWide: Bool
   let horizontalSizeClass: UserInterfaceSizeClass?
@@ -493,15 +494,7 @@ private struct IOSWorkspace: View {
   private var scrubberSection: some View {
     TescamSectionCard(title: "Timeline", systemImage: "timeline.selection") {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
-        HStack {
-          Text(formatHMS(playbackUI.currentSeconds))
-            .font(TescamTheme.Typography.numericLarge)
-            .foregroundStyle(TescamTheme.Colors.textPrimary)
-          Spacer()
-          Text(formatHMS(state.totalDuration))
-            .font(TescamTheme.Typography.numericBody)
-            .foregroundStyle(TescamTheme.Colors.textTertiary)
-        }
+        timelineTimes
 
         TimelineSelectionTrack(
           currentSeconds: playbackSecondsBinding,
@@ -522,6 +515,44 @@ private struct IOSWorkspace: View {
     }
   }
 
+  @ViewBuilder
+  private var timelineTimes: some View {
+    if dynamicTypeSize.isAccessibilitySize {
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
+        timelineTime("Playhead", seconds: playbackUI.currentSeconds)
+        timelineTime("Duration", seconds: state.totalDuration)
+      }
+    } else {
+      HStack {
+        Text(formatHMS(playbackUI.currentSeconds))
+          .font(TescamTheme.Typography.numericLarge)
+          .foregroundStyle(TescamTheme.Colors.textPrimary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+        Spacer()
+        Text(formatHMS(state.totalDuration))
+          .font(TescamTheme.Typography.numericBody)
+          .foregroundStyle(TescamTheme.Colors.textTertiary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+      }
+    }
+  }
+
+  private func timelineTime(_ title: String, seconds: Double) -> some View {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+      Text(title)
+        .font(TescamTheme.Typography.label)
+        .foregroundStyle(TescamTheme.Colors.textSecondary)
+      Text(formatHMS(seconds))
+        .font(TescamTheme.Typography.numericBody)
+        .foregroundStyle(TescamTheme.Colors.textPrimary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
   private var rangeSection: some View {
     TescamSectionCard(title: "Export range", systemImage: "scissors") {
       VStack(spacing: TescamTheme.Spacing.s) {
@@ -531,22 +562,29 @@ private struct IOSWorkspace: View {
           rangeButton("5m", "clock.arrow.circlepath", id: "range-last-5m") { state.setRecentRange(minutes: 5) }
           rangeButton("15m", "clock.badge", id: "range-last-15m") { state.setRecentRange(minutes: 15) }
         }
-        HStack(spacing: TescamTheme.Spacing.s) {
-          trimField("In", text: $trimStartInput, field: .start)
-          Button("At playhead") { state.setTrimStartAtPlayhead() }
-            .buttonStyle(QuickActionButtonStyle())
-            .disabled(state.clipSets.isEmpty)
-            .accessibilityLabel("Set export start to playhead")
-            .accessibilityIdentifier("set-trim-start-at-playhead")
-        }
-        HStack(spacing: TescamTheme.Spacing.s) {
-          trimField("Out", text: $trimEndInput, field: .end)
-          Button("At playhead") { state.setTrimEndAtPlayhead() }
-            .buttonStyle(QuickActionButtonStyle())
-            .disabled(state.clipSets.isEmpty)
-            .accessibilityLabel("Set export end to playhead")
-            .accessibilityIdentifier("set-trim-end-at-playhead")
-        }
+        trimRow("In", text: $trimStartInput, field: .start)
+        trimRow("Out", text: $trimEndInput, field: .end)
+      }
+    }
+  }
+
+  private func trimRow(_ title: String, text: Binding<String>, field: TrimField) -> some View {
+    let layout = dynamicTypeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: TescamTheme.Spacing.s))
+      : AnyLayout(HStackLayout(spacing: TescamTheme.Spacing.s))
+    let button = Button("At playhead") {
+      if field == .start { state.setTrimStartAtPlayhead() } else { state.setTrimEndAtPlayhead() }
+    }
+    .disabled(state.clipSets.isEmpty)
+    .accessibilityLabel(field == .start ? "Set export start to playhead" : "Set export end to playhead")
+    .accessibilityIdentifier(field == .start ? "set-trim-start-at-playhead" : "set-trim-end-at-playhead")
+
+    return layout {
+      trimField(title, text: text, field: field)
+      if dynamicTypeSize.isAccessibilitySize {
+        button.buttonStyle(.bordered)
+      } else {
+        button.buttonStyle(QuickActionButtonStyle())
       }
     }
   }
@@ -690,7 +728,10 @@ private struct IOSWorkspace: View {
   }
 
   private func trimField(_ title: String, text: Binding<String>, field: TrimField) -> some View {
-    HStack(spacing: TescamTheme.Spacing.tightGap) {
+    let layout = dynamicTypeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: TescamTheme.Spacing.xs))
+      : AnyLayout(HStackLayout(spacing: TescamTheme.Spacing.tightGap))
+    return layout {
       Text(title)
         .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textTertiary)
