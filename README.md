@@ -97,7 +97,7 @@ script/test_native.sh
 script/build_and_run.sh
 ```
 
-The native test script resolves `TESCAM_BUILD_ENV` when set, otherwise uses the local fallback configured in the script (`build-env.sh` under `BOLYKI_SOURCE_ROOT`, default `~/dev/source`). An explicit missing override stops the script. If no compatible build environment is available, or it does not route `XCODE_DERIVED_DATA_PATH`, it stops before invoking `xcodebuild`. The test lane runs the macOS app build, `TescamTests`, and `TescamUITests`.
+The native test script uses `TESCAM_BUILD_ENV` when set. Otherwise it checks for `build-env.sh` in `BOLYKI_SOURCE_ROOT` (default `~/dev/source`), then `~/dev/machine/bin`. It needs a compatible environment and a routed DerivedData path before invoking `xcodebuild`. The test lane builds the macOS app and runs `TescamTests` and `TescamUITests`.
 
 The `Tescam` and `Tescam iPad` schemes are the maintained app schemes. Keep new Swift files registered for both app targets when they are shared. The iOS/iPadOS UI must continue to bind through the existing `AppState` surface.
 
@@ -121,7 +121,7 @@ For whitespace-only hygiene:
 git diff --check
 ```
 
-There is no dedicated lint, formatter, or Python typecheck configuration in this repository. Shared domain changes must keep `docs/domain-contract.md`, `fixtures/domain/cases/`, the Python tests, and native parity tests aligned.
+There is no dedicated lint, formatter, or Python typecheck configuration in this repository. Shared domain changes must keep the [domain contract](docs/architecture/domain-contract.md), `fixtures/domain/cases/`, the Python tests, and native parity tests aligned.
 
 ## Documentation
 

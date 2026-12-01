@@ -14,7 +14,7 @@ Purpose: multi-camera dashcam footage browser and exporter for macOS, iPhone and
 ## Conventions
 - `Tescam/` is the shared native engine, platform UI, export, playback and resources; native export is the shipping export implementation. Tests: `TescamTests/`, `TescamUITests/`.
 - `tescam_cli/` and `tests/` are the Python CLI; planning is separate from rendering and human-facing output adapters.
-- Swift and Python share behaviour through `fixtures/domain/cases/` and `docs/domain-contract.md`; change both sides together.
+- Swift and Python share behaviour through `fixtures/domain/cases/` and `docs/architecture/domain-contract.md`. Keep both sides aligned.
 - Mobile UI uses the `AppState` API. The Xcode project has `Tescam` and `Tescam iPad` targets; source membership is in `Tescam.xcodeproj/project.pbxproj`.
 - `_legacy/` and `tescam_legacy_macos.sh` are historical reference only.
 - Resource licences are in `Tescam/Resources/LICENSES.md`; release and App Store records are in `docs/development/`.

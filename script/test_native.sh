@@ -21,9 +21,15 @@ resolve_build_env() {
     return 0
   fi
 
+  local installed_env="$HOME/dev/machine/bin/build-env.sh"
+  if [[ -f "$installed_env" ]]; then
+    printf '%s\n' "$installed_env"
+    return 0
+  fi
+
   cat >&2 <<EOM
 Missing build environment script.
-Set TESCAM_BUILD_ENV to a valid build-env.sh, or create $default_env.
+Set TESCAM_BUILD_ENV to a valid build-env.sh. Checked $default_env and $installed_env.
 EOM
   return 1
 }
