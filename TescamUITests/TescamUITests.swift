@@ -70,10 +70,24 @@ final class TescamUITests: XCTestCase {
     let app = launchApp(mode: "sample")
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
 
-    let attachment = XCTAttachment(screenshot: app.screenshot())
-    attachment.name = "mac-compact-workspace"
-    attachment.lifetime = .keepAlways
-    add(attachment)
+    let browser = app.descendants(matching: .any)["event-browser"]
+    XCTAssertTrue(browser.waitForExistence(timeout: 5))
+    let search = app.searchFields.firstMatch
+    XCTAssertTrue(search.waitForExistence(timeout: 5))
+    search.click()
+    search.typeText("Drive")
+
+    let rows = app.buttons.matching(identifier: "event-row")
+    let twoRows = NSPredicate(format: "count == 2")
+    expectation(for: twoRows, evaluatedWith: rows)
+    waitForExpectations(timeout: 5)
+    let playhead = app.descendants(matching: .any)["timeline-playhead"]
+    XCTAssertTrue(playhead.waitForExistence(timeout: 5))
+    XCTAssertEqual(playhead.value as? String, "00:00:00")
+    rows.element(boundBy: 1).click()
+    let moved = NSPredicate(format: "value == %@", "00:00:20")
+    expectation(for: moved, evaluatedWith: playhead)
+    waitForExpectations(timeout: 5)
     #else
     throw XCTSkip("macOS-only event browser")
     #endif

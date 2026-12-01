@@ -2217,6 +2217,12 @@ private struct TimelineSelectionTrack: View {
       .help("Drag playhead")
       #endif
     }
+    #if os(macOS)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Playhead")
+    .accessibilityValue(formatHMS(currentSeconds))
+    .accessibilityIdentifier("timeline-playhead")
+    #endif
   }
 
   private func clampedHandleX(centerX: CGFloat, trackInset: CGFloat, trackWidth: CGFloat) -> CGFloat {
