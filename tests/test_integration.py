@@ -52,6 +52,48 @@ def _real_footage_source() -> Path | None:
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe required")
 class IntegrationTests(unittest.TestCase):
+    def test_incident_sample_discovery_motion_and_existing_destination(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        with TemporaryDirectory() as temp_dir:
+            sample = Path(temp_dir) / "sample"
+            command = [sys.executable, str(repo_root / "script/make_incident_sample.py"), str(sample)]
+            subprocess.run(command, check=True)
+            for case, counts in [("four-camera", [4, 3]), ("six-camera", [6, 5])]:
+                source = sample / case
+                events = subprocess.run(
+                    [sys.executable, str(repo_root / "tescam.py"), str(source), "--list-events"],
+                    check=True, capture_output=True, text=True,
+                ).stdout
+                self.assertIn("2 event(s)", events)
+                self.assertIn("2026-01-01 00:00:06", events)
+                self.assertIn("2026-01-01 00:00:26", events)
+                plan = subprocess.run(
+                    [sys.executable, str(repo_root / "tescam.py"), str(source),
+                     "--event", "1", "--pre", "5", "--post", "5", "--dry-run-json"],
+                    check=True, capture_output=True, text=True,
+                )
+                selection = json.loads(plan.stdout)["selection"]
+                self.assertEqual(selection["rendered_duration"], 10.0)
+                folders = sorted((source / "SavedClips").iterdir())
+                self.assertEqual([len(list(folder.glob("*.mp4"))) for folder in folders], counts)
+                for clip in source.rglob("*.mp4"):
+                    subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-f", "null", "-"],
+                                   check=True)
+                clip = next(folders[0].glob("*front.mp4"))
+                frames = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-i", str(clip), "-frames:v", "2", "-f", "framemd5", "-"],
+                    check=True, capture_output=True, text=True,
+                ).stdout
+                hashes = [line.rsplit(",", 1)[-1].strip() for line in frames.splitlines() if not line.startswith("#")]
+                self.assertEqual(len(hashes), 2)
+                self.assertNotEqual(hashes[0], hashes[1])
+            marker = sample / "keep.txt"
+            marker.write_bytes(b"preserve")
+            original = clip.read_bytes()
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(marker.read_bytes(), b"preserve")
+            self.assertEqual(clip.read_bytes(), original)
+
     def test_cli_dry_run_json_writes_manifest_without_render(self):
         repo_root = Path(__file__).resolve().parent.parent
         with TemporaryDirectory() as temp_dir:
