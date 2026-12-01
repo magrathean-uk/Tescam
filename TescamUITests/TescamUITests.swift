@@ -65,6 +65,50 @@ final class TescamUITests: XCTestCase {
   }
 
   @MainActor
+  func testTimelineKeyboardAndTimeFieldsAdjustValues() throws {
+    #if os(macOS)
+    let app = launchApp(mode: "sample")
+    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
+
+    let start = app.textFields["trim-start-input"]
+    let end = app.textFields["trim-end-input"]
+    XCTAssertTrue(start.waitForExistence(timeout: 5))
+    XCTAssertTrue(end.exists)
+    start.click()
+    start.typeKey("a", modifierFlags: .command)
+    start.typeText("00:00:03\n")
+    XCTAssertEqual(start.value as? String, "00:00:03")
+    end.click()
+    end.typeKey("a", modifierFlags: .command)
+    end.typeText("00:00:25\n")
+    XCTAssertEqual(end.value as? String, "00:00:25")
+
+    let playhead = app.descendants(matching: .any)["timeline-playhead"]
+    XCTAssertTrue(playhead.waitForExistence(timeout: 5))
+    playhead.click()
+    playhead.typeKey(.rightArrow, modifierFlags: [])
+    let advanced = NSPredicate(format: "value == %@", "00:00:01")
+    expectation(for: advanced, evaluatedWith: playhead)
+    waitForExpectations(timeout: 5)
+
+    let rangeStart = app.descendants(matching: .any)["timeline-start"]
+    let rangeEnd = app.descendants(matching: .any)["timeline-end"]
+    XCTAssertTrue(rangeStart.waitForExistence(timeout: 5))
+    XCTAssertTrue(rangeEnd.exists)
+    rangeStart.click()
+    let startBefore = try XCTUnwrap(rangeStart.value as? String)
+    rangeStart.typeKey(.rightArrow, modifierFlags: [])
+    XCTAssertNotEqual(rangeStart.value as? String, startBefore)
+    rangeEnd.click()
+    let endBefore = try XCTUnwrap(rangeEnd.value as? String)
+    rangeEnd.typeKey(.leftArrow, modifierFlags: [])
+    XCTAssertNotEqual(rangeEnd.value as? String, endBefore)
+    #else
+    throw XCTSkip("macOS keyboard controls")
+    #endif
+  }
+
+  @MainActor
   func testSampleMacEventBrowserNavigates() throws {
     #if os(macOS)
     let app = launchApp(mode: "sample")

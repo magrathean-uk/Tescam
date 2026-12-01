@@ -26,7 +26,8 @@ struct ContentView: View {
         applyScreenshotSceneIfNeeded()
         #endif
       }
-      .alert("Error", isPresented: $state.showError) {
+      .alert("Unable to continue", isPresented: $state.showError) {
+        Button("Choose folder") { state.chooseFolder() }
         Button("OK", role: .cancel) {}
       } message: {
         Text(state.errorMessage)
@@ -318,6 +319,7 @@ private struct IOSWorkspace: View {
   @State private var trimEndInput = ""
   @FocusState private var focusedTrimField: TrimField?
   @State private var lastFocusedTrimField: TrimField?
+  @AccessibilityFocusState private var exportActionFocused: Bool
 
   var body: some View {
     Group {
@@ -329,6 +331,9 @@ private struct IOSWorkspace: View {
     }
     .accessibilityIdentifier("loaded-screen")
     .onAppear(perform: syncTrimInputs)
+    .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
+      if oldValue && !newValue { exportActionFocused = true }
+    }
     .onChange(of: state.trimStartSeconds) {
       guard focusedTrimField != .start else { return }
       trimStartInput = formatHMS(state.trimStartSeconds)
@@ -455,6 +460,7 @@ private struct IOSWorkspace: View {
       .buttonStyle(TescamCTAButtonStyle())
       .disabled(state.clipSets.isEmpty || state.exporter.isExporting)
       .accessibilityIdentifier("export-video")
+      .accessibilityFocused($exportActionFocused)
     }
     .padding(.top, TescamTheme.Spacing.s)
   }
@@ -507,7 +513,8 @@ private struct IOSWorkspace: View {
           onSeekEnd: { state.endSeek() },
           onDragStart: { state.beginTrimDrag() },
           onDragChange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) },
-          onDragEnd: { start, end in state.endTrimDrag(startSeconds: start, endSeconds: end) }
+          onDragEnd: { start, end in state.endTrimDrag(startSeconds: start, endSeconds: end) },
+          onAdjustRange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) }
         )
         .frame(height: 44)
       }
@@ -553,7 +560,7 @@ private struct IOSWorkspace: View {
     TescamSectionCard(title: "Export", systemImage: "square.and.arrow.up") {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.m) {
         HStack(spacing: TescamTheme.Spacing.s) {
-          Text("CODEC")
+          Text("Codec")
             .font(TescamTheme.Typography.label)
             .foregroundStyle(TescamTheme.Colors.textTertiary)
             .tracking(0.6)
@@ -612,6 +619,7 @@ private struct IOSWorkspace: View {
     .buttonStyle(TescamCTAButtonStyle())
     .disabled(state.clipSets.isEmpty || state.exporter.isExporting)
     .accessibilityIdentifier("export-video")
+    .accessibilityFocused($exportActionFocused)
     .frame(maxWidth: contentColumnWidth)
     .frame(maxWidth: .infinity)
     .padding(.horizontal, pagePadding)
@@ -634,7 +642,7 @@ private struct IOSWorkspace: View {
     Button(action: action) {
       Image(systemName: system)
         .font(.system(size: prominent ? 24 : 18, weight: .semibold))
-        .foregroundStyle(prominent ? Color.white : TescamTheme.Colors.textPrimary)
+        .foregroundStyle(prominent ? TescamTheme.Colors.onAccent : TescamTheme.Colors.textPrimary)
         .frame(width: prominent ? 64 : 52, height: prominent ? 64 : 52)
         .background(
           Circle().fill(prominent ? TescamTheme.Colors.accent : TescamTheme.Colors.surfaceElevated)
@@ -667,7 +675,7 @@ private struct IOSWorkspace: View {
     Button(action: action) {
       VStack(spacing: 3) {
         Image(systemName: system).font(.system(size: 14, weight: .semibold))
-        Text(title).font(.system(size: 11, weight: .semibold))
+        Text(title).font(TescamTheme.Typography.label)
       }
       .foregroundStyle(TescamTheme.Colors.textPrimary)
       .frame(maxWidth: .infinity)
@@ -682,7 +690,7 @@ private struct IOSWorkspace: View {
 
   private func trimField(_ title: String, text: Binding<String>, field: TrimField) -> some View {
     HStack(spacing: TescamTheme.Spacing.tightGap) {
-      Text(title.uppercased())
+      Text(title)
         .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textTertiary)
       TextField(title, text: text)
@@ -691,6 +699,9 @@ private struct IOSWorkspace: View {
         .font(TescamTheme.Typography.monoDetail)
         .foregroundStyle(TescamTheme.Colors.textSecondary)
         .focused($focusedTrimField, equals: field)
+        .accessibilityLabel(field == .start ? "Export start" : "Export end")
+        .accessibilityHint("Enter hours, minutes and seconds.")
+        .accessibilityIdentifier(field == .start ? "trim-start-input" : "trim-end-input")
         .onSubmit {
           if field == .start { commitTrimStartInput() } else { commitTrimEndInput() }
         }
@@ -1053,23 +1064,18 @@ private struct IndexingScreen: View {
           .font(TescamTheme.Typography.panelTitle)
           .foregroundStyle(TescamTheme.Colors.textPrimary)
 
-        ProgressView(value: progress)
-          .progressViewStyle(.linear)
+        ProgressView()
+          .accessibilityLabel("Scanning recordings")
           .tint(TescamTheme.Colors.accent)
 
-        HStack {
-          Text(indexingSubtitle)
-            .font(TescamTheme.Typography.bodySmall)
-            .foregroundStyle(TescamTheme.Colors.textSecondary)
-            .lineLimit(1)
-          Spacer()
-          Text(progressText)
-            .font(TescamTheme.Typography.numericBody)
-            .foregroundStyle(TescamTheme.Colors.textPrimary)
-        }
+        Text(indexingSubtitle)
+          .font(TescamTheme.Typography.bodySmall)
+          .foregroundStyle(TescamTheme.Colors.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("indexing-count")
       }
       .padding(TescamTheme.Spacing.xxl)
-      .frame(width: min(TescamTheme.Layout.narrowPanelWidth, 520), alignment: .leading)
+      .frame(maxWidth: min(TescamTheme.Layout.narrowPanelWidth, 520), alignment: .leading)
       .tescamCard(fill: TescamTheme.Colors.overlaySurfaceStrong, radius: TescamTheme.Metrics.cardCorner)
 
       Spacer()
@@ -1085,23 +1091,18 @@ private struct IndexingScreen: View {
           .font(TescamTheme.Typography.panelTitle)
           .foregroundStyle(TescamTheme.Colors.textPrimary)
 
-        ProgressView(value: progress)
-          .progressViewStyle(.linear)
+        ProgressView()
+          .accessibilityLabel("Scanning recordings")
           .tint(TescamTheme.Colors.accent)
 
-        HStack {
-          Text(indexingSubtitle)
-            .font(TescamTheme.Typography.body)
-            .foregroundStyle(TescamTheme.Colors.textSecondary)
-            .lineLimit(1)
-          Spacer()
-          Text(progressText)
-            .font(TescamTheme.Typography.numericBody)
-            .foregroundStyle(TescamTheme.Colors.textPrimary)
-        }
+        Text(indexingSubtitle)
+          .font(TescamTheme.Typography.body)
+          .foregroundStyle(TescamTheme.Colors.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("indexing-count")
       }
       .padding(TescamTheme.Spacing.xxl)
-      .frame(width: min(TescamTheme.Layout.narrowPanelWidth, 520), alignment: .leading)
+      .frame(maxWidth: min(TescamTheme.Layout.narrowPanelWidth, 520), alignment: .leading)
       .tescamCard(fill: TescamTheme.Colors.overlaySurfaceStrong, radius: TescamTheme.Metrics.cardCorner)
 
       Spacer()
@@ -1109,18 +1110,6 @@ private struct IndexingScreen: View {
     .padding(.horizontal, TescamTheme.Spacing.screen)
     .accessibilityIdentifier("indexing-screen")
     #endif
-  }
-
-  private var progress: Double {
-    let stageCount = max(1, ScanStage.allCases.count)
-    let stageBase = Double(state.scanStage.rawValue) / Double(stageCount)
-    let stageSpan = 1.0 / Double(stageCount)
-    let clipBoost = min(0.7, Double(state.scanDiscoveredClipCount) / 6_000.0)
-    return min(0.97, max(0.06, stageBase + stageSpan * clipBoost))
-  }
-
-  private var progressText: String {
-    "\(Int((progress * 100).rounded()))%"
   }
 
   private var indexingSubtitle: String {
@@ -1259,6 +1248,8 @@ private struct TimelineExportCard: View {
   @State private var trimEndInput = ""
   @FocusState private var focusedTrimField: TrimField?
   @State private var lastFocusedTrimField: TrimField?
+  @AccessibilityFocusState private var exportActionFocused: Bool
+  @FocusState private var exportKeyboardFocused: Bool
 
   var body: some View {
     let minDate = state.minDate ?? Date()
@@ -1272,6 +1263,12 @@ private struct TimelineExportCard: View {
     .padding(TescamTheme.Metrics.cardPaddingCompact)
     .tescamCard()
     .onAppear(perform: syncTrimInputs)
+    .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
+      if oldValue && !newValue {
+        exportActionFocused = true
+        exportKeyboardFocused = true
+      }
+    }
     .onChange(of: state.trimStartSeconds) {
       guard focusedTrimField != .start else { return }
       trimStartInput = formatHMS(state.trimStartSeconds)
@@ -1305,7 +1302,8 @@ private struct TimelineExportCard: View {
         onSeekEnd: { state.endSeek() },
         onDragStart: { state.beginTrimDrag() },
         onDragChange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) },
-        onDragEnd: { start, end in state.endTrimDrag(startSeconds: start, endSeconds: end) }
+        onDragEnd: { start, end in state.endTrimDrag(startSeconds: start, endSeconds: end) },
+        onAdjustRange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) }
       )
       .frame(height: 36)
 
@@ -1519,12 +1517,14 @@ private struct TimelineExportCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(exportButtonTitle)
         .accessibilityIdentifier("export-video")
+        .accessibilityFocused($exportActionFocused)
+        .focused($exportKeyboardFocused)
     }
   }
 
   private func trimInputField(_ title: String, text: Binding<String>, field: TrimField, width: CGFloat = 118) -> some View {
     HStack(spacing: TescamTheme.Spacing.tightGap) {
-      Text(title.uppercased())
+      Text(title)
         .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textTertiary)
       TextField(title, text: text)
@@ -1533,6 +1533,9 @@ private struct TimelineExportCard: View {
         .foregroundStyle(TescamTheme.Colors.textSecondary)
         .multilineTextAlignment(.leading)
         .focused($focusedTrimField, equals: field)
+        .accessibilityLabel(field == .start ? "Export start" : "Export end")
+        .accessibilityHint("Enter hours, minutes and seconds.")
+        .accessibilityIdentifier(field == .start ? "trim-start-input" : "trim-end-input")
         .onSubmit {
           switch field {
           case .start:
@@ -1551,7 +1554,7 @@ private struct TimelineExportCard: View {
 
   private var codecPickerField: some View {
     HStack(spacing: TescamTheme.Spacing.tightGap) {
-      Text("Codec".uppercased())
+      Text("Codec")
         .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textTertiary)
 
@@ -1661,7 +1664,7 @@ private struct ClipInformationPanel: View {
         Image(systemName: "info.circle")
           .font(TescamTheme.Typography.monoSmall)
           .foregroundStyle(TescamTheme.Colors.textSecondary)
-        Text("Clip information".uppercased())
+        Text("Clip information")
           .font(TescamTheme.Typography.monoSmall.weight(.semibold))
           .foregroundStyle(TescamTheme.Colors.textPrimary)
         Spacer(minLength: 0)
@@ -1685,7 +1688,7 @@ private struct ClipInformationPanel: View {
   }
 
   private var infoColumns: [GridItem] {
-    Array(repeating: GridItem(.flexible(), spacing: TescamTheme.Spacing.tightGap), count: 4)
+    [GridItem(.adaptive(minimum: 110), spacing: TescamTheme.Spacing.tightGap)]
   }
 
   private var telemetryModel: TelemetryDisplayModel? {
@@ -1754,15 +1757,13 @@ private struct ClipInfoTile: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 1) {
-      Text(title.uppercased())
-        .font(.system(size: 9, weight: .semibold))
+      Text(title)
+        .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textTertiary)
-        .lineLimit(1)
       Text(value)
         .font(TescamTheme.Typography.monoSmall)
         .foregroundStyle(warning ? TescamTheme.Colors.gapAccent : TescamTheme.Colors.textSecondary)
-        .lineLimit(1)
-        .minimumScaleFactor(0.62)
+        .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
   }
@@ -2112,9 +2113,11 @@ private struct TimelineSelectionTrack: View {
   let onDragStart: () -> Void
   let onDragChange: (Double, Double) -> Void
   let onDragEnd: (Double, Double) -> Void
+  let onAdjustRange: (Double, Double) -> Void
 
   @State private var dragAnchor: DragAnchor?
   @State private var isSeeking = false
+  @FocusState private var focusedControl: AccessibleControl?
 
   var body: some View {
     GeometryReader { proxy in
@@ -2179,7 +2182,10 @@ private struct TimelineSelectionTrack: View {
           .gesture(playheadSeekGesture(originX: trackInset, width: trackWidth))
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("merged-timeline-track")
+    .accessibilityLabel("Timeline")
+    .accessibilityValue(formatHMS(currentSeconds))
   }
 
   private func handle(kind: HandleKind) -> some View {
@@ -2194,6 +2200,24 @@ private struct TimelineSelectionTrack: View {
         )
         .shadow(color: .black.opacity(0.16), radius: 2, x: 0, y: 1)
     }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(kind == .start ? "Export start" : "Export end")
+    .accessibilityValue(formatHMS(kind == .start ? selectedStartSeconds : selectedEndSeconds))
+    .accessibilityHint("Adjust by one second using VoiceOver or the arrow keys. Export start cannot pass the end.")
+    .accessibilityIdentifier(kind == .start ? "timeline-start" : "timeline-end")
+    .accessibilityAdjustableAction { direction in
+      switch direction {
+      case .increment: adjustHandle(kind, by: 1)
+      case .decrement: adjustHandle(kind, by: -1)
+      @unknown default: break
+      }
+    }
+    #if os(macOS)
+    .focusable()
+    .focused($focusedControl, equals: kind == .start ? .start : .end)
+    .onKeyPress(.leftArrow) { adjustHandle(kind, by: -1); return .handled }
+    .onKeyPress(.rightArrow) { adjustHandle(kind, by: 1); return .handled }
+    #endif
     #if os(macOS)
     .help(kind == .start ? "Drag export start" : "Drag export end")
     #endif
@@ -2215,12 +2239,43 @@ private struct TimelineSelectionTrack: View {
       .help("Drag playhead")
       #endif
     }
-    #if os(macOS)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Playhead")
     .accessibilityValue(formatHMS(currentSeconds))
+    .accessibilityHint("Adjust by one second using VoiceOver or the arrow keys.")
     .accessibilityIdentifier("timeline-playhead")
+    .accessibilityAdjustableAction { direction in
+      switch direction {
+      case .increment: adjustPlayhead(by: 1)
+      case .decrement: adjustPlayhead(by: -1)
+      @unknown default: break
+      }
+    }
+    #if os(macOS)
+    .focusable()
+    .focused($focusedControl, equals: .playhead)
+    .onKeyPress(.leftArrow) { adjustPlayhead(by: -1); return .handled }
+    .onKeyPress(.rightArrow) { adjustPlayhead(by: 1); return .handled }
     #endif
+  }
+
+  private func adjustPlayhead(by seconds: Double) {
+    let next = max(0, min(totalDuration, currentSeconds + seconds))
+    onSeekStart()
+    currentSeconds = next
+    onSeekChange(next)
+    onSeekEnd()
+  }
+
+  private func adjustHandle(_ kind: HandleKind, by seconds: Double) {
+    switch kind {
+    case .start:
+      onAdjustRange(max(0, min(selectedEndSeconds, selectedStartSeconds + seconds)), selectedEndSeconds)
+    case .end:
+      onAdjustRange(selectedStartSeconds, max(selectedStartSeconds, min(totalDuration, selectedEndSeconds + seconds)))
+    case .selection:
+      break
+    }
   }
 
   private func clampedHandleX(centerX: CGFloat, trackInset: CGFloat, trackWidth: CGFloat) -> CGFloat {
@@ -2342,6 +2397,10 @@ private struct TimelineSelectionTrack: View {
     case selection
   }
 
+  private enum AccessibleControl: Hashable {
+    case playhead, start, end
+  }
+
   private struct DragAnchor {
     let kind: HandleKind
     let startSeconds: Double
@@ -2400,11 +2459,9 @@ private struct PrimaryButtonStyle: ButtonStyle {
 
     configuration.label
       .font(TescamTheme.Typography.label)
-      .foregroundStyle(.white)
-      .lineLimit(1)
-      .minimumScaleFactor(0.72)
+      .foregroundStyle(TescamTheme.Colors.onAccent)
       .padding(.horizontal, TescamTheme.Spacing.s)
-      .frame(width: width, height: TescamTheme.Metrics.controlHeight)
+      .frame(minWidth: width, minHeight: TescamTheme.Metrics.controlHeight)
       .background(
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous)
           .fill(TescamTheme.Colors.accent.opacity(configuration.isPressed ? 0.82 : 1))
@@ -2419,7 +2476,7 @@ private struct IconButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.system(size: 14, weight: .semibold))
-      .foregroundStyle(prominent ? .white : TescamTheme.Colors.textPrimary)
+      .foregroundStyle(TescamTheme.Colors.textPrimary)
       .frame(width: TescamTheme.Metrics.compactControlHeight, height: TescamTheme.Metrics.compactControlHeight)
       .background(
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
