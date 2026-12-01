@@ -626,12 +626,28 @@ nonisolated final class EvidenceSourceUsage: @unchecked Sendable {
 
   private let lock = NSLock()
   private var recorded: [String: Entry] = [:]
+  private var overlaySources: [String: URL] = [:]
 
   func record(url: URL, camera: Camera, clipStart: Date) {
     lock.lock()
     defer { lock.unlock() }
     let key = camera.rawValue + "|" + url.path
     if recorded[key] == nil { recorded[key] = Entry(url: url, camera: camera, clipStart: clipStart) }
+  }
+
+  /// Select and record the telemetry source actually consulted by the renderer.
+  func recordOverlaySource(for set: ClipSet) -> URL? {
+    guard let url = EvidenceExporter.telemetrySourceURL(for: set) else { return nil }
+    lock.lock()
+    overlaySources[url.path] = url
+    lock.unlock()
+    return url
+  }
+
+  var overlayURLs: [URL] {
+    lock.lock()
+    defer { lock.unlock() }
+    return overlaySources.values.sorted { $0.path < $1.path }
   }
 
   var entries: [Entry] {
@@ -732,7 +748,7 @@ nonisolated enum EvidenceExporter {
     var seen = Set<String>()
     for set in input.sets {
       var candidates = input.cameras.compactMap { set.file(for: $0) }
-      if input.includeTelemetryFiles, let url = telemetrySourceURL(for: set) { candidates.append(url) }
+      if (input.includeTelemetryFiles || input.overlays.needsTelemetry), let url = telemetrySourceURL(for: set) { candidates.append(url) }
       for url in candidates where seen.insert(url.path).inserted { urls.append(url) }
     }
     let totalBytes = max(1, urls.reduce(Int64(0)) { $0 + max(0, stamp($1).size) })
@@ -857,6 +873,9 @@ nonisolated enum EvidenceExporter {
           sha256: source.fingerprint.sha256
         ))
       }
+
+      // Overlay inputs are verified without adding camera tracks to the manifest.
+      for url in usage.overlayURLs { _ = try hashed(url) }
 
       let outputSize = max(1, stamp(input.outputURL).size)
       var doneBytes: Int64 = 0
