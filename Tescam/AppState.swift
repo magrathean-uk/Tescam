@@ -536,10 +536,28 @@ final class AppState: ObservableObject {
     indexSources([url])
   }
 
-  func indexSources(_ urls: [URL], surfaceErrors: Bool = true) {
-    guard !exporter.isExporting else { return }
+  /// Reserve ordering when a selection is accepted, before asynchronous providers resolve.
+  func reserveSourceSelection() -> Int? {
+    guard !exporter.isExporting else { return nil }
     scanGeneration += 1
-    let generation = scanGeneration
+    isIndexing = false
+    indexStatus = clipSets.isEmpty ? "" : "Ready"
+    return scanGeneration
+  }
+
+  func sourceImportFailed() {
+    guard reserveSourceSelection() != nil else { return }
+    errorMessage = "Couldn't open the selected folder. Pick the dashcam folder again from Files."
+    showError = true
+  }
+
+  func indexSources(_ urls: [URL], surfaceErrors: Bool = true) {
+    guard let generation = reserveSourceSelection() else { return }
+    indexSources(urls, surfaceErrors: surfaceErrors, generation: generation)
+  }
+
+  private func indexSources(_ urls: [URL], surfaceErrors: Bool, generation: Int) {
+    guard !exporter.isExporting, generation == scanGeneration else { return }
     let normalizedSources = normalizeSources(urls)
     guard !normalizedSources.isEmpty else {
       isIndexing = false
@@ -581,7 +599,17 @@ final class AppState: ObservableObject {
         self.scanGeneration += 1 // Ignore progress delivered after the terminal callback.
         // An ejected source can disappear after the indexer has collected its files.
         let sourcesStillExist = self.normalizeSources(normalizedSources).count == normalizedSources.count
-        switch sourcesStillExist ? result : .failure(ClipIndexError.noClipsFound) {
+        let checkedResult: Result<ClipIndex, Error>
+        if case .success(let index) = result {
+          // Sample the first and last indexed sets while their staged grant is held.
+          // This catches a removed recording without another full directory scan.
+          let samples = [index.sets.first, index.sets.last].compactMap { $0?.files.values.sorted { $0.path < $1.path }.first }
+          let mediaStillExists = !samples.isEmpty && samples.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+          checkedResult = sourcesStillExist && mediaStillExists ? result : .failure(ClipIndexError.noClipsFound)
+        } else {
+          checkedResult = result
+        }
+        switch checkedResult {
         case .success(let index):
           self.sourceStore.adoptScanAccess(scanAccess)
           self.scanStage = .parsingTimestamps
@@ -996,10 +1024,10 @@ final class AppState: ObservableObject {
     seekToGlobalTime(seconds, exact: false)
   }
 
-  func ingestDroppedURLs(_ urls: [URL]) {
-    guard !exporter.isExporting else { return }
+  func ingestDroppedURLs(_ urls: [URL], selection: Int) {
+    guard !exporter.isExporting, selection == scanGeneration else { return }
     debug("drop ingest: \(urls.map { $0.lastPathComponent }.joined(separator: ", "))", category: "index")
-    indexSources(urls)
+    indexSources(urls, surfaceErrors: true, generation: selection)
   }
 
   var sourceSummary: String {

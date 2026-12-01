@@ -1065,6 +1065,7 @@ struct TescamTests {
       let b = root.url.appendingPathComponent("b", isDirectory: true)
       try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
       try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+      for folder in [a, b] { try Data("clip".utf8).write(to: folder.appendingPathComponent("synthetic.mp4")) }
       let suite = "TescamTests.selection.\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
@@ -1081,10 +1082,17 @@ struct TescamTests {
       if newerFinishesFirst {
         completions[1](.success(selectionIndex(b, date: 200)))
         await drainSelectionCallbacks()
-        completions[0](.failure(ClipIndexError.noClipsFound))
-      } else {
         completions[0](.success(selectionIndex(a, date: 100)))
+      } else {
+        progress[1](7)
         await drainSelectionCallbacks()
+        completions[0](.success(selectionIndex(a, date: 100)))
+        progress[0](99)
+        await drainSelectionCallbacks()
+        #expect(state.isIndexing)
+        #expect(state.scanDiscoveredClipCount == 7)
+        #expect(state.sourceURLs.isEmpty)
+        #expect(!state.showError)
         completions[1](.success(selectionIndex(b, date: 200)))
       }
       await drainSelectionCallbacks()
@@ -1104,14 +1112,56 @@ struct TescamTests {
     }
   }
 
+  @Test func delayedDroppedSelectionCannotOvertakeNewerSelection() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let a = root.url.appendingPathComponent("a", isDirectory: true)
+    let b = root.url.appendingPathComponent("b", isDirectory: true)
+    for folder in [a, b] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data("clip".utf8).write(to: folder.appendingPathComponent("synthetic.mp4"))
+    }
+    let suite = "TescamTests.delayedDrop.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+    var completions: [(Result<ClipIndex, Error>) -> Void] = []
+    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in completions.append(finish) })
+    let delayed = try #require(state.reserveSourceSelection())
+    let newer = try #require(state.reserveSourceSelection())
+    state.ingestDroppedURLs([b], selection: newer)
+    #expect(completions.count == 1)
+    state.ingestDroppedURLs([], selection: delayed)
+    state.ingestDroppedURLs([a], selection: delayed)
+    #expect(completions.count == 1)
+    #expect(!state.showError)
+    completions[0](.success(selectionIndex(b, date: 200)))
+    await drainSelectionCallbacks()
+    state.ingestDroppedURLs([a], selection: delayed)
+    #expect(state.sourceURLs == [b.standardizedFileURL])
+    #expect(state.minDate == Date(timeIntervalSince1970: 200))
+    #expect(state.eventSummaries.map(\.folderURL) == [b.standardizedFileURL])
+    #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [b.resolvingSymlinksInPath().path])
+    #expect(!state.showError)
+    #expect(state.indexStatus == "Ready")
+    let empty = try #require(state.reserveSourceSelection())
+    state.ingestDroppedURLs([], selection: empty)
+    #expect(state.showError)
+    #expect(state.sourceURLs == [b.standardizedFileURL])
+    state.shutdownForTermination()
+  }
+
   @Test func failedOrEjectedSelectionKeepsPreviousSession() async throws {
-    for eject in [false, true] {
+    for failure in ["index", "root", "media"] {
       let root = try TemporaryDirectory.make()
       defer { try? root.remove() }
       let previous = root.url.appendingPathComponent("previous", isDirectory: true)
       let a = root.url.appendingPathComponent("a", isDirectory: true)
       let b = root.url.appendingPathComponent("b", isDirectory: true)
-      for folder in [previous, a, b] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+      for folder in [previous, a, b] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("clip".utf8).write(to: folder.appendingPathComponent("synthetic.mp4"))
+      }
       let suite = "TescamTests.failure.\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
@@ -1128,8 +1178,12 @@ struct TescamTests {
       await drainSelectionCallbacks()
       state.indexSources([a]); state.indexSources([b])
       #expect(active[previous.path] == 1)
-      if eject { try FileManager.default.removeItem(at: b) }
-      completions[2](eject ? .success(selectionIndex(b, date: 200)) : .failure(ClipIndexError.noClipsFound))
+      if failure == "root" { try FileManager.default.removeItem(at: b) }
+      if failure == "media" {
+        try FileManager.default.removeItem(at: b.appendingPathComponent("synthetic.mp4"))
+        #expect(FileManager.default.fileExists(atPath: b.path))
+      }
+      completions[2](failure == "index" ? .failure(ClipIndexError.noClipsFound) : .success(selectionIndex(b, date: 200)))
       await drainSelectionCallbacks()
       #expect(state.showError)
       #expect(state.errorMessage.contains("current timeline is unchanged"))
@@ -1148,6 +1202,43 @@ struct TescamTests {
       state.shutdownForTermination()
       #expect(active[previous.path] == 0)
     }
+  }
+
+  @Test func importerFailureInvalidatesOlderScanAndKeepsSession() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let previous = root.url.appendingPathComponent("previous", isDirectory: true)
+    let pending = root.url.appendingPathComponent("pending", isDirectory: true)
+    for folder in [previous, pending] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data("clip".utf8).write(to: folder.appendingPathComponent("synthetic.mp4"))
+    }
+    let suite = "TescamTests.importFailure.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+    var completions: [(Result<ClipIndex, Error>) -> Void] = []
+    var progress: [(Int) -> Void] = []
+    let state = AppState(sourceStore: store, scanRunner: { _, _, update, finish in
+      progress.append(update); completions.append(finish)
+    })
+    state.indexSources([previous])
+    completions[0](.success(selectionIndex(previous, date: 50)))
+    await drainSelectionCallbacks()
+    state.indexSources([pending])
+    state.sourceImportFailed()
+    #expect(state.showError)
+    #expect(!state.isIndexing)
+    state.showError = false
+    progress[1](99)
+    completions[1](.success(selectionIndex(pending, date: 200)))
+    await drainSelectionCallbacks()
+    #expect(!state.showError)
+    #expect(state.indexStatus == "Ready")
+    #expect(state.sourceURLs == [previous.standardizedFileURL])
+    #expect(state.minDate == Date(timeIntervalSince1970: 50))
+    #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [previous.resolvingSymlinksInPath().path])
+    state.shutdownForTermination()
   }
 
   private func selectionIndex(_ url: URL, date: TimeInterval) -> ClipIndex {
