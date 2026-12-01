@@ -150,8 +150,9 @@ class RunPlanBuilder:
             options.mode,
             start_time,
             end_time,
-            output_conflict=OutputConflictPolicy.OVERWRITE,
+            output_conflict=options.output_conflict,
             protected_sources=protected_sources,
+            apply_policy=False,
         )
         output_file = apply_output_conflict_policy(output_base, options.output_conflict)
         selected_sets = select_clip_sets(
@@ -501,6 +502,7 @@ def resolve_output_path(
     end_time: datetime,
     output_conflict: OutputConflictPolicy = OutputConflictPolicy.UNIQUE,
     protected_sources: Optional[list[Path]] = None,
+    apply_policy: bool = True,
 ) -> Path:
     if output_arg:
         raw_path = Path(output_arg).expanduser()
@@ -508,15 +510,19 @@ def resolve_output_path(
         if raw_path.exists() and raw_path.is_dir():
             path = raw_path / default_output_filename(mode, start_time, end_time)
         else:
+            protect_sources(raw_path, protected_sources or ())
             path = raw_path
         if path.suffix.lower() != ".mp4":
             path = path.with_suffix(".mp4")
         protect_sources(path, protected_sources or ())
-        return apply_output_conflict_policy(path, output_conflict)
+        if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
+            path = path.resolve()
+            protect_sources(path, protected_sources or ())
+        return apply_output_conflict_policy(path, output_conflict) if apply_policy else path
     output_dir = source_dir / "output"
     path = output_dir.resolve() / default_output_filename(mode, start_time, end_time)
     protect_sources(path, protected_sources or ())
-    return apply_output_conflict_policy(path, output_conflict)
+    return apply_output_conflict_policy(path, output_conflict) if apply_policy else path
 
 
 
@@ -609,17 +615,9 @@ def prompt_run_options(
         mode,
         start_time,
         end_time,
-        output_conflict=output_conflict,
+        output_conflict=OutputConflictPolicy.UNIQUE,
     )
     raw_output = input(f"Output MP4 [{default_output}]: ").strip()
-    output_file = resolve_output_path(
-        source_dir,
-        raw_output if raw_output else str(default_output),
-        mode,
-        start_time,
-        end_time,
-        output_conflict=output_conflict,
-    )
 
     raw_workdir = input("Workdir [temporary]: ").strip()
     workdir_arg = Path(raw_workdir).expanduser().resolve() if raw_workdir else None
@@ -631,7 +629,7 @@ def prompt_run_options(
 
     return RunOptions(
         source_dir=source_dir,
-        output_arg=str(output_file),
+        output_arg=raw_output or None,
         start_arg=start_time.strftime("%Y-%m-%d %H:%M:%S"),
         end_arg=end_time.strftime("%Y-%m-%d %H:%M:%S"),
         profile=profile,
