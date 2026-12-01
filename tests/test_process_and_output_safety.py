@@ -200,10 +200,19 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
                  patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()), \
                  patch("tescam_cli.composer.FfmpegRunner", return_value=FakeRunner()), \
                  redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-                result = main([str(source), "-o", str(alias), "--output-conflict", "overwrite"])
-            self.assertEqual(result, 0)
-            self.assertTrue(alias.is_symlink())
-            self.assertEqual(target.read_bytes(), b"fake")
+                for requested_path in (alias, alias.with_suffix(""), root):
+                    with self.subTest(requested_path=requested_path):
+                        target.write_bytes(b"old")
+                        if requested_path == root:
+                            directory_alias = root / "tescam_evidence-hevc_2026-01-01_00-00-00_to_2026-01-01_00-01-00.mp4"
+                            directory_alias.symlink_to(target)
+                            checked_alias = directory_alias
+                        else:
+                            checked_alias = alias
+                        result = main([str(source), "-o", str(requested_path), "--output-conflict", "overwrite"])
+                        self.assertEqual(result, 0)
+                        self.assertTrue(checked_alias.is_symlink())
+                        self.assertEqual(target.read_bytes(), b"fake")
 
     def test_overwrite_symlink_to_mov_normalises_referent_extension(self):
         with TemporaryDirectory() as temp_dir:
@@ -225,7 +234,7 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
                 result = main([str(source), "-o", str(alias), "--output-conflict", "overwrite"])
             self.assertEqual(result, 0)
             self.assertTrue(alias.is_symlink())
-            self.assertEqual(os.readlink(alias), str(target))
+            self.assertEqual(alias.resolve(), target.resolve())
             self.assertEqual(target.read_bytes(), b"old movie")
             self.assertEqual((root / "saved.mp4").read_bytes(), b"fake")
 
