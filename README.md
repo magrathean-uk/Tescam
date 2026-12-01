@@ -70,7 +70,7 @@ The package declares no runtime Python dependencies. An editable install into an
 
 ```sh
 python3 -m pip install -e .
-tescam-cli /path/to/Tescam --dry-run-json manifest.json
+tescam-cli /path/to/Tescam --dry-run-json -
 ```
 
 Useful non-interactive examples:
@@ -82,7 +82,9 @@ tescam-cli /path/to/Tescam --list-events
 tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o event.mp4
 ```
 
-`--profile` accepts `auto`, `legacy4`, or `sixcam`. `--duplicate-policy` accepts `merge-by-time`, `prefer-newest`, or `keep-all`. `--output-conflict` accepts `unique`, `overwrite`, or `error`. `--dry-run` prints the resolved plan without rendering; `--dry-run-json PATH` writes its schema version 1 manifest to a file, or to standard output when `PATH` is `-`.
+`--profile` accepts `auto`, `legacy4`, or `sixcam`. `--duplicate-policy` accepts `merge-by-time`, `prefer-newest`, or `keep-all`. `--dry-run` prints the resolved plan without rendering. `--dry-run-json PATH` writes the schema version 1 manifest to a fresh file, or to standard output when `PATH` is `-`.
+
+Use a separate output directory for exports. With `--output-conflict`, `unique` takes the next available numbered name at publication and `error` leaves an occupied name in place. `overwrite` replaces an unrelated destination after a successful encode. The CLI refuses destinations that point to source recordings.
 
 The default CLI mode is `evidence-hevc`, which uses x265 CRF 6 when the selected ffmpeg encoder supports it. The other modes are `lossless`, `quality`, `review`, and `share`. The CLI normalizes a non-`.mp4` output path to `.mp4` and appends a numeric suffix under the default `unique` conflict policy.
 

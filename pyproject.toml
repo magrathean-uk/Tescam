@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tescam-cli"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform interactive CLI for composing multi-camera dashcam footage"
 readme = "README.md"
 requires-python = ">=3.9"
