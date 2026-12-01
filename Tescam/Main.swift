@@ -68,7 +68,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func application(_ sender: NSApplication, openFiles filenames: [String]) {
     let urls = filenames.map { URL(fileURLWithPath: $0) }
     if !urls.isEmpty {
-      state.ingestDroppedURLs(urls)
+      if let selection = state.reserveSourceSelection() {
+        state.ingestDroppedURLs(urls, selection: selection)
+      }
       NSApp.activate(ignoringOtherApps: true)
       window?.makeKeyAndOrderFront(nil)
     }
