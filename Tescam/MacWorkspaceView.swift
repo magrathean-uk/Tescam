@@ -12,16 +12,32 @@ struct MacLoadedWorkspace: View {
   let maxPreviewHeight: CGFloat
 
   var body: some View {
-    GeometryReader { proxy in
-      MacTimelineWorkspace(
-        state: state,
-        playback: playback,
-        playbackUI: playbackUI,
-        timelineMarkers: timelineMarkers,
-        isSingleDayTimeline: isSingleDayTimeline,
-        loadedContentMaxWidth: max(980, proxy.size.width - TescamTheme.Metrics.contentPadding * 2),
-        maxPreviewHeight: maxPreviewHeight
-      )
+    NavigationSplitView(columnVisibility: $columnVisibility) {
+      MacEventSidebar(state: state)
+        .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 300)
+    } detail: {
+      GeometryReader { proxy in
+        MacTimelineWorkspace(
+          state: state,
+          playback: playback,
+          playbackUI: playbackUI,
+          timelineMarkers: timelineMarkers,
+          isSingleDayTimeline: isSingleDayTimeline,
+          loadedContentMaxWidth: max(980, proxy.size.width - TescamTheme.Metrics.contentPadding * 2),
+          maxPreviewHeight: maxPreviewHeight
+        )
+      }
+      .toolbar {
+        ToolbarItem {
+          Button {
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+          } label: {
+            Label("Toggle event browser", systemImage: "sidebar.left")
+          }
+          .keyboardShortcut("e", modifiers: [.command, .shift])
+          .accessibilityIdentifier("toggle-event-browser")
+        }
+      }
     }
   }
 }
@@ -91,6 +107,12 @@ struct MacEventSidebar: View {
             } icon: {
               Image(systemName: "line.3.horizontal.decrease.circle")
                 .foregroundStyle(.secondary)
+            }
+            if !state.eventSearchText.isEmpty || state.eventReasonFilter != "all" {
+              Button("Clear search and filters") {
+                state.eventSearchText = ""
+                state.eventReasonFilter = "all"
+              }
             }
           } else {
             ForEach(events) { event in
