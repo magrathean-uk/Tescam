@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Testing
 @testable import Tescam
 
@@ -340,6 +341,76 @@ struct EvidenceFilesTests {
     #expect(try Data(contentsOf: first[0]) == earlier)
     #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: mp4).path))
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasSuffix(".tmp") })
+  }
+
+  @Test func sourceFingerprintDetectsSameSizeReplacementWithRestoredDate() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clip = root.url.appendingPathComponent("source-front.mp4")
+    let original = Data("original".utf8)
+    let replacement = Data("replaced".utf8)
+    try original.write(to: clip)
+    let date = try #require(try FileManager.default.attributesOfItem(atPath: clip.path)[.modificationDate] as? Date)
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let output = root.url.appendingPathComponent("video.mp4")
+    let movie = Data("finished movie".utf8)
+    try movie.write(to: output)
+    let unrelated = root.url.appendingPathComponent("unrelated")
+    try Data("keep".utf8).write(to: unrelated)
+    let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: true)
+    let usage = EvidenceSourceUsage()
+    usage.record(url: clip, camera: .front, clipStart: start)
+    let prepared = try EvidenceExporter.prepare(input)
+
+    try replacement.write(to: clip)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: clip.path)
+    #expect(try FileManager.default.attributesOfItem(atPath: clip.path)[.modificationDate] as? Date == date)
+    #expect(throws: EvidenceError.sourceChanged(file: clip.lastPathComponent)) {
+      try EvidenceExporter.write(input, prepared: prepared, usage: usage)
+    }
+    #expect(try Data(contentsOf: output) == movie)
+    #expect(try Data(contentsOf: unrelated) == Data("keep".utf8))
+    #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: output).path))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).sorted() == ["source-front.mp4", "unrelated", "video.mp4"])
+  }
+
+  @Test func stableSourceMatchesIndependentDigestAndPostCheckCancellationCleansStaging() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clip = root.url.appendingPathComponent("source-front.mp4")
+    let bytes = Data(repeating: 42, count: (1 << 20) + 1)
+    try bytes.write(to: clip)
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let output = root.url.appendingPathComponent("video.mp4")
+    let movie = Data("finished movie".utf8)
+    try movie.write(to: output)
+    let unrelated = root.url.appendingPathComponent("unrelated")
+    try Data("keep".utf8).write(to: unrelated)
+    let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: true)
+    let usage = EvidenceSourceUsage()
+    usage.record(url: clip, camera: .front, clipStart: start)
+    let prepared = try EvidenceExporter.prepare(input)
+    var postBytes = 0
+    #expect(throws: EvidenceError.cancelled) {
+      try EvidenceExporter.write(input, prepared: prepared, usage: usage,
+        shouldCancel: { postBytes > 0 }, onSourceCheckBytes: { postBytes += $0 })
+    }
+    #expect(postBytes > 0)
+    #expect(try Data(contentsOf: output) == movie)
+    #expect(try Data(contentsOf: unrelated) == Data("keep".utf8))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).sorted() == ["source-front.mp4", "unrelated", "video.mp4"])
+
+    let written = try EvidenceExporter.write(input, prepared: prepared, usage: usage)
+    let manifest = try json(try #require(written.last))
+    let sources = try #require(manifest["source_clips"] as? [[String: Any]])
+    let independent = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    #expect(sources.first?["sha256"] as? String == independent)
+    #expect(sources.first?["bytes"] as? Int == bytes.count)
+    #expect(throws: EvidenceError.sourceChanged(file: clip.lastPathComponent)) {
+      try EvidenceExporter.write(input, prepared: EvidencePreparedSources(), usage: usage)
+    }
   }
 
   @Test func evidenceFamilyRefusesExistingAndLateCollisionsAndCleansOnlyItsOwnFiles() throws {
