@@ -803,6 +803,7 @@ struct TescamTests {
     result.canRevealOutput = true
     #expect(result.statusTitle == "Export Complete")
     #expect(result.savedOutputURLs == [movie, evidence])
+    #expect(result.statusDismissLabel == "Done")
     #expect(result.statusDetail.contains("Saved: movie.mov, evidence.json"))
 
     let reason = "Evidence files failed. Could not write evidence.json: the full detailed reason."
@@ -817,6 +818,7 @@ struct TescamTests {
     result.canRevealOutput = false
     #expect(result.statusTitle == "Export Failed")
     #expect(result.statusDetail == "Unable to prepare export.")
+    #expect(result.statusDismissLabel == "Back to export settings")
     #expect(result.savedOutputURLs.isEmpty)
 
     result.phase = .cancelled

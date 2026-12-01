@@ -1932,6 +1932,10 @@ extension ExportJobSnapshot {
     return ([outputURL] + evidenceFileURLs).filter { FileManager.default.fileExists(atPath: $0.path) }
   }
 
+  var statusDismissLabel: String {
+    savedOutputURLs.isEmpty ? "Back to export settings" : "Done"
+  }
+
   var statusTitle: String {
     switch phase {
     case .completed: return failureReason == nil ? "Export Complete" : "Video saved"
@@ -1992,23 +1996,15 @@ private struct ExportOverlayCard: View {
               }
               .buttonStyle(TescamCTAButtonStyle(tint: TescamTheme.Colors.overlaySurface))
               .accessibilityLabel("Share saved files")
-            } else {
-              Button {
-                state.exporter.retry(job)
-              } label: {
-                Label("Try Again", systemImage: "arrow.clockwise")
-              }
-              .buttonStyle(TescamCTAButtonStyle(tint: TescamTheme.Colors.overlaySurface))
-              .accessibilityLabel("Try Again")
             }
 
             Button {
               state.dismissExportStatus()
             } label: {
-              Label("Done", systemImage: "checkmark")
+              Text(job.statusDismissLabel)
             }
             .buttonStyle(TescamCTAButtonStyle())
-            .accessibilityLabel("Done")
+            .accessibilityLabel(job.statusDismissLabel)
             .accessibilityIdentifier("dismiss-export-status")
           } else {
             Button {
@@ -2075,19 +2071,13 @@ private struct ExportOverlayCard: View {
               }
               .buttonStyle(PrimaryButtonStyle(fixedWidth: 240))
               .accessibilityLabel("Reveal File")
-            } else {
-              Button("Try Again") {
-                state.exporter.retry(job)
-              }
-              .buttonStyle(PrimaryButtonStyle(fixedWidth: 240))
-              .accessibilityLabel("Try Again")
             }
 
-            Button("Done") {
+            Button(job.statusDismissLabel) {
               state.dismissExportStatus()
             }
             .buttonStyle(QuickActionButtonStyle())
-            .accessibilityLabel("Done")
+            .accessibilityLabel(job.statusDismissLabel)
             .accessibilityIdentifier("dismiss-export-status")
           }
         } else {
