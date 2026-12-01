@@ -166,6 +166,51 @@ struct EvidenceFilesTests {
     #expect(differing.first?.0.contains("exported_at") == true)
   }
 
+  @Test func scanTimeZoneSurvivesExportInDifferentZone() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clip = root.url.appendingPathComponent("2026-07-01_12-00-00-front.mp4")
+    var sei = SeiMetadata()
+    sei.vehicleSpeedMps = 10
+    try makeMp4WithTeslaSei(metadata: sei).write(to: clip)
+    let index = try ClipIndexer.index(inputURLs: [root.url], timeZone: london) { _ in }
+    let set = try #require(index.sets.first)
+    #expect(set.timestamp == "2026-07-01_12-00-00")
+    #expect(EvidenceFormat.iso8601(set.date, fractional: true) == "2026-07-01T11:00:00.000Z")
+    #expect(index.domainScanManifest(relativeTo: root.url).clipSets.first?.startTime == "2026-07-01T12:00:00")
+
+    // Simulate an export environment in UTC without changing the host setting.
+    let exportZone = TimeZone(secondsFromGMT: 0)!
+    #expect(EvidenceFormat.iso8601(set.date, fractional: true, timeZone: exportZone) == "2026-07-01T11:00:00.000Z")
+    let output = root.url.appendingPathComponent("out.mp4")
+    try Data("video".utf8).write(to: output)
+    let request = try #require(ExportStore().makeRequest(
+      sets: index.sets, chosenURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
+      trimStartSeconds: 0, trimEndSeconds: 5, trimStartDate: set.date,
+      trimEndDate: set.date.addingTimeInterval(5), selectedRangeText: "range", partialClipCount: 0,
+      evidenceFiles: true, evidenceSourceRoots: [root.url], evidenceTimeZone: index.timeZone,
+      preserveChosenFileURL: true
+    ))
+    let input = try ExportPlan(request: request).evidenceInput
+    #expect(input.timeZone == london)
+    let files = try writeEvidence(input, used: [(clip, .front, set.date)])
+    let manifestURL = try #require(files.first { $0.lastPathComponent.hasSuffix("manifest.json") })
+    let manifest = try json(manifestURL)
+    let basis = try #require(manifest["time_basis"] as? [String: Any])
+    let range = try #require(manifest["range"] as? [String: Any])
+    let sources = try #require(manifest["source_clips"] as? [[String: Any]])
+    #expect(basis["assumed_time_zone"] as? String == "Europe/London")
+    #expect(basis["utc_offset_at_range_start"] as? String == "+01:00")
+    #expect(range["start_local"] as? String == "2026-07-01T12:00:00.000+01:00")
+    #expect(range["start_utc"] as? String == "2026-07-01T11:00:00.000Z")
+    #expect(sources.first?["clip_start_local"] as? String == "2026-07-01T12:00:00.000+01:00")
+    #expect(sources.first?["clip_start_utc"] as? String == "2026-07-01T11:00:00.000Z")
+    let csvURL = try #require(files.first { $0.lastPathComponent.hasSuffix("telemetry.csv") })
+    let csv = text(try Data(contentsOf: csvURL))
+    #expect(csv.contains("2026-07-01T11:00:00.000Z"))
+    #expect(csv.contains("2026-07-01T12:00:00.000+01:00"))
+  }
+
   @Test func csvAndGpxFromSamples() throws {
     let rows = [
       sample(at: 1_775_650_200.5, speedMps: 10, autopilot: .autosteer, accelerator: 12.5, brake: true,

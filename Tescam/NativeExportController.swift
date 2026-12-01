@@ -58,6 +58,7 @@ struct ExportPlan {
   let isPreviewSample: Bool
   let evidenceFiles: Bool
   let evidenceSourceRoots: [URL]
+  let evidenceTimeZone: TimeZone
   fileprivate let layout: TimelineFrameLayout
 
   var totalParts: Int { sets.count }
@@ -115,6 +116,7 @@ struct ExportPlan {
     self.isPreviewSample = request.isPreviewSample
     self.evidenceFiles = request.evidenceFiles
     self.evidenceSourceRoots = request.evidenceSourceRoots
+    self.evidenceTimeZone = request.evidenceTimeZone
     self.layout = layout
   }
 }

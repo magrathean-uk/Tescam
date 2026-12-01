@@ -221,6 +221,7 @@ struct ExportStore {
     isPreviewSample: Bool = false,
     evidenceFiles: Bool = false,
     evidenceSourceRoots: [URL] = [],
+    evidenceTimeZone: TimeZone = .current,
     preserveChosenFileURL: Bool = false
   ) -> ExportRequest? {
     guard !sets.isEmpty else { return nil }
@@ -261,7 +262,8 @@ struct ExportStore {
       cameraTrack: cameraTrack,
       isPreviewSample: isPreviewSample,
       evidenceFiles: evidenceFiles,
-      evidenceSourceRoots: evidenceSourceRoots
+      evidenceSourceRoots: evidenceSourceRoots,
+      evidenceTimeZone: evidenceTimeZone
     )
   }
 
@@ -400,6 +402,7 @@ final class AppState: ObservableObject {
   static let allowedPlaybackRates: [Double] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
 
   private var timelineStore = TimelineStore()
+  private var indexTimeZone = TimeZone.current
   private let exportStore = ExportStore()
   private let sourceStore = SourceStore()
   private var observers: Set<AnyCancellable> = []
@@ -547,9 +550,10 @@ final class AppState: ObservableObject {
     // working session intact. Derived state is reset in the success path
     // below — atomically, just before the freshly-scanned index is applied.
 
+    let scanTimeZone = TimeZone.current
     DispatchQueue.global(qos: .userInitiated).async {
       do {
-        let index = try ClipIndexer.index(inputURLs: normalizedSources, duplicatePolicy: self.duplicatePolicy) { scanned in
+        let index = try ClipIndexer.index(inputURLs: normalizedSources, duplicatePolicy: self.duplicatePolicy, timeZone: scanTimeZone) { scanned in
           DispatchQueue.main.async {
             self.scanStage = .scanningNestedFolders
             self.scanDiscoveredClipCount = scanned
@@ -575,6 +579,7 @@ final class AppState: ObservableObject {
           self.rootURL = normalizedSources.first
           self.sourceURLs = normalizedSources
           self.clipSets = index.sets
+          self.indexTimeZone = index.timeZone
           self.minDate = index.minDate
           self.maxDate = index.maxDate
           self.currentIndex = 0
@@ -1581,6 +1586,7 @@ final class AppState: ObservableObject {
       isPreviewSample: previewOnly,
       evidenceFiles: evidenceFilesEnabled && !previewOnly,
       evidenceSourceRoots: sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs,
+      evidenceTimeZone: indexTimeZone,
       preserveChosenFileURL: preserveChosenFileURL
     )
   }
