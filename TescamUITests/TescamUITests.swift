@@ -78,7 +78,7 @@ final class TescamUITests: XCTestCase {
     search.typeText("Drive")
 
     // SwiftUI exposes these sidebar buttons as List rows in macOS AX.
-    let rows = app.descendants(matching: .row).matching(
+    let rows = app.tableRows.matching(
       NSPredicate(format: "label CONTAINS[c] %@", "Sample route")
     )
     let twoRows = NSPredicate(format: "count == 2")
@@ -96,7 +96,7 @@ final class TescamUITests: XCTestCase {
     search.click()
     search.typeKey("a", modifierFlags: .command)
     search.typeText("no matching event")
-    let reset = app.descendants(matching: .row).matching(
+    let reset = app.tableRows.matching(
       NSPredicate(format: "label CONTAINS[c] %@", "Clear search and filters")
     ).firstMatch
     XCTAssertTrue(reset.waitForExistence(timeout: 5))
