@@ -51,13 +51,15 @@ private func writeEvidence(
   _ input: EvidenceExportInput,
   used: [(url: URL, camera: Camera, start: Date)],
   between: () throws -> Void = {},
-  shouldCancel: () -> Bool = { false }
+  shouldCancel: () -> Bool = { false },
+  beforeCSVFlush: () throws -> Void = {},
+  afterPromotion: (URL) throws -> Void = { _ in }
 ) throws -> [URL] {
   let usage = EvidenceSourceUsage()
   for clip in used { usage.record(url: clip.url, camera: clip.camera, clipStart: clip.start) }
   let prepared = try EvidenceExporter.prepare(input)
   try between()
-  return try EvidenceExporter.write(input, prepared: prepared, usage: usage, shouldCancel: shouldCancel)
+  return try EvidenceExporter.write(input, prepared: prepared, usage: usage, shouldCancel: shouldCancel, beforeCSVFlush: beforeCSVFlush, afterPromotion: afterPromotion)
 }
 
 private func json(_ url: URL) throws -> [String: Any] {
@@ -292,6 +294,82 @@ struct EvidenceFilesTests {
     #expect(try Data(contentsOf: first[0]) == earlier)
     #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: mp4).path))
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasSuffix(".tmp") })
+  }
+
+  @Test func evidenceFamilyRefusesExistingAndLateCollisionsAndCleansOnlyItsOwnFiles() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    var sei = SeiMetadata()
+    sei.latitudeDeg = 51.5
+    sei.longitudeDeg = -0.12
+    let clip = root.url.appendingPathComponent("source-front.mp4")
+    try makeMp4WithTeslaSei(metadata: sei).write(to: clip)
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
+    let output = root.url.appendingPathComponent("video.mp4")
+    let movie = Data("finished movie".utf8)
+    try movie.write(to: output)
+    let family = [EvidenceExporter.csvURL(for: output), EvidenceExporter.gpxURL(for: output), EvidenceExporter.manifestURL(for: output)]
+    let orphan = Data("existing orphan".utf8)
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start)
+    let used: [(url: URL, camera: Camera, start: Date)] = [(clip, .front, start)]
+
+    for target in family {
+      try orphan.write(to: target)
+      #expect(throws: (any Error).self) { try EvidenceExporter.checkAvailable(for: output, includeTelemetry: true) }
+      #expect(throws: (any Error).self) { try writeEvidence(input, used: used) }
+      #expect(try Data(contentsOf: target) == orphan)
+      #expect(try Data(contentsOf: output) == movie)
+      try FileManager.default.removeItem(at: target)
+      #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).sorted() == ["source-front.mp4", "video.mp4"])
+    }
+
+    // A destination appears after the previous promotion, including just before manifest.
+    for index in 1..<family.count {
+      #expect(throws: (any Error).self) {
+        try writeEvidence(input, used: used, afterPromotion: { url in
+          if url == family[index - 1] { try orphan.write(to: family[index]) }
+        })
+      }
+      #expect(try Data(contentsOf: family[index]) == orphan)
+      #expect(try Data(contentsOf: output) == movie)
+      try FileManager.default.removeItem(at: family[index])
+      #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).sorted() == ["source-front.mp4", "video.mp4"])
+    }
+
+    // Each promotion can fail after publication without leaving this attempt's files.
+    for target in family {
+      #expect(throws: EvidenceError.cancelled) {
+        try writeEvidence(input, used: used, afterPromotion: { url in
+          if url == target { throw EvidenceError.cancelled }
+        })
+      }
+      #expect(try Data(contentsOf: output) == movie)
+      #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).sorted() == ["source-front.mp4", "video.mp4"])
+    }
+
+    // If another process replaces a published companion, cleanup must not remove it.
+    let displaced = root.url.appendingPathComponent("displaced.csv")
+    #expect(throws: EvidenceError.cancelled) {
+      try writeEvidence(input, used: used, afterPromotion: { url in
+        if url == family[0] {
+          try FileManager.default.moveItem(at: url, to: displaced)
+          try orphan.write(to: url)
+          throw EvidenceError.cancelled
+        }
+      })
+    }
+    #expect(try Data(contentsOf: family[0]) == orphan)
+    try FileManager.default.removeItem(at: family[0])
+    try FileManager.default.removeItem(at: displaced)
+
+    #expect(throws: EvidenceError.cancelled) {
+      try writeEvidence(input, used: used, beforeCSVFlush: { throw EvidenceError.cancelled })
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).sorted() == ["source-front.mp4", "video.mp4"])
+    let dangling = family[0]
+    try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: root.url.appendingPathComponent("missing").path)
+    #expect(throws: (any Error).self) { try EvidenceExporter.checkAvailable(for: output, includeTelemetry: true) }
   }
 
   @Test func telemetrySourceOutsideTheExportedCamerasIsListedWithItsHash() throws {

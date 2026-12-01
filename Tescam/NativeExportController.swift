@@ -569,6 +569,9 @@ final class NativeExportController: ObservableObject {
       let plan = try ExportPlan(request: request)
       try exportTestHook?("beforeWriter")
       if cancelRequested { throw ExportError.cancelled }
+      if plan.evidenceFiles, !plan.isPreviewSample {
+        try EvidenceExporter.checkAvailable(for: plan.outputURL, includeTelemetry: !plan.overlayOptions.privacyMask)
+      }
       let staging = try NativeMovieStaging(destination: plan.outputURL)
       defer { staging.cleanup() }
       // Keep the machine awake and out of App Nap for the whole render. Long
