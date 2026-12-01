@@ -1057,6 +1057,113 @@ struct TescamTests {
     #expect(TelemetryProcessor.expectedCoverageCameras(for: hw3Set, layoutProfile: .hw4SixCam) == Set(Camera.hw3ClassicOrder))
   }
 
+  @Test func latestSourceSelectionOwnsCompletionAndBookmark() async throws {
+    for newerFinishesFirst in [false, true] {
+      let root = try TemporaryDirectory.make()
+      defer { try? root.remove() }
+      let a = root.url.appendingPathComponent("a", isDirectory: true)
+      let b = root.url.appendingPathComponent("b", isDirectory: true)
+      try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+      let suite = "TescamTests.selection.\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      var active: [String: Int] = [:]
+      let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+        startSecurityScopedAccess: { url in active[url.path, default: 0] += 1; return true },
+        stopSecurityScopedAccess: { url in active[url.path, default: 0] -= 1 })
+      var completions: [(Result<ClipIndex, Error>) -> Void] = []
+      var progress: [(Int) -> Void] = []
+      let state = AppState(sourceStore: store, scanRunner: { _, _, update, finish in
+        progress.append(update); completions.append(finish)
+      })
+      state.indexSources([a]); state.indexSources([b])
+      if newerFinishesFirst {
+        completions[1](.success(selectionIndex(b, date: 200)))
+        await drainSelectionCallbacks()
+        completions[0](.failure(ClipIndexError.noClipsFound))
+      } else {
+        completions[0](.success(selectionIndex(a, date: 100)))
+        await drainSelectionCallbacks()
+        completions[1](.success(selectionIndex(b, date: 200)))
+      }
+      await drainSelectionCallbacks()
+      progress[0](99); progress[1](88)
+      await drainSelectionCallbacks()
+      #expect(state.sourceURLs == [b.standardizedFileURL])
+      #expect(state.minDate == Date(timeIntervalSince1970: 200))
+      #expect(state.clipSets.first?.timestamp == "b")
+      #expect(state.eventSummaries.map(\.folderURL) == [b.standardizedFileURL])
+      #expect(state.indexStatus == "Ready")
+      #expect(!state.showError)
+      #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [b.resolvingSymlinksInPath().path])
+      #expect(active[a.path] == 0)
+      #expect(active[b.path] == 1)
+      state.shutdownForTermination()
+      #expect(active[b.path] == 0)
+    }
+  }
+
+  @Test func failedOrEjectedSelectionKeepsPreviousSession() async throws {
+    for eject in [false, true] {
+      let root = try TemporaryDirectory.make()
+      defer { try? root.remove() }
+      let previous = root.url.appendingPathComponent("previous", isDirectory: true)
+      let a = root.url.appendingPathComponent("a", isDirectory: true)
+      let b = root.url.appendingPathComponent("b", isDirectory: true)
+      for folder in [previous, a, b] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+      let suite = "TescamTests.failure.\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      var active: [String: Int] = [:]
+      let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+        startSecurityScopedAccess: { url in active[url.path, default: 0] += 1; return true },
+        stopSecurityScopedAccess: { url in active[url.path, default: 0] -= 1 })
+      var completions: [(Result<ClipIndex, Error>) -> Void] = []
+      var progress: [(Int) -> Void] = []
+      let state = AppState(sourceStore: store, scanRunner: { _, _, update, finish in
+        progress.append(update); completions.append(finish)
+      })
+      state.indexSources([previous]); completions[0](.success(selectionIndex(previous, date: 50)))
+      await drainSelectionCallbacks()
+      state.indexSources([a]); state.indexSources([b])
+      #expect(active[previous.path] == 1)
+      if eject { try FileManager.default.removeItem(at: b) }
+      completions[2](eject ? .success(selectionIndex(b, date: 200)) : .failure(ClipIndexError.noClipsFound))
+      await drainSelectionCallbacks()
+      #expect(state.showError)
+      #expect(state.errorMessage.contains("current timeline is unchanged"))
+      state.showError = false
+      completions[1](.failure(ClipIndexError.noClipsFound)); progress[1](100)
+      await drainSelectionCallbacks()
+      #expect(!state.showError)
+      #expect(!state.isIndexing)
+      #expect(state.indexStatus == "Ready")
+      #expect(state.sourceURLs == [previous.standardizedFileURL])
+      #expect(state.minDate == Date(timeIntervalSince1970: 50))
+      #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [previous.resolvingSymlinksInPath().path])
+      #expect(active[previous.path] == 1)
+      #expect(active[a.path] == 0)
+      #expect(active[b.path] == 0)
+      state.shutdownForTermination()
+      #expect(active[previous.path] == 0)
+    }
+  }
+
+  private func selectionIndex(_ url: URL, date: TimeInterval) -> ClipIndex {
+    let start = Date(timeIntervalSince1970: date)
+    let set = ClipSet(timestamp: url.lastPathComponent, date: start, duration: 60, files: [.front: url.appendingPathComponent("synthetic.mp4")])
+    return ClipIndex(sets: [set], minDate: start, maxDate: set.endDate, totalDuration: 60,
+      camerasFound: [.front], layoutProfile: .mixedUnknown,
+      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0))
+  }
+
+  private func drainSelectionCallbacks() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+  }
+
   @Test func sourceStoreNormalizeDeduplicatesAndDropsMissingFiles() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }

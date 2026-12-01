@@ -404,7 +404,10 @@ final class AppState: ObservableObject {
   private var timelineStore = TimelineStore()
   private var indexTimeZone = TimeZone.current
   private let exportStore = ExportStore()
-  private let sourceStore = SourceStore()
+  typealias ScanRunner = ([URL], DuplicateClipPolicy, @escaping (Int) -> Void, @escaping (Result<ClipIndex, Error>) -> Void) -> Void
+  private let sourceStore: SourceStore
+  private let scanRunner: ScanRunner
+  private var scanGeneration = 0
   private var observers: Set<AnyCancellable> = []
   private var currentSegmentStartSeconds: Double = 0
   private var currentSegmentClipIndex: Int?
@@ -414,7 +417,14 @@ final class AppState: ObservableObject {
   private var telemetryURL: URL?
   private var telemetryRouteByURL: [URL: [TelemetryRoutePoint]] = [:]
 
-  init() {
+  init(sourceStore: SourceStore = SourceStore(), scanRunner: @escaping ScanRunner = { urls, policy, progress, completion in
+    let scanTimeZone = TimeZone.current
+    DispatchQueue.global(qos: .userInitiated).async {
+      completion(Result { try ClipIndexer.index(inputURLs: urls, duplicatePolicy: policy, timeZone: scanTimeZone, progress: progress) })
+    }
+  }) {
+    self.sourceStore = sourceStore
+    self.scanRunner = scanRunner
     exporter = NativeExportController()
     exporter.debugLog = debugLog
     exporter.objectWillChange
@@ -511,6 +521,7 @@ final class AppState: ObservableObject {
 
   func loadDemoTimeline() {
     guard !exporter.isExporting else { return }
+    scanGeneration += 1
     isIndexing = false
     indexStatus = ""
     scanStage = .scanningNestedFolders
@@ -527,8 +538,12 @@ final class AppState: ObservableObject {
 
   func indexSources(_ urls: [URL], surfaceErrors: Bool = true) {
     guard !exporter.isExporting else { return }
+    scanGeneration += 1
+    let generation = scanGeneration
     let normalizedSources = normalizeSources(urls)
     guard !normalizedSources.isEmpty else {
+      isIndexing = false
+      indexStatus = clipSets.isEmpty ? "" : "Ready"
       if surfaceErrors {
         errorMessage = "Couldn't open the selected folder. Pick the dashcam folder again from Files."
         showError = true
@@ -538,8 +553,7 @@ final class AppState: ObservableObject {
     }
     debug("index start: \(normalizedSources.map { $0.lastPathComponent }.joined(separator: ", "))", category: "index")
 
-    let previousSources = sourceURLs
-    activateSecurityScopedAccess(for: normalizedSources)
+    let scanAccess = sourceStore.beginScanAccess(for: normalizedSources)
 
     isIndexing = true
     indexStatus = "Putting the timeline together"
@@ -550,17 +564,26 @@ final class AppState: ObservableObject {
     // working session intact. Derived state is reset in the success path
     // below — atomically, just before the freshly-scanned index is applied.
 
-    let scanTimeZone = TimeZone.current
-    DispatchQueue.global(qos: .userInitiated).async {
-      do {
-        let index = try ClipIndexer.index(inputURLs: normalizedSources, duplicatePolicy: self.duplicatePolicy, timeZone: scanTimeZone) { scanned in
-          DispatchQueue.main.async {
-            self.scanStage = .scanningNestedFolders
-            self.scanDiscoveredClipCount = scanned
-            self.indexStatus = "Putting the timeline together"
-          }
+    let policy = duplicatePolicy
+    scanRunner(normalizedSources, policy, { scanned in
+      DispatchQueue.main.async {
+        guard self.scanGeneration == generation else { return }
+        self.scanStage = .scanningNestedFolders
+        self.scanDiscoveredClipCount = scanned
+        self.indexStatus = "Putting the timeline together"
+      }
+    }, { result in
+      DispatchQueue.main.async {
+        guard self.scanGeneration == generation else {
+          self.sourceStore.endScanAccess(scanAccess)
+          return
         }
-        DispatchQueue.main.async {
+        self.scanGeneration += 1 // Ignore progress delivered after the terminal callback.
+        // An ejected source can disappear after the indexer has collected its files.
+        let sourcesStillExist = self.normalizeSources(normalizedSources).count == normalizedSources.count
+        switch sourcesStillExist ? result : .failure(ClipIndexError.noClipsFound) {
+        case .success(let index):
+          self.sourceStore.adoptScanAccess(scanAccess)
           self.scanStage = .parsingTimestamps
           // Reset per-source derived/UI state now that a fresh index succeeded.
           // (Previously done up front; moved here so a failed scan keeps the
@@ -607,41 +630,27 @@ final class AppState: ObservableObject {
             "index ready: sets=\(index.sets.count) cameras=\(self.camerasDetected.map { $0.rawValue }.joined(separator: ",")) profile=\(index.layoutProfile.rawValue) gaps=\(self.timelineGapRanges.count)",
             category: "index"
           )
-        }
-      } catch {
-        DispatchQueue.main.async {
+        case .failure(let error):
+          self.sourceStore.endScanAccess(scanAccess)
           self.isIndexing = false
           if !surfaceErrors && self.clipSets.isEmpty {
             self.indexStatus = ""
-            self.sourceURLs = previousSources
-            self.rootURL = previousSources.first
-            if !previousSources.isEmpty,
-               previousSources.map(\.path) != normalizedSources.map(\.path) {
-              self.activateSecurityScopedAccess(for: previousSources)
-            }
             self.showError = false
             self.debug("silent restore failed: \(error.localizedDescription)", category: "index")
             return
           }
           if self.clipSets.isEmpty {
-            // No prior timeline to fall back to — surface the empty/onboarding error.
             self.indexStatus = ""
-            self.errorMessage = "No clips found in the selected files/folders."
+            self.errorMessage = "Couldn't load the selected source. Check that the drive is connected and contains clips."
           } else {
-            // A timeline is already loaded; keep it and re-acquire its security
-            // scope (the failed load switched scope to the new sources).
             self.indexStatus = "Ready"
-            if !previousSources.isEmpty,
-               previousSources.map(\.path) != normalizedSources.map(\.path) {
-              self.activateSecurityScopedAccess(for: previousSources)
-            }
-            self.errorMessage = "Couldn't load the selected source. The current timeline is unchanged."
+            self.errorMessage = "Couldn't load the selected source. Check that the drive is connected. The current timeline is unchanged."
           }
           self.showError = true
           self.debug("index failed: \(error.localizedDescription)", category: "index")
         }
       }
-    }
+    })
   }
 
   func reloadSources() {
@@ -1217,6 +1226,7 @@ final class AppState: ObservableObject {
   }
 
   func shutdownForTermination() {
+    scanGeneration += 1
     playback.stop()
     exporter.cancelExport()
     deactivateSecurityScopedAccess()
@@ -1465,10 +1475,6 @@ final class AppState: ObservableObject {
     guard !restored.isEmpty else { return false }
     indexSources(restored, surfaceErrors: false)
     return true
-  }
-
-  private func activateSecurityScopedAccess(for urls: [URL]) {
-    sourceStore.activateSecurityScope(for: urls)
   }
 
   private func deactivateSecurityScopedAccess() {

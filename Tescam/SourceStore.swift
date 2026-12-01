@@ -120,6 +120,20 @@ final class SourceStore {
     return restored
   }
 
+  /// A scan owns its own access until it finishes, independent of the session.
+  func beginScanAccess(for urls: [URL]) -> [URL] {
+    urls.filter { startSecurityScopedAccess($0) }
+  }
+
+  func endScanAccess(_ urls: [URL]) {
+    urls.forEach { stopSecurityScopedAccess($0) }
+  }
+
+  func adoptScanAccess(_ urls: [URL]) {
+    deactivateSecurityScope()
+    activeSecurityScopedURLs = urls
+  }
+
   /// Starts security-scoped access for the supplied URLs and remembers which
   /// ones succeeded so they can be released later. Idempotent: any previously
   /// active scope is released first.
