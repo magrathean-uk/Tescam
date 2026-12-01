@@ -5,13 +5,13 @@ import SwiftUI
 
 enum TescamMotion {
   /// Snappy selection changes (pill picker, toggles).
-  static let pill: Animation = .snappy(duration: 0.25)
+  static let pill: Animation = MagraMotion.acknowledge(reduceMotion: false)
   /// Content reveal / section entrance.
-  static let reveal: Animation = .snappy(duration: 0.35)
+  static let reveal: Animation = MagraMotion.swap(reduceMotion: false)
   /// Numeric text transitions.
-  static let numeric: Animation = .snappy(duration: 0.28)
+  static let numeric: Animation = MagraMotion.value(reduceMotion: false)
   /// Button press feedback.
-  static let press: Animation = .easeInOut(duration: 0.15)
+  static let press: Animation = MagraMotion.acknowledge(reduceMotion: false)
 }
 
 // MARK: - Staggered reveal (section entrance)
@@ -29,7 +29,6 @@ private struct StaggeredRevealModifier<Trigger: Hashable>: ViewModifier {
   func body(content: Content) -> some View {
     content
       .opacity(isVisible ? 1 : 0)
-      .offset(y: isVisible ? 0 : offsetY)
       .onAppear { revealIn() }
       .onChange(of: trigger) { _, _ in
         isVisible = false
@@ -67,21 +66,18 @@ extension View {
 struct TescamCTAButtonStyle: ButtonStyle {
   @Environment(\.isEnabled) private var isEnabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  var tint: Color = TescamTheme.Colors.accent
+  var tint: Color? = nil
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(TescamTheme.Typography.cardTitle)
-      .lineLimit(1)
-      .minimumScaleFactor(0.8)
       .frame(maxWidth: .infinity)
-      .frame(height: TescamTheme.Metrics.primaryButtonHeight)
-      .foregroundStyle(.white)
+      .frame(minHeight: TescamTheme.Metrics.primaryButtonHeight)
+      .foregroundStyle(isEnabled ? (tint == nil ? TescamTheme.Colors.onAccent : TescamTheme.Colors.textPrimary) : TescamTheme.Colors.textSecondary)
       .background(
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous)
-          .fill(tint.opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1.0) : 0.45))
+          .fill(isEnabled ? (tint ?? TescamTheme.Colors.accent) : MagraColor.disabledFill)
       )
-      .opacity(isEnabled ? 1 : 0.75)
       .contentShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous))
       .animation(reduceMotion ? nil : TescamMotion.press, value: configuration.isPressed)
   }
@@ -95,26 +91,22 @@ struct TescamPageHeader: View {
   var subtitleSystemImage: String? = nil
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
       Text(title)
         .font(TescamTheme.Typography.pageTitle)
         .foregroundStyle(TescamTheme.Colors.textPrimary)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
         .accessibilityAddTraits(.isHeader)
 
       if let subtitle, !subtitle.isEmpty {
-        HStack(spacing: 6) {
+        HStack(spacing: TescamTheme.Spacing.s) {
           if let subtitleSystemImage {
             Image(systemName: subtitleSystemImage)
-              .font(.system(size: 11, weight: .semibold))
+              .font(TescamTheme.Typography.label)
           }
           Text(subtitle)
             .font(TescamTheme.Typography.bodySmall)
         }
         .foregroundStyle(TescamTheme.Colors.textSecondary)
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,7 +134,7 @@ struct TescamPillPicker<Value: Hashable>: View {
   @Namespace private var namespace
 
   var body: some View {
-    HStack(spacing: 3) {
+    HStack(spacing: TescamTheme.Spacing.xs) {
       ForEach(options.indices, id: \.self) { index in
         let option = options[index]
         let isActive = option.value == selection
@@ -152,10 +144,10 @@ struct TescamPillPicker<Value: Hashable>: View {
           }
         } label: {
           Text(option.label)
-            .font(.system(size: 13, weight: .medium, design: .rounded))
-            .foregroundStyle(isActive ? Color.white : TescamTheme.Colors.textSecondary)
+            .font(TescamTheme.Typography.label)
+            .foregroundStyle(isActive ? TescamTheme.Colors.onAccent : TescamTheme.Colors.textSecondary)
             .frame(maxWidth: .infinity)
-            .frame(height: 32)
+            .frame(minHeight: TescamTheme.Metrics.touchTarget)
             .background {
               if isActive {
                 RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
@@ -170,7 +162,7 @@ struct TescamPillPicker<Value: Hashable>: View {
         .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : .isButton)
       }
     }
-    .padding(3)
+    .padding(TescamTheme.Spacing.xs)
     .background(
       RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous)
         .fill(TescamTheme.Colors.surface)
@@ -197,12 +189,12 @@ struct TescamSectionCard<Content: View>: View {
       HStack(spacing: TescamTheme.Spacing.tightGap) {
         if let systemImage {
           Image(systemName: systemImage)
-            .font(.system(size: 11, weight: .semibold))
+            .font(TescamTheme.Typography.label)
             .foregroundStyle(TescamTheme.Colors.textSecondary)
         }
-        Text(title.uppercased())
+        Text(title)
           .font(TescamTheme.Typography.label)
-          .foregroundStyle(TescamTheme.Colors.textTertiary)
+          .foregroundStyle(TescamTheme.Colors.textSecondary)
           .tracking(0.6)
         Spacer(minLength: 0)
       }

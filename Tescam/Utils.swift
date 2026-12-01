@@ -91,53 +91,32 @@ nonisolated extension Array {
 
 #if canImport(SwiftUI)
 enum TescamTheme {
+  // magra-v1 app leg, copied from Magrathean snapshot 0ae599400cc1d45a7e89afe1f6d9f0ed65a63402.
   enum Colors {
-    #if os(iOS)
-    static let background = Color(uiColor: .systemGroupedBackground)
-    static let backgroundGlow = Color.accentColor.opacity(0.08)
-    static let backgroundWarmGlow = Color(uiColor: .systemOrange).opacity(0.035)
-    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
-    static let surfaceElevated = Color(uiColor: .tertiarySystemGroupedBackground)
-    static let chromeBar = Color(uiColor: .secondarySystemBackground).opacity(0.92)
-    static let stroke = Color(uiColor: .separator).opacity(0.55)
-    static let accent = Color(uiColor: .systemBlue)
-    static let accentSoft = Color(uiColor: .systemBlue).opacity(0.14)
-    static let textPrimary = Color(uiColor: .label)
-    static let textSecondary = Color(uiColor: .secondaryLabel)
-    static let textTertiary = Color(uiColor: .tertiaryLabel)
-    static let gapFill = Color(uiColor: .systemRed).opacity(0.10)
-    static let gapAccent = Color(uiColor: .systemRed)
+    static let background = MagraColor.ground
+    static let backgroundGlow = Color.clear
+    static let backgroundWarmGlow = Color.clear
+    static let surface = MagraColor.card
+    static let surfaceElevated = MagraColor.well
+    static let chromeBar = MagraColor.bar
+    static let stroke = MagraColor.hairline
+    static let accent = Color.accentColor
+    static let accentSoft = accent.opacity(MagraOpacity.tint)
+    static let onAccent = MagraColor.onAccent
+    static let textPrimary = MagraColor.text
+    static let textSecondary = MagraColor.text2
+    // Tertiary is used for functional text in existing surfaces.
+    static let textTertiary = MagraColor.text2
+    static let gapFill = MagraColor.danger.opacity(MagraOpacity.tint)
+    static let gapAccent = MagraColor.danger
     static let overlayScrim = Color.black.opacity(0.78)
-    static let overlaySurface = Color(uiColor: .tertiarySystemGroupedBackground)
-    static let overlaySurfaceStrong = Color(uiColor: .secondarySystemGroupedBackground)
-    static let controlKnob = Color(uiColor: .systemBackground)
-    static let controlKnobStroke = Color(uiColor: .separator)
-    #else
-    static let background = Color(red: 0.045, green: 0.047, blue: 0.055)
-    static let backgroundGlow = Color(red: 0.22, green: 0.45, blue: 0.92).opacity(0.16)
-    static let backgroundWarmGlow = Color(red: 0.93, green: 0.38, blue: 0.28).opacity(0.08)
-    static let surface = Color.white.opacity(0.04)
-    static let surfaceElevated = Color.white.opacity(0.065)
-    static let chromeBar = Color.white.opacity(0.055)
-    static let stroke = Color.white.opacity(0.08)
-    static let accent = Color(red: 0.24, green: 0.54, blue: 0.93)
-    static let accentSoft = accent.opacity(0.22)
-    static let textPrimary = Color.white.opacity(0.94)
-    static let textSecondary = Color.white.opacity(0.72)
-    static let textTertiary = Color.white.opacity(0.48)
-    static let gapFill = Color(red: 0.17, green: 0.12, blue: 0.12)
-    static let gapAccent = Color(red: 0.93, green: 0.38, blue: 0.28)
-    static let overlayScrim = Color.black.opacity(0.78)
-    static let overlaySurface = Color.white.opacity(0.08)
-    static let overlaySurfaceStrong = Color(red: 0.035, green: 0.036, blue: 0.042)
-    static let controlKnob = Color.white.opacity(0.88)
-    static let controlKnobStroke = Color.white.opacity(0.2)
-    #endif
-
-    // Teslatlas-derived progress spectrum (shared across platforms).
-    static let progressBarStart = Color(red: 0.294, green: 0.549, blue: 1.0)
-    static let progressBarMid = Color(red: 0.490, green: 0.361, blue: 1.0)
-    static let progressBlue = Color(red: 0.431, green: 0.663, blue: 1.0)
+    static let overlaySurface = MagraColor.well
+    static let overlaySurfaceStrong = MagraColor.card
+    static let controlKnob = MagraColor.card
+    static let controlKnobStroke = MagraColor.hairline
+    static let progressBarStart = MagraColor.seriesProgress
+    static let progressBarMid = MagraColor.seriesAttendance
+    static let progressBlue = MagraColor.seriesProgress
   }
 
   enum Metrics {
@@ -152,27 +131,27 @@ enum TescamTheme {
     static let toolbarHeight: CGFloat = 52
 
     #if os(iOS)
-    static let cardCorner: CGFloat = 10
-    static let controlCorner: CGFloat = 10
-    static let compactCorner: CGFloat = 10
+    static let cardCorner: CGFloat = MagraRadius.card
+    static let controlCorner: CGFloat = MagraRadius.card
+    static let compactCorner: CGFloat = MagraRadius.card
     #else
-    static let cardCorner: CGFloat = 10
-    static let controlCorner: CGFloat = 7
-    static let compactCorner: CGFloat = 7
+    static let cardCorner: CGFloat = MagraRadius.card
+    static let controlCorner: CGFloat = MagraRadius.card
+    static let compactCorner: CGFloat = MagraRadius.card
     #endif
 
     /// Full-width primary CTA height (Teslatlas parity, 48pt).
-    static let primaryButtonHeight: CGFloat = 48
+    static let primaryButtonHeight: CGFloat = MagraLayout.buttonHeight
     /// Minimum comfortable touch target on iOS (Apple HIG, 44pt).
-    static let touchTarget: CGFloat = 44
+    static let touchTarget: CGFloat = MagraLayout.minimumTapTarget
 
     /// Padding inside a primary content card (e.g. TimelineExportCard, PreviewPanelCard).
-    static let cardPadding: CGFloat = 20
+    static let cardPadding: CGFloat = MagraSpace.cardPadding
     /// Padding inside a secondary / compact card.
-    static let cardPaddingCompact: CGFloat = 14
+    static let cardPaddingCompact: CGFloat = MagraSpace.cardPadding
     /// Padding inside a small inline chip (chips, info banners).
-    static let chipPaddingHorizontal: CGFloat = 10
-    static let chipPaddingVertical: CGFloat = 6
+    static let chipPaddingHorizontal: CGFloat = MagraSpace.m
+    static let chipPaddingVertical: CGFloat = MagraSpace.s
 
     /// Outer screen-edge padding for top-level content.
     static let contentPadding: CGFloat = 24
@@ -180,11 +159,11 @@ enum TescamTheme {
 
   /// 4pt grid. Use semantic helpers (`cardGap`, `rowGap`, `inlineGap`) by preference.
   enum Spacing {
-    static let xs: CGFloat = 4
-    static let s: CGFloat = 8
-    static let m: CGFloat = 12
-    static let l: CGFloat = 16
-    static let xl: CGFloat = 20
+    static let xs: CGFloat = MagraSpace.xs
+    static let s: CGFloat = MagraSpace.s
+    static let m: CGFloat = MagraSpace.m
+    static let l: CGFloat = MagraSpace.l
+    static let xl: CGFloat = MagraSpace.xl
     static let xxl: CGFloat = 24
 
     /// Gap between sibling cards in a vertical stack (or between major sections of a screen).
@@ -194,7 +173,7 @@ enum TescamTheme {
     /// Gap between inline elements in an HStack (icon + text, button group, etc.).
     static let inlineGap: CGFloat = 8
     /// Tight gap for closely-coupled inline elements (icon+label inside a chip).
-    static let tightGap: CGFloat = 6
+    static let tightGap: CGFloat = MagraSpace.s
 
     /// Outer screen-edge padding (matches `Metrics.contentPadding`).
     static let screen: CGFloat = 24
@@ -215,27 +194,22 @@ enum TescamTheme {
   }
 
   enum Typography {
-    static let heroTitle = Font.system(size: 30, weight: .bold)
-    /// Teslatlas-parity in-scroll page title (34 bold).
-    static let pageTitle = Font.system(size: 34, weight: .bold)
-    /// Card / section title (17 semibold).
-    static let cardTitle = Font.system(size: 17, weight: .semibold)
-    /// Large rounded metric value (26 semibold rounded).
-    static let metricValueRounded = Font.system(size: 26, weight: .semibold, design: .rounded)
-    /// Hero rounded metric (30 bold rounded).
-    static let heroMetricRounded = Font.system(size: 30, weight: .bold, design: .rounded)
-    static let panelTitle = Font.system(size: 22, weight: .bold)
-    static let panelSubtitle = Font.system(size: 15)
-    static let sectionTitle = Font.system(size: 13, weight: .semibold)
-    static let body = Font.system(size: 14)
-    static let bodySmall = Font.system(size: 13)
-    /// Eyebrow / overline label (uppercased small caps style).
-    static let label = Font.system(size: 11, weight: .semibold)
-    static let monoDetail = Font.system(size: 12, weight: .medium, design: .monospaced)
-    static let monoSmall = Font.system(size: 11, weight: .medium, design: .monospaced)
-    static let numericBody = Font.system(size: 15, weight: .semibold, design: .monospaced)
-    static let numericLarge = Font.system(size: 18, weight: .semibold, design: .monospaced)
-    static let metricValue = Font.system(size: 13, weight: .semibold, design: .monospaced)
+    static let heroTitle = MagraType.sheetTitle
+    static let pageTitle = MagraType.pageTitle
+    static let cardTitle = MagraType.cardTitle
+    static let metricValueRounded = MagraType.metricValue
+    static let heroMetricRounded = MagraType.heroMetric
+    static let panelTitle = MagraType.section
+    static let panelSubtitle = MagraType.subtitle
+    static let sectionTitle = MagraType.bodyEmphasized
+    static let body = MagraType.body
+    static let bodySmall = MagraType.footnote
+    static let label = MagraType.caption
+    static let monoDetail = MagraType.code
+    static let monoSmall = MagraType.code
+    static let numericBody = Font.system(.body, design: .monospaced, weight: .semibold)
+    static let numericLarge = Font.system(.title3, design: .monospaced, weight: .semibold)
+    static let metricValue = Font.system(.footnote, design: .monospaced, weight: .semibold)
   }
 }
 
@@ -330,27 +304,6 @@ enum CompactControlSize: CaseIterable {
 struct TescamSceneBackground: View {
   var body: some View {
     TescamTheme.Colors.background
-      .overlay(
-        LinearGradient(
-          colors: [TescamTheme.Colors.surface.opacity(0.42), .clear],
-          startPoint: .top,
-          endPoint: .bottom
-        )
-      )
-      .overlay(alignment: .topLeading) {
-        Rectangle()
-          .fill(TescamTheme.Colors.backgroundGlow)
-          .frame(width: 520, height: 520)
-          .blur(radius: 80)
-          .offset(x: -180, y: -220)
-      }
-      .overlay(alignment: .bottomTrailing) {
-        Rectangle()
-          .fill(TescamTheme.Colors.backgroundWarmGlow)
-          .frame(width: 460, height: 460)
-          .blur(radius: 90)
-          .offset(x: 180, y: 180)
-      }
       .ignoresSafeArea()
   }
 }
@@ -411,11 +364,7 @@ extension View {
 
   @ViewBuilder
   func preferredTescamColorScheme() -> some View {
-    #if os(macOS)
-    environment(\.colorScheme, .dark)
-    #else
     self
-    #endif
   }
 }
 
@@ -453,13 +402,11 @@ struct CompactButtonStyle: ButtonStyle {
       configuration.label
         .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textPrimary.opacity(configuration.isPressed ? 0.72 : 0.96))
-        .lineLimit(1)
-        .minimumScaleFactor(0.78)
         .padding(.horizontal, size == .icon ? 0 : TescamTheme.Spacing.s)
         .frame(width: size == .icon ? size.visualWidth : nil)
         .frame(minWidth: size == .icon ? nil : size.visualWidth)
         .frame(maxWidth: size.maxWidth)
-        .frame(height: size.visualHeight)
+        .frame(minHeight: size.visualHeight)
         .glassSurface(
           role: role,
           radius: TescamTheme.Metrics.compactCorner,
