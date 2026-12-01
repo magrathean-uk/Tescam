@@ -10,7 +10,7 @@ from typing import Callable, Dict, Hashable, Iterable, List, Optional, Protocol,
 
 from .concat_safety import ffconcat_path
 from .ffmpeg_tools import FfmpegRunner, MediaProbe
-from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, SelectedSet
+from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
 from .safe_output import atomic_output_target
 
 
@@ -254,7 +254,12 @@ def prepare_workdir(workdir: Optional[Path]) -> tuple[Path, bool]:
 
 
 
-def compose(plan: ComposePlan) -> Path:
+def compose(
+    plan: ComposePlan,
+    output_conflict: OutputConflictPolicy = OutputConflictPolicy.OVERWRITE,
+    protected_sources: Sequence[Path] = (),
+    output_base: Optional[Path] = None,
+) -> Path:
     media_probe = plan.media_probe or MediaProbe()
     runner = plan.ffmpeg_runner or FfmpegRunner()
     reporter = plan.render_reporter
@@ -302,7 +307,11 @@ def compose(plan: ComposePlan) -> Path:
             handle.write(f"file '{ffconcat_path(part_path)}'\n")
 
     plan.output_file.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_output_target(plan.output_file, suffix=plan.output_file.suffix or ".tmp") as temp_output_file:
+    published: list[Path] = []
+    with atomic_output_target(
+        output_base or plan.output_file, suffix=plan.output_file.suffix or ".tmp",
+        policy=output_conflict, protected_sources=protected_sources, published=published,
+    ) as temp_output_file:
         concat_command = [
             str(plan.ffmpeg),
             "-y",
@@ -324,7 +333,7 @@ def compose(plan: ComposePlan) -> Path:
         ]
         emit_render_event(reporter, RenderConcatStarted())
         runner.run(concat_command)
-    return plan.output_file
+    return published[0]
 
 
 def emit_render_event(reporter: Optional[RenderReporter], event: RenderEvent) -> None:

@@ -1,9 +1,20 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import errno
+import os
 from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import sys
 import unittest
 
+from tests.test_cli import FakeMediaProbe
+from tescam_cli.cli import RunOptions, RunPlanBuilder
+from tescam_cli.cli import main
 from tescam_cli.concat_safety import UnsafeConcatPath, ffconcat_path, validate_ffconcat_path
+from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy
 from tescam_cli.process_tools import LimitedProcessTimeout, run_limited_process
 from tescam_cli.safe_output import atomic_output_target
 
@@ -36,6 +47,117 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
                     raise RuntimeError("render failed")
             self.assertEqual(final.read_bytes(), b"original")
             self.assertEqual([p.name for p in Path(temp_dir).iterdir()], ["out.mp4"])
+
+    def test_late_collision_is_not_overwritten(self):
+        with TemporaryDirectory() as temp_dir:
+            final = Path(temp_dir) / "out.mp4"
+            with self.assertRaises(RuntimeError):
+                with atomic_output_target(final, policy=OutputConflictPolicy.ERROR) as temp:
+                    temp.write_bytes(b"new")
+                    final.write_bytes(b"late arrival")
+            self.assertEqual(final.read_bytes(), b"late arrival")
+            self.assertEqual([p.name for p in Path(temp_dir).iterdir()], ["out.mp4"])
+
+    def test_simultaneous_unique_writers_publish_both(self):
+        with TemporaryDirectory() as temp_dir:
+            final = Path(temp_dir) / "out.mp4"
+            barrier = Barrier(2)
+            def writer(data):
+                published = []
+                with atomic_output_target(final, policy=OutputConflictPolicy.UNIQUE, published=published) as temp:
+                    temp.write_bytes(data)
+                    barrier.wait(timeout=5)
+                return published[0]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(writer, (b"one", b"two")))
+            self.assertEqual({path.name for path in results}, {"out.mp4", "out-2.mp4"})
+            self.assertEqual({path.read_bytes() for path in results}, {b"one", b"two"})
+            self.assertEqual(set(Path(temp_dir).iterdir()), set(results))
+
+    def test_late_unique_collision_continues_original_numbering(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "clips"
+            source.mkdir()
+            (source / "2026-01-01_00-00-00-front.mp4").write_bytes(b"clip")
+            final = root / "out.mp4"
+            final.write_bytes(b"existing")
+            options = RunOptions(
+                source_dir=source, output_arg=str(final), start_arg=None, end_arg=None,
+                profile="legacy4", mode="lossless", ffmpeg=Path("ffmpeg"), ffprobe=Path("ffprobe"),
+                workdir_arg=None, keep_workdir=False, x265_preset="medium", loglevel="info",
+                duplicate_policy=DuplicatePolicy.MERGE_BY_TIME, output_conflict=OutputConflictPolicy.UNIQUE,
+            )
+            plan = RunPlanBuilder(FakeMediaProbe()).build(options)
+            self.assertEqual(plan.output_file.name, "out-2.mp4")
+            self.assertEqual(plan.output_base, final)
+            plan.output_file.write_bytes(b"late")
+            published = []
+            with atomic_output_target(plan.output_base, policy=plan.output_conflict, published=published) as temp:
+                temp.write_bytes(b"new")
+            self.assertEqual(published[0].name, "out-3.mp4")
+            self.assertEqual(final.read_bytes(), b"existing")
+            self.assertEqual(plan.output_file.read_bytes(), b"late")
+            self.assertEqual(published[0].read_bytes(), b"new")
+
+    def test_unique_publication_without_hard_links(self):
+        with TemporaryDirectory() as temp_dir:
+            final = Path(temp_dir) / "out.mp4"
+            final.write_bytes(b"existing")
+            published = []
+            with patch("tescam_cli.safe_output.os.link", side_effect=OSError(errno.EOPNOTSUPP, "unsupported")):
+                with atomic_output_target(final, policy=OutputConflictPolicy.UNIQUE, published=published) as temp:
+                    temp.write_bytes(b"new")
+            self.assertEqual(final.read_bytes(), b"existing")
+            self.assertEqual(published[0].name, "out-2.mp4")
+            self.assertEqual(published[0].read_bytes(), b"new")
+            self.assertEqual(set(Path(temp_dir).iterdir()), {final, published[0]})
+
+    def test_dangling_link_is_a_collision(self):
+        with TemporaryDirectory() as temp_dir:
+            final = Path(temp_dir) / "out.mp4"
+            try:
+                final.symlink_to(Path(temp_dir) / "missing.mp4")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            with self.assertRaises(RuntimeError):
+                with atomic_output_target(final, policy=OutputConflictPolicy.ERROR) as temp:
+                    temp.write_bytes(b"new")
+            self.assertTrue(final.is_symlink())
+            self.assertFalse((Path(temp_dir) / "missing.mp4").exists())
+
+    def test_cli_refuses_source_aliases_even_for_unselected_duplicates(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "clips"
+            (source / "a").mkdir(parents=True)
+            (source / "b").mkdir()
+            selected = source / "a" / "2026-01-01_00-00-00-front.mp4"
+            duplicate = source / "b" / selected.name
+            later = source / "2026-01-01_00-02-00-front.mp4"
+            for path in (selected, duplicate, later):
+                path.write_bytes(b"original")
+            aliases = [selected, duplicate, later, source / "b" / ".." / "b" / selected.name]
+            hardlink = root / "hardlink.mp4"
+            os.link(duplicate, hardlink)
+            aliases.append(hardlink)
+            symlink = root / "alias.mp4"
+            try:
+                symlink.symlink_to(duplicate)
+                aliases.append(symlink)
+            except (OSError, NotImplementedError):
+                pass
+            with patch("tescam_cli.cli.resolve_tools", return_value=(Path("ffmpeg"), Path("ffprobe"))), \
+                 patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()):
+                for alias in aliases:
+                    for policy in ("unique", "error", "overwrite"):
+                        with self.subTest(alias=alias, policy=policy), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                            result = main([str(source), "-o", str(alias), "--output-conflict", policy,
+                                           "--start", "2026-01-01_00-00-00", "--end", "2026-01-01_00-01-00"])
+                        self.assertEqual(result, 1)
+                        self.assertEqual(duplicate.read_bytes(), b"original")
+                        self.assertEqual(later.read_bytes(), b"original")
+                        self.assertEqual(selected.read_bytes(), b"original")
 
     def test_atomic_output_target_replaces_on_success(self):
         with TemporaryDirectory() as temp_dir:

@@ -39,6 +39,7 @@ from .models import (
 )
 from .probe_cache import RunProbeCache
 from .scanner import cameras_in_sets, format_clip_timestamp, scan_source
+from .safe_output import protect_sources
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,8 @@ class RunPlan:
     dimensions: dict[Camera, Dimensions]
     fps: float
     encoder: EncoderPlan
+    protected_sources: list[Path]
+    output_base: Path
 
     def to_compose_plan(
         self,
@@ -132,20 +135,25 @@ class RunPlanBuilder:
 
     def build(self, options: RunOptions) -> RunPlan:
         scan_result = scan_source(options.source_dir, duplicate_policy=options.duplicate_policy)
+        all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
+                     else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
+        protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
         start_default, end_default = dataset_range(scan_result.clip_sets, options.ffprobe, self.media_probe)
         start_time = parse_user_datetime(options.start_arg) if options.start_arg else start_default
         end_time = parse_user_datetime(options.end_arg) if options.end_arg else end_default
         if end_time <= start_time:
             raise RuntimeError("End time must be after start time.")
 
-        output_file = resolve_output_path(
+        output_base = resolve_output_path(
             options.source_dir,
             options.output_arg,
             options.mode,
             start_time,
             end_time,
-            output_conflict=options.output_conflict,
+            output_conflict=OutputConflictPolicy.OVERWRITE,
+            protected_sources=protected_sources,
         )
+        output_file = apply_output_conflict_policy(output_base, options.output_conflict)
         selected_sets = select_clip_sets(
             scan_result.clip_sets,
             start_time,
@@ -188,6 +196,8 @@ class RunPlanBuilder:
             dimensions=dimensions,
             fps=fps,
             encoder=encoder,
+            protected_sources=protected_sources,
+            output_base=output_base,
         )
 
 
@@ -382,7 +392,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         workdir, _workdir_was_explicit = prepare_workdir(plan.workdir_arg)
         compose_plan = plan.to_compose_plan(workdir, media_probe, render_reporter=presenter)
-        output = compose(compose_plan)
+        output = compose(compose_plan, plan.output_conflict, plan.protected_sources, plan.output_base)
         presenter.print_done(output, workdir, plan.keep_workdir)
         if not plan.keep_workdir and workdir.exists():
             shutil.rmtree(workdir, ignore_errors=True)
@@ -390,7 +400,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130
-    except (RuntimeError, FileNotFoundError, ToolResolutionError) as exc:
+    except (RuntimeError, OSError, ToolResolutionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
@@ -490,24 +500,28 @@ def resolve_output_path(
     start_time: datetime,
     end_time: datetime,
     output_conflict: OutputConflictPolicy = OutputConflictPolicy.UNIQUE,
+    protected_sources: Optional[list[Path]] = None,
 ) -> Path:
     if output_arg:
-        raw_path = Path(output_arg).expanduser().resolve()
+        raw_path = Path(output_arg).expanduser()
+        raw_path = raw_path.parent.resolve() / raw_path.name
         if raw_path.exists() and raw_path.is_dir():
             path = raw_path / default_output_filename(mode, start_time, end_time)
         else:
             path = raw_path
         if path.suffix.lower() != ".mp4":
             path = path.with_suffix(".mp4")
+        protect_sources(path, protected_sources or ())
         return apply_output_conflict_policy(path, output_conflict)
     output_dir = source_dir / "output"
-    path = (output_dir / default_output_filename(mode, start_time, end_time)).resolve()
+    path = output_dir.resolve() / default_output_filename(mode, start_time, end_time)
+    protect_sources(path, protected_sources or ())
     return apply_output_conflict_policy(path, output_conflict)
 
 
 
 def apply_output_conflict_policy(path: Path, policy: OutputConflictPolicy) -> Path:
-    if not path.exists() or policy == OutputConflictPolicy.OVERWRITE:
+    if not (path.exists() or path.is_symlink()) or policy == OutputConflictPolicy.OVERWRITE:
         return path
     if policy == OutputConflictPolicy.ERROR:
         raise RuntimeError(f"Output file already exists: {path}")
@@ -516,14 +530,14 @@ def apply_output_conflict_policy(path: Path, policy: OutputConflictPolicy) -> Pa
 
 
 def unique_output_path(path: Path) -> Path:
-    if not path.exists():
+    if not (path.exists() or path.is_symlink()):
         return path
     parent = path.parent
     stem = path.stem
     suffix = path.suffix
     for counter in range(2, 10_000):
         candidate = parent / f"{stem}-{counter}{suffix}"
-        if not candidate.exists():
+        if not (candidate.exists() or candidate.is_symlink()):
             return candidate
     raise RuntimeError(f"Could not find an available output filename next to: {path}")
 
