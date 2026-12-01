@@ -100,7 +100,7 @@ enum TescamTheme {
     static let surfaceElevated = MagraColor.well
     static let chromeBar = MagraColor.bar
     static let stroke = MagraColor.hairline
-    static let accent = Color.accentColor
+    static let accent = Color("AccentColor")
     static let accentSoft = accent.opacity(MagraOpacity.tint)
     static let onAccent = MagraColor.onAccent
     static let textPrimary = MagraColor.text
