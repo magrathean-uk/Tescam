@@ -121,10 +121,12 @@ struct ExportPlan {
 
 // Prefer a private sibling in the granted folder. A file-only save-panel
 // grant may require the system's same-volume replacement directory instead.
-struct NativeMovieStaging {
+final class NativeMovieStaging {
   let directory: URL
   let movieURL: URL
   let destination: URL
+  private var movieConsumed = false
+  private var cleaned = false
 
   init(destination: URL, useReplacementDirectory: Bool = false) throws {
     self.destination = destination
@@ -155,11 +157,14 @@ struct NativeMovieStaging {
       }
       throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
+    movieConsumed = true
   }
 
   func cleanup() {
-    // Never recursively remove names that were not created by this export.
-    _ = unlink(movieURL.path)
+    // Do not revisit names after publication or an earlier cleanup.
+    guard !cleaned else { return }
+    cleaned = true
+    if !movieConsumed { _ = unlink(movieURL.path) }
     _ = rmdir(directory.path)
   }
 }
@@ -625,6 +630,7 @@ final class NativeExportController: ObservableObject {
         try exportTestHook?("beforePublish")
         if cancelRequested { throw ExportError.cancelled }
         try staging.publish()
+        staging.cleanup()
         try? fm.removeItem(at: tempRoot)
         completeExport(plan: plan, request: request, renderDuration: plan.renderDuration, evidence: evidence)
         return
@@ -684,6 +690,7 @@ final class NativeExportController: ObservableObject {
             try writer.finishWriting()
             try exportTestHook?("beforePublish")
             try staging.publish()
+            staging.cleanup()
             try? fm.removeItem(at: tempRoot)
             runOnMain {
               self.finishCancelled(request: request, outputURL: plan.outputURL, keptPartial: true)
@@ -770,8 +777,8 @@ final class NativeExportController: ObservableObject {
 
       try writer.finishWriting()
       try exportTestHook?("beforePublish")
-      if cancelRequested { throw ExportError.cancelled }
       try staging.publish()
+      staging.cleanup()
       if plan.overlayOptions.needsSidecars {
         generateSidecarArtifacts(plan: plan, composer: composer, frameProvider: frameProvider)
       }

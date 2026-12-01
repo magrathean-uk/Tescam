@@ -674,8 +674,15 @@ struct TescamTests {
     try fileManager.removeItem(at: output)
     try staging.publish()
     #expect(try Data(contentsOf: output) == Data("movie".utf8))
+    // The consumed staging name can be reused by another party; cleanup must
+    // never remove it, even when called again by a defer.
+    let neighbour = Data("neighbour".utf8)
+    try neighbour.write(to: staging.movieURL)
     staging.cleanup()
-    #expect(!fileManager.fileExists(atPath: directory.path))
+    staging.cleanup()
+    #expect(try Data(contentsOf: staging.movieURL) == neighbour)
+    try fileManager.removeItem(at: staging.movieURL)
+    try fileManager.removeItem(at: directory)
   }
 
   @Test func preflightWriteCheckDoesNotMutateExistingOutputFile() async throws {
@@ -1830,6 +1837,30 @@ struct TescamTests {
     #expect(request?.useSixCam == true)
   }
 
+  @Test func exportRequestPreservesOccupiedSavePanelFileURL() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let chosen = root.url.appendingPathComponent("selected.mov")
+    let original = Data("existing".utf8)
+    try original.write(to: chosen)
+    let anchor = Date(timeIntervalSince1970: 1_700_000_000)
+    let request = ExportStore().makeRequest(
+      sets: [ClipSet(timestamp: "a", date: anchor, duration: 60, files: [:])],
+      chosenURL: chosen,
+      preset: .editFriendlyProRes,
+      enabledCameras: [.front],
+      trimStartSeconds: 0,
+      trimEndSeconds: 60,
+      trimStartDate: anchor,
+      trimEndDate: anchor.addingTimeInterval(60),
+      selectedRangeText: "range",
+      partialClipCount: 0,
+      preserveChosenFileURL: true
+    )
+    #expect(request?.outputURL == chosen)
+    #expect(try Data(contentsOf: chosen) == original)
+  }
+
   @Test func exportDirectoryNamingAvoidsExistingFiles() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
@@ -1989,6 +2020,7 @@ struct TescamTests {
     #expect(controller.currentJob?.phase == .completed)
     let size = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     #expect(size > 0)
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
 
     // A different file arriving after selection must survive a completed render.
     try FileManager.default.removeItem(at: outputURL)
@@ -2025,6 +2057,7 @@ struct TescamTests {
     #expect(await waitForTerminalExport(failingController))
     #expect(failingController.currentJob?.phase == .failed)
     #expect(try Data(contentsOf: outputURL) == collision)
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
 
     try FileManager.default.removeItem(at: outputURL)
     let partialController = NativeExportController()
@@ -2038,6 +2071,22 @@ struct TescamTests {
     #expect(partialController.currentJob?.phase == .cancelled)
     #expect(partialController.currentJob?.canRevealOutput == true)
     #expect(FileManager.default.fileExists(atPath: outputURL.path))
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
+
+    // Cancellation during finalisation retains the fully rendered movie.
+    try FileManager.default.removeItem(at: outputURL)
+    let flushController = NativeExportController()
+    flushController.exportTestHook = { stage in
+      if stage == "beforePublish" {
+        DispatchQueue.main.sync { flushController.cancelExport() }
+      }
+    }
+    flushController.export(request: request)
+    #expect(await waitForTerminalExport(flushController))
+    #expect(flushController.currentJob?.phase == .completed)
+    #expect(flushController.currentJob?.canRevealOutput == true)
+    #expect(FileManager.default.fileExists(atPath: outputURL.path))
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
   }
 
   @Test func nativeExportRendersEveryHW3GridCellInContractOrder() async throws {
