@@ -824,6 +824,7 @@ nonisolated enum EvidenceExporter {
     shouldCancel: () -> Bool = { false },
     progress: (Double) -> Void = { _ in },
     beforeCSVFlush: () throws -> Void = {},
+    onSourceCheckBytes: (Int) -> Void = { _ in },
     afterPromotion: (URL) throws -> Void = { _ in },
     onPublished: (URL) -> Void = { _ in }
   ) throws -> [URL] {
@@ -835,11 +836,12 @@ nonisolated enum EvidenceExporter {
     }
 
     do {
-      var sourceChecks: [EvidenceHashedSource] = []
+      var sourceChecks: [String: EvidenceHashedSource] = [:]
       func hashed(_ url: URL) throws -> EvidenceHashedSource {
-        let source = try prepared.sources[url.path]
-          ?? hashSource(url, onBytes: { _ in }, shouldCancel: shouldCancel)
-        sourceChecks.append(source)
+        guard let source = prepared.sources[url.path] else {
+          throw EvidenceError.sourceChanged(file: url.lastPathComponent)
+        }
+        sourceChecks[url.path] = source
         return source
       }
 
@@ -929,11 +931,19 @@ nonisolated enum EvidenceExporter {
       try manifestFile.append(manifest)
       _ = try manifestFile.finish()
 
-      // A clip replaced or edited while the export ran means the video and the
-      // hashes disagree: refuse rather than publish a wrong fingerprint.
-      for source in sourceChecks {
-        let now = stamp(source.url)
-        if now.size != source.size || now.modified != source.modified {
+      // Compare each used source with its pre-render fingerprint, including
+      // sources that contributed telemetry but were not rendered as video.
+      for source in sourceChecks.values.sorted(by: { $0.url.path < $1.url.path }) {
+        let before = stamp(source.url)
+        guard before.size == source.size, before.modified == source.modified else {
+          throw EvidenceError.sourceChanged(file: source.url.lastPathComponent)
+        }
+        let fingerprint = try FileHasher.fingerprint(
+          of: source.url, onBytes: onSourceCheckBytes, shouldCancel: shouldCancel
+        )
+        let after = stamp(source.url)
+        guard fingerprint == source.fingerprint, after.size == source.size,
+              after.modified == source.modified else {
           throw EvidenceError.sourceChanged(file: source.url.lastPathComponent)
         }
       }
