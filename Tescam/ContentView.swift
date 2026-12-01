@@ -27,7 +27,9 @@ struct ContentView: View {
         #endif
       }
       .alert("Unable to continue", isPresented: $state.showError) {
-        Button("Choose folder") { state.chooseFolder() }
+        if state.clipSets.isEmpty {
+          Button("Choose folder") { state.chooseFolder() }
+        }
         Button("OK", role: .cancel) {}
       } message: {
         Text(state.errorMessage)
@@ -212,7 +214,7 @@ private struct PanelHeader: View {
           .font(.system(size: 12, weight: .semibold))
           .foregroundStyle(TescamTheme.Colors.textSecondary)
       }
-      Text(title.uppercased())
+      Text(title.prefix(1).uppercased() + title.dropFirst().lowercased())
         .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textPrimary)
       Spacer(minLength: 0)
@@ -227,14 +229,13 @@ private struct MetricTile: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
-      Text(title.uppercased())
+      Text(title)
         .font(TescamTheme.Typography.label)
         .foregroundStyle(TescamTheme.Colors.textTertiary)
       Text(value)
         .font(TescamTheme.Typography.metricValue)
         .foregroundStyle(warning ? TescamTheme.Colors.gapAccent : TescamTheme.Colors.textPrimary)
-        .lineLimit(1)
-        .minimumScaleFactor(0.72)
+        .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(TescamTheme.Spacing.m)
@@ -679,7 +680,7 @@ private struct IOSWorkspace: View {
       }
       .foregroundStyle(TescamTheme.Colors.textPrimary)
       .frame(maxWidth: .infinity)
-      .frame(height: 48)
+      .frame(minHeight: 48)
       .glassSurface(role: .control, radius: TescamTheme.Metrics.compactCorner)
     }
     .buttonStyle(.plain)
@@ -709,7 +710,7 @@ private struct IOSWorkspace: View {
         .minimumScaleFactor(0.72)
     }
     .padding(.horizontal, TescamTheme.Spacing.m)
-    .frame(height: 44)
+    .frame(minHeight: 44)
     .frame(maxWidth: .infinity, alignment: .leading)
     .glassSurface(role: .control, radius: TescamTheme.Metrics.controlCorner)
   }
@@ -2203,7 +2204,7 @@ private struct TimelineSelectionTrack: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(kind == .start ? "Export start" : "Export end")
     .accessibilityValue(formatHMS(kind == .start ? selectedStartSeconds : selectedEndSeconds))
-    .accessibilityHint("Adjust by one second using VoiceOver or the arrow keys. Export start cannot pass the end.")
+    .accessibilityHint(rangeAdjustmentHint)
     .accessibilityIdentifier(kind == .start ? "timeline-start" : "timeline-end")
     .accessibilityAdjustableAction { direction in
       switch direction {
@@ -2242,7 +2243,7 @@ private struct TimelineSelectionTrack: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Playhead")
     .accessibilityValue(formatHMS(currentSeconds))
-    .accessibilityHint("Adjust by one second using VoiceOver or the arrow keys.")
+    .accessibilityHint(playheadAdjustmentHint)
     .accessibilityIdentifier("timeline-playhead")
     .accessibilityAdjustableAction { direction in
       switch direction {
@@ -2268,14 +2269,37 @@ private struct TimelineSelectionTrack: View {
   }
 
   private func adjustHandle(_ kind: HandleKind, by seconds: Double) {
+    let minimumRange = 1.0 / 30.0
     switch kind {
     case .start:
-      onAdjustRange(max(0, min(selectedEndSeconds, selectedStartSeconds + seconds)), selectedEndSeconds)
+      guard selectedEndSeconds >= minimumRange else { return }
+      // Keep addition of the minimum frame below the unchanged end even at
+      // floating-point rounding boundaries.
+      let latestStart = max(0, (selectedEndSeconds - minimumRange).nextDown)
+      onAdjustRange(max(0, min(latestStart, selectedStartSeconds + seconds)), selectedEndSeconds)
     case .end:
-      onAdjustRange(selectedStartSeconds, max(selectedStartSeconds, min(totalDuration, selectedEndSeconds + seconds)))
+      let earliestEnd = selectedStartSeconds + minimumRange
+      guard earliestEnd <= totalDuration else { return }
+      onAdjustRange(selectedStartSeconds, max(earliestEnd, min(totalDuration, selectedEndSeconds + seconds)))
     case .selection:
       break
     }
+  }
+
+  private var rangeAdjustmentHint: String {
+    #if os(macOS)
+    "Use the arrow keys or VoiceOver to adjust by one second. Export start cannot pass the end."
+    #else
+    "Swipe up or down to adjust by one second. Export start cannot pass the end."
+    #endif
+  }
+
+  private var playheadAdjustmentHint: String {
+    #if os(macOS)
+    "Use the arrow keys or VoiceOver to adjust by one second."
+    #else
+    "Swipe up or down to adjust by one second."
+    #endif
   }
 
   private func clampedHandleX(centerX: CGFloat, trackInset: CGFloat, trackWidth: CGFloat) -> CGFloat {
@@ -2464,7 +2488,13 @@ private struct PrimaryButtonStyle: ButtonStyle {
       .frame(minWidth: width, minHeight: TescamTheme.Metrics.controlHeight)
       .background(
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous)
-          .fill(TescamTheme.Colors.accent.opacity(configuration.isPressed ? 0.82 : 1))
+          .fill(TescamTheme.Colors.accent)
+          .overlay {
+            if configuration.isPressed {
+              RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous)
+                .fill(Color.primary.opacity(MagraOpacity.pressShift))
+            }
+          }
       )
       .contentShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous))
   }
