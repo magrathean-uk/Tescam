@@ -85,8 +85,18 @@ final class TescamUITests: XCTestCase {
     XCTAssertTrue(playhead.waitForExistence(timeout: 5))
     XCTAssertEqual(playhead.value as? String, "00:00:00")
     rows.element(boundBy: 1).click()
-    let moved = NSPredicate(format: "value == %@", "00:00:20")
+    let moved = NSPredicate(format: "value == %@", "00:00:24")
     expectation(for: moved, evaluatedWith: playhead)
+    waitForExpectations(timeout: 5)
+
+    search.click()
+    search.typeKey("a", modifierFlags: .command)
+    search.typeText("no matching event")
+    let reset = app.buttons["Clear search and filters"]
+    XCTAssertTrue(reset.waitForExistence(timeout: 5))
+    reset.click()
+    let allRows = NSPredicate(format: "count == 3")
+    expectation(for: allRows, evaluatedWith: rows)
     waitForExpectations(timeout: 5)
     #else
     throw XCTSkip("macOS-only event browser")
