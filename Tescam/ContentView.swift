@@ -47,8 +47,7 @@ struct ContentView: View {
         case .failure(let error):
           let nsError = error as NSError
           guard nsError.code != NSUserCancelledError else { return }
-          state.errorMessage = "Couldn't open the selected folder. Pick the dashcam folder again from Files."
-          state.showError = true
+          state.sourceImportFailed()
         }
       }
       #endif
@@ -66,7 +65,7 @@ struct ContentView: View {
   private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
     guard !state.exporter.isExporting else { return false }
     let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-    guard !fileProviders.isEmpty else { return false }
+    guard !fileProviders.isEmpty, let selection = state.reserveSourceSelection() else { return false }
 
     let group = DispatchGroup()
     let lock = NSLock()
@@ -87,8 +86,7 @@ struct ContentView: View {
     }
 
     group.notify(queue: .main) {
-      guard !urls.isEmpty else { return }
-      state.ingestDroppedURLs(urls)
+      state.ingestDroppedURLs(urls, selection: selection)
     }
     return true
   }
