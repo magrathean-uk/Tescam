@@ -313,6 +313,7 @@ private struct IOSWorkspace: View {
   @ObservedObject var playback: MultiCamPlaybackController
   @ObservedObject var playbackUI: PlaybackUIState
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   let size: CGSize
   let isWide: Bool
   let horizontalSizeClass: UserInterfaceSizeClass?
@@ -666,7 +667,7 @@ private struct IOSWorkspace: View {
     .padding(.bottom, TescamTheme.Spacing.s)
     .background(alignment: .top) {
       ZStack(alignment: .top) {
-        TescamTheme.Colors.overlaySurfaceStrong.opacity(0.9)
+        TescamTheme.Colors.overlaySurfaceStrong.opacity(reduceTransparency ? 1 : 0.9)
         Rectangle()
           .fill(TescamTheme.Colors.stroke)
           .frame(height: 1)
@@ -2020,13 +2021,14 @@ extension ExportJobSnapshot {
 }
 
 private struct ExportOverlayCard: View {
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @ObservedObject var state: AppState
   let job: ExportJobSnapshot
 
   var body: some View {
     #if os(iOS)
     ZStack {
-      TescamTheme.Colors.overlayScrim
+      (reduceTransparency ? TescamTheme.Colors.background : TescamTheme.Colors.overlayScrim)
         .ignoresSafeArea()
 
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.l) {
@@ -2094,7 +2096,7 @@ private struct ExportOverlayCard: View {
     .zIndex(20)
     #else
     ZStack {
-      TescamTheme.Colors.overlayScrim
+      (reduceTransparency ? TescamTheme.Colors.background : TescamTheme.Colors.overlayScrim)
         .ignoresSafeArea()
 
       VStack(spacing: TescamTheme.Spacing.xxl) {
