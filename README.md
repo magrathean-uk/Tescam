@@ -7,6 +7,7 @@
 <p align="center">A multi-camera dashcam footage browser and exporter for macOS, iPhone and iPad, with a portable Python CLI.</p>
 
 <p align="center">
+  <a href="https://apps.apple.com/gb/app/tescam/id6787877132">Get Tescam on the App Store</a> ·
   <a href="https://magrathean.uk/solutions/tescam/">Website</a> ·
   <a href="docs/index.md">Documentation</a> ·
   <a href="https://magrathean.uk/solutions/tescam/privacy/">Privacy</a>
@@ -17,9 +18,9 @@
 Tescam is maintained by Magrathean. The native SwiftUI app and the Python CLI both read
 dashcam clip trees, resolve camera names and duplicate clips, and plan a selected time
 range for export. The app is the shipping macOS, iPhone and iPad export path and adds
-synchronized playback; the CLI is a portable, dependency-light ffmpeg workflow for macOS,
-Linux and Windows. The app is on the App Store for iPhone, iPad and Mac; the CLI ships
-from this repository's source.
+synchronised playback. The CLI is a portable FFmpeg workflow for macOS, Linux and Windows.
+Get the app for iPhone, iPad or Mac from the App Store. To use the CLI, clone or download
+this repository and follow the quick start below.
 
 ## Features
 
