@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CryptoKit
 
 // Evidence files written next to an export: a manifest with SHA-256 hashes, a
@@ -224,7 +225,8 @@ nonisolated final class EvidenceStreamFile {
   }
 
   /// Flushes and closes; returns the name, size and SHA-256 of what was written.
-  func finish() throws -> EvidenceFileRecord {
+  func finish(beforeFlush: () throws -> Void = {}) throws -> EvidenceFileRecord {
+    try beforeFlush()
     try flush()
     try? handle?.close()
     handle = nil
@@ -233,14 +235,8 @@ nonisolated final class EvidenceStreamFile {
   }
 
   func promote() throws {
-    let fm = FileManager.default
-    do {
-      if fm.fileExists(atPath: finalURL.path) {
-        _ = try fm.replaceItemAt(finalURL, withItemAt: tempURL)
-      } else {
-        try fm.moveItem(at: tempURL, to: finalURL)
-      }
-    } catch {
+    guard renamex_np(tempURL.path, finalURL.path, UInt32(RENAME_EXCL)) == 0 else {
+      let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
       throw EvidenceError.writeFailed(file: finalURL.lastPathComponent, detail: error.localizedDescription)
     }
   }
@@ -664,6 +660,18 @@ nonisolated enum EvidenceExporter {
   static func csvURL(for output: URL) -> URL { companion(output, "telemetry.csv") }
   static func gpxURL(for output: URL) -> URL { companion(output, "gpx") }
 
+  /// Refuse the entire requested family before rendering, including dangling symlinks.
+  static func checkAvailable(for output: URL, includeTelemetry: Bool) throws {
+    var urls = [manifestURL(for: output)]
+    if includeTelemetry { urls += [csvURL(for: output), gpxURL(for: output)] }
+    for url in urls {
+      var info = stat()
+      if lstat(url.path, &info) == 0 || errno != ENOENT {
+        throw EvidenceError.writeFailed(file: url.lastPathComponent, detail: "Destination already exists or cannot be inspected. Choose another name.")
+      }
+    }
+  }
+
   /// Keeps the full video file name (`clip.mov.manifest.json`) so `clip.mov` and
   /// `clip.mp4` never share companions.
   private static func companion(_ output: URL, _ suffix: String) -> URL {
@@ -811,14 +819,21 @@ nonisolated enum EvidenceExporter {
     exportedAt: Date = Date(),
     appInfo: AppInfo = .current,
     shouldCancel: () -> Bool = { false },
-    progress: (Double) -> Void = { _ in }
+    progress: (Double) -> Void = { _ in },
+    beforeCSVFlush: () throws -> Void = {},
+    afterPromotion: (URL) throws -> Void = { _ in }
   ) throws -> [URL] {
     let fm = FileManager.default
     var temps: [EvidenceStreamFile] = []
-    var promoted: [URL] = []
+    var promoted: [(url: URL, device: dev_t, inode: ino_t)] = []
     func cleanup() {
       temps.forEach { $0.discard() }
-      promoted.forEach { try? fm.removeItem(at: $0) }
+      for item in promoted {
+        var info = stat()
+        if lstat(item.url.path, &info) == 0, info.st_dev == item.device, info.st_ino == item.inode {
+          try? fm.removeItem(at: item.url)
+        }
+      }
     }
 
     do {
@@ -855,13 +870,14 @@ nonisolated enum EvidenceExporter {
       )
 
       let telemetry = try streamTelemetry(input, shouldCancel: shouldCancel)
+      // Register both before either flush can fail.
+      if let csv = telemetry.csv { temps.append(csv) }
+      if let gpx = telemetry.gpx { temps.append(gpx) }
       var companions: [(kind: String, file: EvidenceFileRecord)] = []
       if let csv = telemetry.csv {
-        temps.append(csv)
-        companions.append(("telemetry_csv", try csv.finish()))
+        companions.append(("telemetry_csv", try csv.finish(beforeFlush: beforeCSVFlush)))
       }
       if let gpx = telemetry.gpx {
-        temps.append(gpx)
         companions.append(("gpx", try gpx.finish()))
       }
 
@@ -927,12 +943,17 @@ nonisolated enum EvidenceExporter {
 
       // Manifest last: its presence means the set is complete.
       for file in temps.dropLast() + [manifestFile] {
+        var info = stat()
+        guard lstat(file.tempURL.path, &info) == 0 else {
+          throw EvidenceError.writeFailed(file: file.finalURL.lastPathComponent, detail: "Temporary file is unavailable.")
+        }
         try file.promote()
-        promoted.append(file.finalURL)
+        promoted.append((file.finalURL, info.st_dev, info.st_ino))
+        try afterPromotion(file.finalURL)
       }
       if shouldCancel() { throw EvidenceError.cancelled }
       progress(1)
-      return promoted
+      return promoted.map(\.url)
     } catch let error as EvidenceError {
       cleanup()
       throw error
