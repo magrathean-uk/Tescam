@@ -1290,8 +1290,9 @@ private struct TimelineExportCard: View {
   @State private var trimEndInput = ""
   @FocusState private var focusedTrimField: TrimField?
   @State private var lastFocusedTrimField: TrimField?
-  @AccessibilityFocusState private var exportActionFocused: Bool
-  @FocusState private var exportKeyboardFocused: Bool
+  @AccessibilityFocusState private var exportActionFocused: ExportLayout?
+  @FocusState private var exportKeyboardFocused: ExportLayout?
+  @State private var visibleExportLayout: ExportLayout = .wide
 
   var body: some View {
     let minDate = state.minDate ?? Date()
@@ -1307,8 +1308,14 @@ private struct TimelineExportCard: View {
     .onAppear(perform: syncTrimInputs)
     .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
       if oldValue && !newValue {
-        exportActionFocused = true
-        exportKeyboardFocused = true
+        focusedTrimField = nil
+        // Wait until the status overlay has left the view hierarchy before
+        // asking the currently visible export button to take focus.
+        DispatchQueue.main.async {
+          guard !state.exporter.isStatusPresented, !state.exporter.isExporting else { return }
+          exportKeyboardFocused = visibleExportLayout
+          exportActionFocused = visibleExportLayout
+        }
       }
     }
     .onChange(of: state.trimStartSeconds) {
@@ -1475,9 +1482,9 @@ private struct TimelineExportCard: View {
   private func macControlStack(minDate _: Date, maxDate _: Date) -> some View {
     VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
       ViewThatFits(in: .horizontal) {
-        controlTopRow(timeWidth: 118, exportWidth: 176)
-        controlTopRow(timeWidth: 104, exportWidth: 132)
-        controlTopRow(timeWidth: 88, exportWidth: 112)
+        controlTopRow(timeWidth: 118, exportWidth: 176, layout: .wide)
+        controlTopRow(timeWidth: 104, exportWidth: 132, layout: .medium)
+        controlTopRow(timeWidth: 88, exportWidth: 112, layout: .compact)
       }
       .frame(height: TescamTheme.Metrics.compactControlHeight)
 
@@ -1535,7 +1542,7 @@ private struct TimelineExportCard: View {
     }
   }
 
-  private func controlTopRow(timeWidth: CGFloat, exportWidth: CGFloat) -> some View {
+  private func controlTopRow(timeWidth: CGFloat, exportWidth: CGFloat, layout: ExportLayout) -> some View {
     HStack(spacing: TescamTheme.Spacing.s) {
       trimInputField("In", text: $trimStartInput, field: .start, width: timeWidth)
 
@@ -1556,12 +1563,23 @@ private struct TimelineExportCard: View {
       }
         .buttonStyle(PrimaryButtonStyle(fixedWidth: exportWidth))
         .disabled(state.clipSets.isEmpty || state.exporter.isExporting)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(exportButtonTitle)
         .accessibilityIdentifier("export-video")
-        .accessibilityFocused($exportActionFocused)
-        .focused($exportKeyboardFocused)
+        .accessibilityFocused($exportActionFocused, equals: layout)
+        .focusable()
+        .focused($exportKeyboardFocused, equals: layout)
+        .onKeyPress(.return) {
+          guard !state.clipSets.isEmpty, !state.exporter.isExporting else { return .ignored }
+          state.exportRange()
+          return .handled
+        }
+        .onKeyPress(.space) {
+          guard !state.clipSets.isEmpty, !state.exporter.isExporting else { return .ignored }
+          state.exportRange()
+          return .handled
+        }
     }
+    .onAppear { visibleExportLayout = layout }
   }
 
   private func trimInputField(_ title: String, text: Binding<String>, field: TrimField, width: CGFloat = 118) -> some View {
@@ -1692,6 +1710,12 @@ private struct TimelineExportCard: View {
   private enum TrimField: Hashable {
     case start
     case end
+  }
+
+  private enum ExportLayout: Hashable {
+    case wide
+    case medium
+    case compact
   }
 }
 
