@@ -14,42 +14,10 @@ enum TescamMotion {
   static let press: Animation = MagraMotion.acknowledge(reduceMotion: false)
 }
 
-// MARK: - Staggered reveal (section entrance)
-
-private struct StaggeredRevealModifier<Trigger: Hashable>: ViewModifier {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var isVisible = false
-
-  let index: Int
-  let trigger: Trigger
-  let baseDelay: Double
-  let offsetY: CGFloat
-  let disabled: Bool
-
-  func body(content: Content) -> some View {
-    content
-      .opacity(isVisible ? 1 : 0)
-      .onAppear { revealIn() }
-      .onChange(of: trigger) { _, _ in
-        isVisible = false
-        revealIn()
-      }
-  }
-
-  private func revealIn() {
-    guard !reduceMotion, !disabled else {
-      isVisible = true
-      return
-    }
-    let delay = max(0, baseDelay * Double(index))
-    withAnimation(TescamMotion.reveal.delay(delay)) {
-      isVisible = true
-    }
-  }
-}
+// MARK: - Workspace entrance
 
 extension View {
-  /// Fades + lifts a view in, staggered by `index`. No-op under Reduce Motion.
+  /// Keep existing call sites while showing workspace content without repeated decorative motion.
   func tescamReveal<Trigger: Hashable>(
     index: Int,
     trigger: Trigger,
@@ -57,7 +25,7 @@ extension View {
     offsetY: CGFloat = 10,
     disabled: Bool = false
   ) -> some View {
-    modifier(StaggeredRevealModifier(index: index, trigger: trigger, baseDelay: baseDelay, offsetY: offsetY, disabled: disabled))
+    self
   }
 }
 
@@ -77,6 +45,12 @@ struct TescamCTAButtonStyle: ButtonStyle {
       .background(
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous)
           .fill(isEnabled ? (tint ?? TescamTheme.Colors.accent) : MagraColor.disabledFill)
+          .overlay {
+            if isEnabled && configuration.isPressed {
+              RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous)
+                .fill(Color.primary.opacity(MagraOpacity.pressShift))
+            }
+          }
       )
       .contentShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.controlCorner, style: .continuous))
       .animation(reduceMotion ? nil : TescamMotion.press, value: configuration.isPressed)
