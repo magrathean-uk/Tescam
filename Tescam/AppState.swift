@@ -1818,10 +1818,16 @@ final class AppState: ObservableObject {
   private func demoEventSummaries(for sets: [ClipSet]) -> [TescamEventSummary] {
     let coordinates = demoCoordinates
     return sets.enumerated().map { index, set in
-      TescamEventSummary(
+      #if DEBUG
+      // Exercise a recorded trigger inside the second Drive clip in UI tests.
+      let eventTimestamp = set.date.addingTimeInterval(index == 2 ? 4 : 0)
+      #else
+      let eventTimestamp = set.date
+      #endif
+      return TescamEventSummary(
         id: "demo-\(index)",
         clipIndex: index,
-        timestamp: set.date,
+        timestamp: eventTimestamp,
         folderURL: nil,
         thumbnailURL: nil,
         city: "Demo",
