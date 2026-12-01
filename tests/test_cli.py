@@ -239,6 +239,7 @@ class CliPathTests(unittest.TestCase):
                 with patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()):
                     for target in targets:
                         with self.subTest(target=target):
+                            before = set(target.parent.iterdir())
                             stdout, stderr = StringIO(), StringIO()
                             with redirect_stdout(stdout), redirect_stderr(stderr):
                                 result = main([str(source), "--dry-run-json", str(target)])
@@ -247,6 +248,8 @@ class CliPathTests(unittest.TestCase):
                             self.assertIn("already exists", stderr.getvalue())
                             self.assertEqual(clip.read_bytes(), b"original clip bytes")
                             self.assertEqual(existing.read_bytes(), b"existing unrelated bytes")
+                            self.assertFalse((root / "missing.json").exists())
+                            self.assertEqual(set(target.parent.iterdir()), before)
                             if target in (alias, root / "dangling.json"):
                                 self.assertTrue(target.is_symlink())
 
