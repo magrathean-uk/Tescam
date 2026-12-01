@@ -1926,6 +1926,28 @@ private struct MacRangeGrid: View {
   }
 }
 
+extension ExportJobSnapshot {
+  var savedOutputURLs: [URL] {
+    guard canRevealOutput else { return [] }
+    return ([outputURL] + evidenceFileURLs).filter { FileManager.default.fileExists(atPath: $0.path) }
+  }
+
+  var statusTitle: String {
+    switch phase {
+    case .completed: return failureReason == nil ? "Export Complete" : "Video saved"
+    case .failed: return "Export Failed"
+    case .cancelled: return "Export Cancelled"
+    default: return "Exporting Video"
+    }
+  }
+
+  var statusDetail: String {
+    let detail = isTerminal ? (failureReason ?? detailText) : detailText
+    let names = savedOutputURLs.map(\.lastPathComponent)
+    return names.isEmpty ? detail : "\(detail)\nSaved: \(names.joined(separator: ", "))"
+  }
+}
+
 private struct ExportOverlayCard: View {
   @ObservedObject var state: AppState
   let job: ExportJobSnapshot
@@ -1938,7 +1960,7 @@ private struct ExportOverlayCard: View {
 
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.l) {
         PanelHeader(
-          title: title,
+          title: job.statusTitle,
           systemImage: job.isTerminal ? "checkmark.square" : "hourglass"
         )
         .accessibilityIdentifier("export-overlay-title")
@@ -1952,29 +1974,32 @@ private struct ExportOverlayCard: View {
           MetricTile(title: "State", value: job.phaseLabel)
         }
 
-        Text(detail)
-          .font(TescamTheme.Typography.bodySmall)
-          .foregroundStyle(TescamTheme.Colors.textSecondary)
-          .lineLimit(2)
+        ScrollView {
+          Text(job.statusDetail)
+            .font(TescamTheme.Typography.bodySmall)
+            .foregroundStyle(TescamTheme.Colors.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 150)
 
         HStack(spacing: TescamTheme.Spacing.s) {
           if job.isTerminal {
-            if job.phase == .completed {
+            if !job.savedOutputURLs.isEmpty {
               Button {
                 state.exporter.revealOutput(for: job)
               } label: {
-                Label("Reveal", systemImage: "arrow.up.forward.app")
+                Label("Share", systemImage: "square.and.arrow.up")
               }
               .buttonStyle(TescamCTAButtonStyle(tint: TescamTheme.Colors.overlaySurface))
-              .accessibilityLabel("Reveal File")
+              .accessibilityLabel("Share saved files")
             } else {
               Button {
-                state.exporter.revealLog()
+                state.exporter.retry(job)
               } label: {
-                Label("Log", systemImage: "doc.text")
+                Label("Try Again", systemImage: "arrow.clockwise")
               }
               .buttonStyle(TescamCTAButtonStyle(tint: TescamTheme.Colors.overlaySurface))
-              .accessibilityLabel("Show Log")
+              .accessibilityLabel("Try Again")
             }
 
             Button {
@@ -2010,7 +2035,7 @@ private struct ExportOverlayCard: View {
         .ignoresSafeArea()
 
       VStack(spacing: TescamTheme.Spacing.xxl) {
-        Text(title)
+        Text(job.statusTitle)
           .font(TescamTheme.Typography.panelTitle)
           .foregroundStyle(TescamTheme.Colors.textPrimary)
           .accessibilityIdentifier("export-overlay-title")
@@ -2026,10 +2051,13 @@ private struct ExportOverlayCard: View {
           .opacity(job.isTerminal ? 0.75 : 1)
 
         HStack {
-          Text(detail)
-            .font(TescamTheme.Typography.body)
-            .foregroundStyle(TescamTheme.Colors.textSecondary)
-            .lineLimit(2)
+          ScrollView {
+            Text(job.statusDetail)
+              .font(TescamTheme.Typography.body)
+              .foregroundStyle(TescamTheme.Colors.textSecondary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 150)
 
           Spacer()
 
@@ -2041,18 +2069,18 @@ private struct ExportOverlayCard: View {
 
         if job.isTerminal {
           VStack(spacing: TescamTheme.Spacing.m) {
-            if job.phase == .completed {
+            if !job.savedOutputURLs.isEmpty {
               Button("Reveal File") {
                 state.exporter.revealOutput(for: job)
               }
               .buttonStyle(PrimaryButtonStyle(fixedWidth: 240))
               .accessibilityLabel("Reveal File")
             } else {
-              Button("Show Log") {
-                state.exporter.revealLog()
+              Button("Try Again") {
+                state.exporter.retry(job)
               }
               .buttonStyle(PrimaryButtonStyle(fixedWidth: 240))
-              .accessibilityLabel("Show Log")
+              .accessibilityLabel("Try Again")
             }
 
             Button("Done") {
@@ -2079,26 +2107,6 @@ private struct ExportOverlayCard: View {
     .accessibilityIdentifier("export-overlay")
     .zIndex(20)
     #endif
-  }
-
-  private var title: String {
-    switch job.phase {
-    case .completed:
-      return "Export Complete"
-    case .failed:
-      return "Export Failed"
-    case .cancelled:
-      return "Export Cancelled"
-    default:
-      return "Exporting Video"
-    }
-  }
-
-  private var detail: String {
-    if let reason = job.failureReason, job.isTerminal {
-      return reason
-    }
-    return job.detailText
   }
 }
 

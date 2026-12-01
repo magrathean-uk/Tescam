@@ -786,6 +786,50 @@ struct TescamTests {
     )
 
     #expect(snapshot.detailText == "1:01 / 2:05")
+
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let movie = root.url.appendingPathComponent("movie.mov")
+    let evidence = root.url.appendingPathComponent("evidence.json")
+    let missing = root.url.appendingPathComponent("missing.csv")
+    try Data("movie".utf8).write(to: movie)
+    try Data("evidence".utf8).write(to: evidence)
+
+    var result = snapshot
+    result.outputURL = movie
+    result.evidenceFileURLs = [evidence, missing]
+    result.phase = .completed
+    result.isTerminal = true
+    result.canRevealOutput = true
+    #expect(result.statusTitle == "Export Complete")
+    #expect(result.savedOutputURLs == [movie, evidence])
+    #expect(result.statusDetail.contains("Saved: movie.mov, evidence.json"))
+
+    let reason = "Evidence files failed. Could not write evidence.json: the full detailed reason."
+    result.failureReason = reason
+    result.evidenceFileURLs = []
+    #expect(result.statusTitle == "Video saved")
+    #expect(result.statusDetail.contains(reason))
+    #expect(result.savedOutputURLs == [movie])
+
+    result.phase = .failed
+    result.failureReason = "Unable to prepare export."
+    result.canRevealOutput = false
+    #expect(result.statusTitle == "Export Failed")
+    #expect(result.statusDetail == "Unable to prepare export.")
+    #expect(result.savedOutputURLs.isEmpty)
+
+    result.phase = .cancelled
+    result.failureReason = "Export cancelled. No partial video was saved."
+    #expect(result.statusTitle == "Export Cancelled")
+    #expect(result.statusDetail.contains("No partial video was saved"))
+    #expect(result.savedOutputURLs.isEmpty)
+    result.canRevealOutput = true
+    result.failureReason = "Export cancelled. A partial video was saved."
+    #expect(result.statusDetail.contains("A partial video was saved"))
+    #expect(result.savedOutputURLs == [movie])
+    try FileManager.default.removeItem(at: movie)
+    #expect(result.savedOutputURLs.isEmpty)
   }
 
   @Test func playbackControllerTracksSharedTimelineWithoutPlayers() async throws {
@@ -2242,6 +2286,7 @@ struct TescamTests {
     cancelledController.export(request: request)
     #expect(await waitForTerminalExport(cancelledController))
     #expect(cancelledController.currentJob?.phase == .cancelled)
+    #expect(cancelledController.currentJob?.failureReason == "Export cancelled. No partial video was saved.")
     #expect(try Data(contentsOf: outputURL) == collision)
 
     // A writer failure must remove only its private staging output.
@@ -2268,6 +2313,7 @@ struct TescamTests {
     #expect(await waitForTerminalExport(partialController))
     #expect(partialController.currentJob?.phase == .cancelled)
     #expect(partialController.currentJob?.canRevealOutput == true)
+    #expect(partialController.currentJob?.failureReason == "Export cancelled. A partial video was saved.")
     #expect(FileManager.default.fileExists(atPath: outputURL.path))
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
 
@@ -2283,6 +2329,9 @@ struct TescamTests {
     #expect(await waitForTerminalExport(flushController))
     #expect(flushController.currentJob?.phase == .completed)
     #expect(flushController.currentJob?.canRevealOutput == true)
+    #expect(flushController.currentJob?.failureCategory == nil)
+    #expect(flushController.currentJob?.failureReason == nil)
+    #expect(flushController.currentJob?.isCancelled == false)
     #expect(FileManager.default.fileExists(atPath: outputURL.path))
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
   }
