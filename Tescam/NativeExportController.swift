@@ -839,6 +839,7 @@ final class NativeExportController: ObservableObject {
       }
     }
     var lastReported = 0.0
+    var publishedEvidence: [URL] = []
     do {
       let urls = try EvidenceExporter.write(
         plan.evidenceInput,
@@ -851,7 +852,8 @@ final class NativeExportController: ObservableObject {
           self.runOnMain {
             self.updateSession { $0.progress = 0.98 + 0.019 * min(1, fraction) }
           }
-        }
+        },
+        onPublished: { publishedEvidence.append($0) }
       )
       appendLog("Evidence files: \(urls.map(\.lastPathComponent).joined(separator: ", "))\n")
       runOnMain {
@@ -862,12 +864,12 @@ final class NativeExportController: ObservableObject {
           evidenceFiles: urls
         )
       }
-    } catch EvidenceError.cancelled {
-      runOnMain {
-        self.finishCancelled(request: request, outputURL: plan.outputURL, keptPartial: true)
-      }
     } catch {
-      let message = "Video saved, but evidence files failed. \(error.localizedDescription)"
+      let publishedFiles = publishedEvidence
+      let cancelled = (error as? EvidenceError) == .cancelled
+      let reason = cancelled ? "Evidence files were cancelled." : "Evidence files failed. \(error.localizedDescription)"
+      let published = publishedFiles.isEmpty ? "" : " Paths published before stopping: \(publishedFiles.map(\.lastPathComponent).joined(separator: ", ")). They may have changed and the evidence set is incomplete."
+      let message = "Video saved. \(reason)\(published)"
       appendLog("\(message)\n")
       appendStructuredLogEvent("evidence_failed", fields: ["message": error.localizedDescription])
       runOnMain {
