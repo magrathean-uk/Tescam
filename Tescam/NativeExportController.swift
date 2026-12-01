@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Combine
 import AVFoundation
 import CoreVideo
@@ -118,6 +119,51 @@ struct ExportPlan {
   }
 }
 
+// Prefer a private sibling in the granted folder. A file-only save-panel
+// grant may require the system's same-volume replacement directory instead.
+struct NativeMovieStaging {
+  let directory: URL
+  let movieURL: URL
+  let destination: URL
+
+  init(destination: URL, useReplacementDirectory: Bool = false) throws {
+    self.destination = destination
+    let sibling = destination.deletingLastPathComponent()
+      .appendingPathComponent(".tescam-export-\(UUID().uuidString)", isDirectory: true)
+    if !useReplacementDirectory && mkdir(sibling.path, 0o700) == 0 {
+      directory = sibling
+    } else {
+      // Foundation creates a new temporary directory on the destination volume.
+      directory = try FileManager.default.url(
+        for: .itemReplacementDirectory,
+        in: .userDomainMask,
+        appropriateFor: destination,
+        create: true
+      )
+    }
+    movieURL = directory.appendingPathComponent("movie.\(destination.pathExtension)")
+  }
+
+  func publish() throws {
+    // The kernel acquires the destination atomically without replacing it.
+    guard renamex_np(movieURL.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+      let code = errno
+      if code == EEXIST {
+        throw NSError(domain: "Tescam", code: Int(code), userInfo: [
+          NSLocalizedDescriptionKey: "The export destination already exists. Choose another name and try again."
+        ])
+      }
+      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+  }
+
+  func cleanup() {
+    // Never recursively remove names that were not created by this export.
+    _ = unlink(movieURL.path)
+    _ = rmdir(directory.path)
+  }
+}
+
 protocol ExportPreflightFileAccess {
   func canWrite(to outputURL: URL) -> Bool
   func availableCapacity(forWritingTo outputURL: URL) -> Int64?
@@ -129,26 +175,12 @@ struct FileManagerExportPreflightFileAccess: ExportPreflightFileAccess {
   func canWrite(to outputURL: URL) -> Bool {
     let targetDirectory = outputURL.deletingLastPathComponent()
     let scopeURL = beginSecurityScope(outputURL: outputURL, targetDirectory: targetDirectory)
-    let outputExists = fileManager.fileExists(atPath: outputURL.path)
-
-    defer {
-      if !outputExists, fileManager.fileExists(atPath: outputURL.path) {
-        try? fileManager.removeItem(at: outputURL)
-      }
-      scopeURL?.stopAccessingSecurityScopedResource()
-    }
+    defer { scopeURL?.stopAccessingSecurityScopedResource() }
 
     do {
-      let values = try targetDirectory.resourceValues(forKeys: [.isDirectoryKey])
-      guard values.isDirectory == true else { return false }
-      if outputExists {
-        return fileManager.isWritableFile(atPath: outputURL.path)
-      }
-      return fileManager.createFile(
-        atPath: outputURL.path,
-        contents: Data(),
-        attributes: [.posixPermissions: NSNumber(value: Int16(0o600))]
-      )
+      let staging = try NativeMovieStaging(destination: outputURL)
+      staging.cleanup()
+      return true
     } catch {
       return false
     }
@@ -307,6 +339,8 @@ final class NativeExportController: ObservableObject {
   private let fm = FileManager.default
   private var activeSession: MutableExportSession?
   private var cancelRequested = false
+  // Test seam for deterministic collision and cancellation timing.
+  var exportTestHook: ((String) throws -> Void)?
   private var activeOutputScopeURL: URL?
   private lazy var logFileURL: URL = {
     let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -528,6 +562,10 @@ final class NativeExportController: ObservableObject {
   private func performExport(request: ExportRequest) throws {
     try measure("native_export_full") {
       let plan = try ExportPlan(request: request)
+      try exportTestHook?("beforeWriter")
+      if cancelRequested { throw ExportError.cancelled }
+      let staging = try NativeMovieStaging(destination: plan.outputURL)
+      defer { staging.cleanup() }
       // Keep the machine awake and out of App Nap for the whole render. Long
       // exports otherwise stall when the Mac idle-sleeps. No-op on iOS.
       let activityToken = ProcessInfo.processInfo.beginActivity(
@@ -567,6 +605,7 @@ final class NativeExportController: ObservableObject {
         do {
           try PassthroughMovieMuxer.export(
             plan: plan,
+            outputURL: staging.movieURL,
             usage: usage,
             shouldCancel: { self.cancelRequested },
             progress: { progress in
@@ -583,6 +622,9 @@ final class NativeExportController: ObservableObject {
         } catch is PassthroughMovieMuxer.Cancelled {
           throw ExportError.cancelled
         }
+        try exportTestHook?("beforePublish")
+        if cancelRequested { throw ExportError.cancelled }
+        try staging.publish()
         try? fm.removeItem(at: tempRoot)
         completeExport(plan: plan, request: request, renderDuration: plan.renderDuration, evidence: evidence)
         return
@@ -605,8 +647,14 @@ final class NativeExportController: ObservableObject {
       // wastes encode on the duplicates.
       let fps = self.sampleSourceFps(for: plan)
       appendLog("Render fps: \(String(format: "%.3f", fps))\n")
-      let writer = try NativeMovieWriter(outputURL: plan.outputURL, size: plan.canvasSize, preset: plan.preset, frameRate: fps)
+      let writer = try NativeMovieWriter(outputURL: staging.movieURL, size: plan.canvasSize, preset: plan.preset, frameRate: fps)
       try writer.start()
+      do {
+        try exportTestHook?("afterWriter")
+      } catch {
+        writer.cancel()
+        throw error
+      }
 
       runOnMain {
         self.updateSession {
@@ -633,7 +681,9 @@ final class NativeExportController: ObservableObject {
           if renderedFrames > 0 {
             // Keep the footage rendered so far as a playable partial rather
             // than discarding a long export the user cancelled near the end.
-            try? writer.finishWriting()
+            try writer.finishWriting()
+            try exportTestHook?("beforePublish")
+            try staging.publish()
             try? fm.removeItem(at: tempRoot)
             runOnMain {
               self.finishCancelled(request: request, outputURL: plan.outputURL, keptPartial: true)
@@ -682,6 +732,7 @@ final class NativeExportController: ObservableObject {
               let writerWait = try writer.append(buffer: pendingFrame.buffer, at: pendingFrame.presentationTime)
               renderMetrics.recordAppend(appendStarted.duration(to: .now), writerWait: writerWait)
               renderedFrames += 1
+              if renderedFrames == 1 { try exportTestHook?("afterFirstFrame") }
               if renderMetrics.shouldLog(frame: renderedFrames, fps: fps) {
                 appendLog(renderMetrics.summaryLine(frame: renderedFrames, totalFrames: frameCount, renderSeconds: renderSeconds))
               }
@@ -718,6 +769,9 @@ final class NativeExportController: ObservableObject {
       }
 
       try writer.finishWriting()
+      try exportTestHook?("beforePublish")
+      if cancelRequested { throw ExportError.cancelled }
+      try staging.publish()
       if plan.overlayOptions.needsSidecars {
         generateSidecarArtifacts(plan: plan, composer: composer, frameProvider: frameProvider)
       }
@@ -986,7 +1040,6 @@ final class NativeExportController: ObservableObject {
       ]
     )
     debug(category == .cancelled ? "cancelled \(message)" : "failed \(message)", category: "export")
-    cleanupPartialOutput(at: activeSession?.outputURL)
     updateSession {
       $0.phase = category == .cancelled ? .cancelled : .failed
       $0.phaseLabel = category == .cancelled ? "Export cancelled" : "Export failed"
@@ -1016,9 +1069,6 @@ final class NativeExportController: ObservableObject {
       ]
     )
     debug("cancelled\(keptPartial ? " (partial kept)" : "") \(outputURL.lastPathComponent)", category: "export")
-    if !keptPartial {
-      cleanupPartialOutput(at: outputURL)
-    }
     updateSession {
       $0.phase = .cancelled
       $0.phaseLabel = keptPartial ? "Export cancelled — partial saved" : "Export cancelled"
@@ -1195,11 +1245,6 @@ final class NativeExportController: ObservableObject {
     guard total > 0 else { return 0.10 }
     let clamped = min(max(completed / total, 0), 1)
     return 0.10 + (0.80 * clamped)
-  }
-
-  private func cleanupPartialOutput(at url: URL?) {
-    guard let url, fm.fileExists(atPath: url.path) else { return }
-    try? fm.removeItem(at: url)
   }
 
   private func runOnMain(_ block: @escaping () -> Void) {
@@ -2539,6 +2584,7 @@ nonisolated private enum PassthroughMovieMuxer {
 
   static func export(
     plan: ExportPlan,
+    outputURL: URL,
     usage: EvidenceSourceUsage,
     shouldCancel: @escaping () -> Bool,
     progress: @escaping (Double) -> Void
@@ -2546,7 +2592,7 @@ nonisolated private enum PassthroughMovieMuxer {
     let completionState = Mutex((didFinish: false, result: Optional<Result<Void, Error>>.none))
     let exportTask = Task.detached(priority: .userInitiated) {
       do {
-        try await exportAsync(plan: plan, usage: usage, shouldCancel: shouldCancel, progress: progress)
+        try await exportAsync(plan: plan, outputURL: outputURL, usage: usage, shouldCancel: shouldCancel, progress: progress)
         completionState.withLock {
           $0.result = .success(())
           $0.didFinish = true
@@ -2570,7 +2616,6 @@ nonisolated private enum PassthroughMovieMuxer {
       }
       if shouldCancel() {
         exportTask.cancel()
-        throw Cancelled()
       }
       progress(0.65)
       Thread.sleep(forTimeInterval: 0.05)
@@ -2593,14 +2638,11 @@ nonisolated private enum PassthroughMovieMuxer {
 
   private static func exportAsync(
     plan: ExportPlan,
+    outputURL: URL,
     usage: EvidenceSourceUsage,
     shouldCancel: @escaping () -> Bool,
     progress: @escaping (Double) -> Void
   ) async throws {
-    if FileManager.default.fileExists(atPath: plan.outputURL.path) {
-      try FileManager.default.removeItem(at: plan.outputURL)
-    }
-
     let composition = AVMutableComposition()
     var tracksByCamera: [Camera: AVMutableCompositionTrack] = [:]
     let orderedCameras = Camera.mixedOrder.filter { plan.enabledCameras.contains($0) }
@@ -2669,7 +2711,7 @@ nonisolated private enum PassthroughMovieMuxer {
     exportSession.shouldOptimizeForNetworkUse = false
 
     do {
-      try await exportSession.export(to: plan.outputURL, as: .mov)
+      try await exportSession.export(to: outputURL, as: .mov)
     } catch {
       if (error as NSError).code == NSUserCancelledError || shouldCancel() {
         throw Cancelled()
@@ -2700,9 +2742,6 @@ private final class NativeMovieWriter {
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
 
   init(outputURL: URL, size: CGSize, preset: ExportPreset, frameRate: Double = 30.0) throws {
-    if FileManager.default.fileExists(atPath: outputURL.path) {
-      try FileManager.default.removeItem(at: outputURL)
-    }
     writer = try AVAssetWriter(outputURL: outputURL, fileType: preset.defaultExtension == "mov" ? .mov : .mp4)
 
     let codec: AVVideoCodecType

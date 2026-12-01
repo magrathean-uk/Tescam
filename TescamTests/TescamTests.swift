@@ -655,6 +655,29 @@ struct TescamTests {
     #expect(controller.currentJob?.request.id == request.id)
   }
 
+  @Test func replacementDirectoryStagesOnDestinationVolumeAndCleansOwnedFiles() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let output = root.url.appendingPathComponent("replacement.mov")
+    let staging = try NativeMovieStaging(destination: output, useReplacementDirectory: true)
+    let directory = staging.directory
+    defer { staging.cleanup() }
+    let fileManager = FileManager.default
+    let destinationVolume = try root.url.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
+    let stagingVolume = try directory.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
+    #expect((destinationVolume as? NSObject)?.isEqual(stagingVolume) == true)
+    try Data("movie".utf8).write(to: staging.movieURL)
+    let collision = Data("existing".utf8)
+    try collision.write(to: output)
+    #expect(throws: (any Error).self) { try staging.publish() }
+    #expect(try Data(contentsOf: output) == collision)
+    try fileManager.removeItem(at: output)
+    try staging.publish()
+    #expect(try Data(contentsOf: output) == Data("movie".utf8))
+    staging.cleanup()
+    #expect(!fileManager.fileExists(atPath: directory.path))
+  }
+
   @Test func preflightWriteCheckDoesNotMutateExistingOutputFile() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
@@ -1966,6 +1989,55 @@ struct TescamTests {
     #expect(controller.currentJob?.phase == .completed)
     let size = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     #expect(size > 0)
+
+    // A different file arriving after selection must survive a completed render.
+    try FileManager.default.removeItem(at: outputURL)
+    let collision = Data("late composite".utf8)
+    let conflictingController = NativeExportController()
+    conflictingController.exportTestHook = { stage in
+      if stage == "beforePublish" { try? collision.write(to: outputURL) }
+    }
+    conflictingController.export(request: request)
+    #expect(await waitForTerminalExport(conflictingController))
+    #expect(conflictingController.currentJob?.phase == .failed)
+    #expect(try Data(contentsOf: outputURL) == collision)
+
+    // Cancellation before writer creation must not clean the chosen name.
+    let cancelledController = NativeExportController()
+    cancelledController.exportTestHook = { stage in
+      if stage == "beforeWriter" {
+        DispatchQueue.main.sync { cancelledController.cancelExport() }
+      }
+    }
+    cancelledController.export(request: request)
+    #expect(await waitForTerminalExport(cancelledController))
+    #expect(cancelledController.currentJob?.phase == .cancelled)
+    #expect(try Data(contentsOf: outputURL) == collision)
+
+    // A writer failure must remove only its private staging output.
+    let failingController = NativeExportController()
+    failingController.exportTestHook = { stage in
+      if stage == "afterWriter" {
+        throw NSError(domain: "TescamTests", code: 1)
+      }
+    }
+    failingController.export(request: request)
+    #expect(await waitForTerminalExport(failingController))
+    #expect(failingController.currentJob?.phase == .failed)
+    #expect(try Data(contentsOf: outputURL) == collision)
+
+    try FileManager.default.removeItem(at: outputURL)
+    let partialController = NativeExportController()
+    partialController.exportTestHook = { stage in
+      if stage == "afterFirstFrame" {
+        DispatchQueue.main.sync { partialController.cancelExport() }
+      }
+    }
+    partialController.export(request: request)
+    #expect(await waitForTerminalExport(partialController))
+    #expect(partialController.currentJob?.phase == .cancelled)
+    #expect(partialController.currentJob?.canRevealOutput == true)
+    #expect(FileManager.default.fileExists(atPath: outputURL.path))
   }
 
   @Test func nativeExportRendersEveryHW3GridCellInContractOrder() async throws {
@@ -2185,6 +2257,17 @@ struct TescamTests {
     let asset = AVURLAsset(url: outputURL)
     let tracks = try await asset.loadTracks(withMediaType: .video)
     #expect(tracks.count == files.count)
+
+    try FileManager.default.removeItem(at: outputURL)
+    let collision = Data("late passthrough".utf8)
+    let conflictingController = NativeExportController()
+    conflictingController.exportTestHook = { stage in
+      if stage == "beforePublish" { try? collision.write(to: outputURL) }
+    }
+    conflictingController.export(request: request)
+    #expect(await waitForTerminalExport(conflictingController))
+    #expect(conflictingController.currentJob?.phase == .failed)
+    #expect(try Data(contentsOf: outputURL) == collision)
   }
 
   @Test func nativePassthroughExportsBriefRealFootageWhenOptedIn() async throws {
