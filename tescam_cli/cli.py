@@ -512,12 +512,11 @@ def resolve_output_path(
         else:
             protect_sources(raw_path, protected_sources or ())
             path = raw_path
+            if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
+                path = path.resolve()
         if path.suffix.lower() != ".mp4":
             path = path.with_suffix(".mp4")
         protect_sources(path, protected_sources or ())
-        if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
-            path = path.resolve()
-            protect_sources(path, protected_sources or ())
         return apply_output_conflict_policy(path, output_conflict) if apply_policy else path
     output_dir = source_dir / "output"
     path = output_dir.resolve() / default_output_filename(mode, start_time, end_time)
