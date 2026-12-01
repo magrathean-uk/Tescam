@@ -196,6 +196,14 @@ def write_manifest_json(manifest: Mapping[str, Any], target: str) -> None:
     if target == "-":
         print(payload, end="")
         return
-    path = Path(target).expanduser().resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(payload, encoding="utf-8")
+    path = Path(target).expanduser()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            output = path.open("x", encoding="utf-8")
+        except FileExistsError as exc:
+            raise RuntimeError(f"Manifest destination already exists: {path}. Choose a new path.") from exc
+        with output:
+            output.write(payload)
+    except OSError as exc:
+        raise RuntimeError(f"Cannot write manifest to {path}: {exc}") from exc

@@ -1,6 +1,7 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -212,6 +213,66 @@ class CliPathTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertFalse(workdir.exists())
+
+    def test_manifest_refuses_existing_files_and_preserves_bytes(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "clips"
+            source.mkdir()
+            clip = source / "2026-01-01_00-00-00-front.mp4"
+            clip.write_bytes(b"original clip bytes")
+            existing = root / "existing.json"
+            existing.write_bytes(b"existing unrelated bytes")
+            targets = [clip, existing]
+            alias = root / "clip-alias.json"
+            try:
+                alias.symlink_to(clip)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                targets.append(alias)
+                dangling = root / "dangling.json"
+                dangling.symlink_to(root / "missing.json")
+                targets.append(dangling)
+
+            with patch("tescam_cli.cli.resolve_tools", return_value=(Path("/fake/ffmpeg"), Path("/fake/ffprobe"))):
+                with patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()):
+                    for target in targets:
+                        with self.subTest(target=target):
+                            stdout, stderr = StringIO(), StringIO()
+                            with redirect_stdout(stdout), redirect_stderr(stderr):
+                                result = main([str(source), "--dry-run-json", str(target)])
+                            self.assertEqual(result, 1)
+                            self.assertEqual(stdout.getvalue(), "")
+                            self.assertIn("already exists", stderr.getvalue())
+                            self.assertEqual(clip.read_bytes(), b"original clip bytes")
+                            self.assertEqual(existing.read_bytes(), b"existing unrelated bytes")
+                            if target in (alias, root / "dangling.json"):
+                                self.assertTrue(target.is_symlink())
+
+    def test_manifest_fresh_file_and_stdout_are_schema_v1_json(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "clips"
+            source.mkdir()
+            (source / "2026-01-01_00-00-00-front.mp4").write_bytes(b"clip")
+            target = root / "new" / "manifest.json"
+            with patch("tescam_cli.cli.resolve_tools", return_value=(Path("/fake/ffmpeg"), Path("/fake/ffprobe"))):
+                with patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()):
+                    stdout, stderr = StringIO(), StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        result = main([str(source), "--dry-run-json", str(target)])
+                    self.assertEqual(result, 0)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertEqual(stderr.getvalue(), "")
+                    file_manifest = json.loads(target.read_text(encoding="utf-8"))
+                    stdout, stderr = StringIO(), StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        result = main([str(source), "--dry-run-json"])
+                    self.assertEqual(result, 0)
+                    self.assertEqual(stderr.getvalue(), "")
+                    self.assertEqual(json.loads(stdout.getvalue()), file_manifest)
+                    self.assertEqual(file_manifest["schema_version"], 1)
 
     def test_compose_emits_render_events_without_printing(self):
         with TemporaryDirectory() as temp_dir:
