@@ -1,5 +1,5 @@
 {
-  "description": "Malformed, unknown, non-video, and hidden files are ignored while sparse valid sets survive.",
+  "description": "Malformed, impossible calendar date, unknown, non-video, and hidden files are ignored; the four valid files listed in expected_scan survive.",
   "expected_layout": {
     "auto": {
       "canvas": {
@@ -436,6 +436,9 @@
     },
     {
       "path": "SavedClips/2026-01-01_00-01-00-forward_2.mp4"
+    },
+    {
+      "path": "SavedClips/2026-02-30_00-00-00-left.mp4"
     },
     {
       "path": "SavedClips/2026-01-01_00-01-00-unknown_camera.mp4"

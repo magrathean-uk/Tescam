@@ -80,8 +80,11 @@ def scan_source(
         if camera is None:
             continue
 
-        if timestamp not in grouped:
-            dates[timestamp] = parse_clip_timestamp(timestamp)
+        if timestamp not in dates:
+            try:
+                dates[timestamp] = parse_clip_timestamp(timestamp)
+            except ValueError:
+                continue
 
         start_time = dates[timestamp]
 
