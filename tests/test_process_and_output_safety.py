@@ -10,8 +10,8 @@ from tempfile import TemporaryDirectory
 import sys
 import unittest
 
-from tests.test_cli import FakeMediaProbe
-from tescam_cli.cli import RunOptions, RunPlanBuilder
+from tests.test_cli import FakeMediaProbe, FakeRunner
+from tescam_cli.cli import RunOptions, RunPlanBuilder, prompt_run_options
 from tescam_cli.cli import main
 from tescam_cli.concat_safety import UnsafeConcatPath, ffconcat_path, validate_ffconcat_path
 from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy
@@ -159,6 +159,106 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
                         self.assertEqual(later.read_bytes(), b"original")
                         self.assertEqual(selected.read_bytes(), b"original")
 
+    def test_raw_symlink_alias_without_extension_is_refused(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "clips"
+            source.mkdir()
+            clip = source / "2026-01-01_00-00-00-front.mp4"
+            clip.write_bytes(b"clip")
+            alias = root / "alias"
+            try:
+                alias.symlink_to(clip)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            unrelated = root / "alias.mp4"
+            unrelated.write_bytes(b"unrelated")
+            with patch("tescam_cli.cli.resolve_tools", return_value=(Path("ffmpeg"), Path("ffprobe"))), \
+                 patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()), \
+                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                for policy in ("unique", "error", "overwrite"):
+                    result = main([str(source), "-o", str(alias), "--output-conflict", policy, "--dry-run"])
+                    self.assertEqual(result, 1)
+            self.assertEqual(clip.read_bytes(), b"clip")
+            self.assertEqual(unrelated.read_bytes(), b"unrelated")
+            self.assertTrue(alias.is_symlink())
+
+    def test_overwrite_unrelated_symlink_keeps_link_and_replaces_referent(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "clips"
+            source.mkdir()
+            (source / "2026-01-01_00-00-00-front.mp4").write_bytes(b"clip")
+            target = root / "target.mp4"
+            target.write_bytes(b"old")
+            alias = root / "out.mp4"
+            try:
+                alias.symlink_to(target)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            with patch("tescam_cli.cli.resolve_tools", return_value=(Path("ffmpeg"), Path("ffprobe"))), \
+                 patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()), \
+                 patch("tescam_cli.composer.FfmpegRunner", return_value=FakeRunner()), \
+                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                result = main([str(source), "-o", str(alias), "--output-conflict", "overwrite"])
+            self.assertEqual(result, 0)
+            self.assertTrue(alias.is_symlink())
+            self.assertEqual(target.read_bytes(), b"fake")
+
+    def test_unique_skips_numbered_source_alias(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "source.mp4"
+            source.write_bytes(b"clip")
+            final = root / "out.mp4"
+            final.write_bytes(b"old")
+            alias = root / "out-2.mp4"
+            try:
+                alias.symlink_to(source)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            published = []
+            with atomic_output_target(final, policy=OutputConflictPolicy.UNIQUE,
+                                      protected_sources=[source], published=published) as temp:
+                temp.write_bytes(b"new")
+            self.assertEqual(published[0].name, "out-3.mp4")
+            self.assertEqual(source.read_bytes(), b"clip")
+            self.assertTrue(alias.is_symlink())
+
+    def test_interactive_explicit_source_is_refused(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            clip = root / "2026-01-01_00-00-00-front.mp4"
+            clip.write_bytes(b"clip")
+            inputs = [str(root), "", "", "", "", str(clip), "", "", ""]
+            with patch("builtins.input", side_effect=inputs), \
+                 patch("tescam_cli.cli.resolve_tools", return_value=(Path("ffmpeg"), Path("ffprobe"))), \
+                 patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()), \
+                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                result = main(["--interactive", "--dry-run"])
+            self.assertEqual(result, 1)
+            self.assertEqual(clip.read_bytes(), b"clip")
+
+    def test_interactive_preserves_original_basename_for_unique_retry(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "2026-01-01_00-00-00-front.mp4").write_bytes(b"clip")
+            final = root / "out.mp4"
+            final.write_bytes(b"old")
+            inputs = [str(root), "", "", "", "", str(final), "", "", ""]
+            with patch("builtins.input", side_effect=inputs), redirect_stdout(StringIO()):
+                options = prompt_run_options(Path("ffmpeg"), Path("ffprobe"), DuplicatePolicy.MERGE_BY_TIME,
+                                             OutputConflictPolicy.UNIQUE, FakeMediaProbe())
+            plan = RunPlanBuilder(FakeMediaProbe()).build(options)
+            self.assertEqual(plan.output_base, final)
+            self.assertEqual(plan.output_file.name, "out-2.mp4")
+            plan.output_file.write_bytes(b"late")
+            published = []
+            with atomic_output_target(plan.output_base, policy=plan.output_conflict, published=published) as temp:
+                temp.write_bytes(b"new")
+            self.assertEqual(published[0].name, "out-3.mp4")
+            self.assertEqual(plan.output_file.read_bytes(), b"late")
+
     def test_atomic_output_target_replaces_on_success(self):
         with TemporaryDirectory() as temp_dir:
             final = Path(temp_dir) / "out.mp4"
@@ -181,7 +281,7 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
             # decode the escape; it must reproduce the original resolved path.
             wrapped = f"'{escaped}'"
             decoded = wrapped[1:-1].replace("'\\''", "'")
-            self.assertEqual(decoded, str(path.resolve()))
+            self.assertEqual(decoded, path.resolve().as_posix())
             bad = Path(temp_dir) / "bad\nname.mp4"
             with self.assertRaises(UnsafeConcatPath):
                 validate_ffconcat_path(bad)

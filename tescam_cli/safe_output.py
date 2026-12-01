@@ -90,7 +90,8 @@ def atomic_output_target(
             candidate = final_path if counter == 1 else final_path.with_name(
                 f"{final_path.stem}-{counter}{final_path.suffix}"
             )
-            protect_sources(candidate, protected_sources)
+            if counter == 1 or policy != OutputConflictPolicy.UNIQUE:
+                protect_sources(candidate, protected_sources)
             if policy == OutputConflictPolicy.OVERWRITE:
                 os.replace(temp_path, candidate)
             else:
