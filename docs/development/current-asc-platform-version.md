@@ -148,8 +148,9 @@ VERSION=1.1
 /opt/homebrew/bin/asc review submissions-list --app "$APP_ID"
 ```
 
-Do not release from this handoff. Both 1.1 versions are already submitted and
-waiting for review. The canonical ASC validation reported zero blocking errors;
-it retained only keyword warnings and the App Privacy publication check that
-the public API cannot verify. App Privacy publication remains a manual ASC
-check because the public API does not expose its publish state.
+Both 1.1 versions cleared review and were available for distribution at the
+1 December readback. The 1.1 submission validation reported zero blocking
+errors and flagged keywords and App Privacy publication for follow-up. App
+Privacy publication remains a manual check because the public API does not
+expose its publish state. Follow the current candidate receipt and release
+authority for any future submission.
