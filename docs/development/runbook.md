@@ -47,11 +47,11 @@ Inspect the resulting fixture changes. Fixture parity, native tests and a succes
 
 ## Native app
 
-Use Xcode on macOS. Both native scripts source a build environment before invoking Xcode. Set `TESCAM_BUILD_ENV` to a compatible environment script; they also recognise the maintainer's existing fallback configured in the scripts (`build-env.sh` under `BOLYKI_SOURCE_ROOT`, default `~/dev/source`). DerivedData goes under `XCODE_DERIVED_DATA_PATH` (or `TESCAM_DERIVED_DATA`); the scripts stop when neither is set instead of falling back to a home path. Run them through Clean Development: `clean-development run --session session-only -- script/test_native.sh`. A missing environment is a setup blocker, not a reason to bypass the scripts with ad hoc build commands.
+Use Xcode on macOS. Both native scripts source `TESCAM_BUILD_ENV` when set. Otherwise they check for `build-env.sh` in `BOLYKI_SOURCE_ROOT` (default `~/dev/source`), then `~/dev/machine/bin`. Set `XCODE_DERIVED_DATA_PATH` or `TESCAM_DERIVED_DATA` to a routed build location. On the managed Mac, use the existing Xcode gate for builds and tests.
 
 ```sh
-script/test_native.sh
-script/build_and_run.sh
+hostload run --pool xcode --label tescam-tests --strict -- env TESCAM_XCODE_JOBS=4 script/test_native.sh
+hostload run --pool xcode --label tescam-build --strict -- script/build_and_run.sh
 ```
 
 The test script builds for testing, runs `TescamTests`, then runs `TescamUITests`. The run script stops an existing Tescam process, builds the macOS app and launches it. `.codex/environments/environment.toml` uses that run script.

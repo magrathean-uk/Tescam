@@ -1,7 +1,6 @@
 # Tescam — Current App Store Connect Release
 
-This is the maintained handoff for the 1.1 train (1.0.1 is live on iOS, `READY_FOR_SALE`, build 8; macOS
-1.0.1 was withdrawn from review and replaced by 1.1). Read the identifiers back from ASC before any
+App Store Connect readback on 1 December 2026 confirmed Tescam 1.1, build 9, was available on iOS, iPadOS and macOS. Read the identifiers back from ASC before any
 future mutation because version, build, localization, screenshot-set, and review-submission IDs are
 environment-specific.
 
@@ -21,7 +20,8 @@ four Mac screenshots).
 - Copyright: `2026 MAGRATHEAN UK LTD`
 - Release mode: `AFTER_APPROVAL` (automatic)
 - Export compliance: `usesNonExemptEncryption = false` on both builds (set with `asc builds update`)
-- Submitted 26 Nov 2026 07:31 (iOS) and 07:32 GMT (macOS); both versions `WAITING_FOR_REVIEW`
+- Submitted 26 November 2026 at 07:31 GMT (iOS) and 07:32 GMT (macOS).
+- Read back on 1 December 2026. Both platforms reported `READY_FOR_DISTRIBUTION` (also rendered as `READY_FOR_SALE`) with build 9 `VALID`.
 
 | | iOS and iPadOS | macOS |
 | --- | --- | --- |
