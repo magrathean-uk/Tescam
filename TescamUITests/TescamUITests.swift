@@ -77,14 +77,18 @@ final class TescamUITests: XCTestCase {
     search.click()
     search.typeText("Drive")
 
-    let rows = app.buttons.matching(identifier: "event-row")
+    // SwiftUI exposes these sidebar buttons as List rows in macOS AX.
+    let rows = app.descendants(matching: .row).matching(
+      NSPredicate(format: "label CONTAINS[c] %@", "Sample route")
+    )
     let twoRows = NSPredicate(format: "count == 2")
     expectation(for: twoRows, evaluatedWith: rows)
     waitForExpectations(timeout: 5)
-    let playhead = app.descendants(matching: .any)["timeline-playhead"]
+    let playhead = app.descendants(matching: .any)["merged-timeline-track"]
     XCTAssertTrue(playhead.waitForExistence(timeout: 5))
     XCTAssertEqual(playhead.value as? String, "00:00:00")
-    rows.element(boundBy: 1).click()
+    // The label is at the leading edge; the row centre can fall outside it.
+    rows.element(boundBy: 1).coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).click()
     let moved = NSPredicate(format: "value == %@", "00:00:24")
     expectation(for: moved, evaluatedWith: playhead)
     waitForExpectations(timeout: 5)
@@ -92,9 +96,11 @@ final class TescamUITests: XCTestCase {
     search.click()
     search.typeKey("a", modifierFlags: .command)
     search.typeText("no matching event")
-    let reset = app.buttons["Clear search and filters"]
+    let reset = app.descendants(matching: .row).matching(
+      NSPredicate(format: "label CONTAINS[c] %@", "Clear search and filters")
+    ).firstMatch
     XCTAssertTrue(reset.waitForExistence(timeout: 5))
-    reset.click()
+    reset.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).click()
     let allRows = NSPredicate(format: "count == 3")
     expectation(for: allRows, evaluatedWith: rows)
     waitForExpectations(timeout: 5)
