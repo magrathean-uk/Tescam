@@ -810,7 +810,9 @@ nonisolated enum EvidenceExporter {
   /// Writes the CSV, GPX and manifest next to the video and returns the files.
   /// Everything is written to temp names first and moved into place only after
   /// the sources have been re-checked and cancellation tested, so a failed or
-  /// cancelled run leaves earlier files alone. The video is never touched; the
+  /// cancelled run leaves earlier files alone. Published companions remain on a
+  /// late failure; without a new manifest they are an incomplete set. The video
+  /// is never touched; the
   /// error names the file at fault. `progress` receives 0...1.
   static func write(
     _ input: EvidenceExportInput,
@@ -821,19 +823,14 @@ nonisolated enum EvidenceExporter {
     shouldCancel: () -> Bool = { false },
     progress: (Double) -> Void = { _ in },
     beforeCSVFlush: () throws -> Void = {},
-    afterPromotion: (URL) throws -> Void = { _ in }
+    afterPromotion: (URL) throws -> Void = { _ in },
+    onPublished: (URL) -> Void = { _ in }
   ) throws -> [URL] {
-    let fm = FileManager.default
     var temps: [EvidenceStreamFile] = []
-    var promoted: [(url: URL, device: dev_t, inode: ino_t)] = []
+    var promoted: [URL] = []
     func cleanup() {
+      // Public names may have been replaced by another process. Never unlink them.
       temps.forEach { $0.discard() }
-      for item in promoted {
-        var info = stat()
-        if lstat(item.url.path, &info) == 0, info.st_dev == item.device, info.st_ino == item.inode {
-          try? fm.removeItem(at: item.url)
-        }
-      }
     }
 
     do {
@@ -941,19 +938,42 @@ nonisolated enum EvidenceExporter {
       }
       if shouldCancel() { throw EvidenceError.cancelled }
 
-      // Manifest last: its presence means the set is complete.
-      for file in temps.dropLast() + [manifestFile] {
-        var info = stat()
-        guard lstat(file.tempURL.path, &info) == 0 else {
+      var publishedChecks: [(url: URL, device: dev_t, inode: ino_t, fingerprint: FileFingerprint)] = []
+      // The manifest is the commit point. Never roll back public names: they
+      // can be replaced by another process between inspection and removal.
+      for file in temps.dropLast() {
+        if shouldCancel() { throw EvidenceError.cancelled }
+        var staged = stat()
+        guard lstat(file.tempURL.path, &staged) == 0 else {
           throw EvidenceError.writeFailed(file: file.finalURL.lastPathComponent, detail: "Temporary file is unavailable.")
         }
         try file.promote()
-        promoted.append((file.finalURL, info.st_dev, info.st_ino))
+        promoted.append(file.finalURL)
+        publishedChecks.append((file.finalURL, staged.st_dev, staged.st_ino,
+                                FileFingerprint(sha256: file.sha256, byteCount: file.byteCount)))
+        onPublished(file.finalURL)
         try afterPromotion(file.finalURL)
       }
       if shouldCancel() { throw EvidenceError.cancelled }
+      for item in publishedChecks {
+        var before = stat()
+        guard lstat(item.url.path, &before) == 0,
+              before.st_dev == item.device, before.st_ino == item.inode else {
+          throw EvidenceError.writeFailed(file: item.url.lastPathComponent, detail: "Published companion changed before the manifest was saved.")
+        }
+        let fingerprint = try FileHasher.fingerprint(of: item.url, shouldCancel: shouldCancel)
+        var after = stat()
+        guard fingerprint == item.fingerprint, lstat(item.url.path, &after) == 0,
+              after.st_dev == item.device, after.st_ino == item.inode else {
+          throw EvidenceError.writeFailed(file: item.url.lastPathComponent, detail: "Published companion changed before the manifest was saved.")
+        }
+      }
+      if shouldCancel() { throw EvidenceError.cancelled }
+      try manifestFile.promote()
+      promoted.append(manifestFile.finalURL)
+      onPublished(manifestFile.finalURL)
       progress(1)
-      return promoted.map(\.url)
+      return promoted
     } catch let error as EvidenceError {
       cleanup()
       throw error
