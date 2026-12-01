@@ -2248,7 +2248,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       )
     }
     if overlayOptions.needsTelemetry {
-      let telemetryURL = telemetrySourceURL(for: set)
+      let telemetryURL = usage?.recordOverlaySource(for: set) ?? EvidenceExporter.telemetrySourceURL(for: set)
       let timeline = telemetryURL.flatMap { telemetryTimeline(for: $0) }
       let frame = timeline?.closest(to: max(0, localSeconds) * 1000.0)
       let telemetry = frame.map { TelemetryDisplayModel(sei: $0.sei) }
@@ -2278,10 +2278,6 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
           ) else { return }
     body(context)
-  }
-
-  private func telemetrySourceURL(for set: ClipSet) -> URL? {
-    set.file(for: .front) ?? set.file(for: .back) ?? set.files.values.sorted { $0.path < $1.path }.first
   }
 
   private func telemetryTimeline(for url: URL) -> TelemetryTimeline? {

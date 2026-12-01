@@ -350,7 +350,9 @@ struct EvidenceFilesTests {
     let original = Data("original".utf8)
     let replacement = Data("replaced".utf8)
     try original.write(to: clip)
-    let date = try #require(try FileManager.default.attributesOfItem(atPath: clip.path)[.modificationDate] as? Date)
+    let date = Date(timeIntervalSince1970: 1_775_650_200)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: clip.path)
+    #expect(try FileManager.default.attributesOfItem(atPath: clip.path)[.modificationDate] as? Date == date)
     let start = Date(timeIntervalSince1970: 1_775_650_200)
     let output = root.url.appendingPathComponent("video.mp4")
     let movie = Data("finished movie".utf8)
@@ -373,6 +375,42 @@ struct EvidenceFilesTests {
     #expect(try Data(contentsOf: unrelated) == Data("keep".utf8))
     #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: output).path))
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).sorted() == ["source-front.mp4", "unrelated", "video.mp4"])
+  }
+
+  @Test func rearOnlyExportChecksFrontOverlaySourceWithoutAddingCameraTrack() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let front = root.url.appendingPathComponent("front.mp4")
+    let rear = root.url.appendingPathComponent("rear.mp4")
+    try Data("front123".utf8).write(to: front)
+    try Data("rear".utf8).write(to: rear)
+    let date = Date(timeIntervalSince1970: 1_775_650_200)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: front.path)
+    let output = root.url.appendingPathComponent("video.mp4")
+    let movie = Data("movie".utf8)
+    try movie.write(to: output)
+    let set = ClipSet(timestamp: "t", date: date, duration: 5, files: [.front: front, .back: rear])
+    var input = evidenceInput(output: output, sets: [set], cameras: [.back], root: root.url, start: date, privacy: true)
+    input.overlays = ExportOverlayOptions(telemetryHUD: true, privacyMask: true)
+    let usage = EvidenceSourceUsage()
+    usage.record(url: rear, camera: .back, clipStart: date)
+    let prepared = try EvidenceExporter.prepare(input)
+    #expect(prepared.sources[front.path] != nil)
+    #expect(usage.recordOverlaySource(for: set) == front)
+
+    let written = try EvidenceExporter.write(input, prepared: prepared, usage: usage)
+    let manifest = try json(try #require(written.last))
+    let sources = try #require(manifest["source_clips"] as? [[String: Any]])
+    #expect(sources.map { $0["path"] as? String } == ["rear.mp4"])
+    try FileManager.default.removeItem(at: try #require(written.last))
+
+    try Data("changed!".utf8).write(to: front)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: front.path)
+    #expect(throws: EvidenceError.sourceChanged(file: front.lastPathComponent)) {
+      try EvidenceExporter.write(input, prepared: prepared, usage: usage)
+    }
+    #expect(try Data(contentsOf: output) == movie)
+    #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: output).path))
   }
 
   @Test func stableSourceMatchesIndependentDigestAndPostCheckCancellationCleansStaging() throws {
