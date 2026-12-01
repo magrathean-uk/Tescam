@@ -220,7 +220,8 @@ struct ExportStore {
     cameraTrack: CameraTrack = .empty,
     isPreviewSample: Bool = false,
     evidenceFiles: Bool = false,
-    evidenceSourceRoots: [URL] = []
+    evidenceSourceRoots: [URL] = [],
+    preserveChosenFileURL: Bool = false
   ) -> ExportRequest? {
     guard !sets.isEmpty else { return nil }
     let useExpandedGrid: Bool
@@ -236,7 +237,7 @@ struct ExportStore {
     }
     return ExportRequest(
       sets: sets,
-      outputURL: resolvedOutputURL(
+      outputURL: preserveChosenFileURL ? chosenURL : resolvedOutputURL(
         chosenURL: chosenURL,
         preferredFilename: defaultFilename(
           sets: sets,
@@ -885,7 +886,7 @@ final class AppState: ObservableObject {
           return
         }
       }
-      self.exportRange(to: url, previewOnly: previewOnly, queued: queued)
+      self.exportRange(to: url, previewOnly: previewOnly, queued: queued, preserveChosenFileURL: !exportsFolder)
     }
     #else
     // On iPad, export to app scratch space, then offer share.
@@ -1494,8 +1495,8 @@ final class AppState: ObservableObject {
     return preset
   }
 
-  private func exportRange(to chosenURL: URL, previewOnly: Bool, queued: Bool) {
-    guard let request = makeExportRequest(for: chosenURL, previewOnly: previewOnly) else {
+  private func exportRange(to chosenURL: URL, previewOnly: Bool, queued: Bool, preserveChosenFileURL: Bool = false) {
+    guard let request = makeExportRequest(for: chosenURL, previewOnly: previewOnly, preserveChosenFileURL: preserveChosenFileURL) else {
       errorMessage = "No clips found in the selected range."
       showError = true
       return
@@ -1545,7 +1546,7 @@ final class AppState: ObservableObject {
     )
   }
 
-  private func makeExportRequest(for chosenURL: URL, previewOnly: Bool = false) -> ExportRequest? {
+  private func makeExportRequest(for chosenURL: URL, previewOnly: Bool = false, preserveChosenFileURL: Bool = false) -> ExportRequest? {
     let sets = selectedSetsForExport
     let startDate = trimStartDate
     let overlayOptions = effectiveExportOverlayOptions
@@ -1579,7 +1580,8 @@ final class AppState: ObservableObject {
       cameraTrack: cameraTrack,
       isPreviewSample: previewOnly,
       evidenceFiles: evidenceFilesEnabled && !previewOnly,
-      evidenceSourceRoots: sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs
+      evidenceSourceRoots: sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs,
+      preserveChosenFileURL: preserveChosenFileURL
     )
   }
 
