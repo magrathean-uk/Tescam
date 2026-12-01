@@ -248,8 +248,8 @@ struct TescamTests {
 
   @Test func compactControlsStayVisuallySmallButKeepTouchTargets() async throws {
     #expect(TescamTheme.Metrics.cardCorner == 10)
-    #expect(TescamTheme.Metrics.controlCorner == 7)
-    #expect(TescamTheme.Metrics.compactCorner == 7)
+    #expect(TescamTheme.Metrics.controlCorner == MagraRadius.card)
+    #expect(TescamTheme.Metrics.compactCorner == MagraRadius.card)
     #expect(CompactControlSize.command.visualHeight == TescamTheme.Metrics.compactControlHeight)
     #expect(CompactControlSize.command.maxWidth == 152)
     #expect(CompactControlSize.chip.visualHeight == TescamTheme.Metrics.compactControlHeight)
