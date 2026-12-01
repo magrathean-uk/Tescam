@@ -64,6 +64,14 @@ Native export is the app's shipping export path. Keep export plans, preflight, p
 
 Debug builds accept `TESCAM_DEBUG_SOURCE` for a local source folder. `TESCAM_UI_TEST_MODE=blank` exercises onboarding; `TESCAM_UI_TEST_MODE=sample` supplies the sample timeline. Keep diagnostics local and use the app's Show Log action after a failed or cancelled export.
 
+For moving, shareable acceptance footage, install FFmpeg with `libx264` and run:
+
+```sh
+python3 script/make_incident_sample.py "$TMPDIR/tescam-incident-sample"
+```
+
+The destination must be a new directory outside a Git checkout; choose a different name or remove your own disposable sample before re-running. Open its `four-camera` or `six-camera` folder with the app's normal Open Folder action. Each contains two synthetic events, with the second missing one angle. The first trigger is `2026-01-01 00:00:06`, so a five-second pre/post selection spans `00:00:01` to `00:00:11`; the second trigger is `00:00:26`. The coloured moving blocks, camera labels and frame/time markers are generated, with no real footage, location or device identifiers. Event times and structure are repeatable; encoded bytes can vary with FFmpeg versions. Keep generated media outside Git.
+
 For playback, layout or export changes, verify the affected flow with representative footage: source selection, gaps and duplicates, camera selection, range selection, export, cancellation and output conflicts. Mobile UI changes also need checks in portrait and landscape with safe areas intact. Keep the manual codec picker and Engrave telemetry control.
 
 ## Existing CI
