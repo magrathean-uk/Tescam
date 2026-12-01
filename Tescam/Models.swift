@@ -610,6 +610,7 @@ struct ExportRequest: Identifiable {
   let evidenceFiles: Bool
   /// Folders the user chose; source clip paths in the manifest are relative to them.
   let evidenceSourceRoots: [URL]
+  let evidenceTimeZone: TimeZone
 
   init(
     sets: [ClipSet],
@@ -628,7 +629,8 @@ struct ExportRequest: Identifiable {
     cameraTrack: CameraTrack = .empty,
     isPreviewSample: Bool = false,
     evidenceFiles: Bool = false,
-    evidenceSourceRoots: [URL] = []
+    evidenceSourceRoots: [URL] = [],
+    evidenceTimeZone: TimeZone = .current
   ) {
     self.sets = sets
     self.outputURL = outputURL
@@ -647,6 +649,7 @@ struct ExportRequest: Identifiable {
     self.isPreviewSample = isPreviewSample
     self.evidenceFiles = evidenceFiles
     self.evidenceSourceRoots = evidenceSourceRoots
+    self.evidenceTimeZone = evidenceTimeZone
   }
 
   var totalParts: Int {
@@ -1737,6 +1740,7 @@ nonisolated struct ClipIndex {
   let camerasFound: Set<Camera>
   let layoutProfile: CameraLayoutProfile
   let duplicateSummary: DuplicateResolutionSummary
+  var timeZone: TimeZone = .current
 
   var duplicateFileCount: Int {
     duplicateSummary.duplicateFileCount
@@ -1801,7 +1805,7 @@ extension ClipIndex {
       }
       return DomainClipSetManifest(
         timestamp: set.timestamp,
-        startTime: Self.contractTimestamp(set.date),
+        startTime: Self.contractTimestamp(set.date, timeZone: timeZone),
         cameras: cameras.map(\.rawValue),
         files: files
       )
@@ -1818,10 +1822,10 @@ extension ClipIndex {
     )
   }
 
-  private static func contractTimestamp(_ date: Date) -> String {
+  private static func contractTimestamp(_ date: Date, timeZone: TimeZone) -> String {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone.current
+    formatter.timeZone = timeZone
     formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
     return formatter.string(from: date)
   }

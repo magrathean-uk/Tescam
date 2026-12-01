@@ -596,7 +596,8 @@ extension ExportPlan {
       codec: codec,
       cameraCutCount: cameraTrack.keyframes.count,
       overlays: overlayOptions,
-      includeTelemetryFiles: !overlayOptions.privacyMask
+      includeTelemetryFiles: !overlayOptions.privacyMask,
+      timeZone: evidenceTimeZone
     )
   }
 }

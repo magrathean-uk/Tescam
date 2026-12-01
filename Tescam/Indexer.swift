@@ -14,10 +14,10 @@ final class ClipIndexer {
     return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
   }()
 
-  private static nonisolated func makeDateFormatter() -> DateFormatter {
+  private static nonisolated func makeDateFormatter(timeZone: TimeZone) -> DateFormatter {
     let df = DateFormatter()
     df.locale = Locale(identifier: "en_US_POSIX")
-    df.timeZone = TimeZone.current
+    df.timeZone = timeZone
     df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
     return df
   }
@@ -29,6 +29,7 @@ final class ClipIndexer {
   static nonisolated func index(
     inputURLs: [URL],
     duplicatePolicy: DuplicateClipPolicy = .mergeByTime,
+    timeZone: TimeZone = .current,
     progress: @escaping (Int) -> Void
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
@@ -116,10 +117,12 @@ final class ClipIndexer {
 
       // Pass 3: build the index in deterministic order. parseClipFile now hits
       // the warmed cache, so this pass does no blocking media I/O.
+      let dateFormatter = makeDateFormatter(timeZone: timeZone)
       for fileURL in orderedURLs {
         parseClipFile(
           fileURL,
           duplicatePolicy: duplicatePolicy,
+          dateFormatter: dateFormatter,
           into: &map,
           keepAllSets: &keepAllSets,
           keepAllPrimaryIndexByTimestamp: &keepAllPrimaryIndexByTimestamp,
@@ -177,7 +180,8 @@ final class ClipIndexer {
           duplicateFileCount: duplicateFileCount,
           duplicateTimestampCount: duplicateTimestampCount,
           overlapMinuteCount: overlapMinuteCount
-        )
+        ),
+        timeZone: timeZone
       )
     }
   }
@@ -220,6 +224,7 @@ final class ClipIndexer {
   private static nonisolated func parseClipFile(
     _ fileURL: URL,
     duplicatePolicy: DuplicateClipPolicy,
+    dateFormatter: DateFormatter,
     into map: inout [String: IndexedClipSetBuilder],
     keepAllSets: inout [ClipSet],
     keepAllPrimaryIndexByTimestamp: inout [String: Int],
@@ -238,7 +243,7 @@ final class ClipIndexer {
     let name = fileURL.lastPathComponent
     guard let match = firstMatch(in: name) else { return }
     let timestamp = match.timestamp
-    guard let date = makeDateFormatter().date(from: timestamp) else { return }
+    guard let date = dateFormatter.date(from: timestamp) else { return }
     let camera = match.camera
     let metadata = probeMetadata(for: fileURL, cache: &metadataCache)
 
