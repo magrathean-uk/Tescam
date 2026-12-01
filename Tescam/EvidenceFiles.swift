@@ -164,6 +164,14 @@ nonisolated enum EvidenceFormat {
     formatter(timeZone: timeZone, fractional: fractional).string(from: date)
   }
 
+  static func rangeDescription(start: Date, end: Date, timeZone: TimeZone) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return "\(formatter.string(from: start))  ->  \(formatter.string(from: end))"
+  }
+
   static func offsetText(for timeZone: TimeZone, at date: Date) -> String {
     let seconds = timeZone.secondsFromGMT(for: date)
     let minutes = abs(seconds) / 60
@@ -586,7 +594,7 @@ extension ExportPlan {
       trimEndDate: trimEndDate,
       trimStartSeconds: trimStartSeconds,
       trimEndSeconds: trimEndSeconds,
-      rangeText: selectedRangeText,
+      rangeText: EvidenceFormat.rangeDescription(start: trimStartDate, end: trimEndDate, timeZone: evidenceTimeZone),
       layout: layoutRequest.rawValue,
       useSixCam: useSixCam,
       canvasWidth: Int(canvasSize.width.rounded()),
