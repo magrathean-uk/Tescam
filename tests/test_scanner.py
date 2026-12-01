@@ -118,6 +118,31 @@ class ScannerTests(unittest.TestCase):
             )
         )
 
+    def test_impossible_calendar_date_does_not_hide_valid_clips(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for name in (
+                "2026-01-01_00-00-00-front.mp4",
+                "2026-01-01_00-00-00-rear.mp4",
+                "2026-02-30_00-00-00-left.mp4",
+            ):
+                (root / name).write_bytes(b"synthetic")
+            for policy in DuplicatePolicy:
+                with self.subTest(policy=policy):
+                    result = scan_source(root, duplicate_policy=policy)
+                    self.assertEqual(result.cameras, {Camera.FRONT, Camera.BACK})
+                    self.assertEqual(len(result.clip_sets), 1)
+                    self.assertEqual(set(result.clip_sets[0].files), {Camera.FRONT, Camera.BACK})
+
+    def test_only_impossible_calendar_dates_report_no_clips(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "2026-02-30_00-00-00-front.mp4").write_bytes(b"synthetic")
+            for policy in DuplicatePolicy:
+                with self.subTest(policy=policy):
+                    with self.assertRaisesRegex(RuntimeError, "No Tescam clips found"):
+                        scan_source(root, duplicate_policy=policy)
+
     def test_scan_ignores_hidden_path_components(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
