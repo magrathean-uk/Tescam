@@ -504,23 +504,32 @@ def resolve_output_path(
     protected_sources: Optional[list[Path]] = None,
     apply_policy: bool = True,
 ) -> Path:
+    sources = protected_sources or ()
     if output_arg:
         raw_path = Path(output_arg).expanduser()
         raw_path = raw_path.parent.resolve() / raw_path.name
         if raw_path.exists() and raw_path.is_dir():
             path = raw_path / default_output_filename(mode, start_time, end_time)
         else:
-            protect_sources(raw_path, protected_sources or ())
+            protect_sources(raw_path, sources)
             path = raw_path
-            if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
-                path = path.resolve()
-        if path.suffix.lower() != ".mp4":
-            path = path.with_suffix(".mp4")
-        protect_sources(path, protected_sources or ())
-        return apply_output_conflict_policy(path, output_conflict) if apply_policy else path
-    output_dir = source_dir / "output"
-    path = output_dir.resolve() / default_output_filename(mode, start_time, end_time)
-    protect_sources(path, protected_sources or ())
+    else:
+        output_dir = source_dir / "output"
+        path = output_dir.resolve() / default_output_filename(mode, start_time, end_time)
+
+    if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
+        protect_sources(path, sources)
+        path = path.resolve()
+    if path.suffix.lower() != ".mp4":
+        path = path.with_suffix(".mp4")
+    protect_sources(path, sources)
+    if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
+        # Normalising a name can reveal another alias. Keep an MP4 alias
+        # intact and avoid replacing either a link or a non-MP4 referent.
+        target = path.resolve()
+        if target.suffix.lower() != ".mp4":
+            raise RuntimeError(f"Output alias does not point to an MP4: {path}. Choose a new output path.")
+        path = target
     return apply_output_conflict_policy(path, output_conflict) if apply_policy else path
 
 
