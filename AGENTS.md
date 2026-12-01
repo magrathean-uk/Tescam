@@ -20,8 +20,8 @@ Purpose: multi-camera dashcam footage browser and exporter for macOS, iPhone and
 - Resource licences are in `Tescam/Resources/LICENSES.md`; release and App Store records are in `docs/development/`.
 
 ## Versions
-- App: `MARKETING_VERSION` 1.1, build (`CURRENT_PROJECT_VERSION`) 9 in the Xcode project; this is the App Store version (1.0 shipped as build 7, 1.0.1 as build 8). Existing tag `v1` is a lightweight marker (commit 0d1a7b8); the lead tags the 1.1 shipping commit `v1.1.0`.
-- CLI: `pyproject.toml` version 0.1.0 is a separate number for the Python package. Do not align the two.
+- App candidate: `MARKETING_VERSION` 1.1.1 and `CURRENT_PROJECT_VERSION` 10 in the Xcode project. The App Store version recorded on 1 December 2026 is 1.1 build 9, tagged `v1.1.0`.
+- CLI: `pyproject.toml` holds the separate Python package version.
 - No GitHub Releases. Release tags are annotated `vX.Y.Z` on the shipping commit; only `vX.Y.Z` tags are pushed (public repo).
 
 ## Continuity

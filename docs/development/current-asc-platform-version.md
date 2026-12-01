@@ -4,6 +4,12 @@ App Store Connect readback on 1 December 2026 confirmed Tescam 1.1, build 9, was
 future mutation because version, build, localization, screenshot-set, and review-submission IDs are
 environment-specific.
 
+## Local candidate
+
+The Xcode project prepares Tescam 1.1.1, build 10, for both app targets. App Store
+Connect had no version 1.1.1 or build 10 record when checked on 1 December 2026.
+This candidate remains local pending signed-device acceptance and the release decision.
+
 ## Release summary
 
 Tescam 1.1 adds Evidence files: an export option that writes, next to each export, a manifest with
