@@ -188,7 +188,7 @@ struct EvidenceFilesTests {
     let request = try #require(ExportStore().makeRequest(
       sets: index.sets, chosenURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 5, trimStartDate: set.date,
-      trimEndDate: set.date.addingTimeInterval(5), selectedRangeText: "range", partialClipCount: 0,
+      trimEndDate: set.date.addingTimeInterval(5), selectedRangeText: "2026-07-01 11:00:00  ->  2026-07-01 11:00:05", partialClipCount: 0,
       evidenceFiles: true, evidenceSourceRoots: [root.url], evidenceTimeZone: index.timeZone,
       preserveChosenFileURL: true
     ))
@@ -204,12 +204,27 @@ struct EvidenceFilesTests {
     #expect(basis["utc_offset_at_range_start"] as? String == "+01:00")
     #expect(range["start_local"] as? String == "2026-07-01T12:00:00.000+01:00")
     #expect(range["start_utc"] as? String == "2026-07-01T11:00:00.000Z")
+    #expect(range["description"] as? String == "2026-07-01 12:00:00  ->  2026-07-01 12:00:05")
     #expect(sources.first?["clip_start_local"] as? String == "2026-07-01T12:00:00.000+01:00")
     #expect(sources.first?["clip_start_utc"] as? String == "2026-07-01T11:00:00.000Z")
     let csvURL = try #require(files.first { $0.lastPathComponent.hasSuffix("telemetry.csv") })
     let csv = text(try Data(contentsOf: csvURL))
     #expect(csv.contains("2026-07-01T11:00:00.000Z"))
     #expect(csv.contains("2026-07-01T12:00:00.000+01:00"))
+
+    // Two real filenames straddle London's spring transition, one second apart.
+    let before = root.url.appendingPathComponent("2026-03-29_00-59-59-front.mp4")
+    let after = root.url.appendingPathComponent("2026-03-29_02-00-00-front.mp4")
+    try Data("synthetic".utf8).write(to: before)
+    try Data("synthetic".utf8).write(to: after)
+    let boundary = try ClipIndexer.index(inputURLs: [before, after], timeZone: london) { _ in }
+    let first = try #require(boundary.sets.first)
+    let last = try #require(boundary.sets.last)
+    #expect(last.date.timeIntervalSince(first.date) == 1)
+    #expect(EvidenceFormat.offsetText(for: boundary.timeZone, at: first.date) == "+00:00")
+    #expect(EvidenceFormat.offsetText(for: boundary.timeZone, at: last.date) == "+01:00")
+    #expect(EvidenceFormat.rangeDescription(start: first.date, end: last.date, timeZone: boundary.timeZone)
+      == "2026-03-29 00:59:59  ->  2026-03-29 02:00:00")
   }
 
   @Test func csvAndGpxFromSamples() throws {
