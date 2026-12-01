@@ -86,8 +86,9 @@ final class TescamUITests: XCTestCase {
     let playhead = app.descendants(matching: .any)["timeline-playhead"]
     XCTAssertTrue(playhead.waitForExistence(timeout: 5))
     playhead.click()
+    let playheadBefore = try XCTUnwrap(playhead.value as? String)
     playhead.typeKey(.rightArrow, modifierFlags: [])
-    let advanced = NSPredicate(format: "value == %@", "00:00:01")
+    let advanced = NSPredicate(format: "value == %@", clockText(seconds(in: playheadBefore) + 1))
     expectation(for: advanced, evaluatedWith: playhead)
     waitForExpectations(timeout: 5)
 
@@ -97,15 +98,41 @@ final class TescamUITests: XCTestCase {
     XCTAssertTrue(rangeEnd.exists)
     rangeStart.click()
     let startBefore = try XCTUnwrap(rangeStart.value as? String)
+    let endBeforeStartAdjustment = try XCTUnwrap(rangeEnd.value as? String)
     rangeStart.typeKey(.rightArrow, modifierFlags: [])
-    XCTAssertNotEqual(rangeStart.value as? String, startBefore)
+    let startAdvanced = NSPredicate(
+      format: "value == %@", clockText(min(seconds(in: startBefore) + 1, seconds(in: endBeforeStartAdjustment)))
+    )
+    expectation(for: startAdvanced, evaluatedWith: rangeStart)
+    waitForExpectations(timeout: 5)
+    XCTAssertEqual(rangeEnd.value as? String, endBeforeStartAdjustment)
     rangeEnd.click()
     let endBefore = try XCTUnwrap(rangeEnd.value as? String)
+    let startBeforeEndAdjustment = try XCTUnwrap(rangeStart.value as? String)
     rangeEnd.typeKey(.leftArrow, modifierFlags: [])
-    XCTAssertNotEqual(rangeEnd.value as? String, endBefore)
+    let endRetreated = NSPredicate(
+      format: "value == %@", clockText(max(seconds(in: startBeforeEndAdjustment), seconds(in: endBefore) - 1))
+    )
+    expectation(for: endRetreated, evaluatedWith: rangeEnd)
+    waitForExpectations(timeout: 5)
+    XCTAssertEqual(rangeStart.value as? String, startBeforeEndAdjustment)
+    rangeStart.click()
+    let retainedEnd = try XCTUnwrap(rangeEnd.value as? String)
+    for _ in 0..<35 {
+      rangeStart.typeKey(.rightArrow, modifierFlags: [])
+    }
+    XCTAssertEqual(rangeEnd.value as? String, retainedEnd)
     #else
     throw XCTSkip("macOS keyboard controls")
     #endif
+  }
+
+  private func seconds(in time: String) -> Int {
+    time.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+  }
+
+  private func clockText(_ seconds: Int) -> String {
+    String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
   }
 
   @MainActor
