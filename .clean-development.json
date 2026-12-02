@@ -4,5 +4,32 @@
   "enabled": true,
   "heavy": false,
   "buildDirs": [],
-  "depDirs": []
+  "depDirs": [],
+  "lanes": {
+    "cli-tests-linux": {
+      "host": "linux",
+      "cmd": "python3 -m unittest discover tests",
+      "reason": "dependency-light Python CLI, CI already runs it on ubuntu; 2 Dec 2026 first Hostman run: 134 of 141 pass, ffmpeg absent on the box (FFmpeg tests skip) and 5 Swift-invariant tests need Tescam/ sources synced; the WSL run at f4d9d90 is the full-gate evidence"
+    },
+    "cli-tests-windows": {
+      "host": "windows",
+      "cmd": "python3 -m unittest discover tests",
+      "reason": "CLI ships on Windows (tescam-cli.bat, classifiers)"
+    },
+    "domain-contract": {
+      "host": "linux",
+      "cmd": "python3 -m unittest tests.test_domain_contract",
+      "reason": "shared Swift/Python fixture contract, Python side"
+    },
+    "native-tests": {
+      "host": "mac",
+      "cmd": "script/test_native.sh",
+      "reason": "Xcode TescamTests, SwiftUI/AVFoundation macOS app needs xcodebuild"
+    },
+    "diff-check": {
+      "host": "linux",
+      "cmd": "git diff --check",
+      "reason": "whitespace check, host independent"
+    }
+  }
 }
