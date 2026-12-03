@@ -331,8 +331,7 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         view_source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
         self.assertIn('trimInputField("In"', view_source)
         self.assertIn('trimInputField("Out"', view_source)
-        self.assertIn('trimField("In"', view_source)
-        self.assertIn('trimField("Out"', view_source)
+        self.assertIn("trimField(title, text: text, field: field)", view_source)
         self.assertIn("applyTrimStartInput", view_source)
         self.assertIn("applyTrimEndInput", view_source)
         self.assertIn("selection: exportPresetBinding", view_source)
@@ -428,9 +427,6 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         self.assertIn("PreviewPanelCard", content)
         self.assertIn("DemoVideoWallPlaceholder", content)
         self.assertIn("currentPreviewNaturalSizes", content)
-        self.assertIn("Color(red: 0.045, green: 0.047, blue: 0.055)", utils)
-        self.assertIn("Color.white.opacity(0.94)", utils)
-        self.assertIn("environment(\\.colorScheme, .dark)", utils)
         self.assertNotIn(".glassEffect(", utils)
         self.assertNotIn("ultraThinMaterial", utils)
         self.assertNotIn("Color(red: 0.965, green: 0.955, blue: 0.935)", utils)
@@ -545,28 +541,23 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # iPhone and iPad. Hard-coded white-on-near-black colours make the app
         # ignore light appearance and diverge from that shared design language.
         source = (SWIFT_SHIPPING_ROOT / "Utils.swift").read_text(encoding="utf-8")
-        ios_colours = source[source.index("#if os(iOS)"):source.index("#else", source.index("#if os(iOS)"))]
-        self.assertIn("Color(uiColor: .systemGroupedBackground)", ios_colours)
-        self.assertIn("Color(uiColor: .secondarySystemGroupedBackground)", ios_colours)
-        self.assertIn("Color(uiColor: .label)", ios_colours)
-        self.assertIn("Color(uiColor: .secondaryLabel)", ios_colours)
-        self.assertNotIn("Color.white.opacity(0.94)", ios_colours)
+        self.assertNotIn("Color.white.opacity(0.94)", source)
+        tokens = (SWIFT_SHIPPING_ROOT / "Design" / "MagraUI" / "MagraTokens.swift").read_text(encoding="utf-8")
+        self.assertIn("Color(uiColor: .systemGroupedBackground)", tokens)
+        self.assertIn("Color(uiColor: .secondarySystemGroupedBackground)", tokens)
 
     def test_theme_uses_teslatlas_card_geometry(self):
         # Justification: a 10pt continuous card with a quiet half-point border
         # is the shared Teslatlas/Tescam surface primitive.
         source = (SWIFT_SHIPPING_ROOT / "Utils.swift").read_text(encoding="utf-8")
-        self.assertIn("static let cardCorner: CGFloat = 10", source)
+        self.assertIn("static let cardCorner: CGFloat = MagraRadius.card", source)
         self.assertIn("lineWidth: 0.5", source)
 
     def test_ios_does_not_force_dark_appearance(self):
-        # Justification: iOS follows the user's system appearance. macOS keeps
-        # its intentionally dark review workspace.
+        # Justification: Both platforms follow the system appearance since the Magra theme.
         source = (SWIFT_SHIPPING_ROOT / "Utils.swift").read_text(encoding="utf-8")
         helper = _swift_block(source, "func preferredTescamColorScheme()")
-        self.assertIn("#if os(macOS)", helper)
-        self.assertIn("environment(\\.colorScheme, .dark)", helper)
-        self.assertIn("#else", helper)
+        self.assertNotIn("colorScheme", helper)
 
     def test_app_store_capture_defines_five_stable_scenes(self):
         # Justification: the ASC artwork must be repeatable from real sample-mode
