@@ -9,7 +9,8 @@
 /* Begin PBXBuildFile section */
 		0D99B7AF17EAC3FC2DE17FE4 /* MetalRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685432F3526330073314B /* MetalRenderer.swift */; };
 		0FBCA1102A1866E4782AE742 /* LICENSES.md in Resources */ = {isa = PBXBuildFile; fileRef = 50C685392F3526330073314B /* LICENSES.md */; };
-		16112D2E1E4A55F25A463C45 /* TelemetryParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685472F3526330073314B /* TelemetryParser.swift */; };
+		7A1C00012F8A00000000A001 /* TescamTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1C00012F8A00000000C001 /* TescamTelemetry */; };
+		7A1C00012F8A00000000A002 /* TescamTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1C00012F8A00000000C002 /* TescamTelemetry */; };
 		195FACF22EF24C7709F0D524 /* Indexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685402F3526330073314B /* Indexer.swift */; };
 		2EB20178CD3CD202893526D6 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685452F3526330073314B /* Models.swift */; };
 		31E19FA2404A5A723BC406D1 /* TelemetryProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B832DA43FCA85C989EFF678 /* TelemetryProcessor.swift */; };
@@ -26,7 +27,6 @@
 		A1B2C3D4E5F6000000000002 /* PortraitComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000001 /* PortraitComponents.swift */; };
 		50C6854A2F3526330073314B /* MetalRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685432F3526330073314B /* MetalRenderer.swift */; };
 		50C6854B2F3526330073314B /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6853E2F3526330073314B /* ContentView.swift */; };
-		50C6854C2F3526330073314B /* TelemetryParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685472F3526330073314B /* TelemetryParser.swift */; };
 		50C6854D2F3526330073314B /* Main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685412F3526330073314B /* Main.swift */; };
 		50C6854E2F3526330073314B /* MetalPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685422F3526330073314B /* MetalPlayerView.swift */; };
 		50C6854F2F3526330073314B /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685452F3526330073314B /* Models.swift */; };
@@ -90,7 +90,6 @@
 		50C685442F3526330073314B /* MetalShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = MetalShaders.metal; sourceTree = "<group>"; };
 		50C685452F3526330073314B /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		50C685462F3526330073314B /* PlaybackController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackController.swift; sourceTree = "<group>"; };
-		50C685472F3526330073314B /* TelemetryParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryParser.swift; sourceTree = "<group>"; };
 		5E1D00012F4A00000000E001 /* EvidenceFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EvidenceFiles.swift; sourceTree = "<group>"; };
 		B37D01012F7C000000000001 /* MagraTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MagraTokens.swift; path = Design/MagraUI/MagraTokens.swift; sourceTree = "<group>"; };
 		B37D01012F7C000000000002 /* MagraTypeAndMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MagraTypeAndMotion.swift; path = Design/MagraUI/MagraTypeAndMotion.swift; sourceTree = "<group>"; };
@@ -131,6 +130,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7A1C00012F8A00000000A001 /* TescamTelemetry in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -153,6 +153,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5E18ECCAC9BDFE1995BB9F3C /* Foundation.framework in Frameworks */,
+				7A1C00012F8A00000000A002 /* TescamTelemetry in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -213,7 +214,6 @@
 				50C685442F3526330073314B /* MetalShaders.metal */,
 				50C685452F3526330073314B /* Models.swift */,
 				50C685462F3526330073314B /* PlaybackController.swift */,
-				50C685472F3526330073314B /* TelemetryParser.swift */,
 				50C685482F3526330073314B /* Utils.swift */,
 				5E1D00012F4A00000000E001 /* EvidenceFiles.swift */,
 				B37D01012F7C000000000001 /* MagraTokens.swift */,
@@ -255,6 +255,9 @@
 			dependencies = (
 			);
 			name = Tescam;
+			packageProductDependencies = (
+				7A1C00012F8A00000000C001 /* TescamTelemetry */,
+			);
 			productName = Tescam;
 			productReference = 508F32862F35259D005B7A80 /* Tescam.app */;
 			productType = "com.apple.product-type.application";
@@ -314,6 +317,9 @@
 			dependencies = (
 			);
 			name = "Tescam iPad";
+			packageProductDependencies = (
+				7A1C00012F8A00000000C002 /* TescamTelemetry */,
+			);
 			productName = Tescam;
 			productReference = 3027438A524246CA2FBF0C46 /* Tescam.app */;
 			productType = "com.apple.product-type.application";
@@ -350,6 +356,9 @@
 			);
 			mainGroup = 508F327D2F35259D005B7A80;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				7A1C00012F8A00000000B001 /* XCLocalSwiftPackageReference "Packages/TescamTelemetry" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 508F32872F35259D005B7A80 /* Products */;
 			projectDirPath = "";
@@ -415,7 +424,6 @@
 				7651D245D03D9627B0901116 /* NativeExportController.swift in Sources */,
 				9D396087622135F7A72945A3 /* PlaybackController.swift in Sources */,
 				4AC0833CC400B8B020F17BB1 /* PlatformFileAccess.swift in Sources */,
-				16112D2E1E4A55F25A463C45 /* TelemetryParser.swift in Sources */,
 				4FC3EC1D1A403F7C27D9DAC2 /* Utils.swift in Sources */,
 				5E1D00012F4A00000000E002 /* EvidenceFiles.swift in Sources */,
 				B37D01012F7C000000000003 /* MagraTokens.swift in Sources */,
@@ -435,7 +443,6 @@
 				50C6854A2F3526330073314B /* MetalRenderer.swift in Sources */,
 				50C6854B2F3526330073314B /* ContentView.swift in Sources */,
 				A7D7A1002F52000100000002 /* MacWorkspaceView.swift in Sources */,
-				50C6854C2F3526330073314B /* TelemetryParser.swift in Sources */,
 				50C6854D2F3526330073314B /* Main.swift in Sources */,
 				50C6854E2F3526330073314B /* MetalPlayerView.swift in Sources */,
 				50C6854F2F3526330073314B /* Models.swift in Sources */,
@@ -902,6 +909,24 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		7A1C00012F8A00000000B001 /* XCLocalSwiftPackageReference "Packages/TescamTelemetry" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/TescamTelemetry;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		7A1C00012F8A00000000C001 /* TescamTelemetry */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TescamTelemetry;
+		};
+		7A1C00012F8A00000000C002 /* TescamTelemetry */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TescamTelemetry;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 508F327E2F35259D005B7A80 /* Project object */;
 }

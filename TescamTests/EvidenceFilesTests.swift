@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Testing
 @testable import Tescam
+import TescamTelemetry
 
 // Evidence files: streaming hash, manifest bytes, CSV/GPX output, and one round
 // trip through the real export controller.

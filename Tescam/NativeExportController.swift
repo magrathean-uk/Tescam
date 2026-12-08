@@ -1,4 +1,5 @@
 import Foundation
+import TescamTelemetry
 import Darwin
 import Combine
 import AVFoundation

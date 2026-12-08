@@ -1,4 +1,5 @@
 import Foundation
+import TescamTelemetry
 import Combine
 import UniformTypeIdentifiers
 
