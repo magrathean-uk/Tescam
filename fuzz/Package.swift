@@ -10,6 +10,7 @@ let telemetry: Target.Dependency = .product(name: "TescamTelemetry", package: "T
 
 let package = Package(
     name: "TescamFuzz",
+    platforms: [.macOS(.v14)],
     products: [
         .executable(name: "mp4_telemetry", targets: ["mp4_telemetry"]),
         .executable(name: "mp4_dump", targets: ["mp4_dump"]),

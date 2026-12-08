@@ -164,6 +164,9 @@ def mp4(count=10, timescale=30000, entries=None, mdhd_version=0, **kw) -> bytes:
 
 # ---------------------------------------------------------------- the seed set
 seeds: dict[str, bytes] = {}
+# Inputs that crash the product today (fuzz/README.md, Known findings). Kept out of the seed corpus so an unpatched build
+# does not die while loading it; they become unit-test fixtures when the product is fixed.
+regressions: dict[str, bytes] = {}
 
 # Plain well-formed clips.
 seeds["timed-10-frames"] = mp4(10)
@@ -212,6 +215,12 @@ seeds["sei-bytes-field-too-long"] = box(b"mdat", lp(sei_nal(sei_proto(0) + varin
 seeds["sei-varint-10-bytes"] = box(b"mdat", lp(sei_nal(varint(1 << 3) + b"\xff" * 9 + b"\x01")))
 seeds["sei-varint-11-bytes"] = box(b"mdat", lp(sei_nal(varint(1 << 3) + b"\xff" * 10 + b"\x01")))
 seeds["sei-varint-truncated"] = box(b"mdat", lp(sei_nal(varint(3 << 3) + b"\xff\xff")))
+HUGE = b"\x80" * 9 + b"\x01"  # varint 2^63: does not fit in Int
+MAX64 = b"\xff" * 9 + b"\x01"  # varint 2^64 - 1
+regressions["sei-gear-varint-2pow63"] = box(b"mdat", lp(sei_nal(varint(2 << 3) + HUGE)))
+regressions["sei-autopilot-varint-max"] = box(b"mdat", lp(sei_nal(varint(10 << 3) + MAX64)))
+regressions["sei-skip-bytes-len-2pow63"] = box(b"mdat", lp(sei_nal(varint((43 << 3) | 2) + HUGE)))
+regressions["sei-skip-bytes-len-intmax"] = box(b"mdat", lp(sei_nal(varint((43 << 3) | 2) + b"\xff" * 8 + b"\x7f")))
 seeds["sei-only-speed"] = box(b"mdat", lp(sei_nal(pb_f32(4, f32(20.0)))))
 seeds["sei-empty-payload"] = box(b"mdat", lp(sei_nal(b"")))
 seeds["sei-long-0x42-run"] = box(b"mdat", lp(sei_nal(sei_proto(0), pad=40)))
@@ -228,6 +237,8 @@ seeds["bad-box-size-too-big"] = FTYP + struct.pack(">I", 0x7FFFFFFF) + b"moov" +
 seeds["bad-box-size-below-header"] = FTYP + struct.pack(">I", 4) + b"moov" + bytes(32)
 seeds["bad-box-size-64bit-huge"] = FTYP + struct.pack(">I", 1) + b"mdat" + struct.pack(">Q", (1 << 62)) + bytes(16)
 seeds["bad-box-size-64bit-small"] = FTYP + struct.pack(">I", 1) + b"mdat" + struct.pack(">Q", 4) + bytes(16)
+regressions["bad-box-size-64bit-overflow"] = FTYP + struct.pack(">I", 1) + b"mdat" + struct.pack(">Q", (1 << 63) - 8) + bytes(16)
+regressions["bad-nested-size-overflow"] = FTYP + box(b"moov", struct.pack(">I", 1) + b"trak" + struct.pack(">Q", (1 << 63) - 1) + bytes(16)) + box(b"mdat", mdat_frames(2))
 seeds["bad-nal-length-too-big"] = FTYP + moov() + box(b"mdat", struct.pack(">I", 0xFFFFFFF0) + SLICE)
 seeds["bad-nal-length-zero"] = FTYP + moov() + box(b"mdat", struct.pack(">I", 0) + lp(SLICE))
 seeds["bad-stts-count-huge"] = FTYP + moov(entries=((0xFFFFFFFF, 1001),) * 3) + box(b"mdat", mdat_frames(4))
@@ -245,10 +256,12 @@ seeds["bad-nested-big-box"] = FTYP + box(b"moov", big_box(b"trak", box(b"mdia", 
 # Bigger: many frames, to give the mutator long NAL runs and a long stts table.
 seeds["timed-300-frames"] = mp4(300, entries=tuple((1, 1001 + (i % 3)) for i in range(300)))
 
-OUT.mkdir(parents=True, exist_ok=True)
-for old in OUT.glob("*"):
-    old.unlink()
-for name, data in seeds.items():
-    assert len(data) < 64 * 1024, name
-    (OUT / name).write_bytes(data)
-print(f"wrote {len(seeds)} seeds to {OUT} ({sum(len(d) for d in seeds.values())} bytes)")
+REG = OUT.parent.parent / "regressions" / OUT.name
+for directory, group in ((OUT, seeds), (REG, regressions)):
+    directory.mkdir(parents=True, exist_ok=True)
+    for old in directory.glob("*"):
+        old.unlink()
+    for name, data in group.items():
+        assert len(data) < 64 * 1024, name
+        (directory / name).write_bytes(data)
+    print(f"wrote {len(group)} files to {directory} ({sum(len(d) for d in group.values())} bytes)")

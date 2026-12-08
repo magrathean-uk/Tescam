@@ -37,6 +37,26 @@ swiftc --version | head -1
 mkdir -p "$FZ/bin" "$FZ/build" "$FZ/cache" "$FZ/tmp"
 export TMPDIR="${TMPDIR:-$FZ/tmp}"
 
+# Known product bugs (fuzz/README.md, "Known findings"): by default the fuzz build uses a patched COPY of the product
+# package (fuzz/patches/*.patch, `git apply`, no repository needed) so the campaign does not burn its cores re-finding
+# crashes that are already written up. FUZZ_APPLY_KNOWN_FIXES=0 builds the product source exactly as it is.
+# The checkout is never modified. $FZ/bin/VARIANT records which one was built.
+VARIANT=product
+if [ "${FUZZ_APPLY_KNOWN_FIXES:-1}" = 1 ] && compgen -G "$HERE/patches/*.patch" >/dev/null; then
+  PATCHED="$FZ/patched-src"
+  rm -rf "$PATCHED"; mkdir -p "$PATCHED"
+  cp -R "$HERE/../Packages" "$PATCHED/Packages"
+  cp -R "$HERE" "$PATCHED/fuzz"
+  for p in "$HERE"/patches/*.patch; do
+    echo "applying $(basename "$p")"
+    (cd "$PATCHED" && git apply --whitespace=nowarn "$p")
+  done
+  HERE="$PATCHED/fuzz"
+  VARIANT=patched
+fi
+echo "variant: $VARIANT"
+echo "$VARIANT" > "$FZ/bin/VARIANT"
+
 cd "$HERE"
 # Fuzzer + ASan on every Swift module, product package included.
 SANITIZE=(-Xswiftc -sanitize=fuzzer,address)

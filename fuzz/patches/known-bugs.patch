@@ -1,0 +1,42 @@
+diff --git a/Packages/TescamTelemetry/Sources/TescamTelemetry/TelemetryParser.swift b/Packages/TescamTelemetry/Sources/TescamTelemetry/TelemetryParser.swift
+index 01537f7..fc06d0b 100644
+--- a/Packages/TescamTelemetry/Sources/TescamTelemetry/TelemetryParser.swift
++++ b/Packages/TescamTelemetry/Sources/TescamTelemetry/TelemetryParser.swift
+@@ -199,6 +199,9 @@ nonisolated extension SafeBinaryReader {
+     guard boxSize >= UInt64(headerSize), boxSize <= UInt64(Int.max) else {
+       throw SafeBinaryReaderError.invalidLength(Int(min(boxSize, UInt64(Int.max))))
+     }
++    guard boxSize <= UInt64(parentEnd - boxStart) else {
++      throw SafeBinaryReaderError.nonAdvancingBox(offset: boxStart)
++    }
+     let boxEnd = boxStart + Int(boxSize)
+     guard boxEnd > boxStart, boxEnd <= parentEnd else {
+       throw SafeBinaryReaderError.nonAdvancingBox(offset: boxStart)
+@@ -421,7 +424,7 @@ nonisolated private enum ProtoSeiDecoder {
+       case 1:
+         if let v = reader.readVarint() { msg.version = UInt32(truncatingIfNeeded: v) } else { return nil }
+       case 2:
+-        if let v = reader.readVarint() { msg.gearState = SeiMetadata.Gear(rawValue: Int(v)) ?? .park } else { return nil }
++        if let v = reader.readVarint() { msg.gearState = Int(exactly: v).flatMap(SeiMetadata.Gear.init(rawValue:)) ?? .park } else { return nil }
+       case 3:
+         if let v = reader.readVarint() { msg.frameSeqNo = v } else { return nil }
+       case 4:
+@@ -437,7 +440,7 @@ nonisolated private enum ProtoSeiDecoder {
+       case 9:
+         if let v = reader.readVarint() { msg.brakeApplied = v != 0 } else { return nil }
+       case 10:
+-        if let v = reader.readVarint() { msg.autopilotState = SeiMetadata.AutopilotState(rawValue: Int(v)) ?? .none } else { return nil }
++        if let v = reader.readVarint() { msg.autopilotState = Int(exactly: v).flatMap(SeiMetadata.AutopilotState.init(rawValue:)) ?? .none } else { return nil }
+       case 11:
+         if let v = reader.readFixed64() { msg.latitudeDeg = Double(bitPattern: v) } else { return nil }
+       case 12:
+@@ -513,8 +516,7 @@ nonisolated private struct ProtoReader {
+       return true
+     case 2:
+       guard let len = readVarint() else { return false }
+-      let l = Int(len)
+-      guard offset + l <= data.count else { return false }
++      guard let l = Int(exactly: len), l <= data.count - offset else { return false }
+       offset += l
+       return true
+     case 5:
