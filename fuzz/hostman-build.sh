@@ -39,10 +39,10 @@ export TMPDIR="${TMPDIR:-$FZ/tmp}"
 
 # Known product bugs (fuzz/README.md, "Known findings"): by default the fuzz build uses a patched COPY of the product
 # package (fuzz/patches/*.patch, `git apply`, no repository needed) so the campaign does not burn its cores re-finding
-# crashes that are already written up. FUZZ_APPLY_KNOWN_FIXES=0 builds the product source exactly as it is.
+# crashes that are already written up (guard on by default, KNOWN-CRASHES.md). FUZZ_STRICT=1 or FUZZ_APPLY_KNOWN_FIXES=0 builds the product source exactly as it is.
 # The checkout is never modified. $FZ/bin/VARIANT records which one was built.
 VARIANT=product
-if [ "${FUZZ_APPLY_KNOWN_FIXES:-1}" = 1 ] && compgen -G "$HERE/patches/*.patch" >/dev/null; then
+if [ "${FUZZ_STRICT:-0}" != 1 ] && [ "${FUZZ_APPLY_KNOWN_FIXES:-1}" = 1 ] && compgen -G "$HERE/patches/*.patch" >/dev/null; then
   PATCHED="$FZ/patched-src"
   rm -rf "$PATCHED"; mkdir -p "$PATCHED"
   cp -R "$HERE/../Packages" "$PATCHED/Packages"

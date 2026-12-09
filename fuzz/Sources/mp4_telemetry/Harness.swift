@@ -7,14 +7,14 @@
 //     (4 + 1 bytes), so frames * 5 <= input size ("box sizes and counts never trusted beyond the buffer")
 //   - TelemetryTimeline.closest(to:) always returns a member of the timeline, and on a timeline with finite,
 //     sorted timestamps it returns the frame at the minimum distance (checked against a linear scan)
-//   - TESCAM_FUZZ_STRICT=1 adds: timestamps are finite and non-decreasing. Off by default, because a zero
+//   - FUZZ_STRICT=1 (or TESCAM_FUZZ_STRICT=1) adds: timestamps are finite and non-decreasing. Off by default, because a zero
 //     media timescale in mdhd gives infinite or NaN timestamps today (see fuzz/README.md, known findings).
 // Caps: input at most 1 MiB. The parser itself caps the per-clip duration table at 1,000,000 samples, which is the
 // slowest path (about 10-20 ms of appends), so one input stays far below 1 s.
 import Foundation
 import TescamTelemetry
 
-private let strict = ProcessInfo.processInfo.environment["TESCAM_FUZZ_STRICT"] == "1"
+private let strict = ProcessInfo.processInfo.environment["TESCAM_FUZZ_STRICT"] == "1" || ProcessInfo.processInfo.environment["FUZZ_STRICT"] == "1"
 
 private func fail(_ message: String) -> Never {
     fatalError("oracle violation: \(message)")

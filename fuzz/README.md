@@ -73,3 +73,10 @@ Reproducers are in `regressions/mp4_telemetry/` and become unit tests when the p
    autopilot) and `Int(len)` traps (its box walker is different, not reviewed). It is not fuzzed and not covered by the patch.
 4. Not a bug: a hostile `stts` makes the parser build its 1,000,000-sample duration table (the existing cap), which is why
    exec/s is a few hundred rather than thousands.
+
+## Known-crash guard (`FUZZ_STRICT`)
+The `ProtoSeiDecoder` / `skipField` / `readMP4BoxHeader` arithmetic traps (see Known findings) are guarded at build time: by
+default `hostman-build.sh` builds a patched copy of the product package (`patches/known-bugs.patch`), so the campaign does not
+re-find them. `FUZZ_STRICT=1` (or `FUZZ_APPLY_KNOWN_FIXES=0`) at build time builds the unpatched product and, at run time,
+also switches on the strict timestamp oracle (zero mdhd timescale; `TESCAM_FUZZ_STRICT=1` still works). Repros:
+`regressions/mp4_telemetry/` (six files, trap unpatched). Listed in `/Users/bolyki/dev/records/fuzzing/KNOWN-CRASHES.md`.
