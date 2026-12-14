@@ -17,7 +17,7 @@ Sorted keys, two-space indent, trailing newline. Only `exported_at` differs betw
 | `app` | `name`, `version`, `build` |
 | `exported_at` | export time, whole seconds |
 | `time_basis` | `assumed_time_zone` (identifier), `utc_offset_at_range_start`, `source`. Dashcam file names hold local wall-clock time, so every UTC value is derived from the assumed zone (the Mac's zone when the footage was indexed), not recorded by the camera |
-| `range` | `start_utc`, `end_utc`, `start_local`, `end_local` (with offset), `duration_seconds`, `trim_start_seconds`, `trim_end_seconds`, `description` |
+| `range` | `start_utc`, `end_utc`, `start_local`, `end_local` (with offset), `duration_seconds`, `trim_start_seconds`, `trim_end_seconds`, `description` (the start and end formatted in the captured zone) |
 | `cameras` | cameras enabled for the export, sorted |
 | `export` | `preset`, `preset_name`, `codec` (`hevc`, `h264`, `prores_422_hq`, `passthrough`), `layout`, `six_camera_grid`, `canvas` (`width`, `height`), `camera_cuts`, `overlays` (HUD, route map, privacy mask, report, screenshot) |
 | `source_clips` | per clip the export actually read or inserted (recorded by the renderer and the muxer, not taken from the request: a clip skipped by the trim is absent, an extra muxed track is present), sorted by path: `path` relative to the chosen recordings folder (the bare file name if it is outside every chosen folder), `camera`, `clip_start_utc`, `clip_start_local`, `bytes`, `sha256` |
