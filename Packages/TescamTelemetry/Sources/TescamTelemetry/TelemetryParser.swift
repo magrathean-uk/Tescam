@@ -1,50 +1,62 @@
 import Foundation
 
-nonisolated struct SeiMetadata: Hashable {
-  enum Gear: Int {
+public nonisolated struct SeiMetadata: Hashable {
+  public enum Gear: Int {
     case park = 0
     case drive = 1
     case reverse = 2
     case neutral = 3
   }
 
-  enum AutopilotState: Int {
+  public enum AutopilotState: Int {
     case none = 0
     case selfDriving = 1
     case autosteer = 2
     case tacc = 3
   }
 
-  var version: UInt32 = 0
-  var gearState: Gear = .park
-  var frameSeqNo: UInt64 = 0
-  var vehicleSpeedMps: Float = 0
-  var acceleratorPedalPosition: Float = 0
-  var steeringWheelAngle: Float = 0
-  var blinkerLeft: Bool = false
-  var blinkerRight: Bool = false
-  var brakeApplied: Bool = false
-  var autopilotState: AutopilotState = .none
-  var latitudeDeg: Double = 0
-  var longitudeDeg: Double = 0
-  var headingDeg: Double = 0
-  var linearAccelX: Double = 0
-  var linearAccelY: Double = 0
-  var linearAccelZ: Double = 0
+  public var version: UInt32 = 0
+  public var gearState: Gear = .park
+  public var frameSeqNo: UInt64 = 0
+  public var vehicleSpeedMps: Float = 0
+  public var acceleratorPedalPosition: Float = 0
+  public var steeringWheelAngle: Float = 0
+  public var blinkerLeft: Bool = false
+  public var blinkerRight: Bool = false
+  public var brakeApplied: Bool = false
+  public var autopilotState: AutopilotState = .none
+  public var latitudeDeg: Double = 0
+  public var longitudeDeg: Double = 0
+  public var headingDeg: Double = 0
+  public var linearAccelX: Double = 0
+  public var linearAccelY: Double = 0
+  public var linearAccelZ: Double = 0
+
+  public init() {}
 }
 
-nonisolated struct TelemetryFrame: Hashable {
-  let timestampMs: Double
-  let sei: SeiMetadata
+public nonisolated struct TelemetryFrame: Hashable {
+  public let timestampMs: Double
+  public let sei: SeiMetadata
   /// True when the clip had no sample timing and `timestampMs` is a nominal
   /// frame-interval guess rather than a time read from the file.
-  var isTimeEstimated = false
+  public var isTimeEstimated = false
+
+  public init(timestampMs: Double, sei: SeiMetadata, isTimeEstimated: Bool = false) {
+    self.timestampMs = timestampMs
+    self.sei = sei
+    self.isTimeEstimated = isTimeEstimated
+  }
 }
 
-nonisolated struct TelemetryTimeline {
-  let frames: [TelemetryFrame]
+public nonisolated struct TelemetryTimeline {
+  public let frames: [TelemetryFrame]
 
-  func closest(to timeMs: Double) -> TelemetryFrame? {
+  public init(frames: [TelemetryFrame]) {
+    self.frames = frames
+  }
+
+  public func closest(to timeMs: Double) -> TelemetryFrame? {
     guard !frames.isEmpty else { return nil }
     var lo = 0
     var hi = frames.count - 1
@@ -63,9 +75,14 @@ nonisolated struct TelemetryTimeline {
   }
 }
 
-nonisolated final class TelemetryParser {
-  static func parseTimeline(url: URL) throws -> TelemetryTimeline {
+public nonisolated final class TelemetryParser {
+  public static func parseTimeline(url: URL) throws -> TelemetryTimeline {
     let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+    return try parseTimeline(data: data)
+  }
+
+  /// Parses an MP4 already in memory. `parseTimeline(url:)` is this plus the file read.
+  public static func parseTimeline(data: Data) throws -> TelemetryTimeline {
     let mp4 = DashcamMP4(data: data)
     let frames = try mp4.parseSeiFrames()
     return TelemetryTimeline(frames: frames)

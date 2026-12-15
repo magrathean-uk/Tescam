@@ -14,6 +14,7 @@ import AppKit
 import SwiftUI
 #endif
 @testable import Tescam
+import TescamTelemetry
 
 @MainActor
 struct TescamTests {

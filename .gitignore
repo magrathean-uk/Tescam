@@ -20,7 +20,6 @@ build-dd/
 
 # SwiftPM
 .build/
-Packages/
 Package.resolved
 
 # macOS

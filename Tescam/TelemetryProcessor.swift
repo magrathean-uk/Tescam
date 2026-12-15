@@ -1,4 +1,5 @@
 import Foundation
+import TescamTelemetry
 
 /// Pure helpers extracted from `AppState` for telemetry-derived computation.
 /// Kept as a value-namespace so it has no instance state and is trivially testable.

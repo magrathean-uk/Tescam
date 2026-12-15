@@ -1,4 +1,5 @@
 import Foundation
+import TescamTelemetry
 import CoreGraphics
 import Combine
 import OSLog
