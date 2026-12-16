@@ -213,94 +213,6 @@ enum TescamTheme {
   }
 }
 
-enum SurfaceRole: CaseIterable {
-  case panel
-  case overlay
-  case control
-  case selected
-
-  var fill: Color {
-    switch self {
-    case .panel:
-      return TescamTheme.Colors.surface
-    case .overlay:
-      return TescamTheme.Colors.overlaySurfaceStrong
-    case .control:
-      return TescamTheme.Colors.surfaceElevated
-    case .selected:
-      return TescamTheme.Colors.accentSoft
-    }
-  }
-
-  var stroke: Color {
-    switch self {
-    case .selected:
-      return TescamTheme.Colors.accent.opacity(0.52)
-    default:
-      return TescamTheme.Colors.stroke
-    }
-  }
-
-  var glassTint: Color? {
-    switch self {
-    case .selected:
-      return TescamTheme.Colors.accent.opacity(0.18)
-    case .overlay:
-      #if os(iOS)
-      return Color.white.opacity(0.30)
-      #else
-      return Color.black.opacity(0.18)
-      #endif
-    case .control:
-      return TescamTheme.Colors.surfaceElevated
-    case .panel:
-      return nil
-    }
-  }
-}
-
-enum CompactControlSize: CaseIterable {
-  case icon
-  case chip
-  case command
-
-  var visualWidth: CGFloat {
-    switch self {
-    case .icon:
-      return TescamTheme.Metrics.compactControlHeight
-    case .chip:
-      return 64
-    case .command:
-      return 152
-    }
-  }
-
-  var visualHeight: CGFloat {
-    switch self {
-    case .icon:
-      return TescamTheme.Metrics.compactControlHeight
-    case .chip:
-      return TescamTheme.Metrics.compactControlHeight
-    case .command:
-      return TescamTheme.Metrics.compactControlHeight
-    }
-  }
-
-  var hitTargetWidth: CGFloat { 44 }
-  var hitTargetHeight: CGFloat { 44 }
-
-  var maxWidth: CGFloat {
-    switch self {
-    case .icon:
-      return TescamTheme.Metrics.compactControlHeight
-    case .chip:
-      return 96
-    case .command:
-      return 152
-    }
-  }
-}
-
 struct TescamSceneBackground: View {
   var body: some View {
     TescamTheme.Colors.background
@@ -323,31 +235,7 @@ private struct TescamCardModifier: ViewModifier {
   }
 }
 
-private struct GlassSurfaceModifier: ViewModifier {
-  let role: SurfaceRole
-  let radius: CGFloat
-  let interactive: Bool
-
-  @ViewBuilder
-  func body(content: Content) -> some View {
-    content
-      .background(role.fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-      .overlay(
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-          .stroke(role.stroke, lineWidth: 0.5)
-      )
-  }
-}
-
 extension View {
-  func glassSurface(
-    role: SurfaceRole = .panel,
-    radius: CGFloat = TescamTheme.Metrics.cardCorner,
-    interactive: Bool = false
-  ) -> some View {
-    modifier(GlassSurfaceModifier(role: role, radius: radius, interactive: interactive))
-  }
-
   func tescamCard(
     fill: Color = TescamTheme.Colors.surface,
     radius: CGFloat = TescamTheme.Metrics.cardCorner
@@ -355,67 +243,9 @@ extension View {
     modifier(TescamCardModifier(fill: fill, radius: radius))
   }
 
-  func compactButtonStyle(
-    role: SurfaceRole = .control,
-    size: CompactControlSize = .chip
-  ) -> some View {
-    buttonStyle(CompactButtonStyle(role: role, size: size))
-  }
-
   @ViewBuilder
   func preferredTescamColorScheme() -> some View {
     self
-  }
-}
-
-struct GlassEffectGroup<Content: View>: View {
-  let spacing: CGFloat
-  @ViewBuilder let content: () -> Content
-
-  init(spacing: CGFloat = TescamTheme.Spacing.m, @ViewBuilder content: @escaping () -> Content) {
-    self.spacing = spacing
-    self.content = content
-  }
-
-  @ViewBuilder
-  var body: some View {
-    #if os(iOS)
-    if #available(iOS 26.0, *) {
-      GlassEffectContainer(spacing: spacing) {
-        content()
-      }
-    } else {
-      content()
-    }
-    #else
-    content()
-    #endif
-  }
-}
-
-struct CompactButtonStyle: ButtonStyle {
-  let role: SurfaceRole
-  let size: CompactControlSize
-
-  func makeBody(configuration: Configuration) -> some View {
-    ZStack {
-      configuration.label
-        .font(TescamTheme.Typography.label)
-        .foregroundStyle(TescamTheme.Colors.textPrimary.opacity(configuration.isPressed ? 0.72 : 0.96))
-        .padding(.horizontal, size == .icon ? 0 : TescamTheme.Spacing.s)
-        .frame(width: size == .icon ? size.visualWidth : nil)
-        .frame(minWidth: size == .icon ? nil : size.visualWidth)
-        .frame(maxWidth: size.maxWidth)
-        .frame(minHeight: size.visualHeight)
-        .glassSurface(
-          role: role,
-          radius: TescamTheme.Metrics.compactCorner,
-          interactive: true
-        )
-    }
-    .frame(minWidth: size.hitTargetWidth, minHeight: size.hitTargetHeight)
-    .opacity(configuration.isPressed ? 0.82 : 1)
-    .contentShape(Rectangle())
   }
 }
 #endif

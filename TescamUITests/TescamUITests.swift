@@ -232,6 +232,38 @@ final class TescamUITests: XCTestCase {
     try capture(app, named: "05-export")
   }
 
+  /// Design review captures beyond the App Store set: the empty state and the
+  /// finished export status. Saved next to the App Store scenes when
+  /// TESCAM_SCREENSHOT_DIR is set.
+  @MainActor
+  func testDesignReviewScreenshots() throws {
+    let blank = launchApp(mode: "blank")
+    XCTAssertTrue(blank.buttons["Choose Folder"].waitForExistence(timeout: 5))
+    try capture(blank, named: "00-onboarding")
+    blank.terminate()
+
+    let app = XCUIApplication()
+    app.launchEnvironment["TESCAM_UI_TEST_MODE"] = "sample"
+    app.launchEnvironment["TESCAM_DEBUG_EXPORT_DIR"] = NSTemporaryDirectory()
+    app.launchArguments.append(contentsOf: ["--tescam-ui-test-mode", "sample"])
+    app.launch()
+    dismissCrashRecoveryIfNeeded(in: app)
+    let exportButton = app.descendants(matching: .any)["export-video"]
+    XCTAssertTrue(exportButton.waitForExistence(timeout: 10))
+    try capture(app, named: "01-workspace")
+    #if os(macOS)
+    app.typeKey("e", modifierFlags: .command)
+    #else
+    activate(exportButton)
+    #endif
+    XCTAssertTrue(app.descendants(matching: .any)["export-overlay"].firstMatch.waitForExistence(timeout: 5))
+    let complete = app.descendants(matching: .any).matching(
+      NSPredicate(format: "label ==[c] %@ OR value ==[c] %@", "Export complete", "Export complete")
+    ).firstMatch
+    XCTAssertTrue(complete.waitForExistence(timeout: 60))
+    try capture(app, named: "06-export-status")
+  }
+
   private func launchApp(mode: String) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment["TESCAM_UI_TEST_MODE"] = mode

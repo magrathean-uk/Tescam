@@ -159,8 +159,8 @@ private struct MacEventRow: View {
             .foregroundStyle(.primary)
             .lineLimit(1)
           Text("\(TescamFormatters.timelineSameDay.string(from: event.timestamp)) · \(event.reasonTitle)")
-            .font(TescamTheme.Typography.body)
-            .foregroundStyle(TescamTheme.Colors.textSecondary)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
             .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
         }

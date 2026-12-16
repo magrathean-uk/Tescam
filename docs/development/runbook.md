@@ -62,6 +62,8 @@ Native export is the app's shipping export path. Keep export plans, preflight, p
 
 ## Debugging and acceptance
 
+`TescamUITests/TescamUITests/testDesignReviewScreenshots` captures the empty state, the loaded workspace and the finished export sheet on macOS as test attachments, next to the five App Store scenes. On iOS, Debug builds take the same scenes through `TESCAM_SCREENSHOT_SCENE` (`01-overview` to `05-export`, and `06-export-status`, which starts a sample export).
+
 Debug builds accept `TESCAM_DEBUG_SOURCE` for a local source folder. `TESCAM_UI_TEST_MODE=blank` exercises onboarding; `TESCAM_UI_TEST_MODE=sample` supplies the sample timeline. Keep diagnostics local and use the app's Show Log action after a failed or cancelled export.
 
 For moving, shareable acceptance footage, install FFmpeg with `libx264` and run:

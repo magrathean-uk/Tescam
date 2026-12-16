@@ -247,19 +247,11 @@ struct TescamTests {
     #expect(text.contains("G: 0.12/-0.34/0.98"))
   }
 
-  @Test func compactControlsStayVisuallySmallButKeepTouchTargets() async throws {
+  @Test func themeKeepsSharedCardGeometry() async throws {
+    // Controls are system buttons and toggles, which own their sizes and hit targets.
     #expect(TescamTheme.Metrics.cardCorner == 10)
     #expect(TescamTheme.Metrics.controlCorner == MagraRadius.card)
     #expect(TescamTheme.Metrics.compactCorner == MagraRadius.card)
-    #expect(CompactControlSize.command.visualHeight == TescamTheme.Metrics.compactControlHeight)
-    #expect(CompactControlSize.command.maxWidth == 152)
-    #expect(CompactControlSize.chip.visualHeight == TescamTheme.Metrics.compactControlHeight)
-    #expect(CompactControlSize.icon.visualWidth == TescamTheme.Metrics.compactControlHeight)
-
-    for size in CompactControlSize.allCases {
-      #expect(size.hitTargetHeight >= 44)
-      #expect(size.hitTargetWidth >= 44)
-    }
   }
 
   @Test @MainActor func demoModeLoadsSampleTimelineWithoutSourceFiles() async throws {
