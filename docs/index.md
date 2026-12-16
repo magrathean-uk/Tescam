@@ -7,6 +7,10 @@ Tescam's documentation, beyond the [README](../README.md).
 - [Development runbook](development/runbook.md): setup, CLI options, native commands, debug
   flow and release checks.
 
+- [Python CLI](cli.md): requirements, quick start and options.
+- [Repository, native builds and checks](repository.md): repository map, native app
+  development and verification.
+
 ## Architecture
 
 - [Domain contract](architecture/domain-contract.md): the camera, duplicate, layout, output
