@@ -1,26 +1,101 @@
 {
   "locales": {
-    "default": {
-      "iphone": [
-        {"slot":1,"filename":"01-overview.png","path":"marketing/screenshots/asc_out/iphone/01-overview.png"},
-        {"slot":2,"filename":"02-playback.png","path":"marketing/screenshots/asc_out/iphone/02-playback.png"},
-        {"slot":3,"filename":"03-cameras.png","path":"marketing/screenshots/asc_out/iphone/03-cameras.png"},
-        {"slot":4,"filename":"04-timeline.png","path":"marketing/screenshots/asc_out/iphone/04-timeline.png"},
-        {"slot":5,"filename":"05-export.png","path":"marketing/screenshots/asc_out/iphone/05-export.png"}
-      ],
+    "en-GB": {
       "ipad": [
-        {"slot":1,"filename":"01-overview.png","path":"marketing/screenshots/asc_out/ipad/01-overview.png"},
-        {"slot":2,"filename":"02-playback.png","path":"marketing/screenshots/asc_out/ipad/02-playback.png"},
-        {"slot":3,"filename":"03-cameras.png","path":"marketing/screenshots/asc_out/ipad/03-cameras.png"},
-        {"slot":4,"filename":"04-timeline.png","path":"marketing/screenshots/asc_out/ipad/04-timeline.png"},
-        {"slot":5,"filename":"05-export.png","path":"marketing/screenshots/asc_out/ipad/05-export.png"}
+        {
+          "slot": 1,
+          "filename": "01-overview.png",
+          "path": "marketing/screenshots/asc_out/en-GB/ipad/01-overview.png",
+          "sha256": "4235a5f044926488513cff0d9426af5708984f89656fb58384c57f26b8328f86"
+        },
+        {
+          "slot": 2,
+          "filename": "02-playback.png",
+          "path": "marketing/screenshots/asc_out/en-GB/ipad/02-playback.png",
+          "sha256": "3d826ef8fafbe6effb8a9469381046f23af57f94adb04d04817b52da79bea206"
+        },
+        {
+          "slot": 3,
+          "filename": "03-cameras.png",
+          "path": "marketing/screenshots/asc_out/en-GB/ipad/03-cameras.png",
+          "sha256": "d19d0a6758451fea98908384820eed7a0a80f343a8c63b09c9cd81162f3ad7f4"
+        },
+        {
+          "slot": 4,
+          "filename": "04-timeline.png",
+          "path": "marketing/screenshots/asc_out/en-GB/ipad/04-timeline.png",
+          "sha256": "57eae9a3a2c8597d4497139a9a57f477107918feca02c69ade7414650b5208c2"
+        },
+        {
+          "slot": 5,
+          "filename": "05-export.png",
+          "path": "marketing/screenshots/asc_out/en-GB/ipad/05-export.png",
+          "sha256": "048afd9c91a124a625295e9ced93c42f6c9ebf193950278d6d310a08ec05fac7"
+        }
+      ],
+      "iphone": [
+        {
+          "slot": 1,
+          "filename": "01-overview.png",
+          "path": "marketing/screenshots/asc_out/en-GB/iphone/01-overview.png",
+          "sha256": "750ef46be98023875317001d8f9dbbd57f35f97d9b4e241a27bef479a7326a2a"
+        },
+        {
+          "slot": 2,
+          "filename": "02-playback.png",
+          "path": "marketing/screenshots/asc_out/en-GB/iphone/02-playback.png",
+          "sha256": "fbbac5d3b13bbe7644a33c95149a4dfa2a73475064974120ef1ebf752e83b132"
+        },
+        {
+          "slot": 3,
+          "filename": "03-cameras.png",
+          "path": "marketing/screenshots/asc_out/en-GB/iphone/03-cameras.png",
+          "sha256": "9cd50ed0ed55b3bf4bbeb3d46f1b4d9b02bd9b1ea35973ed3714ad135c5950f9"
+        },
+        {
+          "slot": 4,
+          "filename": "04-timeline.png",
+          "path": "marketing/screenshots/asc_out/en-GB/iphone/04-timeline.png",
+          "sha256": "16139c5e5203525d4998e236a7c4cec45e3804cc2a0636d82649710515bd1d34"
+        },
+        {
+          "slot": 5,
+          "filename": "05-export.png",
+          "path": "marketing/screenshots/asc_out/en-GB/iphone/05-export.png",
+          "sha256": "159593505933c1a1f2939ff0b471965e3695b3e52a5ac3d97f2459ffc4bbc3de"
+        }
       ],
       "mac": [
-        {"slot":1,"filename":"01-overview.png","path":"marketing/screenshots/asc_out/mac/01-overview.png"},
-        {"slot":2,"filename":"02-playback.png","path":"marketing/screenshots/asc_out/mac/02-playback.png"},
-        {"slot":3,"filename":"03-cameras.png","path":"marketing/screenshots/asc_out/mac/03-cameras.png"},
-        {"slot":4,"filename":"04-timeline.png","path":"marketing/screenshots/asc_out/mac/04-timeline.png"},
-        {"slot":5,"filename":"05-export.png","path":"marketing/screenshots/asc_out/mac/05-export.png"}
+        {
+          "slot": 1,
+          "filename": "01-overview.png",
+          "path": "marketing/screenshots/asc_out/en-GB/mac/01-overview.png",
+          "sha256": "ed937d1590c085e46ffe51811193f40cdcdc976f7599572b50e64a9c5b2a42ec"
+        },
+        {
+          "slot": 2,
+          "filename": "02-playback.png",
+          "path": "marketing/screenshots/asc_out/en-GB/mac/02-playback.png",
+          "sha256": "857f749347bc352058e71074ddeac0c894de36db15e7acf20cd19b30a8efc780"
+        },
+        {
+          "slot": 3,
+          "filename": "03-cameras.png",
+          "path": "marketing/screenshots/asc_out/en-GB/mac/03-cameras.png",
+          "sha256": "cec6e151baa76c318f4f6d4ad66e22548a0f4d5a70562a7f7f2ec0a00f5361f1"
+        },
+        {
+          "slot": 4,
+          "filename": "04-timeline.png",
+          "path": "marketing/screenshots/asc_out/en-GB/mac/04-timeline.png",
+          "sha256": "e9877d1fb1c6f2f89e956c53cce24135be720a12f0a0061c77420f872c4ccb91"
+        },
+        {
+          "slot": 5,
+          "filename": "05-export.png",
+          "path": "marketing/screenshots/asc_out/en-GB/mac/05-export.png",
+          "sha256": "af65c287ec4e6d37f28c4c4410177a8963b97a07197e3d385242f2d021c30c0a"
+        }
       ]
     }
   }

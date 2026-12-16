@@ -121,7 +121,13 @@ dash cam,car camera,driving recorder,export,evidence,hevc,h264,timeline,multi ca
 
 ## Screenshots
 
-The checked-in upload assets are under `marketing/screenshots/asc_out/` and
+From 2027.1.0 the sets come from the iOS 27 design and are built with the shared `asc-screens`
+tool: `marketing/screenshots/asc-screens.json` frames the raw captures in `marketing/screenshots/raw/`
+with the caption copy in `marketing/screenshots/copy.json` into `marketing/screenshots/asc_out/en-GB/`
+(five iPhone 6.9", five iPad 13" and five Mac images). They are not uploaded yet. The 1.1 record below
+describes the set that is live now.
+
+The 1.1 upload assets were under `marketing/screenshots/asc_out/` and
 contain five distinct images for each mobile family and four for Mac. The iPhone
 set was regenerated on 1 October 2026 so that its first caption names no brand:
 

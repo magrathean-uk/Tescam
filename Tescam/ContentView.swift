@@ -22,7 +22,7 @@ struct ContentView: View {
       #endif
       .onAppear {
         state.onAppear()
-        #if DEBUG && os(iOS)
+        #if DEBUG
         applyScreenshotSceneIfNeeded()
         #endif
       }
@@ -94,7 +94,7 @@ struct ContentView: View {
     return true
   }
 
-  #if DEBUG && os(iOS)
+  #if DEBUG
   private func applyScreenshotSceneIfNeeded() {
     guard let scene = ProcessInfo.processInfo.environment["TESCAM_SCREENSHOT_SCENE"] else { return }
     switch scene {
@@ -102,8 +102,11 @@ struct ContentView: View {
       state.togglePlay()
     case "03-cameras":
       state.setFocusedCamera(.front)
+      // Show the camera choice: the front angle left out of the export.
+      state.toggleExportCamera(.front, isEnabled: false)
     case "04-timeline":
-      state.setRecentRange(minutes: 5)
+      // The sample timeline is 30 seconds, shorter than every preset; trim a visible span.
+      state.updateTrimRange(startSeconds: 8, endSeconds: 20)
     case "05-export":
       state.exportOverlayOptions.telemetryHUD = true
     case "06-export-status":
@@ -181,7 +184,7 @@ private struct MacContentView: View {
 
   private func loadedPreviewMaxHeight(for totalHeight: CGFloat) -> CGFloat {
     // Keep the controls reachable without scrolling.
-    let reserved: CGFloat = 236
+    let reserved: CGFloat = 300
     return max(240, totalHeight - reserved)
   }
 }
@@ -296,23 +299,29 @@ private struct IOSWorkspace: View {
   private var compactBody: some View {
     // The player and transport stay in a top bar and the export button in a bottom
     // bar; the form scrolls between them under the system scroll edge effect.
+    // While a time field is edited the player and the Export bar step aside, so the
+    // keyboard leaves the form room to show the field.
     controlsForm
       .safeAreaBar(edge: .top, spacing: 0) {
         VStack(spacing: 0) {
-          PreviewPanelCard(
-            state: state,
-            playbackUI: playbackUI,
-            maxAvailableHeight: playerHeight,
-            usesCompactPhonePreview: true,
-            fixedHeight: playerHeight
-          )
-          .padding(.top, TescamTheme.Spacing.s)
+          if focusedTrimField == nil {
+            PreviewPanelCard(
+              state: state,
+              playbackUI: playbackUI,
+              maxAvailableHeight: playerHeight,
+              usesCompactPhonePreview: true,
+              fixedHeight: playerHeight
+            )
+            .padding(.top, TescamTheme.Spacing.s)
+          }
 
           transportSection
         }
         .padding(.horizontal, pagePadding)
       }
-      .safeAreaBar(edge: .bottom) { exportButton }
+      .safeAreaBar(edge: .bottom) {
+        if focusedTrimField == nil { exportButton }
+      }
   }
 
   // MARK: Wide (landscape / iPad) layout
@@ -537,16 +546,15 @@ private struct IOSWorkspace: View {
 
   @ViewBuilder
   private func transportButton(_ system: String, label: String, id: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
-    // The narrow control column of the wide layout takes the regular size.
-    let side: CGFloat = isWide ? (prominent ? 28 : 22) : (prominent ? 36 : 28)
+    // System sizes only: Play one step up from the skip buttons, and one step down
+    // in the narrow control column of the wide layout.
     let button = Button(action: action) {
       Label(label, systemImage: system)
         .labelStyle(.iconOnly)
-        .font(prominent ? (isWide ? .title3 : .title2) : (isWide ? .body : .title3))
-        .frame(width: side, height: side)
+        .font(prominent ? .title2 : .title3)
     }
     .buttonBorderShape(.circle)
-    .controlSize(isWide ? .regular : .large)
+    .controlSize(isWide ? (prominent ? .large : .regular) : (prominent ? .extraLarge : .large))
     .disabled(state.clipSets.isEmpty)
     .accessibilityLabel(label)
     .accessibilityIdentifier(id)
@@ -673,6 +681,8 @@ private struct IOSWorkspace: View {
   }
 }
 
+#endif
+
 private struct DemoVideoWallPlaceholder: View {
   let cameras: [Camera]
   let layoutRequest: CameraLayoutRequest
@@ -699,10 +709,24 @@ private struct DemoVideoWallPlaceholder: View {
                 let index = row * columns + column
                 if displayCameras.indices.contains(index) {
                   let camera = displayCameras[index]
-                  DemoVideoWallTile(camera: camera, showLabels: shouldShowCameraLabels)
+                  DemoVideoWallTile(camera: camera)
                     .aspectRatio(normalizedAspectRatio(for: camera), contentMode: .fill)
                     .frame(width: cellWidth, height: cellHeight)
                     .clipped()
+                    // The label sits on the visible cell, not on the aspect-filled tile,
+                    // so the crop never cuts it.
+                    .overlay(alignment: .bottom) {
+                      if shouldShowCameraLabels {
+                        HStack {
+                          Label(camera.shortName.uppercased(), systemImage: "video")
+                          Spacer()
+                          Text("DEMO")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(TescamTheme.Spacing.m)
+                      }
+                    }
                 } else {
                   Color.clear
                     .frame(width: cellWidth, height: cellHeight)
@@ -749,7 +773,6 @@ private struct DemoVideoWallPlaceholder: View {
 
 private struct DemoVideoWallTile: View {
   let camera: Camera
-  let showLabels: Bool
 
   var body: some View {
     ZStack {
@@ -757,17 +780,6 @@ private struct DemoVideoWallTile: View {
         .fill(TescamTheme.Colors.surfaceElevated)
 
       VStack(alignment: .leading) {
-        if showLabels {
-          HStack {
-            Image(systemName: "video")
-            Text(camera.shortName.uppercased())
-            Spacer()
-            Text("DEMO")
-          }
-          .font(TescamTheme.Typography.label)
-          .foregroundStyle(TescamTheme.Colors.textSecondary)
-        }
-
         Spacer()
 
         HStack(spacing: TescamTheme.Spacing.xs) {
@@ -786,7 +798,6 @@ private struct DemoVideoWallTile: View {
     }
   }
 }
-#endif
 
 #if os(macOS)
 struct MacTimelineWorkspace: View {
@@ -801,7 +812,7 @@ struct MacTimelineWorkspace: View {
   var body: some View {
     GeometryReader { proxy in
       let outerPadding = TescamTheme.Spacing.m * 2
-      let controlDockHeight: CGFloat = 236
+      let controlDockHeight: CGFloat = 300
       let availablePreviewHeight = max(
         320,
         proxy.size.height - outerPadding - controlDockHeight - TescamTheme.Spacing.s
@@ -857,23 +868,18 @@ private struct IndexingScreen: View {
   @ObservedObject var state: AppState
 
   var body: some View {
-    VStack(spacing: TescamTheme.Spacing.m) {
-      ProgressView()
-        .controlSize(.large)
-        .accessibilityLabel("Scanning recordings")
-
-      Text("Putting the timeline together")
-        .font(.headline)
-
+    ContentUnavailableView {
+      Label {
+        Text("Putting the timeline together")
+      } icon: {
+        ProgressView()
+          .controlSize(.large)
+          .accessibilityLabel("Scanning recordings")
+      }
+    } description: {
       Text(indexingSubtitle)
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("indexing-count")
     }
-    .multilineTextAlignment(.center)
-    .padding(TescamTheme.Spacing.xxl)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .accessibilityIdentifier("indexing-screen")
   }
 
@@ -906,17 +912,12 @@ private struct PreviewPanelCard: View {
           .overlay(
             Group {
               if state.sourceURLs.isEmpty {
-#if os(iOS)
                 DemoVideoWallPlaceholder(
                   cameras: state.gridPreviewCameras,
                   layoutRequest: state.layoutRequest,
                   naturalSizes: state.currentPreviewNaturalSizes,
                   usesCompactPhonePreview: usesCompactPhonePreview
                 )
-#else
-                Rectangle()
-                  .fill(Color.black)
-#endif
               } else {
                 MetalPlayerView(
                   playback: state.playback,
@@ -1026,15 +1027,14 @@ private struct TimelineExportCard: View {
 
       macControlStack(minDate: minDate, maxDate: maxDate)
     }
-    .padding(TescamTheme.Metrics.cardPaddingCompact)
-    .tescamCard()
+    .padding(.vertical, TescamTheme.Spacing.xs)
     .onAppear(perform: syncTrimInputs)
     .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
       if oldValue && !newValue {
         focusedTrimField = nil
-        // Wait until the status overlay has left the view hierarchy before
-        // asking the currently visible export button to take focus.
-        DispatchQueue.main.async {
+        // Wait until the status sheet has finished closing and handed the key
+        // window back before asking the visible export button to take focus.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
           guard !state.exporter.isStatusPresented, !state.exporter.isExporting else { return }
           exportKeyboardFocused = visibleExportLayout
           exportActionFocused = visibleExportLayout
@@ -1548,11 +1548,12 @@ private struct MacCameraToggleGrid: View {
           Text(camera.shortName)
             .lineLimit(1)
             .minimumScaleFactor(0.72)
-            .frame(maxWidth: .infinity)
         }
         .toggleStyle(.button)
         .buttonStyle(.bordered)
+        .buttonSizing(.flexible)
         .accessibilityLabel(camera.displayName)
+        .accessibilityValue(state.activeExportCameras.contains(camera) ? "Included" : "Excluded")
         .accessibilityHint("Toggles whether this camera appears in the export.")
         .accessibilityIdentifier("camera-\(camera.rawValue)")
       }
@@ -1685,101 +1686,121 @@ private struct ExportStatusSheet: View {
 
   var body: some View {
     if let job = state.exporter.currentJob {
-      VStack(alignment: .leading, spacing: TescamTheme.Spacing.l) {
-        Text(job.statusTitle)
-          .font(.title2.weight(.semibold))
-          .accessibilityAddTraits(.isHeader)
-          // macOS exposes static text as a value; the label keeps the title queryable.
-          .accessibilityLabel(job.statusTitle)
-          .accessibilityIdentifier("export-overlay-title")
+      content(for: job)
+        .interactiveDismissDisabled()
+        // A container keeps the inner identifiers (the title) visible to UI tests.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("export-overlay")
+    }
+  }
 
-        ProgressView(value: max(0, min(job.progress, 1))) {
-          Text(job.phaseLabel)
-        } currentValueLabel: {
-          Text(job.progressPercentText)
-            .monospacedDigit()
+  private func progress(for job: ExportJobSnapshot) -> some View {
+    ProgressView(value: max(0, min(job.progress, 1))) {
+      Text(job.phaseLabel)
+    } currentValueLabel: {
+      Text(job.progressPercentText)
+        .monospacedDigit()
+    }
+    .opacity(job.isTerminal ? 0.75 : 1)
+  }
+
+  #if os(iOS)
+  private func content(for job: ExportJobSnapshot) -> some View {
+    NavigationStack {
+      Form {
+        Section {
+          progress(for: job)
         }
-        .opacity(job.isTerminal ? 0.75 : 1)
-
-        ScrollView {
+        Section {
           Text(job.statusDetail)
             .font(.callout)
             .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 150)
-
-        actions(for: job)
       }
-      .padding(TescamTheme.Spacing.xxl)
-      #if os(macOS)
-      .frame(width: TescamTheme.Layout.duplicateSheetWidth)
-      #else
-      .presentationDetents([.medium])
-      #endif
-      .interactiveDismissDisabled()
-      // A container keeps the inner identifiers (the title) visible to UI tests.
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("export-overlay")
+      .navigationTitle(job.statusTitle)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        if job.isTerminal {
+          if !job.savedOutputURLs.isEmpty {
+            ToolbarItem(placement: .primaryAction) {
+              Button {
+                state.exporter.revealOutput(for: job)
+              } label: {
+                Label("Share", systemImage: "square.and.arrow.up")
+              }
+              .accessibilityLabel("Share saved files")
+            }
+          }
+          ToolbarItem(placement: .confirmationAction) {
+            Button(job.statusDismissLabel) {
+              state.dismissExportStatus()
+            }
+            .accessibilityIdentifier("dismiss-export-status")
+          }
+        } else {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel Export", systemImage: "xmark", role: .cancel) {
+              state.cancelExport()
+            }
+          }
+        }
+      }
+    }
+    .presentationDetents([.medium])
+    // The root alert cannot present over this sheet, so errors raised while it is up show here.
+    .alert("Unable to continue", isPresented: $state.showError) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(state.errorMessage)
     }
   }
+  #else
+  private func content(for job: ExportJobSnapshot) -> some View {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.l) {
+      Text(job.statusTitle)
+        .font(.title2.weight(.semibold))
+        .accessibilityAddTraits(.isHeader)
+        // macOS exposes static text as a value; the label keeps the title queryable.
+        .accessibilityLabel(job.statusTitle)
+        .accessibilityIdentifier("export-overlay-title")
 
-  @ViewBuilder
-  private func actions(for job: ExportJobSnapshot) -> some View {
-    #if os(iOS)
-    HStack(spacing: TescamTheme.Spacing.s) {
-      if job.isTerminal {
-        if !job.savedOutputURLs.isEmpty {
-          Button {
-            state.exporter.revealOutput(for: job)
-          } label: {
-            Label("Share", systemImage: "square.and.arrow.up")
-          }
-          .buttonStyle(.bordered)
-          .accessibilityLabel("Share saved files")
-        }
+      progress(for: job)
 
-        Button(job.statusDismissLabel) {
-          state.dismissExportStatus()
-        }
-        .buttonStyle(.borderedProminent)
-        .accessibilityIdentifier("dismiss-export-status")
-      } else {
-        Button(role: .cancel) {
-          state.cancelExport()
-        } label: {
-          Label("Cancel", systemImage: "xmark")
-        }
-        .buttonStyle(.bordered)
-        .accessibilityLabel("Cancel Export")
+      ScrollView {
+        Text(job.statusDetail)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
-    }
-    .controlSize(.large)
-    .buttonSizing(.flexible)
-    #else
-    HStack(spacing: TescamTheme.Spacing.s) {
-      Spacer(minLength: 0)
-      if job.isTerminal {
-        Button(job.statusDismissLabel) {
-          state.dismissExportStatus()
-        }
-        .accessibilityIdentifier("dismiss-export-status")
+      .frame(maxHeight: 150)
 
-        if !job.savedOutputURLs.isEmpty {
-          Button("Reveal File") {
-            state.exporter.revealOutput(for: job)
+      // A sheet's actions sit at its bottom trailing edge on the Mac.
+      HStack(spacing: TescamTheme.Spacing.s) {
+        Spacer(minLength: 0)
+        if job.isTerminal {
+          Button(job.statusDismissLabel) {
+            state.dismissExportStatus()
           }
-          .buttonStyle(.borderedProminent)
-        }
-      } else {
-        Button("Cancel Export", role: .cancel) {
-          state.cancelExport()
+          .accessibilityIdentifier("dismiss-export-status")
+
+          if !job.savedOutputURLs.isEmpty {
+            Button("Reveal File") {
+              state.exporter.revealOutput(for: job)
+            }
+            .buttonStyle(.borderedProminent)
+          }
+        } else {
+          Button("Cancel Export", role: .cancel) {
+            state.cancelExport()
+          }
         }
       }
+      .controlSize(.large)
     }
-    .controlSize(.large)
-    #endif
+    .padding(TescamTheme.Spacing.xxl)
+    .frame(width: TescamTheme.Layout.duplicateSheetWidth)
   }
+  #endif
 }
 
 private struct TimelineSelectionTrack: View {
@@ -2145,8 +2166,7 @@ private struct TimelineGapBand: View {
 
       if showLabel {
         Text("Gap")
-          .font(TescamTheme.Typography.label)
-          .foregroundStyle(TescamTheme.Colors.textPrimary)
+          .font(.caption)
           .padding(.horizontal, TescamTheme.Spacing.s)
           .padding(.vertical, TescamTheme.Spacing.xs)
           .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))

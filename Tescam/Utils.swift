@@ -220,29 +220,7 @@ struct TescamSceneBackground: View {
   }
 }
 
-private struct TescamCardModifier: ViewModifier {
-  let fill: Color
-  let radius: CGFloat
-
-  @ViewBuilder
-  func body(content: Content) -> some View {
-    content
-      .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-      .overlay(
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-          .stroke(TescamTheme.Colors.stroke, lineWidth: 0.5)
-      )
-  }
-}
-
 extension View {
-  func tescamCard(
-    fill: Color = TescamTheme.Colors.surface,
-    radius: CGFloat = TescamTheme.Metrics.cardCorner
-  ) -> some View {
-    modifier(TescamCardModifier(fill: fill, radius: radius))
-  }
-
   @ViewBuilder
   func preferredTescamColorScheme() -> some View {
     self

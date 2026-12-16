@@ -534,11 +534,13 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # Justification: iPhone landscape needs the camera picture first;
         # labels consume too much height on the compact preview grid.
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
+        wall_start = source.index("private struct DemoVideoWallPlaceholder")
+        wall_source = source[wall_start:source.index("private struct DemoVideoWallTile", wall_start)]
+        self.assertIn("if shouldShowCameraLabels", wall_source)
         start = source.index("private struct DemoVideoWallTile")
         end = source.index("#endif", start)
         tile_source = source[start:end]
-        self.assertIn("let showLabels: Bool", tile_source)
-        self.assertIn("if showLabels", tile_source)
+        self.assertNotIn("camera.shortName", tile_source)
 
     def test_metal_preview_grid_uses_known_camera_natural_sizes(self):
         # Justification: real preview should size HW4/HW3 grid cells from
@@ -564,10 +566,17 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
 
     def test_theme_uses_teslatlas_card_geometry(self):
         # Justification: a 10pt continuous card with a quiet half-point border
-        # is the shared Teslatlas/Tescam surface primitive.
+        # frames the video preview, the one custom surface left after the iOS 27
+        # pass; grouping elsewhere uses the system Form, GroupBox and sheet.
         source = (SWIFT_SHIPPING_ROOT / "Utils.swift").read_text(encoding="utf-8")
         self.assertIn("static let cardCorner: CGFloat = MagraRadius.card", source)
-        self.assertIn("lineWidth: 0.5", source)
+        self.assertNotIn("TescamCardModifier", source)
+        content = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
+        start = content.index("private struct PreviewPanelCard")
+        end = content.index("private struct TimelineExportCard", start)
+        preview = content[start:end]
+        self.assertIn("RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous)", preview)
+        self.assertIn("lineWidth: 0.5", preview)
 
     def test_ios_does_not_force_dark_appearance(self):
         # Justification: Both platforms follow the system appearance since the Magra theme.

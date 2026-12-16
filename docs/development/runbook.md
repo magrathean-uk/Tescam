@@ -62,7 +62,9 @@ Native export is the app's shipping export path. Keep export plans, preflight, p
 
 ## Debugging and acceptance
 
-`TescamUITests/TescamUITests/testDesignReviewScreenshots` captures the empty state, the loaded workspace and the finished export sheet on macOS as test attachments, next to the five App Store scenes. On iOS, Debug builds take the same scenes through `TESCAM_SCREENSHOT_SCENE` (`01-overview` to `05-export`, and `06-export-status`, which starts a sample export).
+`TescamUITests/TescamUITests/testDesignReviewScreenshots` captures the empty state, the loaded workspace and the finished export sheet on macOS as test attachments, next to the five App Store scenes. Debug builds on iOS and macOS also take the scenes through `TESCAM_SCREENSHOT_SCENE` (`01-overview` to `05-export`, and `06-export-status`, which starts a sample export) together with `TESCAM_UI_TEST_MODE=sample`.
+
+App Store sets: capture the five scenes as opaque PNGs into `marketing/screenshots/raw/{iphone,ipad,mac}` (iPhone 17 Pro Max simulator at 1320x2868, iPad Pro 13-inch at 2064x2752, and the Mac window by its window ID with `screencapture -o -l`, so other windows on the screen never enter the image). Then frame and check them with the shared `asc-screens` tool: `asc-screens --config marketing/screenshots/asc-screens.json` and `asc-screens --check marketing/screenshots/asc_out/en-GB/<family>`. Captions live in `marketing/screenshots/copy.json` and name no third-party brand.
 
 Debug builds accept `TESCAM_DEBUG_SOURCE` for a local source folder. `TESCAM_UI_TEST_MODE=blank` exercises onboarding; `TESCAM_UI_TEST_MODE=sample` supplies the sample timeline. Keep diagnostics local and use the app's Show Log action after a failed or cancelled export.
 
