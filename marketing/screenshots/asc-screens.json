@@ -1,0 +1,16 @@
+{
+  "source": "./raw",
+  "output_root": "asc_out",
+  "kind": "all-latest",
+  "template": "title-top",
+  "copy_file": "copy.json",
+  "background": "#050817,#1A1F43,#30376F",
+  "mac_app": "../../Tescam/BrandAssets/Tescam.iconset/icon_1024x1024.png",
+  "mac_app_name": "Tescam",
+  "mac_menus": [
+    "File",
+    "View",
+    "Playback"
+  ],
+  "validate": true
+}

@@ -6,7 +6,6 @@ the Teslatlas visual language: no changes to the shared engine.
 
 Read first:
 - `Tescam/ContentView.swift`: the whole cross-platform view tree.
-- `Tescam/PortraitComponents.swift`: iOS-only Teslatlas-flavoured building blocks.
 - `Tescam/Utils.swift`: `TescamTheme` design tokens + `TescamSceneBackground`.
 - `Tescam/IPadMain.swift`: the iOS `@main` scene.
 - `Tescam/Main.swift`: the macOS AppKit entry (unchanged).
@@ -30,12 +29,15 @@ share the engine, not the view tree.
 `IOSContentView` routes: indexing → `IndexingScreen`, empty → `OnboardingScreen`, else the
 single adaptive **`IOSWorkspace`**. `isWide = proxy.size.width > proxy.size.height` picks:
 
-- **`compactBody` (portrait / narrow)**: a vertical `ScrollView`: page header → player card
-  (aspect-sized) → transport → timeline scrubber → export range → cameras → export options.
-  The **Export video** CTA is pinned above the home indicator via `.safeAreaInset(edge: .bottom)`.
+- **`compactBody` (portrait / narrow)**: the system navigation bar carries the title and a
+  cameras · duration subtitle. Below it the player card (aspect-sized) and the transport row stay
+  put, and a grouped `Form` scrolls under them: Timeline → Export range → Cameras → Export.
+  The **Export video** button sits in a system bottom bar above the home indicator via
+  `.safeAreaBar(edge: .bottom)`, so the form scrolls under it with the scroll edge effect.
 - **`wideBody` (landscape / iPad)**: an `HStack`: a **filling player** on the left (all cameras,
-  biggest possible) and a scrollable **control column** on the right (transport pinned at the top,
-  sections below, Export CTA pinned at the base).
+  biggest possible) and a **control column** on the right (transport pinned at the top, the same
+  grouped `Form` below, Export in the column's bottom bar). The navigation bar is hidden here so
+  the footage grid keeps the whole height.
 
 The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorkspaceMetrics` /
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
@@ -61,14 +63,22 @@ Export button off-screen and left dead space.
 
 ## Design system
 
-- `TescamTheme` (Utils.swift) keeps Tescam's dark OLED identity and adds Teslatlas-parity tokens:
-  accent nudged to `rgb(0.24,0.54,0.93)`, rounded metric type, 48pt CTA height, 560pt content column,
-  a progress spectrum, and iOS corner radii (14/12/10).
-- `PortraitComponents.swift` (iOS-only) ports the Teslatlas building blocks onto those tokens:
-  `TescamPageHeader`, `TescamPillPicker`, `TescamSectionCard`, `TescamCTAButtonStyle`, and a
-  Reduce-Motion-aware `tescamReveal` entrance. It is registered in `project.pbxproj` for **both**
-  app targets: the project references sources explicitly, so a new `.swift` file will not compile
-  until it is wired the way `Utils.swift` is.
+Since the iOS 27 design pass (December 2026) the chrome is the system's own, on iOS and macOS:
+
+- Navigation bar title and subtitle, grouped `Form` sections with system headers and footers,
+  `Toggle` switches, a menu `Picker` for the codec, `.bordered` / `.borderedProminent` buttons and
+  `.button`-style camera toggles. Controls in the content layer use standard styles; Liquid Glass is
+  left to the bars, sheets and the floating Export button (`.glassProminent` in the bottom bar),
+  as the HIG asks.
+- Empty and loading states use `ContentUnavailableView` and `ProgressView`. Labels over the
+  footage use `.regularMaterial`.
+- Export progress and its result are one system sheet (`exportStatusSheet`) on both platforms. It
+  cannot be swiped away; its own Cancel / Done / Share (iOS) or Reveal File (macOS) buttons close it.
+- `TescamTheme` (Utils.swift) keeps the shared tokens: system grouped surfaces, the accent, the
+  10pt card radius used by the player card, and spacing. There are no custom `ButtonStyle`s;
+  `tests/test_codebase_invariants.py` keeps it that way. The project references sources
+  explicitly, so a new `.swift` file will not compile until it is registered in `project.pbxproj`
+  for **both** app targets, the way `Utils.swift` is.
 
 ## Preview grid
 

@@ -287,8 +287,9 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         self.assertNotIn("Rotate Device", source)
         ios_content = _swift_block(source, "private struct IOSContentView")
         self.assertIn("IOSWorkspace(", ios_content)
-        # The portrait workspace pins the export CTA above the home indicator.
-        self.assertIn(".safeAreaInset(edge: .bottom", source)
+        # The portrait workspace pins the export button in a system bottom bar
+        # above the home indicator.
+        self.assertIn(".safeAreaBar(edge: .bottom", source)
         # Portrait orientation is declared at the OS level.
         plist = (SWIFT_SHIPPING_ROOT / "Tescam_iPad_Info.plist").read_text(encoding="utf-8")
         self.assertIn("UIInterfaceOrientationPortrait", plist)
@@ -445,15 +446,30 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
     def test_ipad_panel_headers_are_single_line_without_subtitles(self):
         # Justification: section subtitles like "3 shown", "Live HUD",
         # and "HUD · output · queue" add noise in the dense CCTV
-        # workspace. Panel headers should be one compact label row.
+        # workspace. The iOS controls are grouped form sections whose
+        # headers are one plain system title each.
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
-        start = source.index("private struct PanelHeader")
-        end = source.index("private struct MetricTile", start)
-        panel_header_source = source[start:end]
-        self.assertNotIn("detail", panel_header_source)
-        self.assertNotIn("VStack(alignment: .leading", panel_header_source)
-        self.assertNotIn("monoSmall", panel_header_source)
-        self.assertNotRegex(source, r"PanelHeader\(\s*\n(?:[^\n]*\n){0,5}\s*detail\s*:")
+        workspace = _swift_block(source, "private struct IOSWorkspace")
+        for title in ("Timeline", "Export range", "Cameras"):
+            self.assertIn(f'Section("{title}")', workspace)
+        self.assertNotIn("PanelHeader(", source)
+        self.assertNotIn("TescamSectionCard", source)
+
+    def test_native_controls_replace_custom_chrome(self):
+        # Justification: since the iOS 27 design pass the app uses system
+        # buttons, toggles, forms, navigation bars and sheets, which own their
+        # shape, sizing, press and disabled states and the Liquid Glass layer.
+        # Hand-drawn look-alikes drift from the platform on every OS release.
+        for path in _shipping_swift_files():
+            text = path.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"struct \w+\s*:\s*ButtonStyle", str(path.relative_to(REPO_ROOT)))
+        source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
+        self.assertFalse((SWIFT_SHIPPING_ROOT / "PortraitComponents.swift").exists())
+        self.assertIn("NavigationStack {", _swift_block(source, "private struct IOSContentView"))
+        self.assertIn("ContentUnavailableView {", _swift_block(source, "private struct OnboardingScreen"))
+        self.assertIn(".exportStatusSheet(state: state)", _swift_block(source, "private struct IOSContentView"))
+        self.assertIn(".exportStatusSheet(state: state)", _swift_block(source, "private struct MacContentView"))
+        self.assertNotIn("ExportOverlayCard", source)
 
     def test_preview_panel_uses_grid_preview_without_extra_hud_text(self):
         # Justification: speed/camera stats belong in clip information
@@ -474,7 +490,7 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # instead of carrying a separate iPad-only 30m row.
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
         start = source.index("private struct MacRangeGrid")
-        end = source.index("private struct ExportOverlayCard", start)
+        end = source.index("extension ExportJobSnapshot", start)
         timeline_source = source[start:end]
         self.assertIn('Label("All", systemImage:', timeline_source)
         self.assertIn('state.setCurrentMinuteRange()', timeline_source)
@@ -518,11 +534,13 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # Justification: iPhone landscape needs the camera picture first;
         # labels consume too much height on the compact preview grid.
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
+        wall_start = source.index("private struct DemoVideoWallPlaceholder")
+        wall_source = source[wall_start:source.index("private struct DemoVideoWallTile", wall_start)]
+        self.assertIn("if shouldShowCameraLabels", wall_source)
         start = source.index("private struct DemoVideoWallTile")
         end = source.index("#endif", start)
         tile_source = source[start:end]
-        self.assertIn("let showLabels: Bool", tile_source)
-        self.assertIn("if showLabels", tile_source)
+        self.assertNotIn("camera.shortName", tile_source)
 
     def test_metal_preview_grid_uses_known_camera_natural_sizes(self):
         # Justification: real preview should size HW4/HW3 grid cells from
@@ -548,10 +566,17 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
 
     def test_theme_uses_teslatlas_card_geometry(self):
         # Justification: a 10pt continuous card with a quiet half-point border
-        # is the shared Teslatlas/Tescam surface primitive.
+        # frames the video preview, the one custom surface left after the iOS 27
+        # pass; grouping elsewhere uses the system Form, GroupBox and sheet.
         source = (SWIFT_SHIPPING_ROOT / "Utils.swift").read_text(encoding="utf-8")
         self.assertIn("static let cardCorner: CGFloat = MagraRadius.card", source)
-        self.assertIn("lineWidth: 0.5", source)
+        self.assertNotIn("TescamCardModifier", source)
+        content = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
+        start = content.index("private struct PreviewPanelCard")
+        end = content.index("private struct TimelineExportCard", start)
+        preview = content[start:end]
+        self.assertIn("RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous)", preview)
+        self.assertIn("lineWidth: 0.5", preview)
 
     def test_ios_does_not_force_dark_appearance(self):
         # Justification: Both platforms follow the system appearance since the Magra theme.
@@ -571,7 +596,7 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         mac_source = (SWIFT_SHIPPING_ROOT / "Main.swift").read_text(encoding="utf-8")
         self.assertIn("width: 1440, height: 900", mac_source)
         content_source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
-        self.assertIn('TescamPageHeader(title: "Tescam"', content_source)
+        self.assertIn('.navigationTitle("Tescam")', content_source)
         self.assertIn("TESCAM_SCREENSHOT_SCENE", content_source)
         self.assertIn('.id("screenshot-export")', content_source)
         self.assertIn("proxy.scrollTo", content_source)

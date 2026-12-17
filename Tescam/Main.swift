@@ -19,9 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     installMainMenu()
 
     let content = ContentView().environmentObject(state)
+    // Full-size content lets the event browser run the full window height as the
+    // system's floating sidebar, under the unified toolbar.
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
-      styleMask: [.titled, .closable, .resizable, .miniaturizable],
+      styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
       backing: .buffered,
       defer: false
     )
@@ -271,35 +273,26 @@ private struct ApplicationLogView: View {
   @ObservedObject var exporter: NativeExportController
 
   var body: some View {
-    ZStack {
-      TescamSceneBackground()
-
-      VStack(alignment: .leading, spacing: TescamTheme.Spacing.cardGap) {
-        Text("Application Logs")
-          .font(TescamTheme.Typography.panelTitle)
-          .foregroundStyle(TescamTheme.Colors.textPrimary)
-
+    // The window title names the view; the log reads as one selectable text area.
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.m) {
+      GroupBox {
         ScrollView {
           Text(logText)
-            .font(TescamTheme.Typography.monoSmall)
-            .foregroundStyle(TescamTheme.Colors.textSecondary)
+            .font(.callout.monospaced())
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(TescamTheme.Metrics.cardPaddingCompact)
-        }
-        .tescamCard(fill: TescamTheme.Colors.surface, radius: TescamTheme.Metrics.controlCorner)
-
-        HStack {
-          Button("Reveal Export Log") {
-            exporter.revealLog()
-          }
-          .buttonStyle(.bordered)
-
-          Spacer()
         }
       }
-      .padding(TescamTheme.Spacing.screen)
+
+      HStack {
+        Button("Reveal Export Log") {
+          exporter.revealLog()
+        }
+
+        Spacer()
+      }
     }
+    .padding(TescamTheme.Spacing.l)
     .frame(minWidth: 720, minHeight: 520)
   }
 

@@ -50,14 +50,14 @@ For the app, install it from the App Store, or open `Tescam.xcodeproj` in Xcode 
 ## Screenshots
 
 <p>
-  <img src="marketing/screenshots/asc_out/mac/01-overview.png" width="400" alt="Overview on Mac">
-  <img src="marketing/screenshots/asc_out/mac/02-playback.png" width="400" alt="Playback on Mac">
+  <img src="marketing/screenshots/asc_out/en-GB/mac/01-overview.png" width="400" alt="Overview on Mac">
+  <img src="marketing/screenshots/asc_out/en-GB/mac/02-playback.png" width="400" alt="Playback on Mac">
 </p>
 <p>
-  <img src="marketing/screenshots/asc_out/iphone/05-export.png" width="160" alt="Export on iPhone">
+  <img src="marketing/screenshots/asc_out/en-GB/iphone/05-export.png" width="160" alt="Export on iPhone">
 </p>
 
-More are in [marketing/screenshots](marketing/screenshots/asc_out).
+More are in [marketing/screenshots](marketing/screenshots/asc_out/en-GB).
 
 ## Security
 

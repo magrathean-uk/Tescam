@@ -1,0 +1,68 @@
+{
+  "en-GB": {
+    "title": "Every angle, at a glance",
+    "subtitle": "Review all six cameras in sync.",
+    "scenes": {
+      "iphone/01-overview.png": {
+        "title": "Every angle, at a glance",
+        "subtitle": "Review all six cameras in sync."
+      },
+      "iphone/02-playback.png": {
+        "title": "Precise playback",
+        "subtitle": "Scrub, skip and replay the moment."
+      },
+      "iphone/03-cameras.png": {
+        "title": "Choose every angle",
+        "subtitle": "Focus one camera or keep the full grid."
+      },
+      "iphone/04-timeline.png": {
+        "title": "Trim the moment",
+        "subtitle": "Set an exact export range in seconds."
+      },
+      "iphone/05-export.png": {
+        "title": "Export your way",
+        "subtitle": "Choose H.264 or H.265, with telemetry."
+      },
+      "ipad/01-overview.png": {
+        "title": "Every angle, at a glance",
+        "subtitle": "A spacious six-camera review workspace."
+      },
+      "ipad/02-playback.png": {
+        "title": "Precise playback",
+        "subtitle": "Scrub, skip and replay the moment."
+      },
+      "ipad/03-cameras.png": {
+        "title": "Choose every angle",
+        "subtitle": "Focus one camera or keep the full grid."
+      },
+      "ipad/04-timeline.png": {
+        "title": "Trim the moment",
+        "subtitle": "Set an exact export range in seconds."
+      },
+      "ipad/05-export.png": {
+        "title": "Export your way",
+        "subtitle": "Choose H.264 or H.265, with telemetry."
+      },
+      "mac/01-overview.png": {
+        "title": "Every angle, at a glance",
+        "subtitle": "A spacious six-camera review workspace."
+      },
+      "mac/02-playback.png": {
+        "title": "Precise playback",
+        "subtitle": "Scrub, skip and replay the moment."
+      },
+      "mac/03-cameras.png": {
+        "title": "Choose every angle",
+        "subtitle": "Focus one camera or keep the full grid."
+      },
+      "mac/04-timeline.png": {
+        "title": "Trim the moment",
+        "subtitle": "Set an exact export range in seconds."
+      },
+      "mac/05-export.png": {
+        "title": "Export your way",
+        "subtitle": "Choose H.264 or H.265, with telemetry."
+      }
+    }
+  }
+}
