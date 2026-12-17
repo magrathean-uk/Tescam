@@ -1,12 +1,13 @@
 #if os(macOS)
 import AppKit
+import MagratheanTelemetry
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private var window: NSWindow?
   private var mainContentController: NSViewController?
   private var logWindow: NSWindow?
-  private var crashReportsWindow: NSWindow?
+  private var settingsWindow: NSWindow?
   private let state = AppState()
   private var didLaunch = false
 
@@ -17,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   fileprivate func launchIfNeeded() {
     guard !didLaunch else { return }
     didLaunch = true
-    CrashDiagnosticsStore.shared.start()
+    TescamTelemetry.start()
     installMainMenu()
 
     let content = ContentView().environmentObject(state)
@@ -107,6 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     mainMenu.addItem(appMenuItem)
 
     let appMenu = NSMenu(title: appName)
+    let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+    settingsItem.target = self
+    appMenu.addItem(NSMenuItem.separator())
     appMenu.addItem(withTitle: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appMenuItem.submenu = appMenu
 
@@ -160,14 +164,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     restartItem.keyEquivalentModifierMask = [.command]
     restartItem.target = self
     playbackMenuItem.submenu = playbackMenu
-
-    let helpMenuItem = NSMenuItem()
-    mainMenu.addItem(helpMenuItem)
-    let helpMenu = NSMenu(title: "Help")
-    let crashItem = helpMenu.addItem(withTitle: "Send Diagnostics…", action: #selector(showCrashReports), keyEquivalent: "")
-    crashItem.target = self
-    helpMenuItem.submenu = helpMenu
-    NSApp.helpMenu = helpMenu
 
     NSApp.mainMenu = mainMenu
   }
@@ -236,27 +232,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  /// Crash reports kept on this Mac, with Send diagnostics and Clear (Help menu).
-  @objc private func showCrashReports() {
-    if crashReportsWindow == nil {
-      let form = Form { CrashDiagnosticsSection(store: .shared) }
+  /// Settings: the "Share anonymous usage and crash data" choice.
+  @objc private func showSettings() {
+    if settingsWindow == nil {
+      let form = Form { TelemetrySettingsSection(appName: "Tescam") }
         .formStyle(.grouped)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
       let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 480, height: 220),
+        contentRect: NSRect(x: 0, y: 0, width: 480, height: 160),
         styleMask: [.titled, .closable],
         backing: .buffered,
         defer: false
       )
-      window.title = "Crash Reports"
+      window.title = "Settings"
       window.isReleasedWhenClosed = false
       window.contentView = NSHostingView(rootView: form)
-      crashReportsWindow = window
+      settingsWindow = window
     }
 
-    crashReportsWindow?.center()
-    crashReportsWindow?.makeKeyAndOrderFront(nil)
+    settingsWindow?.center()
+    settingsWindow?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 

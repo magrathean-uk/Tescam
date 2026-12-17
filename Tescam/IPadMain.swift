@@ -6,7 +6,7 @@ struct TescamIPadApp: App {
   @Environment(\.scenePhase) private var scenePhase
 
   init() {
-    CrashDiagnosticsStore.shared.start()
+    TescamTelemetry.start()
   }
 
   var body: some Scene {
@@ -15,6 +15,7 @@ struct TescamIPadApp: App {
         .environmentObject(state)
     }
     .onChange(of: scenePhase) { _, phase in
+      if phase == .active { TescamTelemetry.sceneBecameActive() }
       // Stop the playback tick + Metal redraw when leaving the foreground so a
       // backgrounded app isn't burning CPU/battery on a hidden video.
       if phase != .active, state.playback.isPlaying {

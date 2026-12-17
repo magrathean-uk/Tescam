@@ -465,6 +465,9 @@ final class NativeExportController: ObservableObject {
         try self.performExport(request: request)
       } catch {
         self.runOnMain {
+          if case ExportError.cancelled = error {} else {
+            MainActor.assumeIsolated { TescamTelemetry.recordExport(request, ok: false) }
+          }
           self.finishFailure(error: error)
         }
       }
@@ -894,6 +897,7 @@ final class NativeExportController: ObservableObject {
     evidenceFiles: [URL] = [],
     evidenceError: String? = nil
   ) {
+    TescamTelemetry.recordExport(request, ok: true)
     updateSession {
       // A cancellation request can arrive after the movie or manifest is committed.
       $0.failureCategory = evidenceError == nil ? nil : .outputWrite
