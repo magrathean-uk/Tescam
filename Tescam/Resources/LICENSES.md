@@ -25,3 +25,10 @@ This app incorporates ideas and references from the following MIT-licensed proje
 These projects are MIT licensed. This app reimplements functionality in native Swift/Metal.
 
 Tescam is independent. It is not affiliated with, endorsed by or supported by Tesla, Inc.
+
+Third-party software: crash reports use sentry-cocoa (https://github.com/getsentry/sentry-cocoa),
+MIT License, Copyright (c) 2015 Sentry. It includes SentryCrash (a modified KSCrash, MIT,
+Copyright (c) 2012 Karl Stenerud), code derived from YANDEX LLC (MIT) and facebook/fishhook
+(BSD 3-Clause), and portions under the Apple Public Source License 2.0. The full licence and
+notice texts are in docs/legal/third-party-notices.md in the source repository. Source code
+for the Apple Public Source License portions is available at https://github.com/getsentry/sentry-cocoa.
