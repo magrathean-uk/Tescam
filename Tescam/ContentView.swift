@@ -375,6 +375,7 @@ private struct IOSWorkspace: View {
         rangeSection
         cameraSection
         exportSection
+        CrashDiagnosticsSection(store: .shared)
       }
       .scrollContentBackground(.hidden)
       // The top bar holds the pinned player and transport, so content scrolling

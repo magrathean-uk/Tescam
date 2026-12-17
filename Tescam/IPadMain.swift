@@ -5,6 +5,10 @@ struct TescamIPadApp: App {
   @StateObject private var state = AppState()
   @Environment(\.scenePhase) private var scenePhase
 
+  init() {
+    CrashDiagnosticsStore.shared.start()
+  }
+
   var body: some Scene {
     WindowGroup {
       ContentView()

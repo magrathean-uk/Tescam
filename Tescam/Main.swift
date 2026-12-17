@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private var window: NSWindow?
   private var mainContentController: NSViewController?
   private var logWindow: NSWindow?
+  private var crashReportsWindow: NSWindow?
   private let state = AppState()
   private var didLaunch = false
 
@@ -16,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   fileprivate func launchIfNeeded() {
     guard !didLaunch else { return }
     didLaunch = true
+    CrashDiagnosticsStore.shared.start()
     installMainMenu()
 
     let content = ContentView().environmentObject(state)
@@ -159,6 +161,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     restartItem.target = self
     playbackMenuItem.submenu = playbackMenu
 
+    let helpMenuItem = NSMenuItem()
+    mainMenu.addItem(helpMenuItem)
+    let helpMenu = NSMenu(title: "Help")
+    let crashItem = helpMenu.addItem(withTitle: "Send Diagnostics…", action: #selector(showCrashReports), keyEquivalent: "")
+    crashItem.target = self
+    helpMenuItem.submenu = helpMenu
+    NSApp.helpMenu = helpMenu
+
     NSApp.mainMenu = mainMenu
   }
 
@@ -223,6 +233,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     logWindow?.center()
     logWindow?.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Crash reports kept on this Mac, with Send diagnostics and Clear (Help menu).
+  @objc private func showCrashReports() {
+    if crashReportsWindow == nil {
+      let form = Form { CrashDiagnosticsSection(store: .shared) }
+        .formStyle(.grouped)
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 480, height: 220),
+        styleMask: [.titled, .closable],
+        backing: .buffered,
+        defer: false
+      )
+      window.title = "Crash Reports"
+      window.isReleasedWhenClosed = false
+      window.contentView = NSHostingView(rootView: form)
+      crashReportsWindow = window
+    }
+
+    crashReportsWindow?.center()
+    crashReportsWindow?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 

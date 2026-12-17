@@ -17,6 +17,8 @@
 		3511B676858F49141F09DA72 /* DomainContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CE32C56909B9153D7E4AD3E /* DomainContract.swift */; };
 		43856EFDACD28E283764B079 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 50C6855D2F3526330073314B /* Assets.xcassets */; };
 		4AC0833CC400B8B020F17BB1 /* PlatformFileAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B9A79DBE9E309C323846661 /* PlatformFileAccess.swift */; };
+		E605562DA2F8258DE15943B3 /* CrashDiagnosticsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E24A0B656872AC77647C127C /* CrashDiagnosticsSection.swift */; };
+		40D10D4A7ABED9C7753A921F /* CrashDiagnosticsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 319F5E6B79081C7F46AE9466 /* CrashDiagnosticsStore.swift */; };
 		4FC3EC1D1A403F7C27D9DAC2 /* Utils.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685482F3526330073314B /* Utils.swift */; };
 		5E1D00012F4A00000000E002 /* EvidenceFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D00012F4A00000000E001 /* EvidenceFiles.swift */; };
 		5E1D00012F4A00000000E003 /* EvidenceFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D00012F4A00000000E001 /* EvidenceFiles.swift */; };
@@ -51,6 +53,8 @@
 		C310E15FCC440A1D947222CD /* MetalPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685422F3526330073314B /* MetalPlayerView.swift */; };
 		C31C5F6B1CDA0C816258DD9A /* MetalPlayerView_iPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7761E775BC37CD7C35A556C /* MetalPlayerView_iPad.swift */; };
 		CDDBB87778F9005CECFA36F5 /* PlatformFileAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B9A79DBE9E309C323846661 /* PlatformFileAccess.swift */; };
+		0C15FC7F4B1A18D897204B83 /* CrashDiagnosticsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E24A0B656872AC77647C127C /* CrashDiagnosticsSection.swift */; };
+		61717C6D9F6E73A44CFBEBFE /* CrashDiagnosticsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 319F5E6B79081C7F46AE9466 /* CrashDiagnosticsStore.swift */; };
 		DF1527E9A5192CB26430404E /* MetalShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 50C685442F3526330073314B /* MetalShaders.metal */; };
 		E4DBEAA7CC625E472AC80EEC /* DomainContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CE32C56909B9153D7E4AD3E /* DomainContract.swift */; };
 /* End PBXBuildFile section */
@@ -99,6 +103,8 @@
 		5B832DA43FCA85C989EFF678 /* TelemetryProcessor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TelemetryProcessor.swift; sourceTree = "<group>"; };
 		8CE32C56909B9153D7E4AD3E /* DomainContract.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DomainContract.swift; sourceTree = "<group>"; };
 		9B9A79DBE9E309C323846661 /* PlatformFileAccess.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PlatformFileAccess.swift; sourceTree = "<group>"; };
+		E24A0B656872AC77647C127C /* CrashDiagnosticsSection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrashDiagnosticsSection.swift; sourceTree = "<group>"; };
+		319F5E6B79081C7F46AE9466 /* CrashDiagnosticsStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrashDiagnosticsStore.swift; sourceTree = "<group>"; };
 		A7D7A1002F52000100000001 /* MacWorkspaceView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MacWorkspaceView.swift; sourceTree = "<group>"; };
 		BFC3905691B5A214C7F12DC6 /* SourceStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SourceStore.swift; sourceTree = "<group>"; };
 		E7761E775BC37CD7C35A556C /* MetalPlayerView_iPad.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MetalPlayerView_iPad.swift; sourceTree = "<group>"; };
@@ -217,6 +223,8 @@
 				B37D01012F7C000000000002 /* MagraTypeAndMotion.swift */,
 				50C6855B2F3526330073314B /* Tescam.entitlements */,
 				9B9A79DBE9E309C323846661 /* PlatformFileAccess.swift */,
+				E24A0B656872AC77647C127C /* CrashDiagnosticsSection.swift */,
+				319F5E6B79081C7F46AE9466 /* CrashDiagnosticsStore.swift */,
 				E7761E775BC37CD7C35A556C /* MetalPlayerView_iPad.swift */,
 				53FEA6CD4150968355138666 /* IPadMain.swift */,
 				3615C866A634FF23B9D53ACE /* Tescam_iPad.entitlements */,
@@ -420,6 +428,8 @@
 				7651D245D03D9627B0901116 /* NativeExportController.swift in Sources */,
 				9D396087622135F7A72945A3 /* PlaybackController.swift in Sources */,
 				4AC0833CC400B8B020F17BB1 /* PlatformFileAccess.swift in Sources */,
+				E605562DA2F8258DE15943B3 /* CrashDiagnosticsSection.swift in Sources */,
+				40D10D4A7ABED9C7753A921F /* CrashDiagnosticsStore.swift in Sources */,
 				4FC3EC1D1A403F7C27D9DAC2 /* Utils.swift in Sources */,
 				5E1D00012F4A00000000E002 /* EvidenceFiles.swift in Sources */,
 				B37D01012F7C000000000003 /* MagraTokens.swift in Sources */,
@@ -451,6 +461,8 @@
 				B37D01012F7C000000000006 /* MagraTypeAndMotion.swift in Sources */,
 				50C6855A2F3526330073314B /* NativeExportController.swift in Sources */,
 				CDDBB87778F9005CECFA36F5 /* PlatformFileAccess.swift in Sources */,
+				0C15FC7F4B1A18D897204B83 /* CrashDiagnosticsSection.swift in Sources */,
+				61717C6D9F6E73A44CFBEBFE /* CrashDiagnosticsStore.swift in Sources */,
 				B4FFA09213F66C171AF20512 /* TelemetryProcessor.swift in Sources */,
 				5471D882A47D8B38EC261269 /* SourceStore.swift in Sources */,
 				E4DBEAA7CC625E472AC80EEC /* DomainContract.swift in Sources */,

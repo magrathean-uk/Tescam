@@ -4,6 +4,13 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ## 2027.1.0 (build 12)
 
+### Added
+
+- Crash reports: Tescam keeps the last 20 crash, hang and abnormal-exit reports the system hands it
+  (MetricKit), with host names, user names, file paths and tokens removed. Send diagnostics, at the end of
+  the controls on iPhone and iPad and under Help on the Mac, mails them to support or opens the share sheet;
+  nothing leaves the device otherwise. Clear deletes them.
+
 ### Changed
 
 - Redesigned for iOS 27, iPadOS 27 and macOS 27 with the system's own components: a navigation bar with
