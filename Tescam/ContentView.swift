@@ -7,6 +7,9 @@ import UIKit
 struct ContentView: View {
   @EnvironmentObject var state: AppState
   @State private var isDropTarget = false
+  #if DEBUG
+  @State private var screenshotSceneApplied = false
+  #endif
   #if os(iOS)
   @Environment(\.verticalSizeClass) private var verticalSizeClass
   #endif
@@ -26,6 +29,10 @@ struct ContentView: View {
         applyScreenshotSceneIfNeeded()
         #endif
       }
+      #if DEBUG
+      // Footage from TESCAM_DEBUG_SOURCE loads after the first appearance.
+      .onChange(of: state.clipSets.isEmpty) { applyScreenshotSceneIfNeeded() }
+      #endif
       .alert("Unable to continue", isPresented: $state.showError) {
         if state.clipSets.isEmpty {
           Button("Choose folder") { state.chooseFolder() }
@@ -96,10 +103,13 @@ struct ContentView: View {
 
   #if DEBUG
   private func applyScreenshotSceneIfNeeded() {
-    guard let scene = ProcessInfo.processInfo.environment["TESCAM_SCREENSHOT_SCENE"] else { return }
+    guard !screenshotSceneApplied, !state.clipSets.isEmpty,
+          let scene = ProcessInfo.processInfo.environment["TESCAM_SCREENSHOT_SCENE"] else { return }
+    screenshotSceneApplied = true
     switch scene {
     case "02-playback":
-      state.togglePlay()
+      // Loaded footage needs a moment before the player takes the first frame.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { state.togglePlay() }
     case "03-cameras":
       state.setFocusedCamera(.front)
       // Show the camera choice: the front angle left out of the export.
@@ -330,12 +340,15 @@ private struct IOSWorkspace: View {
     HStack(alignment: .top, spacing: 0) {
       // Left: the player alone fills the whole column, for the biggest possible
       // cameras. All the controls live in the column on the right.
+      // Sized to the camera grid's own shape and centred, so a tall column does not
+      // letterbox the footage inside the card.
       PreviewPanelCard(
         state: state,
         playbackUI: playbackUI,
         maxAvailableHeight: 0,
         fillsContainer: true
       )
+      .aspectRatio(playerAspect, contentMode: .fit)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .padding(.leading, pagePadding)
       .padding(.vertical, TescamTheme.Spacing.s)
@@ -364,16 +377,22 @@ private struct IOSWorkspace: View {
         exportSection
       }
       .scrollContentBackground(.hidden)
+      // The top bar holds the pinned player and transport, so content scrolling
+      // under it takes the hard edge that HIG gives pinned content.
+      .scrollEdgeEffectStyle(.hard, for: .top)
+      .contentMargins(.bottom, isWide ? 0 : 96, for: .scrollContent)
       .scrollDismissesKeyboard(.interactively)
       .onAppear {
         #if DEBUG
         guard let scene = ProcessInfo.processInfo.environment["TESCAM_SCREENSHOT_SCENE"] else { return }
-        let anchor = scene.replacingOccurrences(of: #"^\d{2}-"#, with: "", options: .regularExpression)
+        let name = scene.replacingOccurrences(of: #"^\d{2}-"#, with: "", options: .regularExpression)
+        let anchor = name == "cameras" ? "export" : name
         DispatchQueue.main.async {
           var transaction = Transaction()
           transaction.disablesAnimations = true
           withTransaction(transaction) {
-            proxy.scrollTo("screenshot-\(anchor)", anchor: .top)
+            // Slightly below the top, so a section header clears the bar's edge effect.
+            proxy.scrollTo("screenshot-\(anchor)", anchor: UnitPoint(x: 0.5, y: 0.06))
           }
         }
         #endif
@@ -445,7 +464,6 @@ private struct IOSWorkspace: View {
         )
         .frame(height: 44)
       }
-      .id("screenshot-timeline")
     }
   }
 
@@ -513,7 +531,8 @@ private struct IOSWorkspace: View {
   private var cameraSection: some View {
     Section("Cameras") {
       MacCameraToggleGrid(state: state)
-        .id("screenshot-cameras")
+        // The cameras and export scenes start on the camera row, so both sections show in full.
+        .id("screenshot-export")
     }
   }
 
@@ -525,7 +544,6 @@ private struct IOSWorkspace: View {
       }
       .accessibilityLabel("Export codec")
       .accessibilityIdentifier("export-codec-picker")
-      .id("screenshot-export")
 
       Toggle("Engrave telemetry", isOn: $state.exportOverlayOptions.telemetryHUD)
         .accessibilityIdentifier("engrave-telemetry-toggle")
@@ -630,10 +648,22 @@ private struct IOSWorkspace: View {
     return max(0, column - pagePadding * 2)
   }
 
+  /// Width over height of the whole camera grid: the tile shape from the loaded
+  /// footage, or the demo wall's shape before any footage is open.
+  private var playerAspect: CGFloat {
+    let count = max(state.camerasDetected.count, 1)
+    let columns: CGFloat = count > 4 ? 3 : 2
+    let rows = CGFloat(Int((Double(count) / Double(columns)).rounded(.up)))
+    let sizes = state.currentPreviewNaturalSizes.values.filter { $0.width > 0 && $0.height > 0 }
+    guard !sizes.isEmpty else { return count > 4 ? 1.85 : 1.5 }
+    let tile = sizes.map { $0.width / $0.height }.reduce(0, +) / CGFloat(sizes.count)
+    return min(max(columns * tile / rows, 1.2), 3.0)
+  }
+
   private var playerHeight: CGFloat {
-    let aspect: CGFloat = state.camerasDetected.count > 4 ? 1.85 : 1.5
+    let aspect = playerAspect
     let ideal = contentWidth / aspect
-    return min(max(190, ideal), size.height * 0.5)
+    return min(max(150, ideal), size.height * 0.5)
   }
 
   private var rateText: String {
