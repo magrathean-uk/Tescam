@@ -65,7 +65,9 @@ Report vulnerabilities privately; see [SECURITY.md](.github/SECURITY.md).
 
 ## Licence
 
-[GPL-3.0-only](LICENSE), copyright 2026 Magrathean UK Ltd. [NOTICE](NOTICE) records the
+[GPL-3.0-only](LICENSE), copyright 2026 Magrathean UK Ltd, with an
+[additional permission under section 7](LICENSE-EXCEPTION) to link sentry-cocoa, including its Apple Public
+Source License 2.0 parts, for crash reports. [NOTICE](NOTICE) records the
 FFmpeg build that earlier revisions shipped; the full inventory is in
 [third-party notices](docs/legal/third-party-notices.md). The licence covers the code, not
 the Tescam name or icon: see [trademarks](docs/legal/trademarks.md). Distribution and

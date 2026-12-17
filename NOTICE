@@ -7,6 +7,10 @@ Foundation. It is distributed in the hope that it will be useful, but WITHOUT AN
 without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 See LICENSE for the full licence text.
 
+Additional permission: LICENSE-EXCEPTION adds a permission under section 7 of the GPL to link or
+combine Tescam with sentry-cocoa, including its parts under the Apple Public Source License 2.0,
+and to convey the result. The licence identifier stays GPL-3.0-only.
+
 Earlier revisions (up to the 1.0 App Store release) included third-party material that
 this revision no longer ships:
 

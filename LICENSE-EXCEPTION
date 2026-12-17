@@ -1,0 +1,24 @@
+Additional permission under GNU GPL version 3 section 7
+
+Copyright (C) 2026 MAGRATHEAN UK LTD
+
+Tescam is licensed under the GNU General Public License, version 3 only
+(GPL-3.0-only), in LICENSE. As the copyright holder of Tescam, MAGRATHEAN UK
+LTD adds the following permission under section 7 of that licence.
+
+If you modify Tescam, or any covered work, by linking or combining it with
+sentry-cocoa (https://github.com/getsentry/sentry-cocoa), or a modified
+version of that library, containing parts covered by the terms of the MIT
+License, the BSD 3-Clause License or the Apple Public Source License 2.0
+(the "Sentry Library"), MAGRATHEAN UK LTD grants you additional permission
+to convey the resulting work. Corresponding Source for a non-source form of
+such a combination shall include the source code for the parts of the Sentry
+Library used as well as that of the covered work.
+
+This permission applies only to code of which MAGRATHEAN UK LTD is the
+copyright holder. It does not change the terms under which the Sentry
+Library itself is licensed. You may remove this additional permission from
+your copy of Tescam, or from any part of it, as section 7 allows.
+
+The licence identifier stays GPL-3.0-only; this file is the additional
+permission that goes with it.

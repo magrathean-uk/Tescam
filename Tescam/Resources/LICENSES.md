@@ -5,7 +5,10 @@ Tescam is free software: you can redistribute it and/or modify it under the term
 GNU General Public License, version 3 only (GPL-3.0-only), as published by the Free Software
 Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
 without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
-See the licence at https://www.gnu.org/licenses/gpl-3.0.html.
+See the licence at https://www.gnu.org/licenses/gpl-3.0.html. As an additional permission
+under section 7 of that licence, Magrathean allows Tescam to be linked or combined with
+sentry-cocoa, including its parts under the Apple Public Source License 2.0, and the result
+conveyed; the text is in LICENSE-EXCEPTION in the source repository.
 
 Source code: https://github.com/magrathean-uk/Tescam
 

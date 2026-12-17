@@ -4,7 +4,8 @@ Components and material in Tescam that carry their own licence, separate from th
 source licence.
 
 MAGRATHEAN UK LTD ("Magrathean") owns Tescam and licenses it under GPL-3.0-only
-([`LICENSE`](../../LICENSE)); this page does not change that. Third-party components keep their
+([`LICENSE`](../../LICENSE)), with the section 7 additional permission for sentry-cocoa in
+[`LICENSE-EXCEPTION`](../../LICENSE-EXCEPTION); this page does not change that. Third-party components keep their
 own licences, as [`NOTICE`](../../NOTICE) states.
 
 ## FFmpeg and FFprobe (GPL)
