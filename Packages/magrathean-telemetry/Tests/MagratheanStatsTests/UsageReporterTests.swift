@@ -1,0 +1,213 @@
+import Foundation
+import Testing
+@testable import MagratheanStats
+
+@Suite("Usage reporter (Umami)")
+struct UsageReporterTests {
+    /// 2026-12-17 10:00 UTC.
+    private static let day1 = Date(timeIntervalSince1970: 1_797_465_600 + 10 * 3600)
+    private static let nextDayLate = Date(timeIntervalSince1970: 1_797_465_600 + 86_400 + 8 * 3600)
+
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var requests: [URLRequest] = []
+        var status = 200
+        func record(_ request: URLRequest) -> Int { lock.withLock { requests.append(request); return status } }
+        var all: [URLRequest] { lock.withLock { requests } }
+    }
+
+    private func reporter(_ recorder: Recorder) -> (UsageReporter, URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UsageReporterTests-\(UUID().uuidString)", isDirectory: true)
+        let configuration = UsageReporter.Configuration(
+            app: "unsaid", appName: "Unsaid", websiteID: "5fc99277-6023-4dd8-b8eb-978f207076e4",
+            appVersion: "2027.1.0", directory: directory)
+        let reporter = UsageReporter(configuration: configuration, send: { request in
+            let status = recorder.record(request)
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }, pause: { _ in })
+        return (reporter, directory)
+    }
+
+    private func payload(_ request: URLRequest) throws -> [String: Any] {
+        let bodyData = try #require(request.httpBody)
+        let object = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        #expect(Set(object.keys) == ["type", "payload"])
+        #expect(object["type"] as? String == "event")
+        return try #require(object["payload"] as? [String: Any])
+    }
+
+    @Test func requestsCarryOnlyTheContractFields() async throws {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        usage.recordActive(now: Self.day1, os: "iOS 27", device: "iphone", locale: Locale(identifier: "en_GB"))
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 1)
+
+        let request = try #require(recorder.all.first)
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.absoluteString == "https://data.magrathean.uk/api/send")
+        #expect(request.value(forHTTPHeaderField: "User-Agent") == "Unsaid/2027.1.0")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+        let body = try payload(request)
+        #expect(Set(body.keys) == ["website", "hostname", "url", "name", "data"])
+        #expect(body["website"] as? String == "5fc99277-6023-4dd8-b8eb-978f207076e4")
+        #expect(body["hostname"] as? String == "data.magrathean.uk")
+        #expect(body["url"] as? String == "/unsaid")
+        #expect(body["name"] as? String == "active")
+        let data = try #require(body["data"] as? [String: Any])
+        #expect(data["v"] as? String == "2027.1.0")
+        #expect(data["os"] as? String == "iOS 27")
+        #expect(data["device"] as? String == "iphone")
+        #expect(data["lang"] as? String == "en")
+        #expect(data["region"] as? String == "GB")
+        for forbidden in ["ip", "id", "userAgent", "language", "screen", "referrer", "title", "tag", "salt",
+                          "timestamp", "browser"] {
+            #expect(body[forbidden] == nil, "\(forbidden)")
+        }
+    }
+
+    @Test func activeIsOncePerDayAndNothingGoesSameDay() async {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        usage.recordActive(now: Self.day1)
+        usage.recordActive(now: Self.day1.addingTimeInterval(3600))
+        #expect(usage.pendingCount == 1)
+        #expect(await usage.sendDue(now: Self.day1.addingTimeInterval(7200), allowed: true) == 0)
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: false) == 0)
+        #expect(recorder.all.isEmpty)
+    }
+
+    @Test func countsBecomeOneBucketedEventPerNamePerDay() async throws {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for _ in 0..<7 { usage.count(.screen, "server_list", now: Self.day1) }
+        usage.count(.error, "connection_failed", now: Self.day1)
+        usage.count(.action, "Bad Name", now: Self.day1)
+        usage.setting("appearance", "dark", now: Self.day1)
+        usage.setting("appearance", "light", now: Self.day1)
+        usage.daily("servers", ["count": "2-5", "auth": "key"], now: Self.day1)
+        usage.daily("servers", ["count": "6-20", "auth": "mixed"], now: Self.day1)
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 4)
+
+        var seen: [String: [String: Any]] = [:]
+        for request in recorder.all {
+            let body = try payload(request)
+            seen[body["name"] as? String ?? ""] = body["data"] as? [String: Any]
+        }
+        #expect(seen["screen"]?["name"] as? String == "server_list")
+        #expect(seen["screen"]?["times"] as? String == "6-20")
+        #expect(seen["error"]?["type"] as? String == "connection_failed")
+        #expect(seen["error"]?["times"] as? String == "1")
+        #expect(seen["setting"]?["value"] as? String == "light")
+        #expect(seen["servers"]?["count"] as? String == "6-20")
+        #expect(seen["action"] == nil)
+    }
+
+    @Test func freeTextNeverReachesTheQueue() async throws {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        usage.event("export", ["cameras": "4", "note": "drive to /Users/alice/home", "result": "ok", "Bad": "x"],
+                    now: Self.day1)
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 1)
+        let first = try #require(recorder.all.first)
+        let data = try #require(try payload(first)["data"] as? [String: Any])
+        #expect(Set(data.keys) == ["cameras", "result"])
+    }
+
+    @Test func answersAreNoisedOnceAndReportedOnce() async throws {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var generator = SplitMix64(state: 3)
+        #expect(usage.answer(questionID: "q017", answer: 3, now: Self.day1, using: &generator))
+        #expect(!usage.answer(questionID: "q017", answer: 5, now: Self.day1, using: &generator))
+        #expect(!usage.answer(questionID: "q018", answer: 6, now: Self.day1, using: &generator))
+        #expect(usage.skip(questionID: "q020", now: Self.day1))
+        #expect(!usage.skip(questionID: "q020", now: Self.day1))
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 2)
+        let answer = try #require(recorder.all.map { try? payload($0) }.compactMap { $0 }.first { $0["name"] as? String == "answer" })
+        let data = try #require(answer["data"] as? [String: Any])
+        #expect(Set(data.keys) == ["q", "r", "eps", "v"])
+        #expect(data["q"] as? String == "q017")
+        #expect((1...5).contains(data["r"] as? Int ?? 0))
+        #expect(data["eps"] as? Int == 2)
+        #expect(data["v"] as? String == "2027.1.0")
+    }
+
+    @Test func batchesAreCappedAtFiftyAndPaced() async {
+        let recorder = Recorder()
+        let pauses = Recorder()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UsageReporterTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let usage = UsageReporter(configuration: .init(app: "nodex", appName: "Nodex", websiteID: "w",
+                                                       appVersion: "2027.1.0", directory: directory),
+                                  send: { request in
+                                      _ = recorder.record(request)
+                                      return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                                  }, pause: { duration in
+                                      #expect(duration >= .seconds(1))
+                                      _ = pauses.record(URLRequest(url: URL(string: "https://pause")!))
+                                  })
+        for _ in 0..<60 { usage.event("action_test", now: Self.day1) }
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 50)
+        #expect(pauses.all.count == 49)
+        #expect(usage.pendingCount == 10)
+        // The rest waits for the next day's moment.
+        #expect(await usage.sendDue(now: Self.nextDayLate.addingTimeInterval(60), allowed: true) == 0)
+    }
+
+    @Test func serverErrorsKeepTheBatchAndOldEventsAreDropped() async {
+        let recorder = Recorder()
+        recorder.status = 503
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        usage.event("round_finished", now: Self.day1)
+        usage.event("round_finished", now: Self.day1)
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 0)
+        #expect(recorder.all.count == 1)
+        #expect(usage.pendingCount == 2)
+        #expect(await usage.sendDue(now: Self.day1.addingTimeInterval(9 * 86_400), allowed: true) == 0)
+        #expect(usage.pendingCount == 0)
+    }
+
+    @Test func notFoundDropsTheBatch() async {
+        let recorder = Recorder()
+        recorder.status = 404
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        usage.event("round_finished", now: Self.day1)
+        usage.event("compare_completed", now: Self.day1)
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 0)
+        #expect(recorder.all.count == 1)
+        #expect(usage.pendingCount == 0)
+    }
+
+    @Test func deleteQueueKeepsTheOnceMarks() {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        usage.recordFirstLaunch(now: Self.day1)
+        usage.answer(questionID: "q1", answer: 2, now: Self.day1)
+        usage.deleteQueue()
+        #expect(usage.pendingCount == 0)
+        usage.recordFirstLaunch(now: Self.day1)
+        #expect(!usage.answer(questionID: "q1", answer: 2, now: Self.day1))
+        #expect(usage.pendingCount == 0)
+    }
+
+    @Test func buckets() {
+        #expect(UsageReporter.bucket(1) == "1")
+        #expect(UsageReporter.bucket(5) == "2-5")
+        #expect(UsageReporter.bucket(20) == "6-20")
+        #expect(UsageReporter.bucket(21) == "21+")
+        #expect(UsageReporter.sizeBucket(0) == "0")
+        #expect(UsageReporter.sizeBucket(1) == "1")
+        #expect(UsageReporter.sizeBucket(3) == "2-5")
+    }
+}

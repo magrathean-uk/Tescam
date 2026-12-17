@@ -36,3 +36,7 @@ SentryCrash (a modified KSCrash, MIT, Copyright (c) 2012 Karl Stenerud), code de
 (MIT) and facebook/fishhook (BSD 3-Clause), and portions under the Apple Public Source License 2.0.
 The licence and notice texts are reproduced in docs/legal/third-party-notices.md. Source code for
 the Apple Public Source License portions is available at https://github.com/getsentry/sentry-cocoa.
+
+magrathean-telemetry (Packages/magrathean-telemetry), Magrathean's crash-report and anonymous usage-
+statistics package, is vendored in this repository under the MIT License, Copyright (c) 2026
+MAGRATHEAN UK LTD; its licence text is Packages/magrathean-telemetry/LICENSE.

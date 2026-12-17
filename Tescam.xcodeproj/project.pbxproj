@@ -363,7 +363,7 @@
 			mainGroup = 508F327D2F35259D005B7A80;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				4AB204FB8AA74E31DE6B9D3D /* XCRemoteSwiftPackageReference "magrathean-telemetry" */,
+				4AB204FB8AA74E31DE6B9D3D /* XCLocalSwiftPackageReference "magrathean-telemetry" */,
 				7A1C00012F8A00000000B001 /* XCLocalSwiftPackageReference "Packages/TescamTelemetry" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -918,22 +918,15 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		4AB204FB8AA74E31DE6B9D3D /* XCLocalSwiftPackageReference "magrathean-telemetry" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/magrathean-telemetry;
+		};
 		7A1C00012F8A00000000B001 /* XCLocalSwiftPackageReference "Packages/TescamTelemetry" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/TescamTelemetry;
 		};
 /* End XCLocalSwiftPackageReference section */
-
-/* Begin XCRemoteSwiftPackageReference section */
-		4AB204FB8AA74E31DE6B9D3D /* XCRemoteSwiftPackageReference "magrathean-telemetry" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/magrathean-uk/magrathean-telemetry.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.2.2;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		7A1C00012F8A00000000C001 /* TescamTelemetry */ = {
@@ -946,12 +939,12 @@
 		};
 		65CF5C53818DE3026DBCD375 /* MagratheanTelemetry */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 4AB204FB8AA74E31DE6B9D3D /* XCRemoteSwiftPackageReference "magrathean-telemetry" */;
+			package = 4AB204FB8AA74E31DE6B9D3D /* XCLocalSwiftPackageReference "magrathean-telemetry" */;
 			productName = MagratheanTelemetry;
 		};
 		0B02B13249EC4F6C5DEA0431 /* MagratheanTelemetry */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 4AB204FB8AA74E31DE6B9D3D /* XCRemoteSwiftPackageReference "magrathean-telemetry" */;
+			package = 4AB204FB8AA74E31DE6B9D3D /* XCLocalSwiftPackageReference "magrathean-telemetry" */;
 			productName = MagratheanTelemetry;
 		};
 /* End XCSwiftPackageProductDependency section */
