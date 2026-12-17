@@ -1,13 +1,11 @@
 #if os(macOS)
 import AppKit
-import MagratheanTelemetry
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private var window: NSWindow?
   private var mainContentController: NSViewController?
   private var logWindow: NSWindow?
-  private var settingsWindow: NSWindow?
   private let state = AppState()
   private var didLaunch = false
 
@@ -108,9 +106,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     mainMenu.addItem(appMenuItem)
 
     let appMenu = NSMenu(title: appName)
-    let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
-    settingsItem.target = self
-    appMenu.addItem(NSMenuItem.separator())
     appMenu.addItem(withTitle: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appMenuItem.submenu = appMenu
 
@@ -229,30 +224,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     logWindow?.center()
     logWindow?.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
-  }
-
-  /// Settings: the "Share anonymous usage and crash data" choice.
-  @objc private func showSettings() {
-    if settingsWindow == nil {
-      let form = Form { TelemetrySettingsSection(appName: "Tescam") }
-        .formStyle(.grouped)
-        .frame(width: 480)
-        .fixedSize(horizontal: false, vertical: true)
-      let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 480, height: 160),
-        styleMask: [.titled, .closable],
-        backing: .buffered,
-        defer: false
-      )
-      window.title = "Settings"
-      window.isReleasedWhenClosed = false
-      window.contentView = NSHostingView(rootView: form)
-      settingsWindow = window
-    }
-
-    settingsWindow?.center()
-    settingsWindow?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 

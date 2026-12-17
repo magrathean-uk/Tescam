@@ -32,6 +32,19 @@ public nonisolated enum RandomisedResponse {
         return other >= truth ? other + 1 : other
     }
 
+    /// Probability of reporting a yes/no truthfully: e^epsilon / (e^epsilon + 1), 0.881 at epsilon 2.
+    public static func binaryKeepProbability(epsilon: Double = defaultEpsilon) -> Double {
+        let e = exp(epsilon)
+        return e / (e + 1)
+    }
+
+    /// One noised yes/no (binary randomised response): the truth with `binaryKeepProbability`, else flipped.
+    public static func noisedBit<G: RandomNumberGenerator>(
+        _ truth: Bool, epsilon: Double = defaultEpsilon, using generator: inout G
+    ) -> Bool {
+        Double.random(in: 0..<1, using: &generator) < binaryKeepProbability(epsilon: epsilon) ? truth : !truth
+    }
+
     public static func noisedAnswer(_ truth: Int, choices k: Int, epsilon: Double = defaultEpsilon) -> Int {
         var generator = SystemRandomNumberGenerator()
         return noisedAnswer(truth, choices: k, epsilon: epsilon, using: &generator)

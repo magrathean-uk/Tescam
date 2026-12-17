@@ -119,24 +119,53 @@ struct UsageReporterTests {
         #expect(Set(data.keys) == ["cameras", "result"])
     }
 
-    @Test func answersAreNoisedOnceAndReportedOnce() async throws {
+    @Test func roundReportSendsFixedLengthNoisedVectors() async throws {
         let recorder = Recorder()
         let (usage, directory) = reporter(recorder)
         defer { try? FileManager.default.removeItem(at: directory) }
-        var generator = SplitMix64(state: 3)
-        #expect(usage.answer(questionID: "q017", answer: 3, now: Self.day1, using: &generator))
-        #expect(!usage.answer(questionID: "q017", answer: 5, now: Self.day1, using: &generator))
-        #expect(!usage.answer(questionID: "q018", answer: 6, now: Self.day1, using: &generator))
-        #expect(usage.skip(questionID: "q020", now: Self.day1))
-        #expect(!usage.skip(questionID: "q020", now: Self.day1))
-        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 2)
-        let answer = try #require(recorder.all.map { try? payload($0) }.compactMap { $0 }.first { $0["name"] as? String == "answer" })
-        let data = try #require(answer["data"] as? [String: Any])
-        #expect(Set(data.keys) == ["q", "r", "eps", "v"])
-        #expect(data["q"] as? String == "q017")
-        #expect((1...5).contains(data["r"] as? Int ?? 0))
-        #expect(data["eps"] as? Int == 2)
-        #expect(data["v"] as? String == "2027.1.0")
+        var generator = SplitMix64(state: 11)
+        let topics = (0..<55).map { $0 % 7 == 0 }
+        let skips = (0..<860).map { $0 % 50 == 0 }
+        let answers = (0..<860).map { $0 % 6 }
+        usage.roundReport(catalogueVersion: "unsaid.discovery.3", topics: topics, skips: skips, answers: answers,
+                          now: Self.day1, using: &generator)
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 7)
+
+        var seen: [String: [[String: Any]]] = [:]
+        for request in recorder.all {
+            let body = try payload(request)
+            seen[body["name"] as? String ?? "", default: []].append(try #require(body["data"] as? [String: Any]))
+        }
+        let topicEvent = try #require(seen["topics"]?.first)
+        #expect(Set(topicEvent.keys) == ["cv", "eps", "v", "bits"])
+        #expect((topicEvent["bits"] as? String)?.count == 55)
+        #expect(topicEvent["eps"] as? Int == 2)
+        #expect(topicEvent["cv"] as? String == "unsaid.discovery.3")
+        let skipParts = try #require(seen["skips"]).sorted { ($0["part"] as? Int ?? 0) < ($1["part"] as? Int ?? 0) }
+        #expect(skipParts.map { ($0["bits"] as? String)?.count ?? 0 } == [400, 400, 60])
+        #expect(skipParts.allSatisfy { ($0["bits"] as? String)?.allSatisfy { "01".contains($0) } == true })
+        let answerParts = try #require(seen["answers"]).sorted { ($0["part"] as? Int ?? 0) < ($1["part"] as? Int ?? 0) }
+        #expect(answerParts.map { ($0["digits"] as? String)?.count ?? 0 } == [400, 400, 60])
+        #expect(answerParts.allSatisfy { ($0["digits"] as? String)?.allSatisfy { "012345".contains($0) } == true })
+    }
+
+    @Test func roundReportNoisesEveryFlag() {
+        var generator = SplitMix64(state: 5)
+        let runs = 100_000
+        var flipped = 0
+        for _ in 0..<runs where !RandomisedResponse.noisedBit(true, using: &generator) { flipped += 1 }
+        let p = RandomisedResponse.binaryKeepProbability()
+        #expect(abs(p - 0.8808) < 0.0005)
+        #expect(abs(Double(flipped) / Double(runs) - (1 - p)) < 0.01)
+    }
+
+    @Test func roundReportRefusesBadInput() async {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        usage.roundReport(catalogueVersion: "bad version!", topics: [true], skips: [], answers: [], now: Self.day1)
+        usage.roundReport(catalogueVersion: "cv1", topics: [true], skips: [], answers: [7], now: Self.day1)
+        #expect(usage.pendingCount == 0)
     }
 
     @Test func batchesAreCappedAtFiftyAndPaced() async {
@@ -188,16 +217,15 @@ struct UsageReporterTests {
         #expect(usage.pendingCount == 0)
     }
 
-    @Test func deleteQueueKeepsTheOnceMarks() {
+    @Test func deleteQueueDropsEverythingButFirstLaunch() {
         let recorder = Recorder()
         let (usage, directory) = reporter(recorder)
         defer { try? FileManager.default.removeItem(at: directory) }
         usage.recordFirstLaunch(now: Self.day1)
-        usage.answer(questionID: "q1", answer: 2, now: Self.day1)
+        usage.roundReport(catalogueVersion: "cv1", topics: [true, false], skips: [false], answers: [3], now: Self.day1)
         usage.deleteQueue()
         #expect(usage.pendingCount == 0)
         usage.recordFirstLaunch(now: Self.day1)
-        #expect(!usage.answer(questionID: "q1", answer: 2, now: Self.day1))
         #expect(usage.pendingCount == 0)
     }
 

@@ -1,8 +1,8 @@
 import Foundation
 import MagratheanTelemetry
 
-/// Tescam's crash reports and usage statistics (magrathean-telemetry). Nothing is sent unless "Share anonymous
-/// usage and crash data" is on in Settings and the remote kill switch allows it.
+/// Tescam's crash reports and usage statistics (magrathean-telemetry). Always on and anonymous; only Magrathean's
+/// remote server switch can stop them (G, 17 December 2026).
 enum TescamTelemetry {
     /// GlitchTip project `tescam` on crash.magrathean.uk. A DSN is a public client key: it only lets the app submit.
     static let crashDSN = "https://e75d9d0ded1c45f4ba45f2e7ed2d5092@crash.magrathean.uk/4"

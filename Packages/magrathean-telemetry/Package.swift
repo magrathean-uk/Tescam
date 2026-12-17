@@ -5,21 +5,22 @@ let package = Package(
     name: "MagratheanTelemetry",
     platforms: [.iOS("26.0"), .macOS("26.0")],
     products: [
-        // Crash reports (sentry-cocoa) plus everything in MagratheanStats.
+        // Crash reports (sentry-cocoa) on top of magrathean-stats' usage events. Apps that must not link
+        // sentry-cocoa use magrathean-stats on its own.
         .library(name: "MagratheanTelemetry", targets: ["MagratheanTelemetry"]),
-        // Consent, the remote kill switch and randomised-response answer statistics, with no third-party code.
-        .library(name: "MagratheanStats", targets: ["MagratheanStats"]),
     ],
     dependencies: [
+        .package(path: "../magrathean-stats"),
         .package(url: "https://github.com/getsentry/sentry-cocoa.git", "9.37.0"..<"10.0.0"),
     ],
     targets: [
-        .target(name: "MagratheanStats"),
         .target(
             name: "MagratheanTelemetry",
-            dependencies: ["MagratheanStats", .product(name: "Sentry", package: "sentry-cocoa")]
+            dependencies: [
+                .product(name: "MagratheanStats", package: "magrathean-stats"),
+                .product(name: "Sentry", package: "sentry-cocoa"),
+            ]
         ),
-        .testTarget(name: "MagratheanStatsTests", dependencies: ["MagratheanStats"]),
         .testTarget(name: "MagratheanTelemetryTests", dependencies: ["MagratheanTelemetry"]),
     ],
     swiftLanguageModes: [.v6]

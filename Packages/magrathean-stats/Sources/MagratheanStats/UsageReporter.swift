@@ -29,8 +29,8 @@ extension UsageValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, E
 /// address, language, screen, device or timestamp field.
 ///
 /// Daily aggregates: `screen`, `action` and `error` become one event per name per day with a bucketed count;
-/// `setting` one event per key per day; `daily(_:_:)` events keep the day's last value. Unsaid's answers go through
-/// `answer(questionID:answer:)`, noised once with randomised response, at most once per question per install.
+/// `setting` one event per key per day; `daily(_:_:)` events keep the day's last value. Unsaid's answers, skips and
+/// topic picks go through `roundReport`, as noised vectors over the whole catalogue.
 public nonisolated final class UsageReporter: @unchecked Sendable {
     public struct Configuration: Sendable {
         /// Lower-case app slug; the event url is `/<app>`.
@@ -116,7 +116,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         /// Days `active` was recorded.
         var activeDays: Set<String> = []
         var firstLaunchRecorded = false
-        /// "answer|q" and "skip|q": reported once per install.
+        /// Retired (0.2.x per-question answers); kept so older state files still decode.
         var reported: Set<String> = []
         /// The next batch goes no earlier than this.
         var nextSendAfter: Date?
@@ -223,48 +223,68 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         }
     }
 
-    /// Unsaid: one answer (1...5) to a question, noised with randomised response (epsilon 2) before it is stored,
-    /// at most once per question per install. Returns false if the question was already reported.
-    @discardableResult
-    public func answer(questionID: String, answer: Int, now: Date = Date()) -> Bool {
+    /// Characters per packed property value; Umami keeps string values up to 500.
+    static let maxPackedLength = 400
+
+    /// Unsaid: one round's answers, skips and topic picks as fixed-length vectors over the whole catalogue, so
+    /// which questions were answered or which topics were picked is never shown by what is present.
+    ///
+    /// - `topics`: one flag per topic in catalogue order (picked or not), each noised with binary randomised
+    ///   response; sent as `topics` with `bits`.
+    /// - `skips`: one flag per question (skipped or not), binary randomised response; sent as `skips` in parts.
+    /// - `answers`: one value per question, 0 = not answered, 1...5 = the answer, k-ary randomised response with
+    ///   k = 6; sent as `answers` in parts with `digits`.
+    ///
+    /// Every value is randomised once, here, with epsilon 2. `cv` is the catalogue version the order belongs to.
+    public func roundReport(catalogueVersion cv: String, topics: [Bool], skips: [Bool], answers: [Int],
+                            now: Date = Date()) {
         var generator = SystemRandomNumberGenerator()
-        return self.answer(questionID: questionID, answer: answer, now: now, using: &generator)
+        roundReport(catalogueVersion: cv, topics: topics, skips: skips, answers: answers, now: now, using: &generator)
     }
 
-    @discardableResult
-    func answer<G: RandomNumberGenerator>(questionID: String, answer: Int, now: Date, using generator: inout G) -> Bool {
-        guard Self.isQuestionID(questionID), (1...5).contains(answer) else { return false }
-        let reported = RandomisedResponse.noisedAnswer(answer - 1, choices: 5, epsilon: 2, using: &generator) + 1
-        let day = Self.day(of: now)
-        var added = false
-        mutate { state in
-            guard state.reported.insert("answer|\(questionID)").inserted else { return }
-            state.queue.append(QueuedEvent(day: day, name: "answer", data: [
-                "q": .string(questionID), "r": .int(reported), "eps": .int(2), "v": .string(configuration.appVersion),
-            ]))
-            Self.scheduleIfNeeded(&state, now: now)
-            added = true
+    func roundReport<G: RandomNumberGenerator>(catalogueVersion cv: String, topics: [Bool], skips: [Bool],
+                                               answers: [Int], now: Date, using generator: inout G) {
+        guard cv.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"#, options: .regularExpression) != nil,
+              answers.allSatisfy({ (0...5).contains($0) }) else { return }
+        let eps = 2
+        var topicBits = ""
+        for flag in topics { topicBits.append(RandomisedResponse.noisedBit(flag, epsilon: Double(eps), using: &generator) ? "1" : "0") }
+        var skipBits = ""
+        for flag in skips { skipBits.append(RandomisedResponse.noisedBit(flag, epsilon: Double(eps), using: &generator) ? "1" : "0") }
+        var digits = ""
+        for answer in answers {
+            digits += String(RandomisedResponse.noisedAnswer(answer, choices: 6, epsilon: Double(eps), using: &generator))
         }
-        return added
-    }
-
-    /// Unsaid: a skipped question, at most once per question per install.
-    @discardableResult
-    public func skip(questionID: String, now: Date = Date()) -> Bool {
-        guard Self.isQuestionID(questionID) else { return false }
-        let day = Self.day(of: now)
-        var added = false
-        mutate { state in
-            guard state.reported.insert("skip|\(questionID)").inserted else { return }
-            state.queue.append(QueuedEvent(day: day, name: "skip", data: ["q": .string(questionID)]))
-            Self.scheduleIfNeeded(&state, now: now)
-            added = true
+        let base: [String: UsageValue] = ["cv": .string(cv), "eps": .int(eps), "v": .string(configuration.appVersion)]
+        var events: [(String, [String: UsageValue])] = []
+        if !topics.isEmpty {
+            events.append(("topics", base.merging(["bits": .string(topicBits)]) { $1 }))
         }
-        return added
+        for (part, chunk) in Self.chunks(skipBits).enumerated() {
+            events.append(("skips", base.merging(["part": .int(part), "bits": .string(chunk)]) { $1 }))
+        }
+        for (part, chunk) in Self.chunks(digits).enumerated() {
+            events.append(("answers", base.merging(["part": .int(part), "digits": .string(chunk)]) { $1 }))
+        }
+        let day = Self.day(of: now)
+        mutate { state in
+            for (name, data) in events { state.queue.append(QueuedEvent(day: day, name: name, data: data)) }
+            Self.scheduleIfNeeded(&state, now: now)
+        }
     }
 
-    /// Deletes everything not yet sent (sharing turned off). What was reported once stays marked, so turning
-    /// sharing on again starts from new events only.
+    static func chunks(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var parts: [String] = []
+        var rest = Substring(text)
+        while !rest.isEmpty {
+            parts.append(String(rest.prefix(maxPackedLength)))
+            rest = rest.dropFirst(maxPackedLength)
+        }
+        return parts
+    }
+
+    /// Deletes everything not yet sent. What was reported once stays marked.
     public func deleteQueue() {
         mutate { state in
             state.queue = []
@@ -280,7 +300,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
     /// Events waiting, including today's aggregates (for tests and diagnostics).
     var pendingCount: Int { lock.withLock { load().queue.count } }
 
-    /// Sends the due batch when `allowed` (sharing on and the kill switch open). Returns the events sent.
+    /// Sends the due batch when `allowed` (the kill switch is open). Returns the events sent.
     @discardableResult
     public func sendDue(now: Date = Date(), allowed: Bool) async -> Int {
         guard allowed else { return 0 }

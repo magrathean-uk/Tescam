@@ -7,9 +7,8 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 ### Added
 
 - Crash reports go to Magrathean's own crash server (sentry-cocoa sending to a self-hosted GlitchTip) with
-  no user, install or device identifier and no IP address. "Share anonymous usage and crash data", on by
-  default, sits at the end of the controls on iPhone and iPad and in Settings on the Mac; turning it off
-  deletes anything not yet sent, and a remote switch can stop all uploads.
+  no user, install or device identifier and no IP address. Reports are always on, with no setting in the app;
+  only Magrathean's remote server switch can stop all uploads.
   Anonymous usage counts (opens per day and each export's camera count, codec, length bucket, overlay and result) go to Magrathean's own statistics server (Umami), never footage, places or car details.
 
 ### Changed

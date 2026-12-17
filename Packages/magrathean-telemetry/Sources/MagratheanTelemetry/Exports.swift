@@ -1,2 +1,2 @@
-// Apps import MagratheanTelemetry only; consent, the kill switch and answer statistics come with it.
+// Apps import MagratheanTelemetry only; the kill switch and usage statistics come with it from magrathean-stats.
 @_exported import MagratheanStats

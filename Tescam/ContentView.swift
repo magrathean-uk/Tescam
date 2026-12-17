@@ -1,4 +1,3 @@
-import MagratheanTelemetry
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -376,7 +375,6 @@ private struct IOSWorkspace: View {
         rangeSection
         cameraSection
         exportSection
-        TelemetrySettingsSection(appName: "Tescam")
       }
       .scrollContentBackground(.hidden)
       // The top bar holds the pinned player and transport, so content scrolling

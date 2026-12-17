@@ -96,11 +96,4 @@ struct RemoteSwitchTests {
         #expect(await remote.refresh() == .closed)
         #expect(remote.cachedState() == .closed)
     }
-
-    @Test func consentIsOnByDefault() {
-        let store = defaults()
-        #expect(TelemetryConsent.isEnabled(in: store))
-        TelemetryConsent.setEnabled(false, in: store)
-        #expect(!TelemetryConsent.isEnabled(in: store))
-    }
 }

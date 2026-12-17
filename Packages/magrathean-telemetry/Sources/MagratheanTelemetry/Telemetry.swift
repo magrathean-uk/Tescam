@@ -4,10 +4,10 @@ import Sentry
 
 /// The app's single entry point: call `Telemetry.start` once at launch.
 ///
-/// Order of checks before anything leaves the device: the person's choice (`TelemetryConsent`, on by default),
-/// then the remote kill switch (`RemoteSwitch`). Crash reporting starts at launch only when the switch was read
-/// in the last 24 hours and allowed it; otherwise it starts once the switch has been read. Turning sharing off,
-/// or the switch closing, stops crash reporting and deletes reports not yet sent.
+/// Always on and anonymous: there is no setting in the app. Usage events and the kill switch come from
+/// magrathean-stats' `UsageTelemetry`; this adds crash reports. Crash reporting starts at launch only when the
+/// switch was read in the last 24 hours and allowed it; otherwise it starts once the switch has been read. The
+/// switch closing stops crash reporting and deletes reports not yet sent.
 @MainActor
 public final class Telemetry {
     public struct Configuration: Sendable {
@@ -35,96 +35,52 @@ public final class Telemetry {
     public private(set) static var shared: Telemetry?
 
     public let configuration: Configuration
-    public let remoteSwitch: RemoteSwitch
-    /// Usage events, when the app has an Umami website. Record through the static helpers below, which check the
-    /// person's choice first.
-    public let usage: UsageReporter?
-    public private(set) var state: RemoteSwitchState
+    /// Usage events and the kill switch.
+    public let usageTelemetry: UsageTelemetry
     public private(set) var isCrashReportingRunning = false
-    private var consentOffHandlers: [@MainActor () -> Void] = []
-    private var observer: NSObjectProtocol?
 
-    private init(configuration: Configuration) {
+    public var remoteSwitch: RemoteSwitch { usageTelemetry.remoteSwitch }
+    /// Usage events, when the app has an Umami website. Record through the static helpers below.
+    public var usage: UsageReporter? { usageTelemetry.usage }
+    public var state: RemoteSwitchState { usageTelemetry.state }
+
+    private init(configuration: Configuration, usageTelemetry: UsageTelemetry) {
         self.configuration = configuration
-        self.remoteSwitch = RemoteSwitch(app: configuration.app, url: configuration.remoteSwitchURL)
-        self.usage = configuration.usage.map { UsageReporter(configuration: $0) }
-        self.state = remoteSwitch.cachedState() ?? .closed
+        self.usageTelemetry = usageTelemetry
     }
 
     /// Starts telemetry once per process. Later calls return the running instance.
     @discardableResult
     public static func start(_ configuration: Configuration) -> Telemetry {
         if let shared { return shared }
-        let telemetry = Telemetry(configuration: configuration)
+        // UsageTelemetry reads the switch in a task, so the handlers begin() registers see the first read.
+        let telemetry = Telemetry(configuration: configuration, usageTelemetry: UsageTelemetry.start(.init(
+            app: configuration.app, usage: configuration.usage, remoteSwitchURL: configuration.remoteSwitchURL)))
         shared = telemetry
         telemetry.begin()
         return telemetry
     }
 
-    /// True when usage data may be sent now: sharing on and the switch, read within 24 hours, allows it.
-    public var isUsageAllowed: Bool {
-        TelemetryConsent.isEnabled() && (remoteSwitch.cachedState()?.usage ?? false)
-    }
-
-    /// Runs when the person turns sharing off, after crash reporting stops; apps delete their own queues here.
-    public func onSharingTurnedOff(_ handler: @escaping @MainActor () -> Void) {
-        consentOffHandlers.append(handler)
-    }
+    /// True when usage data may be sent now: the switch, read within 24 hours, allows it.
+    public var isUsageAllowed: Bool { usageTelemetry.isUsageAllowed }
 
     /// Reads the kill switch again and applies it.
     public func refresh() async {
-        guard TelemetryConsent.isEnabled() else { return }
-        state = await remoteSwitch.refresh()
-        apply()
-    }
-
-    private func begin() {
-        observer = NotificationCenter.default.addObserver(
-            forName: TelemetryConsent.didChange, object: nil, queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { Telemetry.shared?.consentChanged() }
-        }
-        guard TelemetryConsent.isEnabled() else {
-            Self.deleteUnsentCrashReports()
-            return
-        }
-        if state.crash { startCrashReporting() }
-        usage?.recordFirstLaunch()
-        sceneBecameActive()
+        await usageTelemetry.refresh()
     }
 
     /// Call when the app comes to the foreground: records `active` for the day and sends a due batch.
     public func sceneBecameActive() {
-        guard TelemetryConsent.isEnabled() else { return }
-        usage?.recordActive()
-        Task {
-            await refresh()
-            await sendUsage()
-        }
+        usageTelemetry.sceneBecameActive()
     }
 
-    private var isSending = false
-
-    private func sendUsage() async {
-        guard let usage, !isSending, isUsageAllowed else { return }
-        isSending = true
-        await usage.sendDue(allowed: true)
-        isSending = false
-    }
-
-    private func consentChanged() {
-        if TelemetryConsent.isEnabled() {
-            Task { await refresh() }
-        } else {
-            stopCrashReporting()
-            Self.deleteUnsentCrashReports()
-            usage?.deleteQueue()
-            consentOffHandlers.forEach { $0() }
-        }
+    private func begin() {
+        usageTelemetry.onSwitchChanged { _ in Telemetry.shared?.apply() }
+        if state.crash { startCrashReporting() }
     }
 
     private func apply() {
-        if TelemetryConsent.isEnabled() && state.crash {
+        if state.crash {
             startCrashReporting()
         } else {
             stopCrashReporting()
@@ -148,40 +104,31 @@ public final class Telemetry {
         isCrashReportingRunning = false
     }
 
-    // MARK: Recording usage (nothing is recorded while sharing is off)
-
-    private static var recorder: UsageReporter? {
-        TelemetryConsent.isEnabled() ? shared?.usage : nil
-    }
+    // MARK: Recording usage
 
     /// One use of a main screen (`server_list`), action (`refresh`) or error type (`connection_failed`).
     public static func count(_ kind: UsageReporter.Counted, _ name: String) {
-        recorder?.count(kind, name)
+        UsageTelemetry.count(kind, name)
     }
 
     /// A settings choice, reported once a day with its last value.
     public static func setting(_ key: String, _ value: String) {
-        recorder?.setting(key, value)
+        UsageTelemetry.setting(key, value)
     }
 
     /// An event reported once a day with the day's last value (`servers`, `setup`).
     public static func daily(_ name: String, _ data: [String: UsageValue]) {
-        recorder?.daily(name, data)
+        UsageTelemetry.daily(name, data)
     }
 
     /// One occurrence of an app event from the catalogue.
     public static func event(_ name: String, _ data: [String: UsageValue] = [:]) {
-        recorder?.event(name, data)
+        UsageTelemetry.event(name, data)
     }
 
-    /// Unsaid: one answer, 1...5, noised on the device; once per question per install.
-    public static func answer(questionID: String, answer: Int) {
-        recorder?.answer(questionID: questionID, answer: answer)
-    }
-
-    /// Unsaid: one skipped question, once per question per install.
-    public static func skip(questionID: String) {
-        recorder?.skip(questionID: questionID)
+    /// Unsaid: one round's topic picks, skips and answers as noised vectors over the whole catalogue.
+    public static func roundReport(catalogueVersion: String, topics: [Bool], skips: [Bool], answers: [Int]) {
+        UsageTelemetry.roundReport(catalogueVersion: catalogueVersion, topics: topics, skips: skips, answers: answers)
     }
 
     /// Reports a handled error by its domain and code only. The error's description and userInfo, which can hold
