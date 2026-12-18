@@ -364,8 +364,14 @@ final class AppState: ObservableObject {
   @Published var layoutPresetStatus: String = ""
   @Published var playbackRate: Double = 1.0 {
     didSet {
-      let allowed = Self.allowedPlaybackRates
-      playbackRate = allowed.min(by: { abs($0 - playbackRate) < abs($1 - playbackRate) }) ?? 1.0
+      // Snap to an allowed rate, but only write back when the value actually
+      // changes. An unconditional write re-enters this observer through the
+      // @Published wrapper and recursed until the stack overflowed (TESCAM-1).
+      let snapped = Self.snappedPlaybackRate(playbackRate)
+      if snapped != playbackRate {
+        playbackRate = snapped
+        return
+      }
       playback.playbackRate = playbackRate
     }
   }
@@ -401,6 +407,12 @@ final class AppState: ObservableObject {
   let playback = MultiCamPlaybackController()
   let exporter: NativeExportController
   static let allowedPlaybackRates: [Double] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
+
+  /// The allowed playback rate nearest to `rate`; 1.0 for a non-finite value.
+  static func snappedPlaybackRate(_ rate: Double) -> Double {
+    guard rate.isFinite else { return 1.0 }
+    return allowedPlaybackRates.min(by: { abs($0 - rate) < abs($1 - rate) }) ?? 1.0
+  }
 
   private var timelineStore = TimelineStore()
   private var indexTimeZone = TimeZone.current

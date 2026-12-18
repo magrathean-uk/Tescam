@@ -32,6 +32,38 @@ struct TescamTests {
     #expect(ExportPreset.editFriendlyProRes.defaultExtension == "mov")
   }
 
+  // TESCAM-1: the playbackRate observer wrote back to playbackRate
+  // unconditionally and recursed until the stack overflowed.
+  @Test func playbackRateSnapsToAllowedRatesWithoutRecursing() async throws {
+    let state = AppState()
+    let cases: [(input: Double, expected: Double)] = [
+      (1.0, 1.0), (0.25, 0.25), (4.0, 4.0),
+      (0.3, 0.25), (1.2, 1.0), (1.4, 1.5), (3.5, 4.0), (100, 4.0),
+      (0, 0.25), (-2, 0.25), (.nan, 1.0), (.infinity, 1.0),
+    ]
+    for (input, expected) in cases {
+      state.playbackRate = input
+      #expect(state.playbackRate == expected)
+      #expect(state.playback.playbackRate == expected)
+    }
+  }
+
+  @Test func playbackRateCyclesThroughEveryAllowedRate() async throws {
+    let state = AppState()
+    let rates = AppState.allowedPlaybackRates
+    let start = try #require(rates.firstIndex(of: state.playbackRate))
+    for step in 1...rates.count {
+      let expected = rates[(start + step) % rates.count]
+      let before = state.playbackRate
+      state.cyclePlaybackRate()
+      #expect(state.playbackRate == expected)
+      #expect(state.playback.playbackRate == expected)
+      #expect(state.playbackRate != before)
+    }
+    state.setPlaybackRate(0.9)
+    #expect(state.playbackRate == 1.0)
+  }
+
   @Test func appDefaultsToGridEncodedExport() async throws {
     let state = AppState()
     #expect(state.exportPreset == .maxQualityHEVC)
