@@ -2,7 +2,11 @@
 
 Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month.patch) from 2026.12.0.
 
-## 2027.1.0 (build 12)
+## 2027.1.0 (build 13)
+
+### Fixed
+
+- A crash from the playback speed setting calling itself until the stack overflowed.
 
 ### Added
 
