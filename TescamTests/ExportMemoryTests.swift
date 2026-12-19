@@ -88,10 +88,24 @@ struct ExportMemoryTests {
     controller.exportFaults.failCPUFallback = true
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
-    #expect(controller.currentJob?.phase != .completed)
-    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .cancelled)
+    #expect(job.phase != .completed)
+    // The render scope has exited (its defer drained any pending GPU frame
+    // before publishing the stats).
+    _ = try await stats(of: controller)
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
+    // A cancel after frames were written may publish a partial movie (policy:
+    // issue #28). Whatever is on disk must be reported as a partial result.
+    if FileManager.default.fileExists(atPath: fixture.outputURL.path) {
+      #expect(job.canRevealOutput)
+      #expect(job.savedOutputURLs.contains(fixture.outputURL))
+      #expect(job.failureReason?.contains("partial video was saved") == true)
+    } else {
+      #expect(!job.canRevealOutput)
+      #expect(job.failureReason?.contains("No partial video was saved") == true)
+    }
   }
 
   @Test func cancelDuringRenderDrainsPendingGPUWorkAndCleansUp() async throws {
@@ -103,10 +117,24 @@ struct ExportMemoryTests {
     }
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
-    #expect(controller.currentJob?.phase != .completed)
-    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .cancelled)
+    #expect(job.phase != .completed)
+    // The render scope has exited (its defer drained any pending GPU frame
+    // before publishing the stats).
+    _ = try await stats(of: controller)
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
+    // A cancel after frames were written may publish a partial movie (policy:
+    // issue #28). Whatever is on disk must be reported as a partial result.
+    if FileManager.default.fileExists(atPath: fixture.outputURL.path) {
+      #expect(job.canRevealOutput)
+      #expect(job.savedOutputURLs.contains(fixture.outputURL))
+      #expect(job.failureReason?.contains("partial video was saved") == true)
+    } else {
+      #expect(!job.canRevealOutput)
+      #expect(job.failureReason?.contains("No partial video was saved") == true)
+    }
   }
 
   @Test func cpuOnlyCompositionCompletesAndCountsFrames() async throws {
@@ -177,7 +205,9 @@ struct ExportMemoryTests {
   }
 
   struct Fixture {
-    static let cameras: [Camera] = [.front, .back, .left_repeater, .right_repeater, .left_pillar, .right_pillar]
+    /// The six-up layout renders exactly these cameras. Other camera names would
+    /// never be requested, so a corrupt one could not be observed.
+    static let cameras: [Camera] = Camera.hw4SixCamOrder
     let root: TemporaryDirectory
     let outputURL: URL
     let request: ExportRequest
