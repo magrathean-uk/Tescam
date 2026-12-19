@@ -350,6 +350,11 @@ final class AppState: ObservableObject {
 
   @Published var rootURL: URL?
   @Published var sourceURLs: [URL] = []
+  /// The built-in sample timeline is showing. It has no recording behind it.
+  @Published private(set) var isDemo = false
+  /// The event browser as a sidebar (Mac, wide iPad). Narrow screens use a sheet.
+  @Published var isEventBrowserVisible = true
+  @Published var isEventBrowserPresented = false
   @Published var clipSets: [ClipSet] = [] {
     didSet { clipSetsRevision &+= 1 }
   }
@@ -627,6 +632,36 @@ final class AppState: ObservableObject {
     debug("demo timeline loaded", category: "demo")
   }
 
+  /// Leaves the sample timeline for the empty start screen, where a folder can be opened.
+  func leaveDemo() {
+    guard sourceMenuState.canReturnFromDemo else { return }
+    scanGeneration += 1
+    playback.stop()
+    playbackNeedsReload = true
+    clearTelemetry()
+    telemetryRouteByURL.removeAll()
+    isDemo = false
+    isEventBrowserPresented = false
+    currentEvent = nil
+    eventSummaries = []
+    eventSearchText = ""
+    eventReasonFilter = "all"
+    clipHealthFacts = []
+    healthSummary = nil
+    camerasDetected = []
+    cameraTrack = .empty
+    layoutPresetStatus = ""
+    sourceURLs = []
+    rootURL = nil
+    clipSets = []
+    minDate = nil
+    maxDate = nil
+    currentIndex = 0
+    rebuildTimeline()
+    currentSeconds = 0
+    debug("demo left", category: "demo")
+  }
+
   func indexFolder(_ url: URL) {
     indexSources([url])
   }
@@ -725,6 +760,7 @@ final class AppState: ObservableObject {
           self.layoutPresetStatus = ""
           self.isDuplicateResolverPresented = false
           self.duplicateResolverMessage = ""
+          self.isDemo = false
           self.rootURL = normalizedSources.first
           self.sourceURLs = normalizedSources
           self.clipSets = index.sets
@@ -1176,8 +1212,12 @@ final class AppState: ObservableObject {
     return "\(sourceURLs.count) inputs • \(sourceURLs[0].lastPathComponent) + \(sourceURLs.count - 1) more"
   }
 
+  var sourceMenuState: SourceMenuState {
+    SourceMenuState(isDemo: isDemo, hasSource: !sourceURLs.isEmpty, isExporting: exporter.isExporting, isIndexing: isIndexing)
+  }
+
   var canReloadSources: Bool {
-    !sourceURLs.isEmpty && !isIndexing && !exporter.isExporting
+    sourceMenuState.canReload
   }
 
   var canExport: Bool {
@@ -1988,6 +2028,7 @@ final class AppState: ObservableObject {
       ClipSet(timestamp: "sample_3", date: base.addingTimeInterval(120), duration: 10, files: [:])
     ]
     sourceURLs = []
+    isDemo = true
     clipSets = sampleSets
     minDate = sampleSets.first?.date
     maxDate = sampleSets.last?.endDate

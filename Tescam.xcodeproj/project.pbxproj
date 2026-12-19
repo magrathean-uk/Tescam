@@ -75,6 +75,12 @@
 		63C588B2332EFEB2219B5101 /* MacWorkspaceSizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */; };
 		C5F610CF4C0D0A0DBC96059C /* CaptionText.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA3C950D221AA4705D3AE134 /* CaptionText.swift */; };
 		B425A78678F3C492D8597FC5 /* CaptionText.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA3C950D221AA4705D3AE134 /* CaptionText.swift */; };
+		B90C21011E00E028E1DB97A1 /* EventBrowsing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98F987FBCE62014BA35E0EC7 /* EventBrowsing.swift */; };
+		AC4077E67B331F8B0E74B6D5 /* EventBrowsing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98F987FBCE62014BA35E0EC7 /* EventBrowsing.swift */; };
+		A5A721753F4EAFDADF7C16F4 /* SourceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6188DDFD6109035113E21F81 /* SourceMenu.swift */; };
+		C9F6F31B7CF13CF05CBA33F9 /* SourceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6188DDFD6109035113E21F81 /* SourceMenu.swift */; };
+		9FA861376D2C7AE494C712DC /* EventBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4549F56504991D45BFA839C /* EventBrowserView.swift */; };
+		049DB01368FBE2EF7EEC2D6C /* EventBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4549F56504991D45BFA839C /* EventBrowserView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -135,6 +141,9 @@
 		0767B4F75457501A4A284FD1 /* IOSWorkspaceSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSWorkspaceSizing.swift; sourceTree = "<group>"; };
 		C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspaceSizing.swift; sourceTree = "<group>"; };
 		EA3C950D221AA4705D3AE134 /* CaptionText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionText.swift; sourceTree = "<group>"; };
+		98F987FBCE62014BA35E0EC7 /* EventBrowsing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventBrowsing.swift; sourceTree = "<group>"; };
+		6188DDFD6109035113E21F81 /* SourceMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceMenu.swift; sourceTree = "<group>"; };
+		F4549F56504991D45BFA839C /* EventBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventBrowserView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -251,6 +260,9 @@
 				C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */,
 				0767B4F75457501A4A284FD1 /* IOSWorkspaceSizing.swift */,
 				BBBB11112F3526330073F021 /* DerivedBrowsingData.swift */,
+				F4549F56504991D45BFA839C /* EventBrowserView.swift */,
+				6188DDFD6109035113E21F81 /* SourceMenu.swift */,
+				98F987FBCE62014BA35E0EC7 /* EventBrowsing.swift */,
 				BBBB11112F3526330073F011 /* PlaybackBoundary.swift */,
 				BBBB11112F3526330073F001 /* RedrawPolicy.swift */,
 				50C685482F3526330073314B /* Utils.swift */,
@@ -472,6 +484,9 @@
 				CFEE67C0CB6FE8D38709669B /* MacWorkspaceSizing.swift in Sources */,
 				939DBC512FC634A418A183B0 /* IOSWorkspaceSizing.swift in Sources */,
 				BBBB11112F3526330073F022 /* DerivedBrowsingData.swift in Sources */,
+				9FA861376D2C7AE494C712DC /* EventBrowserView.swift in Sources */,
+				A5A721753F4EAFDADF7C16F4 /* SourceMenu.swift in Sources */,
+				B90C21011E00E028E1DB97A1 /* EventBrowsing.swift in Sources */,
 				BBBB11112F3526330073F012 /* PlaybackBoundary.swift in Sources */,
 				BBBB11112F3526330073F002 /* RedrawPolicy.swift in Sources */,
 				4AC0833CC400B8B020F17BB1 /* PlatformFileAccess.swift in Sources */,
@@ -505,6 +520,9 @@
 				63C588B2332EFEB2219B5101 /* MacWorkspaceSizing.swift in Sources */,
 				DFD0F02C6D2B3CA75A42DC63 /* IOSWorkspaceSizing.swift in Sources */,
 				BBBB11112F3526330073F023 /* DerivedBrowsingData.swift in Sources */,
+				049DB01368FBE2EF7EEC2D6C /* EventBrowserView.swift in Sources */,
+				C9F6F31B7CF13CF05CBA33F9 /* SourceMenu.swift in Sources */,
+				AC4077E67B331F8B0E74B6D5 /* EventBrowsing.swift in Sources */,
 				BBBB11112F3526330073F013 /* PlaybackBoundary.swift in Sources */,
 				BBBB11112F3526330073F003 /* RedrawPolicy.swift in Sources */,
 				50C685512F3526330073314B /* AppState.swift in Sources */,

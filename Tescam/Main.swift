@@ -119,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     openItem.target = self
     let reloadItem = fileMenu.addItem(withTitle: "Reload", action: #selector(reloadSources), keyEquivalent: "r")
     reloadItem.target = self
+    let leaveDemoItem = fileMenu.addItem(withTitle: "Return from Demo", action: #selector(leaveDemo), keyEquivalent: "")
+    leaveDemoItem.target = self
     fileMenu.addItem(NSMenuItem.separator())
     let exportItem = fileMenu.addItem(withTitle: "Export Range…", action: #selector(exportRange), keyEquivalent: "e")
     exportItem.target = self
@@ -172,6 +174,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc private func reloadSources() {
     state.reloadSources()
+  }
+
+  @objc private func leaveDemo() {
+    state.leaveDemo()
   }
 
   @objc private func exportRange() {
@@ -237,7 +243,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private func canPerform(action: Selector?) -> Bool {
     switch action {
     case #selector(openFolder):
-      return !state.exporter.isExporting
+      return state.sourceMenuState.canChooseSource
+    case #selector(leaveDemo):
+      return state.sourceMenuState.canReturnFromDemo
     case #selector(reloadSources):
       return state.canReloadSources
     case #selector(exportRange):

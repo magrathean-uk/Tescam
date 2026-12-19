@@ -310,6 +310,17 @@ private struct IOSWorkspace: View {
       }
     }
     .accessibilityIdentifier("loaded-screen")
+    // The navigation bar carries the source menu and the events button; the wide
+    // arrangement hides the bar and shows the same two controls above the transport.
+    .toolbar {
+      if !isWide {
+        ToolbarItem(placement: .topBarLeading) { SourceMenuButton(state: state) }
+        ToolbarItem(placement: .topBarTrailing) { eventsButton }
+      }
+    }
+    .sheet(isPresented: $state.isEventBrowserPresented) {
+      EventBrowserSheet(state: state)
+    }
     .onAppear(perform: syncTrimInputs)
     .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
       if oldValue && !newValue { exportActionFocused = true }
@@ -363,8 +374,47 @@ private struct IOSWorkspace: View {
 
   // MARK: Wide (landscape / iPad) layout
 
+  private var eventBrowserPlacement: EventBrowserPlacement {
+    EventBrowserPlacement.resolve(isSideColumn: isWide, windowWidth: size.width)
+  }
+
+  private var showsEventSidebar: Bool {
+    eventBrowserPlacement == .sidebar && state.isEventBrowserVisible
+  }
+
+  /// Opens the event sheet, or shows and hides the sidebar where there is one.
+  private var eventsButton: some View {
+    Button {
+      if eventBrowserPlacement == .sidebar {
+        state.isEventBrowserVisible.toggle()
+      } else {
+        state.isEventBrowserPresented = true
+      }
+    } label: {
+      Label("Events", systemImage: eventBrowserPlacement == .sidebar ? "sidebar.left" : "list.bullet")
+    }
+    .accessibilityIdentifier("toggle-event-browser")
+  }
+
+  private var sourceBar: some View {
+    HStack {
+      SourceMenuButton(state: state)
+      Spacer(minLength: TescamTheme.Spacing.s)
+      eventsButton
+    }
+    .labelStyle(.titleAndIcon)
+    .padding(.horizontal, TescamTheme.Spacing.m)
+    .padding(.top, TescamTheme.Spacing.s)
+  }
+
   private var wideBody: some View {
     HStack(alignment: .top, spacing: 0) {
+      if showsEventSidebar {
+        EventBrowserSidebar(state: state)
+          .frame(width: 280)
+        Divider()
+      }
+
       // Left: the player alone fills the whole column, for the biggest possible
       // cameras. All the controls live in the column on the right.
       // Sized to the camera grid's own shape and centred, so a tall column does not
@@ -384,8 +434,11 @@ private struct IOSWorkspace: View {
       // scrolling below it and the export button in the bottom bar.
       controlsForm
         .safeAreaBar(edge: .top, spacing: 0) {
-          transportSection
-            .padding(.horizontal, TescamTheme.Spacing.m)
+          VStack(spacing: 0) {
+            sourceBar
+            transportSection
+              .padding(.horizontal, TescamTheme.Spacing.m)
+          }
         }
         .safeAreaBar(edge: .bottom) { exportButton }
         .frame(width: controlColumnWidth)
@@ -983,7 +1036,7 @@ private struct PreviewPanelCard: View {
           .fill(TescamTheme.Colors.footage)
           .overlay(
             Group {
-              if state.sourceURLs.isEmpty {
+              if state.isDemo {
                 DemoVideoWallPlaceholder(
                   cameras: state.gridPreviewCameras,
                   layoutRequest: state.layoutRequest,
@@ -1005,7 +1058,7 @@ private struct PreviewPanelCard: View {
             .clipShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous))
           )
 
-        if !state.sourceURLs.isEmpty {
+        if !state.isDemo {
           cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
         }
 
