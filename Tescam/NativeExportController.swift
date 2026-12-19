@@ -724,7 +724,11 @@ final class NativeExportController: ObservableObject {
   private let fm = FileManager.default
   private var activeSession: MutableExportSession?
   private var settleHandlers: [() -> Void] = []
-  private var cancelRequested = false
+  private let cancelFlag = AtomicFlag()
+  private var cancelRequested: Bool {
+    get { cancelFlag.value }
+    set { cancelFlag.value = newValue }
+  }
   // Test seam for deterministic collision and cancellation timing.
   var exportTestHook: ((String) throws -> Void)?
   // Test seams for GPU failure and CPU-only composition, and the counters from

@@ -1068,3 +1068,13 @@ nonisolated enum ExportSidecarFile {
     }
   }
 }
+
+/// A Bool that the main thread and the export thread can both touch.
+nonisolated final class AtomicFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored = false
+  var value: Bool {
+    get { lock.lock(); defer { lock.unlock() }; return stored }
+    set { lock.lock(); stored = newValue; lock.unlock() }
+  }
+}
