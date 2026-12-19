@@ -3,6 +3,7 @@ import Combine
 import Testing
 @testable import Tescam
 
+@MainActor
 struct PlaybackBoundaryTests {
   private typealias ID = PlaybackBoundary.SegmentID
 
