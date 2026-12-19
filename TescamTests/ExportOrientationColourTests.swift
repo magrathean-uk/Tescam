@@ -430,3 +430,50 @@ struct PresentationSizeTests {
     }
   }
 }
+
+/// Export never minifies a source (#37): tiles are sized from the largest source, so the
+/// native compositor only ever draws at scale 1 or larger and needs no reduction filter.
+struct ExportTileScaleTests {
+  private func clip(_ sizes: [Camera: CGSize]) -> ClipSet {
+    ClipSet(
+      timestamp: "t", date: Date(timeIntervalSince1970: 0), duration: 2,
+      files: Dictionary(uniqueKeysWithValues: sizes.keys.map { ($0, URL(fileURLWithPath: "/x/\($0.rawValue).mp4")) }),
+      naturalSizes: sizes
+    )
+  }
+
+  private func plan(_ sizes: [Camera: CGSize], sixCam: Bool) throws -> ExportPlan {
+    let base = Date(timeIntervalSince1970: 0)
+    return try ExportPlan(request: ExportRequest(
+      sets: [clip(sizes)], outputURL: URL(fileURLWithPath: "/tmp/never-written.mov"), useSixCam: sixCam,
+      preset: .editFriendlyProRes, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
+      trimStartDate: base, trimEndDate: base.addingTimeInterval(1), selectedRangeText: "synthetic", partialClipCount: 0
+    ))
+  }
+
+  @Test func everyCellIsAtLeastAsLargeAsEverySourceItShows() throws {
+    let mixed: [Camera: CGSize] = [
+      .front: CGSize(width: 1448, height: 938), .back: CGSize(width: 1280, height: 960),
+      .left: CGSize(width: 2896, height: 1876), .right: CGSize(width: 960, height: 720),
+      .left_pillar: CGSize(width: 1280, height: 960), .right_pillar: CGSize(width: 640, height: 480),
+    ]
+    let layout = try plan(mixed, sixCam: true)
+    for (camera, size) in mixed {
+      let cell = try #require(layout.boundsByCamera[camera])
+      let fit = min(cell.width / size.width, cell.height / size.height)
+      #expect(fit >= 1.0 - 1e-9, "\(camera) drawn at scale \(fit)")
+    }
+  }
+
+  @Test func fourCameraGridNeverMinifiesEither() throws {
+    let sizes: [Camera: CGSize] = [
+      .front: CGSize(width: 1448, height: 938), .back: CGSize(width: 1280, height: 960),
+      .left_repeater: CGSize(width: 1280, height: 960), .right_repeater: CGSize(width: 1280, height: 960),
+    ]
+    let layout = try plan(sizes, sixCam: false)
+    for (camera, size) in sizes {
+      let cell = try #require(layout.boundsByCamera[camera])
+      #expect(min(cell.width / size.width, cell.height / size.height) >= 1.0 - 1e-9, "\(camera)")
+    }
+  }
+}
