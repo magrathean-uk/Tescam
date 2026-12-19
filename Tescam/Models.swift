@@ -403,6 +403,177 @@ nonisolated private extension Sequence where Element == Camera {
   }
 }
 
+/// What the camera switches, captions and export summary say, derived from the
+/// one `CameraLayoutPlan` that also places the picture cells. Controls sit at the
+/// grid position of their cell, so a switch is always beside the image it governs.
+///
+/// Three different reasons a camera may not contribute pictures are kept apart:
+/// - omitted by the profile: recorded, but the chosen layout has no cell for it
+///   (a classic repeater in a 6-camera layout). Never exported, never a switch.
+/// - no recording: the layout has a cell but the footage has none (black cell).
+/// - excluded from export: recorded and in the layout, switched off on purpose
+///   (black cell in the export; the preview still shows it).
+nonisolated struct CameraControlPlan: Equatable {
+  enum Status: Equatable {
+    case included
+    case excludedFromExport
+    case noRecording
+  }
+
+  struct Control: Equatable, Identifiable {
+    let camera: Camera
+    /// Position in the picture grid (row 0 is the top row, column 0 the left).
+    let row: Int
+    let column: Int
+    let status: Status
+    /// True when this is the only exported camera: switching it off would leave
+    /// nothing to export, so the control stays on.
+    let isLastIncluded: Bool
+
+    var id: Camera { camera }
+    var isRecorded: Bool { status != .noRecording }
+    var canToggle: Bool { isRecorded && !isLastIncluded }
+    var isOn: Bool { status == .included }
+
+    /// Short secondary caption under the camera name; nil when nothing needs saying.
+    var detail: String? {
+      switch status {
+      case .included: return isLastIncluded ? "Only camera exported" : nil
+      case .excludedFromExport: return "Not exported"
+      case .noRecording: return "No recording"
+      }
+    }
+  }
+
+  struct Note: Equatable, Identifiable {
+    enum Kind: Equatable {
+      case exported
+      case excluded
+      case missing
+      case omitted
+    }
+    let kind: Kind
+    let text: String
+    var id: Kind { kind }
+  }
+
+  /// One control per picture cell, in render (row-major) order.
+  let controls: [Control]
+  let rows: Int
+  let columns: Int
+  /// Recorded cameras the chosen layout leaves out.
+  let omittedByProfile: [Camera]
+  let layoutName: String
+
+  var exported: [Camera] { controls.filter { $0.status == .included }.map(\.camera) }
+  var excludedFromExport: [Camera] { controls.filter { $0.status == .excludedFromExport }.map(\.camera) }
+  var missingRecordings: [Camera] { controls.filter { $0.status == .noRecording }.map(\.camera) }
+
+  func control(for camera: Camera) -> Control? {
+    controls.first { $0.camera == camera }
+  }
+
+  /// Export camera summary, one note per reason, empty reasons left out.
+  var notes: [Note] {
+    var result: [Note] = []
+    let cells = controls.count
+    if exported.isEmpty {
+      result.append(Note(kind: .exported, text: "Nothing to export: no recorded camera is in the \(layoutName)."))
+    } else {
+      result.append(Note(
+        kind: .exported,
+        text: "Export shows \(exported.count) of \(cells) cells: \(Self.names(exported))."
+      ))
+    }
+    if !excludedFromExport.isEmpty {
+      result.append(Note(
+        kind: .excluded,
+        text: "Black in export, by choice (preview still shows them): \(Self.names(excludedFromExport))."
+      ))
+    }
+    if !missingRecordings.isEmpty {
+      result.append(Note(
+        kind: .missing,
+        text: "Black in export, no recording: \(Self.names(missingRecordings))."
+      ))
+    }
+    if !omittedByProfile.isEmpty {
+      result.append(Note(
+        kind: .omitted,
+        text: "Recorded but not in the \(layoutName), never exported: \(Self.names(omittedByProfile))."
+      ))
+    }
+    return result
+  }
+
+  /// The selection after the user flips `camera`. Cameras without a control
+  /// (omitted or unrecorded) cannot be flipped, and the last exported camera
+  /// stays on instead of silently switching a different one on.
+  func selection(afterSetting camera: Camera, enabled: Bool, from selected: Set<Camera>) -> Set<Camera> {
+    guard let control = control(for: camera), control.isRecorded else { return selected }
+    var next = selected
+    if enabled {
+      next.insert(camera)
+    } else {
+      guard !control.isLastIncluded else { return selected }
+      next.remove(camera)
+    }
+    return next
+  }
+
+  /// `recorded` is every camera the footage has, `selected` the user's export
+  /// switches. Selected cameras without a cell are ignored; if no cell has a
+  /// selected recording, every recorded cell is exported (the export's own fallback).
+  static func make(
+    layout: CameraLayoutPlan,
+    recorded: Set<Camera>,
+    selected: Set<Camera>
+  ) -> CameraControlPlan {
+    let cellCameras = layout.renderOrder.filter { layout.cellByCamera[$0] != nil }
+    let exportable = Set(cellCameras).intersection(recorded)
+    var included = selected.intersection(exportable)
+    if included.isEmpty { included = exportable }
+
+    let columnOrigins = uniqueSorted(cellCameras.compactMap { layout.cellByCamera[$0]?.minX })
+    let rowOrigins = uniqueSorted(cellCameras.compactMap { layout.cellByCamera[$0]?.minY })
+
+    let controls = cellCameras.map { camera -> Control in
+      let cell = layout.cellByCamera[camera] ?? .zero
+      let status: Status
+      if !recorded.contains(camera) {
+        status = .noRecording
+      } else if included.contains(camera) {
+        status = .included
+      } else {
+        status = .excludedFromExport
+      }
+      return Control(
+        camera: camera,
+        row: rowOrigins.firstIndex(of: cell.minY) ?? 0,
+        column: columnOrigins.firstIndex(of: cell.minX) ?? 0,
+        status: status,
+        isLastIncluded: status == .included && included.count == 1
+      )
+    }
+    let omitted = recorded.subtracting(cellCameras)
+    return CameraControlPlan(
+      controls: controls,
+      rows: max(1, rowOrigins.count),
+      columns: max(1, columnOrigins.count),
+      omittedByProfile: Camera.mixedOrder.filter { omitted.contains($0) },
+      layoutName: layout.kind == .sixUp ? "6-camera layout" : "4-camera layout"
+    )
+  }
+
+  private static func uniqueSorted(_ values: [CGFloat]) -> [CGFloat] {
+    Array(Set(values)).sorted()
+  }
+
+  private static func names(_ cameras: [Camera]) -> String {
+    cameras.map(\.displayName).joined(separator: ", ")
+  }
+}
+
 /// Source video codec detected from a clip's video track. Tesla hardware
 /// generations differ: older cars (HW2/2.5/3) record H.264, HW4 records HEVC
 /// (H.265). The export pipeline adopts this codec so H.264 footage is never

@@ -1270,7 +1270,7 @@ private struct TimelineExportCard: View {
       }
 
       HStack(alignment: .top, spacing: TescamTheme.Spacing.s) {
-        MacCameraToggleGrid(state: state)
+        MacCameraToggleGrid(state: state, showsExportSummary: false)
           .frame(width: state.camerasDetected.count > 4 ? 242 : 156, alignment: .topLeading)
 
         MacRangeGrid(state: state)
@@ -1566,51 +1566,72 @@ private struct ClipInfoTile: View {
   }
 }
 
+/// Export switches laid out exactly like the picture cells, from the one
+/// `CameraControlPlan`. Disabling a camera only removes it from the export (its
+/// preview stays); the notes beneath say which cells will be black and why.
 private struct MacCameraToggleGrid: View {
   @ObservedObject var state: AppState
+  /// The compact dock leaves out the "export shows N of M" line.
+  var showsExportSummary = true
 
   var body: some View {
-    LazyVGrid(columns: columns, spacing: TescamTheme.Spacing.tightGap) {
-      ForEach(orderedCameras, id: \.self) { camera in
-        Toggle(isOn: Binding(
-          get: { state.activeExportCameras.contains(camera) },
-          set: { state.toggleExportCamera(camera, isEnabled: $0) }
-        )) {
-          Text(camera.shortName)
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
+    let plan = state.cameraControlPlan
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+      Grid(horizontalSpacing: TescamTheme.Spacing.tightGap, verticalSpacing: TescamTheme.Spacing.tightGap) {
+        ForEach(0..<plan.rows, id: \.self) { row in
+          GridRow {
+            ForEach(0..<plan.columns, id: \.self) { column in
+              if let control = plan.controls.first(where: { $0.row == row && $0.column == column }) {
+                cameraSwitch(control)
+              } else {
+                Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+              }
+            }
+          }
         }
-        .toggleStyle(.button)
-        .buttonStyle(.bordered)
-        .buttonSizing(.flexible)
-        .accessibilityLabel(camera.displayName)
-        .accessibilityValue(state.activeExportCameras.contains(camera) ? "Included" : "Excluded")
-        .accessibilityHint("Toggles whether this camera appears in the export.")
-        .accessibilityIdentifier("camera-\(camera.rawValue)")
+      }
+      // The picture is never mirrored, so neither is the grid of switches.
+      .environment(\.layoutDirection, .leftToRight)
+
+      ForEach(plan.notes.filter { showsExportSummary || $0.kind != .exported }) { note in
+        Text(note.text)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityIdentifier("camera-note-\(note.id)")
       }
     }
   }
 
-  private var columns: [GridItem] {
-    let count = state.camerasDetected.count > 4 ? 3 : 2
-    return Array(repeating: GridItem(.flexible(), spacing: TescamTheme.Spacing.tightGap), count: count)
-  }
-
-  private var orderedCameras: [Camera] {
-    let detected = Set(state.camerasDetected)
-    let preferred: [Camera] = [
-      .front,
-      .left_repeater,
-      .left,
-      .left_pillar,
-      .back,
-      .right_repeater,
-      .right,
-      .right_pillar
-    ]
-    let ordered = preferred.filter { detected.contains($0) }
-    let remaining = state.camerasDetected.filter { !ordered.contains($0) }
-    return ordered + remaining
+  private func cameraSwitch(_ control: CameraControlPlan.Control) -> some View {
+    Toggle(isOn: Binding(
+      get: { control.isOn },
+      set: { state.toggleExportCamera(control.camera, isEnabled: $0) }
+    )) {
+      VStack(spacing: 0) {
+        Text(control.camera.shortName)
+          .lineLimit(1)
+          .minimumScaleFactor(0.72)
+        if let detail = control.detail {
+          Text(detail)
+            .font(.caption2)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(.secondary)
+        }
+      }
+      .frame(maxWidth: .infinity)
+    }
+    .toggleStyle(.button)
+    .buttonStyle(.bordered)
+    .buttonSizing(.flexible)
+    .disabled(!control.canToggle)
+    .help(control.detail.map { "\(control.camera.displayName): \($0)" } ?? control.camera.displayName)
+    .accessibilityLabel(control.camera.displayName)
+    .accessibilityValue(control.isOn ? "Included" : "Excluded")
+    .accessibilityHint("Toggles whether this camera appears in the export.")
+    .accessibilityIdentifier("camera-\(control.camera.rawValue)")
   }
 }
 

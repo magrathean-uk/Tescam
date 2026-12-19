@@ -870,14 +870,23 @@ final class AppState: ObservableObject {
   }
 
   func toggleExportCamera(_ camera: Camera, isEnabled: Bool) {
-    if isEnabled {
-      selectedExportCameras.insert(camera)
-    } else {
-      selectedExportCameras.remove(camera)
-      if selectedExportCameras.isEmpty, let first = camerasDetected.first {
-        selectedExportCameras.insert(first)
-      }
-    }
+    selectedExportCameras = cameraControlPlan.selection(
+      afterSetting: camera,
+      enabled: isEnabled,
+      from: selectedExportCameras
+    )
+  }
+
+  /// One plan for the picture cells, the switches and the export summary.
+  var cameraControlPlan: CameraControlPlan {
+    let detected = Set(camerasDetected)
+    let layout = CameraLayoutPlan.build(
+      requestedProfile: layoutRequest,
+      detectedCameras: detected,
+      enabledCameras: activeExportCameras,
+      naturalSizes: currentPreviewNaturalSizes
+    )
+    return CameraControlPlan.make(layout: layout, recorded: detected, selected: selectedExportCameras)
   }
 
   func setFocusedCamera(_ camera: Camera?) {
@@ -1192,8 +1201,9 @@ final class AppState: ObservableObject {
     return warnings
   }
 
+  /// Recorded cameras the user switched off: black cells in the export.
   var hiddenExportCameraNames: [String] {
-    camerasDetected.filter { !activeExportCameras.contains($0) }.map(\.displayName)
+    cameraControlPlan.excludedFromExport.map(\.displayName)
   }
 
   var activeExportCameras: Set<Camera> {
