@@ -2,6 +2,25 @@
 
 Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month.patch) from 2026.12.0.
 
+## 2027.1.0 (build 14)
+
+### Fixed
+
+- Switching between recordings could leave the previous recording's frames on screen; frames, telemetry and pending work now follow the loaded recording.
+- Seeking backwards settles on the right frame for every camera, scrubbing no longer flashes black, and a camera that ends early or cannot be decoded is shown as such instead of freezing.
+- Exports no longer hold a stale picture past a camera's footage, keep rotated and mirrored clips upright, keep colours consistent, keep the same frame rate rules in the app and the command line, and use bounded memory on long recordings.
+- A selection inside overlapping recordings exports exactly that passage; trim handles, typed times and presets are exact.
+- Cancelling or quitting during an export keeps any partial movie and says so; a finished movie is never called saved before it is.
+
+### Changed
+
+- Clock jumps between recordings are marked on the timeline, with recorded time and clock span shown separately.
+- Camera switches match the picture, a single camera can be expanded, and the iPhone, iPad and Mac layouts give the footage the space the controls leave.
+- The planned export (length, size, cameras, warnings) is shown before rendering; on iPhone and iPad a result is "ready to save" until Files confirms it.
+- A source menu and event browser on every device, Edit and Window menus on the Mac, and a clearer first launch and Demo, which no longer offers an export.
+- Vehicle readings distinguish estimated, stale and missing values from real zeros; the engraved telemetry panel stays readable on a phone.
+- The command line shows the footage that will play, missing cameras and what was actually written.
+
 ## 2027.1.0 (build 13)
 
 ### Fixed
