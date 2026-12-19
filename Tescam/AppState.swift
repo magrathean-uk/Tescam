@@ -1156,6 +1156,19 @@ final class AppState: ObservableObject {
     exporter.revealOutput(for: job)
   }
 
+  /// What the system said about the last Save to Files / Share of each result.
+  @Published private(set) var exportTransfers: [UUID: ExportTransferOutcome] = [:]
+
+  func recordExportTransfer(_ outcome: ExportTransferOutcome, for jobID: UUID) {
+    exportTransfers[jobID] = outcome
+  }
+
+  /// Opens the newest result again without rendering.
+  func reopenExportResult() {
+    guard let job = revealableExport else { return }
+    exporter.presentResult(job)
+  }
+
   func dismissExportStatus() {
     exporter.dismissStatus()
   }

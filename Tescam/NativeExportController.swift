@@ -907,6 +907,14 @@ final class NativeExportController: ObservableObject {
     export(request: snapshot.request)
   }
 
+  /// Brings a finished result back to the status sheet, for example after it
+  /// was dismissed before a transfer to Files was confirmed. Nothing renders.
+  func presentResult(_ snapshot: ExportJobSnapshot) {
+    guard !isExporting, snapshot.isTerminal else { return }
+    currentJob = snapshot
+    isStatusPresented = true
+  }
+
   func dismissStatus() {
     isStatusPresented = false
     if currentJob?.isTerminal == true {
@@ -1309,7 +1317,8 @@ final class NativeExportController: ObservableObject {
       let cancelled = (error as? EvidenceError) == .cancelled
       let reason = cancelled ? "Evidence files were cancelled." : "Evidence files failed. \(error.localizedDescription)"
       let published = publishedFiles.isEmpty ? "" : " Paths published before stopping: \(publishedFiles.map(\.lastPathComponent).joined(separator: ", ")). They may have changed and the evidence set is incomplete."
-      let message = "Video saved. \(reason)\(published)"
+      // "exported", not "saved": on iPhone and iPad the movie is still in temporary storage.
+      let message = "Video exported. \(reason)\(published)"
       appendLog("\(message)\n")
       appendStructuredLogEvent("evidence_failed", fields: ["message": error.localizedDescription])
       runOnMain {
@@ -1338,7 +1347,7 @@ final class NativeExportController: ObservableObject {
       $0.isCancelled = false
       $0.evidenceFileURLs = evidenceFiles
       $0.phase = .completed
-      $0.phaseLabel = evidenceError == nil ? "Export complete" : "Video saved"
+      $0.phaseLabel = evidenceError == nil ? "Export complete" : "Video exported"
       $0.progress = 1.0
       $0.finishedAt = Date()
       $0.completedParts = request.totalParts

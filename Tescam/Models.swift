@@ -2138,6 +2138,73 @@ struct ExportStatusPresentation: Equatable {
   let cancelEnabled: Bool
 }
 
+/// Where a finished movie is when the job ends. The Mac writes straight to the
+/// place chosen in the save panel; iPhone and iPad render into temporary app
+/// storage, so the movie is only "saved" once the user has sent it somewhere.
+nonisolated enum ExportResultPlacement: Equatable {
+  case chosenDestination
+  case temporaryStorage
+
+  static var current: ExportResultPlacement {
+    #if os(macOS)
+    return .chosenDestination
+    #else
+    return .temporaryStorage
+    #endif
+  }
+}
+
+/// What the system reported about the last attempt to move a temporary result
+/// out of the app. Only `savedToFiles` and `shared` are confirmations, and
+/// neither says the temporary copy is gone: it stays available.
+nonisolated enum ExportTransferOutcome: Equatable {
+  /// The document picker returned copies at the chosen place.
+  case savedToFiles(count: Int, folder: String?)
+  /// A share activity ran to completion. The destination is the activity's, unknown here.
+  case shared(activity: String?)
+  /// The picker or share sheet was dismissed with nothing done.
+  case cancelled
+  case failed(String)
+}
+
+nonisolated enum ExportEvidenceNotes {
+  /// "Manifest", "Telemetry CSV", "GPS track" or a generic name for a companion file.
+  static func role(ofCompanion url: URL) -> String {
+    let name = url.lastPathComponent.lowercased()
+    if name.hasSuffix("manifest.json") { return "Manifest" }
+    switch url.pathExtension.lowercased() {
+    case "csv": return "Telemetry CSV"
+    case "gpx": return "GPS track"
+    case "pdf": return "Report"
+    case "png": return "Poster frame"
+    default: return "Companion file"
+    }
+  }
+
+  /// Why a companion file the user asked for is not among the results. The CSV
+  /// is written from the first telemetry sample in range and the GPX track from
+  /// the first sample with a GPS position, so a clip without them yields no file.
+  /// Empty unless evidence files were requested and the manifest was written.
+  static func omissions(requested: Bool, privacyMask: Bool, files: [URL]) -> [String] {
+    guard requested, !files.isEmpty else { return [] }
+    let hasCSV = files.contains { $0.pathExtension.lowercased() == "csv" }
+    let hasGPX = files.contains { $0.pathExtension.lowercased() == "gpx" }
+    if privacyMask {
+      return hasCSV || hasGPX ? [] : ["No telemetry CSV or GPX track was written because privacy mode is on."]
+    }
+    switch (hasCSV, hasGPX) {
+    case (true, true):
+      return []
+    case (true, false):
+      return ["No GPX track was written: the telemetry in this range has no GPS position."]
+    case (false, true):
+      return []
+    case (false, false):
+      return ["No telemetry CSV or GPX track was written: none of the selected clips has telemetry samples in this range, so the manifest is the only companion file."]
+    }
+  }
+}
+
 extension ExportJobSnapshot {
   /// Files that exist on disk and belong to a finished or partial result.
   var savedOutputURLs: [URL] {
@@ -2152,10 +2219,48 @@ extension ExportJobSnapshot {
   var statusTitle: String { presentation.title }
   var statusDetail: String { presentation.detail }
 
+  /// Companion files that were asked for and are missing, with the reason.
+  var evidenceOmissionNotes: [String] {
+    guard phase == .completed, failureReason == nil else { return [] }
+    return ExportEvidenceNotes.omissions(
+      requested: request.evidenceFiles,
+      privacyMask: request.overlayOptions.privacyMask,
+      files: evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+    )
+  }
+
   var presentation: ExportStatusPresentation {
+    presentation(placement: .current, transfer: nil)
+  }
+
+  /// What a result file is, for the list of files in a result.
+  func role(of url: URL) -> String {
+    if url == outputURL { return "Video" }
+    return ExportEvidenceNotes.role(ofCompanion: url)
+  }
+
+  /// `placement` says whether a finished movie is at its destination or still
+  /// in temporary storage; `transfer` is the outcome of the last attempt to
+  /// move it out. Nothing claims a permanent destination without a confirmation.
+  func presentation(
+    placement: ExportResultPlacement,
+    transfer: ExportTransferOutcome?,
+    listsFiles: Bool = true
+  ) -> ExportStatusPresentation {
     let saved = !savedOutputURLs.isEmpty
+    let temporary = placement == .temporaryStorage
     let names = savedOutputURLs.map(\.lastPathComponent)
-    func withSaved(_ text: String) -> String { names.isEmpty ? text : "\(text)\nSaved: \(names.joined(separator: ", "))" }
+    func withSaved(_ text: String) -> String {
+      var lines = [text]
+      if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
+      if saved { lines += evidenceOmissionNotes }
+      if temporary, saved, let note = Self.transferNote(transfer) { lines.append(note) }
+      return lines.joined(separator: "\n")
+    }
+    let confirmedInFiles: Bool = {
+      if case .savedToFiles = transfer { return true }
+      return false
+    }()
 
     if !isTerminal {
       if cancelRequested {
@@ -2185,7 +2290,9 @@ extension ExportJobSnapshot {
       if !saved {
         return ExportStatusPresentation(
           title: "Movie Not Found",
-          detail: "The export finished, but \(outputURL.lastPathComponent) is no longer where it was saved.",
+          detail: temporary
+            ? "The export finished, but \(outputURL.lastPathComponent) is no longer in temporary storage. Export again to get a new copy."
+            : "The export finished, but \(outputURL.lastPathComponent) is no longer where it was saved.",
           bar: .none, showsCancel: false, cancelEnabled: false
         )
       }
@@ -2193,9 +2300,17 @@ extension ExportJobSnapshot {
       if cancelRequested, failureReason == nil {
         detail += "\nThe stop request arrived after the movie was finished, so the whole movie was kept."
       }
+      if temporary, !confirmedInFiles {
+        detail += "\nThe video is in temporary storage on this device. Choose Save to Files or Share to keep it."
+      }
+      let title: String
+      if temporary {
+        title = confirmedInFiles ? "Saved to Files" : "Video ready to save"
+      } else {
+        title = failureReason == nil ? "Export Complete" : "Video saved"
+      }
       return ExportStatusPresentation(
-        title: failureReason == nil ? "Export Complete" : "Video saved",
-        detail: withSaved(detail), bar: .determinate(1), showsCancel: false, cancelEnabled: false
+        title: title, detail: withSaved(detail), bar: .determinate(1), showsCancel: false, cancelEnabled: false
       )
     case .failed:
       return ExportStatusPresentation(
@@ -2204,12 +2319,14 @@ extension ExportJobSnapshot {
       )
     case .cancelled:
       if saved {
-        var detail = "Export stopped. A partial video was saved."
+        var detail = "Export stopped. A partial video was \(temporary ? "kept in temporary storage" : "saved")."
         if let savedDuration {
           detail += " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
         }
+        if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
         return ExportStatusPresentation(
-          title: "Partial Movie Saved", detail: withSaved(detail),
+          title: temporary ? (confirmedInFiles ? "Partial Movie Saved to Files" : "Partial video ready to save") : "Partial Movie Saved",
+          detail: withSaved(detail),
           bar: .none, showsCancel: false, cancelEnabled: false
         )
       }
@@ -2225,6 +2342,23 @@ extension ExportJobSnapshot {
         title: "Exporting Video", detail: withSaved(failureReason ?? detailText),
         bar: .none, showsCancel: false, cancelEnabled: false
       )
+    }
+  }
+
+  /// One line for the last transfer attempt, or nil before any.
+  static func transferNote(_ transfer: ExportTransferOutcome?) -> String? {
+    switch transfer {
+    case nil:
+      return nil
+    case .savedToFiles(let count, let folder)?:
+      let place = folder.map { "the folder \"\($0)\"" } ?? "the place you chose"
+      return "Files confirmed \(count) \(count == 1 ? "copy" : "copies") in \(place). The temporary copy stays here until the system removes it."
+    case .shared(let activity)?:
+      return "Shared\(activity.map { " with \($0)" } ?? ""). Sharing does not say where it was kept; use Save to Files to keep a copy you can find."
+    case .cancelled?:
+      return "The transfer was cancelled. The video is still here; try again."
+    case .failed(let reason)?:
+      return "The transfer did not finish: \(reason) The video is still here; try again."
     }
   }
 }

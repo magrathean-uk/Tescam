@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import ObjectiveC
 
 #if canImport(AppKit)
 import AppKit
@@ -106,27 +107,100 @@ enum PlatformFileAccess {
     shareFiles([url], from: viewController)
   }
 
-  static func shareFiles(_ urls: [URL], from viewController: UIViewController? = nil) {
+  /// Presents the share sheet from `viewController` (the screen the request came
+  /// from, in its own scene) or, without one, from the foreground scene.
+  /// `completion` says whether an activity ran, never where the files went.
+  static func shareFiles(
+    _ urls: [URL],
+    from viewController: UIViewController? = nil,
+    sourceView: UIView? = nil,
+    completion: ((ExportTransferOutcome) -> Void)? = nil
+  ) {
+    guard let presenter = presentingController(from: viewController) else {
+      completion?(.failed("There is no window to present from."))
+      return
+    }
     let activityVC = UIActivityViewController(activityItems: urls, applicationActivities: nil)
-    guard let presenter = viewController ?? topViewController() else { return }
-    activityVC.popoverPresentationController?.sourceView = presenter.view
-    activityVC.popoverPresentationController?.sourceRect = CGRect(
-      x: presenter.view.bounds.midX,
-      y: presenter.view.bounds.midY,
-      width: 0,
-      height: 0
-    )
+    let anchor = sourceView ?? viewController?.view ?? presenter.view
+    activityVC.popoverPresentationController?.sourceView = anchor
+    activityVC.popoverPresentationController?.sourceRect = anchor.map {
+      CGRect(x: $0.bounds.midX, y: $0.bounds.midY, width: 0, height: 0)
+    } ?? .zero
+    activityVC.completionWithItemsHandler = { activity, completed, _, error in
+      if let error {
+        completion?(.failed(error.localizedDescription))
+      } else if completed {
+        completion?(.shared(activity: activity.map(activityName)))
+      } else {
+        completion?(.cancelled)
+      }
+    }
     presenter.present(activityVC, animated: true)
   }
 
-  private static func topViewController() -> UIViewController? {
-    guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-          let window = scene.windows.first(where: \.isKeyWindow),
-          var top = window.rootViewController else { return nil }
-    while let presented = top.presentedViewController {
+  /// Offers a copy of `urls` to a folder chosen in Files. The picker returns the
+  /// copies it made, which is the confirmation; dismissing it changes nothing.
+  static func saveToFiles(
+    _ urls: [URL],
+    from viewController: UIViewController? = nil,
+    completion: @escaping (ExportTransferOutcome) -> Void
+  ) {
+    guard !urls.isEmpty else {
+      completion(.failed("There is nothing to save."))
+      return
+    }
+    guard let presenter = presentingController(from: viewController) else {
+      completion(.failed("There is no window to present from."))
+      return
+    }
+    let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
+    let delegate = DocumentPickerResult(completion: completion)
+    picker.delegate = delegate
+    // The picker keeps its delegate weakly.
+    objc_setAssociatedObject(picker, &DocumentPickerResult.associationKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    presenter.present(picker, animated: true)
+  }
+
+  private final class DocumentPickerResult: NSObject, UIDocumentPickerDelegate {
+    nonisolated(unsafe) static var associationKey: UInt8 = 0
+    private let completion: (ExportTransferOutcome) -> Void
+    init(completion: @escaping (ExportTransferOutcome) -> Void) { self.completion = completion }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+      completion(.savedToFiles(count: urls.count, folder: urls.first?.deletingLastPathComponent().lastPathComponent))
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+      completion(.cancelled)
+    }
+  }
+
+  private static func activityName(_ type: UIActivity.ActivityType) -> String {
+    switch type.rawValue {
+    case "com.apple.UIKit.activity.AirDrop": return "AirDrop"
+    case "com.apple.UIKit.activity.Message": return "Messages"
+    case "com.apple.UIKit.activity.Mail": return "Mail"
+    case "com.apple.UIKit.activity.CopyToPasteboard": return "Copy"
+    default: return "another app"
+    }
+  }
+
+  /// The view controller to present from: the given one (and whatever it
+  /// already presents), otherwise the key window of the foreground scene.
+  private static func presentingController(from viewController: UIViewController?) -> UIViewController? {
+    var top = viewController ?? foregroundWindowScene()?.windows.first(where: \.isKeyWindow)?.rootViewController
+    while let presented = top?.presentedViewController, !presented.isBeingDismissed {
       top = presented
     }
     return top
+  }
+
+  /// A scene the user is looking at, not merely the first one that is connected.
+  private static func foregroundWindowScene() -> UIWindowScene? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    return scenes.first { $0.activationState == .foregroundActive }
+      ?? scenes.first { $0.activationState == .foregroundInactive }
+      ?? scenes.first
   }
   #endif
 

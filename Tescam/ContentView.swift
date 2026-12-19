@@ -666,6 +666,24 @@ private struct IOSWorkspace: View {
       Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
         .accessibilityIdentifier("evidence-files-toggle")
         .accessibilityHint("Also saves a manifest with SHA-256 hashes, a telemetry CSV and a GPX track next to the video.")
+
+      // A finished movie waits in temporary storage until it is saved or shared;
+      // closing its sheet must not lose it.
+      if let last = state.revealableExport, !state.exporter.isExporting {
+        let confirmed: Bool = {
+          if case .savedToFiles? = state.exportTransfers[last.id] { return true }
+          return false
+        }()
+        Button {
+          state.reopenExportResult()
+        } label: {
+          Label(
+            confirmed ? "Last video was saved to Files" : "Last video is ready to save",
+            systemImage: confirmed ? "checkmark.circle" : "tray.and.arrow.up"
+          )
+        }
+        .accessibilityIdentifier("reopen-export-result")
+      }
     } header: {
       Text("Export")
     } footer: {
@@ -2089,8 +2107,44 @@ private struct TelemetryPlacementDiagram: View {
   }
 }
 
+#if os(iOS)
+/// Finds the view controller a view lives in, so a transfer opens over the
+/// screen it was asked from (and in that screen's scene).
+final class ExportPresenterBox {
+  weak var view: UIView?
+
+  var viewController: UIViewController? {
+    var responder: UIResponder? = view
+    while let next = responder?.next {
+      if let controller = next as? UIViewController { return controller }
+      responder = next
+    }
+    return nil
+  }
+}
+
+private struct PresenterAnchor: UIViewRepresentable {
+  let box: ExportPresenterBox
+
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    box.view = view
+    return view
+  }
+
+  func updateUIView(_ uiView: UIView, context: Context) {
+    box.view = uiView
+  }
+}
+#endif
+
 private struct ExportStatusSheet: View {
   @ObservedObject var state: AppState
+  #if os(iOS)
+  /// The sheet's own view, so Files and the share sheet open over it in its scene.
+  @State private var presenter = ExportPresenterBox()
+  #endif
 
   var body: some View {
     if let job = state.exporter.currentJob {
@@ -2123,31 +2177,63 @@ private struct ExportStatusSheet: View {
 
   #if os(iOS)
   private func content(for job: ExportJobSnapshot) -> some View {
-    NavigationStack {
+    // The result lives in temporary storage until the user sends it somewhere, so
+    // the wording follows what Files or the share sheet last reported.
+    let view = job.presentation(placement: .current, transfer: state.exportTransfers[job.id], listsFiles: false)
+    let files = job.savedOutputURLs
+    return NavigationStack {
       Form {
         Section {
           progress(for: job)
         }
         Section {
-          Text(job.statusDetail)
+          Text(view.detail)
             .font(.callout)
             .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
         }
-      }
-      .navigationTitle(job.statusTitle)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        if job.isTerminal {
-          if !job.savedOutputURLs.isEmpty {
-            ToolbarItem(placement: .primaryAction) {
-              Button {
-                state.exporter.revealOutput(for: job)
-              } label: {
-                Label("Share", systemImage: "square.and.arrow.up")
+        if job.isTerminal, !files.isEmpty {
+          Section {
+            Button {
+              PlatformFileAccess.saveToFiles(files, from: presenter.viewController) {
+                state.recordExportTransfer($0, for: job.id)
               }
-              .accessibilityLabel("Share saved files")
+            } label: {
+              Label("Save to Files", systemImage: "folder.badge.plus")
+            }
+            .accessibilityIdentifier("save-to-files")
+            Button {
+              PlatformFileAccess.shareFiles(files, from: presenter.viewController, sourceView: presenter.view) {
+                state.recordExportTransfer($0, for: job.id)
+              }
+            } label: {
+              Label("Share…", systemImage: "square.and.arrow.up")
+            }
+            .accessibilityIdentifier("share-export")
+          } footer: {
+            Text("Save to Files copies \(files.count == 1 ? "the video" : "the video and its files") to a folder you choose. Share sends \(files.count == 1 ? "it" : "them") to another app. Either can be repeated.")
+          }
+          Section("Files") {
+            ForEach(files, id: \.self) { url in
+              VStack(alignment: .leading, spacing: 2) {
+                // The whole name, wrapped and selectable, however long it is.
+                Text(url.lastPathComponent)
+                  .textSelection(.enabled)
+                  .fixedSize(horizontal: false, vertical: true)
+                Text(job.role(of: url))
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
             }
           }
+        }
+      }
+      .navigationTitle(view.title)
+      .navigationBarTitleDisplayMode(.inline)
+      .background(PresenterAnchor(box: presenter))
+      .toolbar {
+        if job.isTerminal {
           ToolbarItem(placement: .confirmationAction) {
             Button(job.statusDismissLabel) {
               state.dismissExportStatus()
@@ -2164,7 +2250,8 @@ private struct ExportStatusSheet: View {
         }
       }
     }
-    .presentationDetents([.medium])
+    // Long names and evidence warnings can need the whole screen.
+    .presentationDetents([.medium, .large])
     // The root alert cannot present over this sheet, so errors raised while it is up show here.
     .alert("Unable to continue", isPresented: $state.showError) {
       Button("OK", role: .cancel) {}
@@ -2188,9 +2275,10 @@ private struct ExportStatusSheet: View {
         Text(job.statusDetail)
           .font(.callout)
           .foregroundStyle(.secondary)
+          .textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .frame(maxHeight: 150)
+      .frame(maxHeight: 240)
 
       // A sheet's actions sit at its bottom trailing edge on the Mac.
       HStack(spacing: TescamTheme.Spacing.s) {
