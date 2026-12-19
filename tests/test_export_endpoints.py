@@ -1,0 +1,197 @@
+"""Short-stream tail policy of the CLI renderer (#13).
+
+Real FFmpeg on tiny synthetic clips: a camera that ends early renders black
+from its end, a missing camera is black throughout, healthy cameras keep
+playing, and the output keeps the full part duration.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Dict, List
+import unittest
+
+from tescam_cli.composer import (
+    CoverageGap,
+    RenderCoverageGaps,
+    coverage_gaps,
+    compose,
+)
+from tescam_cli.ffmpeg_tools import MediaProbe
+from tescam_cli.layouts import build_camera_layout_plan
+from tescam_cli.models import (
+    Camera,
+    ClipSet,
+    ComposePlan,
+    Dimensions,
+    EncoderPlan,
+    SelectedSet,
+)
+
+HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+ENCODER = EncoderPlan(
+    mode="test",
+    args=["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+    output_extension="mp4",
+    label="x264 test",
+)
+
+
+def make_clip(path: Path, seconds: float, rate: str) -> None:
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+            "-i", f"testsrc2=size=64x48:rate={rate}:duration={seconds}",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+        ],
+        check=True,
+    )
+
+
+def tile_brightness(movie: Path, at: float, cell) -> float:
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{at:.3f}", "-i", str(movie),
+            "-frames:v", "1",
+            "-vf", f"crop={cell.width}:{cell.height}:{cell.x}:{cell.y},signalstats,metadata=print:file=-",
+            "-f", "null", "-",
+        ],
+        check=True, capture_output=True, text=True,
+    )
+    match = re.search(r"YAVG=([0-9.]+)", result.stdout)
+    assert match, result.stdout
+    return float(match.group(1))
+
+
+def probe_stream(movie: Path) -> Dict[str, float]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_frames,duration", "-of", "csv=p=0", str(movie)],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    duration, frames = out.split(",")
+    return {"duration": float(duration), "frames": float(frames)}
+
+
+class Collector:
+    def __init__(self) -> None:
+        self.events: List[object] = []
+
+    def handle_render_event(self, event) -> None:
+        self.events.append(event)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe required")
+class ShortStreamTailTests(unittest.TestCase):
+    def render(self, root: Path, clips: Dict[Camera, Path], fps: float, trim_start: float, trim_end: float, set_duration: float):
+        dims = {camera: Dimensions(64, 48) for camera in clips}
+        layout = build_camera_layout_plan("legacy4", [Camera.FRONT, Camera.BACK, Camera.LEFT_REPEATER, Camera.RIGHT_REPEATER], dims)
+        clip_set = ClipSet("2026-01-01_00-00-00", datetime(2026, 1, 1), clips)
+        selected = [SelectedSet(clip_set, set_duration, trim_start, trim_end)]
+        collector = Collector()
+        output = root / "out.mp4"
+        plan = ComposePlan(
+            source_dir=root, output_file=output, ffmpeg=Path(shutil.which("ffmpeg")),
+            ffprobe=Path(shutil.which("ffprobe")), layout=layout, fps=fps, encoder=ENCODER,
+            selected_sets=selected, dimensions_by_camera=dims, workdir=root / "work", keep_workdir=False,
+            loglevel="error", media_probe=MediaProbe(), render_reporter=collector,
+        )
+        compose(plan)
+        return output, layout, collector
+
+    def test_ended_and_absent_cameras_are_black_and_duration_is_kept(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back, right = root / "front.mp4", root / "back.mp4", root / "right.mp4"
+            make_clip(front, 4, "25")
+            make_clip(back, 2, "25")   # ends at 2 s of a 4 s part
+            make_clip(right, 4, "24")  # mixed source rate
+            output, layout, collector = self.render(
+                root, {Camera.FRONT: front, Camera.BACK: back, Camera.RIGHT_REPEATER: right},
+                fps=25.0, trim_start=0.0, trim_end=4.0, set_duration=4.0,
+            )
+            stream = probe_stream(output)
+            self.assertAlmostEqual(stream["duration"], 4.0, delta=0.05)
+            self.assertAlmostEqual(stream["frames"], 100, delta=1)
+            cells = layout.cell_by_camera
+            for at in (0.5, 1.5):
+                self.assertGreater(tile_brightness(output, at, cells[Camera.BACK]), 40, f"back at {at}")
+            for at in (2.2, 3.0, 3.9):
+                self.assertLess(tile_brightness(output, at, cells[Camera.BACK]), 25, f"back stale at {at}")
+            for at in (0.5, 2.5, 3.9):
+                self.assertGreater(tile_brightness(output, at, cells[Camera.FRONT]), 40, f"front at {at}")
+                self.assertGreater(tile_brightness(output, at, cells[Camera.RIGHT_REPEATER]), 40, f"right at {at}")
+                self.assertLess(tile_brightness(output, at, cells[Camera.LEFT_REPEATER]), 25, f"absent camera at {at}")
+            gaps = [event for event in collector.events if isinstance(event, RenderCoverageGaps)]
+            self.assertEqual(len(gaps), 1)
+            described = [gap.describe() for gap in gaps[0].gaps]
+            self.assertIn("back camera ended early (clip 2026-01-01_00-00-00): black from 0:02.0 to 0:04.0.", described)
+            self.assertTrue(any(text.startswith("left_repeater camera has no clip") for text in described))
+
+    def test_camera_that_ended_before_the_trim_start_is_black_for_the_whole_part(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            make_clip(front, 4, "25")
+            make_clip(back, 2, "25")
+            output, layout, _ = self.render(
+                root, {Camera.FRONT: front, Camera.BACK: back},
+                fps=25.0, trim_start=3.0, trim_end=4.0, set_duration=4.0,
+            )
+            stream = probe_stream(output)
+            self.assertAlmostEqual(stream["duration"], 1.0, delta=0.05)
+            self.assertLess(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.BACK]), 25)
+            self.assertGreater(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.FRONT]), 40)
+
+
+class CoverageGapTests(unittest.TestCase):
+    def selected(self, root: Path, files: Dict[Camera, Path], duration=10.0, trim_start=0.0, trim_end=10.0, stamp="a", minute=0):
+        clip_set = ClipSet(stamp, datetime(2026, 1, 1, 0, minute), files)
+        return SelectedSet(clip_set, duration, trim_start, trim_end)
+
+    def test_gaps_are_placed_on_the_output_clock_and_merge_across_parts(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            paths = {name: root / f"{name}.mp4" for name in ("f1", "b1", "f2")}
+            for path in paths.values():
+                path.write_bytes(b"x")
+            first = self.selected(root, {Camera.FRONT: paths["f1"], Camera.BACK: paths["b1"]}, stamp="a")
+            second = self.selected(root, {Camera.FRONT: paths["f2"]}, stamp="b", minute=1)
+            readable = {path: True for path in paths.values()}
+            durations = {paths["f1"]: 10.0, paths["b1"]: 6.0, paths["f2"]: 10.0}
+            gaps = coverage_gaps([first, second], [Camera.FRONT, Camera.BACK], readable, durations)
+            self.assertEqual(
+                gaps,
+                [
+                    CoverageGap(Camera.BACK, "a", 6.0, 10.0, "ended"),
+                    CoverageGap(Camera.BACK, "b", 10.0, 20.0, "absent"),
+                ],
+            )
+
+    def test_trim_window_clips_the_gap_and_container_rounding_is_ignored(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            back, front = root / "back.mp4", root / "front.mp4"
+            back.write_bytes(b"x")
+            front.write_bytes(b"x")
+            selected = self.selected(root, {Camera.FRONT: front, Camera.BACK: back}, trim_start=4.0, trim_end=9.0)
+            readable = {back: True, front: True}
+            gaps = coverage_gaps([selected], [Camera.FRONT, Camera.BACK], readable, {front: 9.9, back: 6.0})
+            self.assertEqual(gaps, [CoverageGap(Camera.BACK, "a", 2.0, 5.0, "ended")])
+
+    def test_unreadable_clip_is_black_for_the_whole_part(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            back = root / "back.mp4"
+            back.write_bytes(b"x")
+            selected = self.selected(root, {Camera.BACK: back})
+            gaps = coverage_gaps([selected], [Camera.BACK], {back: False}, {})
+            self.assertEqual(gaps, [CoverageGap(Camera.BACK, "a", 0.0, 10.0, "unreadable")])
+
+
+if __name__ == "__main__":
+    unittest.main()

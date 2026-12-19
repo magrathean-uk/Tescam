@@ -10,6 +10,7 @@ from typing import Optional
 
 from .composer import (
     RenderConcatStarted,
+    RenderCoverageGaps,
     RenderEvent,
     RenderPartStarted,
     RenderReporter,
@@ -238,6 +239,12 @@ class CliPresenter:
                 print(f"  - {clip_path}")
             if len(event.paths) > 5:
                 print(f"  ... {len(event.paths) - 5} more")
+        elif isinstance(event, RenderCoverageGaps):
+            print(f"Warning: {len(event.gaps)} camera interval(s) have no video and will render black.")
+            for gap in event.gaps[:8]:
+                print(f"  - {gap.describe()}")
+            if len(event.gaps) > 8:
+                print(f"  ... {len(event.gaps) - 8} more")
         elif isinstance(event, RenderPartStarted):
             print(
                 f"[{event.index}/{event.total}] {event.timestamp} "

@@ -45,7 +45,109 @@ class RenderConcatStarted:
     pass
 
 
-RenderEvent = Union[RenderStarted, RenderUnreadableClips, RenderPartStarted, RenderConcatStarted]
+@dataclass(frozen=True)
+class CoverageGap:
+    """A stretch of the output where one camera has no valid picture.
+
+    ``start``/``end`` are seconds on the output movie's own clock.
+    """
+
+    camera: Camera
+    clip_timestamp: str
+    start: float
+    end: float
+    reason: str  # "absent", "unreadable" or "ended"
+
+    def describe(self) -> str:
+        what = {
+            "absent": "has no clip",
+            "unreadable": "could not be read",
+            "ended": "ended early",
+        }.get(self.reason, self.reason)
+        return (
+            f"{self.camera.value} camera {what} (clip {self.clip_timestamp}): "
+            f"black from {_clock(self.start)} to {_clock(self.end)}."
+        )
+
+
+@dataclass(frozen=True)
+class RenderCoverageGaps:
+    gaps: List[CoverageGap]
+
+
+RenderEvent = Union[
+    RenderStarted, RenderUnreadableClips, RenderCoverageGaps, RenderPartStarted, RenderConcatStarted
+]
+
+
+# Short-stream tail policy (#13). Every camera of a part is held to exactly the
+# part's duration: while its clip has frames they are shown, and from the
+# moment the clip ends (or when it never started) the cell is black. A camera
+# that ends early must never freeze on its last frame, because xstack and
+# overlay both repeat the last frame of a finished input by default. The black
+# background below is a ``color`` source of the part duration; the clip is
+# overlaid with ``eof_action=pass`` so nothing is repeated after EOF.
+SHORT_STREAM_TAIL_POLICY = "black-after-eof"
+
+# Differences up to this many seconds between a camera and its clip set are
+# container rounding, not an early end.
+COVERAGE_TOLERANCE_SECONDS = 0.25
+
+
+def _clock(seconds: float) -> str:
+    tenths = int(round(max(0.0, seconds) * 10))
+    whole = tenths // 10
+    return f"{whole // 60}:{whole % 60:02d}.{tenths % 10}"
+
+
+def coverage_gaps(
+    selected_sets: Iterable[SelectedSet],
+    cameras: Sequence[Camera],
+    clip_readability: Dict[Path, bool],
+    clip_durations: Dict[Path, float],
+    tolerance: float = COVERAGE_TOLERANCE_SECONDS,
+) -> List[CoverageGap]:
+    """Where each camera has no valid picture, on the output movie's clock.
+
+    Parts are rendered back to back, so a part starts where the previous
+    trimmed part ended. Genuine gaps between clip sets are not in the output.
+    Adjacent gaps of one camera and reason are merged.
+    """
+    gaps: List[CoverageGap] = []
+    offset = 0.0
+    for selected in selected_sets:
+        part = selected.trim_end - selected.trim_start
+        for camera in cameras:
+            clip_path = selected.clip_set.files.get(camera)
+            covered_until = 0.0
+            if clip_path is None or not clip_path.exists():
+                reason = "absent"
+            elif not clip_readability.get(clip_path, True):
+                reason = "unreadable"
+            else:
+                duration = clip_durations.get(clip_path)
+                if duration is None or duration >= selected.duration - tolerance:
+                    continue
+                reason = "ended"
+                covered_until = max(0.0, duration)
+            black_from = max(selected.trim_start, covered_until)
+            if selected.trim_end - black_from <= 0.001:
+                continue
+            start = offset + (black_from - selected.trim_start)
+            end = offset + part
+            merged = False
+            for index in range(len(gaps) - 1, -1, -1):
+                candidate = gaps[index]
+                if candidate.camera == camera and candidate.reason == reason and start <= candidate.end + 0.001:
+                    gaps[index] = CoverageGap(
+                        camera, candidate.clip_timestamp, candidate.start, max(candidate.end, end), reason
+                    )
+                    merged = True
+                    break
+            if not merged:
+                gaps.append(CoverageGap(camera, selected.clip_set.timestamp, start, end, reason))
+        offset += part
+    return sorted(gaps, key=lambda gap: (gap.start, gap.camera.value))
 
 
 class RenderReporter(Protocol):
@@ -285,6 +387,10 @@ def compose(
     )
     if unreadable_paths:
         emit_render_event(reporter, RenderUnreadableClips(paths=unreadable_paths))
+    clip_durations = collect_clip_durations(plan.ffprobe, plan.selected_sets, clip_readability, media_probe=media_probe)
+    gaps = coverage_gaps(plan.selected_sets, plan.layout.cameras, clip_readability, clip_durations)
+    if gaps:
+        emit_render_event(reporter, RenderCoverageGaps(gaps=gaps))
 
     for index, selected in enumerate(plan.selected_sets, start=1):
         part_path = parts_dir / f"{index:06d}_{selected.clip_set.timestamp}.{plan.encoder.output_extension}"
@@ -380,11 +486,36 @@ def build_part_command(
             )
         label = f"v{input_index}"
         labels.append(f"[{label}]")
-        filter_parts.append(
-            "[{}:v]trim=start={}:end={},setpts=PTS-STARTPTS,".format(input_index, trim_start, trim_end)
-            + "scale={}:{}:flags=lanczos:force_original_aspect_ratio=decrease,".format(cell.width, cell.height)
-            + "pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[{}]".format(cell.width, cell.height, label)
+        fit = (
+            "scale={}:{}:flags=lanczos:force_original_aspect_ratio=decrease,".format(cell.width, cell.height)
+            + "pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,setsar=1".format(cell.width, cell.height)
         )
+        if clip_is_usable:
+            # Short-stream tail policy: see SHORT_STREAM_TAIL_POLICY. The clip is
+            # laid over a black source of exactly the part duration and is
+            # dropped (not repeated) when it ends. ``fps`` first, so every
+            # camera runs at the part rate whatever its own rate.
+            filter_parts.append(
+                "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p[bg{i}];"
+                "[{i}:v]trim=start={ts}:end={te},setpts=PTS-STARTPTS,fps={fps},{fit},format=yuv420p[raw{i}];"
+                "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0,setsar=1[{label}]".format(
+                    w=cell.width,
+                    h=cell.height,
+                    fps=fps_text,
+                    dur=_fmt_float(selected.trim_end - selected.trim_start),
+                    i=input_index,
+                    ts=trim_start,
+                    te=trim_end,
+                    fit=fit,
+                    label=label,
+                )
+            )
+        else:
+            filter_parts.append(
+                "[{}:v]trim=start={}:end={},setpts=PTS-STARTPTS,{}[{}]".format(
+                    input_index, trim_start, trim_end, fit, label
+                )
+            )
 
     layout_tokens = []
     for camera in plan.layout.cameras:
@@ -456,6 +587,26 @@ def collect_clip_readability(
 
     return unique_paths
 
+
+
+def collect_clip_durations(
+    ffprobe: Path,
+    selected_sets: Iterable[SelectedSet],
+    clip_readability: Dict[Path, bool],
+    media_probe: Optional[MediaProbe] = None,
+) -> Dict[Path, float]:
+    """Container duration of every readable clip in the selection."""
+    probe = media_probe or MediaProbe()
+    paths: List[Path] = []
+    seen = set()
+    for selected in selected_sets:
+        for clip_path in selected.clip_set.files.values():
+            if clip_path in seen or not clip_readability.get(clip_path, False):
+                continue
+            seen.add(clip_path)
+            paths.append(clip_path)
+    jobs = [(path, (lambda p=path: probe.duration(ffprobe, p))) for path in paths]
+    return _concurrent_probe(jobs)
 
 
 def _fmt_float(value: float) -> str:

@@ -224,6 +224,7 @@ struct FileManagerExportPreflightFileAccess: ExportPreflightFileAccess {
 
 struct ExportPreflight {
   private static let minimumDiskHeadroomBytes: Int64 = 256 * 1024 * 1024
+  private static let maximumCoverageWarnings = 6
   private static let hevcEncoderMaxSidePixels: CGFloat = 8192
 
   var fileAccess: ExportPreflightFileAccess = FileManagerExportPreflightFileAccess()
@@ -234,6 +235,17 @@ struct ExportPreflight {
 
     if plan.partialClipCount > 0 {
       warnings.append(ExportIssue(message: "\(plan.partialClipCount) selected clip span(s) are missing one or more cameras and will export with black placeholders.", isBlocking: false))
+    }
+
+    if plan.preset != .originalTracksMOV {
+      let provider = TimelineFrameProvider(sets: plan.sets, trimStartDate: plan.trimStartDate, trimEndDate: plan.trimEndDate)
+      let gaps = provider.coverageGaps(cameras: plan.cameraOrder.filter { plan.enabledCameras.contains($0) })
+      for gap in gaps.prefix(Self.maximumCoverageWarnings) {
+        warnings.append(ExportIssue(message: gap.message, isBlocking: false))
+      }
+      if gaps.count > Self.maximumCoverageWarnings {
+        warnings.append(ExportIssue(message: "\(gaps.count - Self.maximumCoverageWarnings) more camera gap(s) will export black; the export log lists them all.", isBlocking: false))
+      }
     }
 
     let visibleCameras = Set(plan.sets.flatMap { $0.files.keys }).union(plan.enabledCameras)
@@ -657,6 +669,19 @@ final class NativeExportController: ObservableObject {
       )
       let renderDuration = frameProvider.totalDuration
       let layout = plan.layout
+      let plannedGaps = frameProvider.coverageGaps(cameras: layout.cameraOrder.filter { plan.enabledCameras.contains($0) })
+      for gap in plannedGaps {
+        appendLog("Warning: \(gap.message)\n")
+        appendStructuredLogEvent(
+          "coverage_gap",
+          fields: [
+            "camera": gap.camera.rawValue,
+            "reason": gap.reason.rawValue,
+            "start": String(format: "%.3f", gap.start),
+            "end": String(format: "%.3f", gap.end)
+          ]
+        )
+      }
       appendLog("Canvas: \(Int(layout.canvasSize.width))x\(Int(layout.canvasSize.height))\n")
       appendLog("Graph: \(NativeFilterGraphSummary(plan: plan).description)\n")
       debug("layout cameras=\(layout.cameraOrder.map(\.rawValue).joined(separator: ",")) canvas=\(Int(layout.canvasSize.width))x\(Int(layout.canvasSize.height))", category: "export")
@@ -798,7 +823,15 @@ final class NativeExportController: ObservableObject {
       }
       appendLog(renderMetrics.summaryLine(frame: renderedFrames, totalFrames: frameCount, renderSeconds: renderDuration))
       appendLog(composer.stats.summary)
-      for url in composer.stats.unreadableSources.sorted(by: { $0.path < $1.path }) {
+      for (url, record) in composer.stats.sourceLosses.sorted(by: { $0.key.path < $1.key.path }) {
+        appendLog("Warning: \(record.message) (\(url.lastPathComponent))\n")
+        appendStructuredLogEvent(
+          "source_lost",
+          fields: ["camera": record.camera.rawValue, "clip": record.setTimestamp, "file": url.lastPathComponent]
+        )
+      }
+      for url in composer.stats.unreadableSources.sorted(by: { $0.path < $1.path })
+      where composer.stats.sourceLosses[url] == nil {
         appendLog("Warning: \(url.lastPathComponent) could not be read; its tile was left black.\n")
       }
 
@@ -1505,6 +1538,20 @@ private struct TimelineFrameProvider {
 
   }
 
+  /// Where each rendered camera has no valid picture (absent, unreadable or
+  /// shorter than its clip set) on the exported movie's clock.
+  func coverageGaps(cameras: [Camera]) -> [ExportCoverageGap] {
+    ExportCoverageGap.merged(segments.flatMap { segment in
+      ExportCoverageGap.gaps(
+        in: segment.set,
+        cameras: cameras,
+        localStart: segment.sourceStartSeconds,
+        localEnd: segment.sourceStartSeconds + segment.duration,
+        renderStart: segment.renderStartSeconds
+      )
+    })
+  }
+
   func completedSetCount(at renderSeconds: Double) -> Int {
     let clamped = max(0, min(renderSeconds, totalDuration))
     return upperBound(in: segmentEndSeconds, for: clamped)
@@ -1668,36 +1715,56 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
   private var pending: CMSampleBuffer?
   private var lastTime: Double = -1
   private var lastImage: CGImage?
+  private var hold = ExportSampleHold()
   /// Set when the source cannot be opened. Reopening the asset every frame
   /// for a damaged clip costs far more than the frame is worth.
   private(set) var isUnreadable = false
+  /// Why the last `image(at:)` call had no valid picture, if it was a loss of
+  /// coverage rather than a transient decode miss.
+  private(set) var loss: ExportSourceLoss?
 
   init(url: URL) { self.url = url }
 
   /// The frame at/just-before `target` seconds. Advances the reader forward;
   /// only a backward jump recreates it (rare in an offline forward render).
+  /// Returns nil, with `loss` set, once the clip no longer covers `target`.
   func image(at target: Double) -> CGImage? {
+    loss = nil
     if !isUnreadable, reader == nil || target < lastTime - 0.001 {
       recreate(at: target)
       if reader == nil { isUnreadable = true }
     }
-    guard let output, let reader, reader.status == .reading else { return lastImage }
-    while true {
-      let sample = pending ?? output.copyNextSampleBuffer()
-      pending = nil
-      guard let sample else { break } // EOF: keep the last decoded frame
-      let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-      guard pts.isFinite else { continue }
-      if pts <= target + 1.0 / 120.0 {
-        lastTime = pts
-        if let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
-           let image = Self.makeCGImage(from: pixelBuffer) {
-          lastImage = image
+    if isUnreadable {
+      loss = .unreadable
+      return nil
+    }
+    guard let output, let reader else { return nil }
+    if hold.ending == .none {
+      while true {
+        let sample = pending ?? output.copyNextSampleBuffer()
+        pending = nil
+        guard let sample else {
+          hold.markEnded(failed: reader.status != .completed)
+          break
         }
-      } else {
-        pending = sample // future frame; consume it on the next call
-        break
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        guard pts.isFinite else { continue }
+        if pts <= target + 1.0 / 120.0 {
+          lastTime = pts
+          let duration = CMSampleBufferGetDuration(sample).seconds
+          hold.recordSample(pts: pts, duration: duration.isFinite ? duration : nil)
+          // A sample that cannot be converted leaves no picture rather than
+          // the previous one.
+          lastImage = CMSampleBufferGetImageBuffer(sample).flatMap(Self.makeCGImage(from:))
+        } else {
+          pending = sample // future frame; consume it on the next call
+          break
+        }
       }
+    }
+    if let missing = hold.loss(at: target) {
+      loss = missing
+      return nil
     }
     return lastImage
   }
@@ -1709,7 +1776,8 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
 
   private func recreate(at seconds: Double) {
     reader?.cancelReading()
-    reader = nil; output = nil; pending = nil; lastTime = -1
+    reader = nil; output = nil; pending = nil; lastTime = -1; lastImage = nil
+    hold = ExportSampleHold()
     let asset = AVURLAsset(url: url)
     guard let track = Self.loadFirstVideoTrack(asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
@@ -1764,6 +1832,148 @@ nonisolated private struct FrameImageRequest {
   let url: URL
   let seconds: Double
   let rect: CGRect
+}
+
+/// Why a camera has no picture at some instant of an export (#13). A normal
+/// hold of the latest decoded sample is not a loss; these are.
+nonisolated enum ExportSourceLoss: Equatable {
+  /// The clip cannot be opened at all.
+  case unreadable
+  /// The clip's samples ran out; `at` is the last second it covered.
+  case ended(at: Double)
+  /// The reader failed part-way (truncated or damaged media) after `at`.
+  case failed(at: Double)
+  /// The clip's first sample is still in the future. Not a warning.
+  case notStarted
+}
+
+/// When a decoded sample may stay on screen. While a clip is being read, the
+/// newest sample is held until the next one arrives (normal playback of any
+/// frame rate). Once the reader reports the end of the clip or a failure, the
+/// last sample covers only its own duration, so a short, truncated or failed
+/// camera never shows a stale picture past its real coverage.
+nonisolated struct ExportSampleHold {
+  enum Ending: Equatable { case none, ended, failed }
+
+  /// Hold used when a sample has no duration and no neighbour to measure:
+  /// the slowest accepted export rate (12 fps).
+  static let fallbackInterval = 1.0 / 12.0
+
+  private(set) var lastPTS: Double?
+  private(set) var interval: Double?
+  private(set) var ending: Ending = .none
+
+  mutating func recordSample(pts: Double, duration: Double?) {
+    if let duration, duration.isFinite, duration > 0 {
+      interval = duration
+    } else if let lastPTS, pts > lastPTS {
+      interval = pts - lastPTS
+    }
+    lastPTS = pts
+  }
+
+  mutating func markEnded(failed: Bool) {
+    ending = failed ? .failed : .ended
+  }
+
+  /// Seconds up to which the held sample is valid; nil while still reading.
+  var coverageEnd: Double? {
+    guard ending != .none, let lastPTS else { return nil }
+    return lastPTS + (interval ?? Self.fallbackInterval)
+  }
+
+  func covers(_ target: Double) -> Bool {
+    guard lastPTS != nil else { return false }
+    guard let end = coverageEnd else { return true }
+    return target < end
+  }
+
+  func loss(at target: Double) -> ExportSourceLoss? {
+    if covers(target) { return nil }
+    switch ending {
+    case .none: return .notStarted
+    case .ended: return .ended(at: coverageEnd ?? target)
+    case .failed: return .failed(at: coverageEnd ?? target)
+    }
+  }
+}
+
+/// A stretch of the export where one camera has no valid picture and renders
+/// black. Times are seconds on the exported movie's own clock.
+nonisolated struct ExportCoverageGap: Equatable {
+  enum Reason: String, Equatable {
+    case absent, unreadable, ended
+  }
+
+  let camera: Camera
+  var start: Double
+  var end: Double
+  let reason: Reason
+
+  var message: String {
+    let what: String
+    switch reason {
+    case .absent: what = "has no clip"
+    case .unreadable: what = "could not be read"
+    case .ended: what = "ended early"
+    }
+    return "\(camera.displayName) camera \(what): black from \(Self.clock(start)) to \(Self.clock(end))."
+  }
+
+  private static func clock(_ seconds: Double) -> String {
+    let tenths = Int((max(0, seconds) * 10).rounded())
+    let whole = tenths / 10
+    return String(format: "%d:%02d.%d", whole / 60, whole % 60, tenths % 10)
+  }
+
+  /// Gaps for one clip set's segment of the export. `localStart..<localEnd` is
+  /// the part of the set that is exported, placed at `renderStart`.
+  static func gaps(
+    in set: ClipSet,
+    cameras: [Camera],
+    localStart: Double,
+    localEnd: Double,
+    renderStart: Double,
+    tolerance: Double = 0.25
+  ) -> [ExportCoverageGap] {
+    var result: [ExportCoverageGap] = []
+    for camera in cameras {
+      let reason: Reason
+      var coveredUntil = 0.0
+      if set.files[camera] == nil {
+        reason = .absent
+      } else if set.unreadableCameras.contains(camera) {
+        reason = .unreadable
+      } else if let duration = set.cameraDurations[camera], duration < set.duration - tolerance {
+        reason = .ended
+        coveredUntil = max(0, duration)
+      } else {
+        continue
+      }
+      let from = max(localStart, coveredUntil)
+      guard localEnd > from + 0.001 else { continue }
+      result.append(ExportCoverageGap(
+        camera: camera,
+        start: renderStart + (from - localStart),
+        end: renderStart + (localEnd - localStart),
+        reason: reason
+      ))
+    }
+    return result
+  }
+
+  /// Joins back-to-back gaps of the same camera and reason across segments.
+  static func merged(_ gaps: [ExportCoverageGap]) -> [ExportCoverageGap] {
+    var result: [ExportCoverageGap] = []
+    for gap in gaps.sorted(by: { ($0.camera.rawValue, $0.start) < ($1.camera.rawValue, $1.start) }) {
+      if let last = result.last, last.camera == gap.camera, last.reason == gap.reason, gap.start <= last.end + 0.001 {
+        result[result.count - 1].end = max(last.end, gap.end)
+      } else {
+        result.append(gap)
+      }
+    }
+    return result.sorted { ($0.start, $0.camera.rawValue) < ($1.start, $1.camera.rawValue) }
+  }
 }
 
 /// A composed frame whose GPU work may still be running.
@@ -1854,8 +2064,12 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   private var pending: CMSampleBuffer?
   private var lastTime: Double = -1
   private var current: DecodedMetalFrame?
+  private var hold = ExportSampleHold()
   /// Set when the source cannot be opened; see `SequentialExportDecoder`.
   private(set) var isUnreadable = false
+  /// Why the last `frame(at:)` call had no valid picture, if it was a loss of
+  /// coverage rather than a transient texture failure.
+  private(set) var loss: ExportSourceLoss?
 
   init(url: URL, textureCache: CVMetalTextureCache) {
     self.url = url
@@ -1863,27 +2077,42 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   }
 
   func frame(at target: Double) -> DecodedMetalFrame? {
+    loss = nil
     if !isUnreadable, reader == nil || target < lastTime - 0.001 {
       recreate(at: target)
       if reader == nil { isUnreadable = true }
     }
-    guard let output, let reader, reader.status == .reading else { return current }
-    while true {
-      let sample = pending ?? output.copyNextSampleBuffer()
-      pending = nil
-      guard let sample else { break }
-      let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-      guard pts.isFinite else { continue }
-      if pts <= target + 1.0 / 120.0 {
-        lastTime = pts
-        if let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
-           let made = makeTexture(from: pixelBuffer) {
-          current = made
+    if isUnreadable {
+      loss = .unreadable
+      return nil
+    }
+    guard let output, let reader else { return nil }
+    if hold.ending == .none {
+      while true {
+        let sample = pending ?? output.copyNextSampleBuffer()
+        pending = nil
+        guard let sample else {
+          hold.markEnded(failed: reader.status != .completed)
+          break
         }
-      } else {
-        pending = sample
-        break
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        guard pts.isFinite else { continue }
+        if pts <= target + 1.0 / 120.0 {
+          lastTime = pts
+          let duration = CMSampleBufferGetDuration(sample).seconds
+          hold.recordSample(pts: pts, duration: duration.isFinite ? duration : nil)
+          // A sample that cannot be wrapped leaves no picture (the caller
+          // redraws the frame on the CPU) rather than the previous one.
+          current = CMSampleBufferGetImageBuffer(sample).flatMap { makeTexture(from: $0) }
+        } else {
+          pending = sample
+          break
+        }
       }
+    }
+    if let missing = hold.loss(at: target) {
+      loss = missing
+      return nil
     }
     return current
   }
@@ -1895,7 +2124,8 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
 
   private func recreate(at seconds: Double) {
     reader?.cancelReading()
-    reader = nil; output = nil; pending = nil; lastTime = -1
+    reader = nil; output = nil; pending = nil; lastTime = -1; current = nil
+    hold = ExportSampleHold()
     let asset = AVURLAsset(url: url)
     guard let track = Self.loadFirstVideoTrack(asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
@@ -2010,14 +2240,15 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
 
   /// Composites the requested cameras into `outputBuffer`. Returns nil if the
   /// buffer can't be wrapped, in which case the caller uses the CPU path.
-  /// Sources that cannot be opened at all are left as black cells and reported
-  /// through `onUnreadable`; every other missing frame returns nil.
+  /// Cameras with no valid picture (unreadable, ended, failed) are left as
+  /// black cells and reported through `onSourceBlack`; any other missing frame
+  /// returns nil so the CPU path can try.
   func composite(
     requests: [FrameImageRequest],
     canvasSize: CGSize,
     into outputBuffer: CVPixelBuffer,
     injectFailure: Bool = false,
-    onUnreadable: (URL) -> Void = { _ in }
+    onSourceBlack: (FrameImageRequest, ExportSourceLoss) -> Void = { _, _ in }
   ) -> PendingMetalComposite? {
     let width = CVPixelBufferGetWidth(outputBuffer)
     let height = CVPixelBufferGetHeight(outputBuffer)
@@ -2066,11 +2297,12 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
     // of silently leaving that camera's cell black.
     for (index, item) in decoderRequests.enumerated() {
       guard let draw = makeDraw(index: index, item: item) else {
-        // A clip that cannot be opened yields a black cell on the CPU path too,
-        // so sending the whole grid there every frame would only double the
-        // decoders. Keep the grid on the GPU and say which source is damaged.
-        if item.decoder.isUnreadable {
-          onUnreadable(item.request.url)
+        // A camera with no valid picture (unreadable, ended or failed) is a
+        // black cell on the CPU path too, so sending the whole grid there every
+        // frame would only double the decoders. Keep the grid on the GPU and
+        // say which source lost coverage; never hold its last picture.
+        if let loss = item.decoder.loss {
+          if loss != .notStarted { onSourceBlack(item.request, loss) }
           continue
         }
         return nil
@@ -2151,6 +2383,28 @@ nonisolated enum ExportMemoryPolicy {
 }
 
 /// Counters for one export, used for the log and for tests.
+/// A camera clip that stopped covering the export before it should have (#13).
+nonisolated struct ExportSourceLossRecord: Equatable {
+  let camera: Camera
+  let setTimestamp: String
+  let loss: ExportSourceLoss
+  /// End of the clip's expected coverage, in seconds from the clip set's start.
+  let expectedEnd: Double
+
+  var message: String {
+    switch loss {
+    case .unreadable:
+      return "\(camera.displayName) camera in clip \(setTimestamp) could not be read; its tile was left black."
+    case .ended(let at):
+      return String(format: "%@ camera in clip %@ ended at %.1fs of %.1fs; its tile was left black for the rest.", camera.displayName, setTimestamp, at, expectedEnd)
+    case .failed(let at):
+      return String(format: "%@ camera in clip %@ stopped decoding after %.1fs of %.1fs (damaged or truncated media); its tile was left black for the rest.", camera.displayName, setTimestamp, at, expectedEnd)
+    case .notStarted:
+      return "\(camera.displayName) camera in clip \(setTimestamp) had no picture at the start of its tile."
+    }
+  }
+}
+
 nonisolated struct ExportRenderStats: Equatable {
   var metalFrames = 0
   var cpuFrames = 0
@@ -2159,6 +2413,8 @@ nonisolated struct ExportRenderStats: Equatable {
   /// Frames whose GPU command buffer finished in error and were redrawn on the CPU.
   var gpuFailureFrames = 0
   var unreadableSources = Set<URL>()
+  /// Cameras whose clip ended early or failed mid-read (first occurrence per clip).
+  var sourceLosses: [URL: ExportSourceLossRecord] = [:]
   var writerWaits = 0
   var writerWaitSeconds: Double = 0
   /// Most full-size decoded images held at once by the CPU path.
@@ -2167,7 +2423,7 @@ nonisolated struct ExportRenderStats: Equatable {
   var poolWaits = 0
 
   var summary: String {
-    "perf fallback metal_frames=\(metalFrames) cpu_frames=\(cpuFrames) decode_fallback_frames=\(decodeFallbackFrames) gpu_failure_frames=\(gpuFailureFrames) unreadable_sources=\(unreadableSources.count) writer_waits=\(writerWaits) writer_wait_ms=\(String(format: "%.1f", writerWaitSeconds * 1000)) pool_waits=\(poolWaits) peak_retained_images=\(peakRetainedImages)\n"
+    "perf fallback metal_frames=\(metalFrames) cpu_frames=\(cpuFrames) decode_fallback_frames=\(decodeFallbackFrames) gpu_failure_frames=\(gpuFailureFrames) unreadable_sources=\(unreadableSources.count) lost_sources=\(sourceLosses.count) writer_waits=\(writerWaits) writer_wait_ms=\(String(format: "%.1f", writerWaitSeconds * 1000)) pool_waits=\(poolWaits) peak_retained_images=\(peakRetainedImages)\n"
   }
 }
 
@@ -2318,7 +2574,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         canvasSize: layout.canvasSize,
         into: buffer,
         injectFailure: faults.failGPUFrames.contains(frameNumber),
-        onUnreadable: { [weak self] url in self?.stats.unreadableSources.insert(url) }
+        onSourceBlack: { [weak self] request, loss in self?.recordSourceLoss(request, loss, set: set) }
       ) {
         return PendingFrameBuffer(
           buffer: buffer,
@@ -2369,6 +2625,25 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime, complete: {})
   }
 
+  /// Notes a camera clip that has no valid picture for the current frame. Clips
+  /// that merely finish within a normal tolerance of their indexed length are
+  /// not reported.
+  fileprivate func recordSourceLoss(_ request: FrameImageRequest, _ loss: ExportSourceLoss, set: ClipSet?) {
+    let expectedEnd = set.map { $0.duration(for: request.camera) ?? $0.duration } ?? 0
+    if loss == .unreadable {
+      stats.unreadableSources.insert(request.url)
+    } else if case .ended(let at) = loss, at >= expectedEnd - 0.25 {
+      return
+    }
+    guard stats.sourceLosses[request.url] == nil else { return }
+    stats.sourceLosses[request.url] = ExportSourceLossRecord(
+      camera: request.camera,
+      setTimestamp: set?.timestamp ?? "?",
+      loss: loss,
+      expectedEnd: expectedEnd
+    )
+  }
+
   private func renderOnCPU(
     buffer: CVPixelBuffer, width: Int, height: Int, imageRequests: [FrameImageRequest],
     set: ClipSet?, localSeconds: Double, drawFocusCamera: Camera?, focusRect: CGRect
@@ -2399,7 +2674,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 
     guard set != nil else { return }
 
-    let images = images(for: imageRequests)
+    let images = images(for: imageRequests, set: set)
     for request in imageRequests {
       guard let image = images[request.camera] else { continue }
       let fitted = AVMakeRect(aspectRatio: CGSize(width: image.width, height: image.height), insideRect: request.rect)
@@ -2430,7 +2705,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       enabledCameras.contains(camera) && set.file(for: camera) != nil ? camera : nil
     }
     if let camera = drawFocusCamera, let url = set.file(for: camera) {
-      if let duration = set.duration(for: camera), localSeconds > duration + (1.0 / 30.0) {
+      if let duration = set.duration(for: camera), localSeconds >= duration {
         return ([], drawFocusCamera, focusRect)
       }
       return ([FrameImageRequest(camera: camera, url: url, seconds: localSeconds, rect: focusRect)], drawFocusCamera, focusRect)
@@ -2441,7 +2716,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       guard enabledCameras.contains(camera),
             let rect = layout.boundsByCamera[camera],
             let url = set.file(for: camera) else { continue }
-      if let duration = set.duration(for: camera), localSeconds > duration + (1.0 / 30.0) { continue }
+      if let duration = set.duration(for: camera), localSeconds >= duration { continue }
       requests.append(FrameImageRequest(camera: camera, url: url, seconds: localSeconds, rect: rect))
     }
     return (requests, nil, focusRect)
@@ -2523,7 +2798,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     return points
   }
 
-  private func images(for requests: [FrameImageRequest]) -> [Camera: CGImage] {
+  private func images(for requests: [FrameImageRequest], set: ClipSet?) -> [Camera: CGImage] {
     guard !requests.isEmpty else { return [:] }
 
     // Release decoders for clips the render has advanced past.
@@ -2552,6 +2827,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     let group = DispatchGroup()
     let lock = NSLock()
     var imageByURL: [URL: CGImage] = [:]
+    var lossByURL: [URL: ExportSourceLoss] = [:]
     for (url, seconds) in secondsByURL {
       guard let decoder = exportDecoders[url] else { continue }
       group.enter()
@@ -2561,8 +2837,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         if let decoded {
           imageByURL[url] = decoded
           self.lastImages[url] = decoded
-        } else if let fallback = self.lastImages[url] {
-          imageByURL[url] = fallback // keep the last good frame on a decode miss
+        } else {
+          // No valid picture: the cell stays black. The previous frame is
+          // never carried over a decode miss or past the end of the clip.
+          self.lastImages.removeValue(forKey: url)
+          if let loss = decoder.loss { lossByURL[url] = loss }
         }
         lock.unlock()
         group.leave()
@@ -2570,6 +2849,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     }
     group.wait()
     stats.peakRetainedImages = max(stats.peakRetainedImages, lastImages.count)
+    for request in requests {
+      if let loss = lossByURL[request.url] {
+        if loss != .notStarted { recordSourceLoss(request, loss, set: set) }
+      }
+    }
 
     var results: [Camera: CGImage] = [:]
     for (url, cameras) in camerasByURL {
