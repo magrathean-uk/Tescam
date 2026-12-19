@@ -1742,7 +1742,7 @@ private enum AssetVideoTrackLoader {
 nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
   let url: URL
   private var reader: AVAssetReader?
-  private var output: AVAssetReaderTrackOutput?
+  private var output: AVAssetReaderOutput?
   private var pending: CMSampleBuffer?
   private var lastTime: Double = -1
   private var lastImage: CGImage?
@@ -1815,7 +1815,8 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
     let settings: [String: Any] = [
       kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
     ]
-    let newOutput = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+    // Upright frames whatever the track's transform: orientation is applied once, here.
+    let newOutput = PreviewOrientation.makeReaderOutput(track: track, settings: settings)
     newOutput.alwaysCopiesSampleData = false
     guard newReader.canAdd(newOutput) else { return }
     newReader.add(newOutput)
@@ -2141,7 +2142,7 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   let url: URL
   private let textureCache: CVMetalTextureCache
   private var reader: AVAssetReader?
-  private var output: AVAssetReaderTrackOutput?
+  private var output: AVAssetReaderOutput?
   private var pending: CMSampleBuffer?
   private var lastTime: Double = -1
   private var current: DecodedMetalFrame?
@@ -2215,7 +2216,8 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
       kCVPixelBufferMetalCompatibilityKey as String: true,
       kCVPixelBufferIOSurfacePropertiesKey as String: [:]
     ]
-    let newOutput = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+    // Upright frames whatever the track's transform: orientation is applied once, here.
+    let newOutput = PreviewOrientation.makeReaderOutput(track: track, settings: settings)
     newOutput.alwaysCopiesSampleData = false
     guard newReader.canAdd(newOutput) else { return }
     newReader.add(newOutput)

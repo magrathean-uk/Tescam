@@ -968,29 +968,8 @@ final class SequentialCameraDecoder {
       kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
       kCVPixelBufferMetalCompatibilityKey as String: true
     ]
-    let newOutput: AVAssetReaderOutput
-    if let geometry = loadGeometry(track), !PreviewOrientation.isUpright(geometry.transform) {
-      // Stored pixels are not upright: apply the track transform once here, so
-      // continuous playback matches the seek image (which AVAssetImageGenerator
-      // already turns upright) in orientation, mirroring and size.
-      let composition = AVMutableVideoComposition()
-      composition.renderSize = PreviewOrientation.presentationSize(natural: geometry.natural, transform: geometry.transform)
-      let frameDuration = geometry.minFrameDuration.isValid && geometry.minFrameDuration.seconds > 0
-        ? geometry.minFrameDuration
-        : CMTime(value: 1, timescale: 30)
-      composition.frameDuration = frameDuration
-      let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-      layer.setTransform(PreviewOrientation.normalizedTransform(natural: geometry.natural, transform: geometry.transform), at: .zero)
-      let instruction = AVMutableVideoCompositionInstruction()
-      instruction.timeRange = geometry.timeRange
-      instruction.layerInstructions = [layer]
-      composition.instructions = [instruction]
-      let compositionOutput = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: settings)
-      compositionOutput.videoComposition = composition
-      newOutput = compositionOutput
-    } else {
-      newOutput = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-    }
+    // Upright frames whatever the track's transform (see PreviewOrientation).
+    let newOutput = PreviewOrientation.makeReaderOutput(track: track, settings: settings)
     newOutput.alwaysCopiesSampleData = false
     guard newReader.canAdd(newOutput) else { return }
     newReader.add(newOutput)
@@ -1004,19 +983,6 @@ final class SequentialCameraDecoder {
     reader = newReader
     output = newOutput
     readerURL = url
-  }
-
-  private func loadGeometry(_ track: AVAssetTrack) -> (natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)? {
-    let semaphore = DispatchSemaphore(value: 0)
-    var result: (natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)?
-    Task.detached(priority: .userInitiated) {
-      if let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange) {
-        result = (loaded.0, loaded.1, loaded.2, loaded.3)
-      }
-      semaphore.signal()
-    }
-    semaphore.wait()
-    return result
   }
 
   private func loadFirstVideoTrack(_ asset: AVURLAsset) -> AVAssetTrack? {

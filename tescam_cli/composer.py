@@ -307,6 +307,22 @@ def first_existing_clip(
 
 
 
+# Output colour policy: limited-range BT.709 SDR, labelled completely (matrix, primaries,
+# transfer, range) so players do not guess. Every camera (and every black placeholder)
+# is converted to it explicitly, before the tiles meet, from its own tags: BT.601 and
+# full-range sources are converted, untagged ones are taken as already BT.709. Left to
+# ffmpeg's link negotiation the matrix of the whole movie depended on which inputs
+# happened to be real (measured: a missing camera turned the output into untagged
+# BT.601 values). The labels go on the frames (setparams) because encoder options such
+# as -color_trc are not written by every ffmpeg/encoder pair. Numbers:
+# docs/architecture/orientation-colour-measurements.md.
+OUTPUT_COLOUR_LABEL = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+CONVERT_TO_OUTPUT_COLOUR = "scale=out_color_matrix=bt709:out_range=tv," + OUTPUT_COLOUR_LABEL + ",format=yuv420p"
+
+# Widen (or heighten) anamorphic pixels to square ones; a no-op for 1:1 or unset SAR.
+SQUARE_PIXELS = "scale=w='if(gt(sar,1),round(iw*sar),iw)':h='if(lt(sar,1),round(ih/sar),ih)',setsar=1,"
+
+
 def probe_dimensions_for_selection(
     ffprobe: Path,
     selected_sets: Iterable[SelectedSet],
@@ -555,9 +571,14 @@ def build_part_command(
             )
         label = f"v{input_index}"
         labels.append(f"[{label}]")
+        # Orientation is applied once, by ffmpeg's autorotate on the input (rotation
+        # and mirroring of the display matrix). Pixels are then made square, so the
+        # fit below works on the picture as shown (``presentation_dimensions``).
         fit = (
-            "scale={}:{}:flags=lanczos:force_original_aspect_ratio=decrease,".format(cell.width, cell.height)
-            + "pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,setsar=1".format(cell.width, cell.height)
+            SQUARE_PIXELS
+            + "scale={}:{}:flags=lanczos:force_original_aspect_ratio=decrease,".format(cell.width, cell.height)
+            + "pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,".format(cell.width, cell.height)
+            + CONVERT_TO_OUTPUT_COLOUR
         )
         if clip_is_usable:
             # Short-stream tail policy: see SHORT_STREAM_TAIL_POLICY. The clip is
@@ -565,9 +586,9 @@ def build_part_command(
             # dropped (not repeated) when it ends. ``fps`` first, so every
             # camera runs at the part rate whatever its own rate.
             filter_parts.append(
-                "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p[bg{i}];"
+                "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p,{colour}[bg{i}];"
                 "[{i}:v]trim=start={ts}:end={te},setpts=PTS-STARTPTS,fps={fps},"
-                "tpad=stop_mode=clone:stop_duration={grace},{fit},format=yuv420p[raw{i}];"
+                "tpad=stop_mode=clone:stop_duration={grace},{fit}[raw{i}];"
                 "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0,setsar=1[{label}]".format(
                     w=cell.width,
                     h=cell.height,
@@ -577,6 +598,7 @@ def build_part_command(
                     ts=trim_start,
                     te=trim_end,
                     fit=fit,
+                    colour=OUTPUT_COLOUR_LABEL,
                     grace=_fmt_float(NORMAL_END_GRACE_SECONDS),
                     label=label,
                 )
@@ -593,10 +615,11 @@ def build_part_command(
         cell = plan.layout.cell_by_camera[camera]
         layout_tokens.append(f"{cell.x}_{cell.y}")
     filter_parts.append(
-        "{}xstack=inputs={}:layout={}:fill=black,format=yuv420p[vout]".format(
+        "{}xstack=inputs={}:layout={}:fill=black,format=yuv420p,{}[vout]".format(
             "".join(labels),
             len(labels),
             "|".join(layout_tokens),
+            OUTPUT_COLOUR_LABEL,
         )
     )
 

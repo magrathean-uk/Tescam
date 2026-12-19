@@ -1,0 +1,432 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
+import Metal
+import Testing
+@testable import Tescam
+
+/// Orientation, pixel aspect and colour of the native export (#36), through the
+/// real `NativeExportController` on both the Metal and the CPU composite path.
+///
+/// Every `marks-*` clip is stored with the inverse of its rotation, mirror or
+/// pixel-aspect metadata, so that applied exactly once it shows the same 480x270
+/// picture: red 60x40 top left, green 20x20 top right, blue 30x20 bottom left,
+/// white 40x10 bottom right, on grey. (`script/make_orientation_samples.py` makes
+/// the same clips for the CLI and for the numbers in
+/// docs/architecture/orientation-colour-measurements.md.) Needs ffmpeg; the tests
+/// are disabled without it.
+@MainActor
+struct ExportOrientationColourTests {
+  // MARK: ffmpeg fixtures
+
+  nonisolated static let ffmpegPath: String? = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+    .first { FileManager.default.isExecutableFile(atPath: $0) }
+  nonisolated static var haveFFmpeg: Bool { ffmpegPath != nil }
+
+  private static let red = [255, 0, 0], lime = [0, 255, 0], blue = [0, 0, 255], white = [255, 255, 255]
+
+  private struct Variant {
+    let name: String
+    let storedFilter: String
+    let displayArgs: [String]
+    let shown: CGSize
+    /// Colours of the four corners of the picture as shown: top-left, top-right, bottom-left, bottom-right.
+    let corners: [[Int]]
+  }
+
+  private static let upright = [red, lime, blue, white]
+  private static let variants: [String: Variant] = {
+    let landscape = CGSize(width: 480, height: 270)
+    let portrait = CGSize(width: 270, height: 480)
+    let list = [
+      Variant(name: "upright", storedFilter: "null", displayArgs: [], shown: landscape, corners: upright),
+      Variant(name: "rot90", storedFilter: "transpose=1", displayArgs: ["-display_rotation:v:0", "90"], shown: landscape, corners: upright),
+      Variant(name: "rot180", storedFilter: "hflip,vflip", displayArgs: ["-display_rotation:v:0", "180"], shown: landscape, corners: upright),
+      Variant(name: "rot270", storedFilter: "transpose=2", displayArgs: ["-display_rotation:v:0", "270"], shown: landscape, corners: upright),
+      Variant(name: "mirror", storedFilter: "hflip", displayArgs: ["-display_hflip:v:0"], shown: landscape, corners: upright),
+      Variant(name: "rot90-mirror", storedFilter: "hflip,transpose=1", displayArgs: ["-display_rotation:v:0", "90", "-display_hflip:v:0"], shown: landscape, corners: upright),
+      // Stored 240x270, sample aspect ratio 2:1: shows as 480x270.
+      Variant(name: "anamorphic", storedFilter: "scale=240:270,setsar=2", displayArgs: [], shown: landscape, corners: upright),
+      // The stored upright picture turned a quarter: top-left of the shown picture is the stored top-right, and so on.
+      Variant(name: "portrait-rot90", storedFilter: "null", displayArgs: ["-display_rotation:v:0", "90"], shown: portrait, corners: [lime, white, red, blue]),
+      Variant(name: "portrait-rot270", storedFilter: "null", displayArgs: ["-display_rotation:v:0", "270"], shown: portrait, corners: [blue, red, white, lime]),
+    ]
+    return Dictionary(uniqueKeysWithValues: list.map { ($0.name, $0) })
+  }()
+
+  private static let marksSource = "color=c=0x808080:s=480x270:r=30:d=2,"
+    + "drawbox=x=0:y=0:w=60:h=40:color=0xff0000:t=fill,drawbox=x=460:y=0:w=20:h=20:color=0x00ff00:t=fill,"
+    + "drawbox=x=0:y=250:w=30:h=20:color=0x0000ff:t=fill,drawbox=x=440:y=260:w=40:h=10:color=0xffffff:t=fill"
+
+  private static let patchLevels = [0, 16, 32, 64, 128, 192, 219, 235, 255]
+  private static let patchColours = [
+    [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255],
+    [255, 0, 255], [200, 40, 40], [224, 172, 105], [40, 120, 200],
+  ]
+
+  private nonisolated static func ffmpeg(_ args: [String]) throws {
+    guard let path = ffmpegPath else { throw NSError(domain: "TescamTests", code: 10, userInfo: [NSLocalizedDescriptionKey: "ffmpeg not found"]) }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = ["-v", "error", "-y", "-nostdin"] + args
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+      throw NSError(domain: "TescamTests", code: 11, userInfo: [NSLocalizedDescriptionKey: "ffmpeg failed: \(args.joined(separator: " "))"])
+    }
+  }
+
+  private nonisolated static func tagFlags(matrix: String?, fullRange: Bool) -> [String] {
+    var flags = ["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "0", "-pix_fmt", "yuv420p"]
+    if let matrix {
+      let primaries = matrix == "bt709" ? "bt709" : "smpte170m"
+      flags += ["-colorspace", matrix, "-color_primaries", primaries, "-color_trc", primaries, "-color_range", fullRange ? "pc" : "tv"]
+    }
+    return flags
+  }
+
+  private nonisolated static func makeMarksClip(_ variant: Variant, in dir: URL) throws -> URL {
+    let stored = dir.appendingPathComponent("_stored-\(variant.name).mp4")
+    let final = dir.appendingPathComponent("marks-\(variant.name).mp4")
+    let vf = "\(variant.storedFilter),scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+    try ffmpeg(["-f", "lavfi", "-i", marksSource, "-vf", vf] + tagFlags(matrix: "bt709", fullRange: false) + [stored.path])
+    try ffmpeg(variant.displayArgs + ["-i", stored.path, "-c", "copy", final.path])
+    try? FileManager.default.removeItem(at: stored)
+    return final
+  }
+
+  private nonisolated static func makePatchClip(named name: String, matrix: String?, fullRange: Bool, in dir: URL) throws -> URL {
+    let url = dir.appendingPathComponent("patch-\(name).mp4")
+    var source = "color=c=black:s=160x180:r=30:d=2"
+    for (index, level) in patchLevels.enumerated() {
+      let hex = String(format: "%02x%02x%02x", level, level, level)
+      let c = patchColours[index]
+      source += ",drawbox=x=0:y=\(index * 20):w=80:h=20:color=0x\(hex):t=fill"
+      source += ",drawbox=x=80:y=\(index * 20):w=80:h=20:color=0x\(String(format: "%02x%02x%02x", c[0], c[1], c[2])):t=fill"
+    }
+    let vf = "format=rgb24,scale=out_color_matrix=\(matrix ?? "bt709"):out_range=\(fullRange ? "pc" : "tv"),format=yuv420p"
+    try ffmpeg(["-f", "lavfi", "-i", source, "-vf", vf] + tagFlags(matrix: matrix, fullRange: fullRange) + [url.path])
+    return url
+  }
+
+  // MARK: Driving an export and reading it back
+
+  private struct Frame {
+    let width: Int
+    let height: Int
+    let bgra: [UInt8]
+    func rgb(_ x: Int, _ y: Int) -> [Int] {
+      guard x >= 0, y >= 0, x < width, y < height else { return [-1, -1, -1] }
+      let o = (y * width + x) * 4
+      return [Int(bgra[o + 2]), Int(bgra[o + 1]), Int(bgra[o])]
+    }
+  }
+
+  private func firstFrame(of movie: URL) throws -> Frame {
+    let asset = AVURLAsset(url: movie)
+    let semaphore = DispatchSemaphore(value: 0)
+    var loaded: AVAssetTrack?
+    Task.detached {
+      loaded = try? await asset.loadTracks(withMediaType: .video).first
+      semaphore.signal()
+    }
+    semaphore.wait()
+    let track = try #require(loaded)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
+    reader.add(output)
+    #expect(reader.startReading())
+    var frame: Frame?
+    var index = 0
+    while let sample = output.copyNextSampleBuffer() {
+      index += 1
+      guard index == 5, let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+      CVPixelBufferLockBaseAddress(pixels, .readOnly)
+      defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+      let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
+      let stride = CVPixelBufferGetBytesPerRow(pixels)
+      guard let base = CVPixelBufferGetBaseAddress(pixels) else { continue }
+      var copy = [UInt8](repeating: 0, count: width * height * 4)
+      for row in 0..<height {
+        copy.withUnsafeMutableBytes { $0.baseAddress!.advanced(by: row * width * 4).copyMemory(from: base.advanced(by: row * stride), byteCount: width * 4) }
+      }
+      frame = Frame(width: width, height: height, bgra: copy)
+      break
+    }
+    return try #require(frame, "the export has at least five frames")
+  }
+
+  private func formatDescriptionKeys(of movie: URL) async throws -> (primaries: String?, transfer: String?, matrix: String?) {
+    let asset = AVURLAsset(url: movie)
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let descriptions = try await track.load(.formatDescriptions)
+    let description = try #require(descriptions.first)
+    func key(_ name: CFString) -> String? { CMFormatDescriptionGetExtension(description, extensionKey: name) as? String }
+    return (key(kCMFormatDescriptionExtension_ColorPrimaries), key(kCMFormatDescriptionExtension_TransferFunction), key(kCMFormatDescriptionExtension_YCbCrMatrix))
+  }
+
+  private func export(
+    files: [Camera: URL], shown: [Camera: CGSize], to output: URL, forceCPU: Bool
+  ) async throws -> (plan: ExportPlan, controller: NativeExportController) {
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    let clip = ClipSet(
+      timestamp: "synthetic_0", date: base, duration: 2, files: files,
+      cameraDurations: files.mapValues { _ in 2 }, naturalSizes: shown
+    )
+    let request = ExportRequest(
+      sets: [clip], outputURL: output, useSixCam: files.count > 4, preset: .editFriendlyProRes,
+      enabledCameras: Set(files.keys), trimStartSeconds: 0, trimEndSeconds: 1,
+      trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
+      selectedRangeText: "synthetic", partialClipCount: 0
+    )
+    let controller = NativeExportController()
+    controller.exportFaults.forceCPUComposite = forceCPU
+    controller.export(request: request)
+    _ = await waitForTerminalExport(controller)
+    #expect(controller.currentJob?.phase == .completed)
+    return (try ExportPlan(request: request), controller)
+  }
+
+  /// Cell of `camera` in the exported frame, top-left origin.
+  private func cell(_ plan: ExportPlan, _ camera: Camera) throws -> CGRect {
+    let rect = try #require(plan.boundsByCamera[camera])
+    return CGRect(x: rect.minX, y: plan.canvasSize.height - rect.maxY, width: rect.width, height: rect.height)
+  }
+
+  private func fit(_ cell: CGRect, _ size: CGSize) -> CGRect {
+    let scale = min(cell.width / size.width, cell.height / size.height)
+    let w = size.width * scale, h = size.height * scale
+    return CGRect(x: cell.minX + (cell.width - w) / 2, y: cell.minY + (cell.height - h) / 2, width: w, height: h)
+  }
+
+  private func near(_ a: [Int], _ b: [Int], _ tolerance: Int) -> Bool {
+    zip(a, b).allSatisfy { abs($0 - $1) <= tolerance }
+  }
+
+  /// Length of the run of pixels near `colour` starting at (x, y) and stepping by (dx, dy).
+  private func run(_ frame: Frame, from x: Int, _ y: Int, step dx: Int, _ dy: Int, colour: [Int]) -> Int {
+    var length = 0
+    var px = x, py = y
+    while near(frame.rgb(px, py), colour, 60), length < 2000 {
+      length += 1
+      px += dx; py += dy
+    }
+    return length
+  }
+
+  private func assertCells(
+    _ assignments: [(Camera, String)], forceCPU: Bool, sourceLocation: SourceLocation = #_sourceLocation
+  ) async throws {
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    var files: [Camera: URL] = [:]
+    var shown: [Camera: CGSize] = [:]
+    for (camera, name) in assignments {
+      let variant = try #require(Self.variants[name])
+      files[camera] = try Self.makeMarksClip(variant, in: dir.url)
+      shown[camera] = variant.shown
+    }
+    let output = dir.url.appendingPathComponent("out.mov")
+    let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
+    // The path that was asked for is the one that composed the frames.
+    #expect(controller.log.contains(forceCPU ? "metal_frames=0" : "cpu_frames=0"), "composite path", sourceLocation: sourceLocation)
+    let frame = try firstFrame(of: output)
+    for (camera, name) in assignments {
+      let variant = try #require(Self.variants[name])
+      let picture = fit(try cell(plan, camera), variant.shown)
+      let inset = 3
+      let points = [
+        (Int(picture.minX) + inset, Int(picture.minY) + inset),
+        (Int(picture.maxX) - inset - 1, Int(picture.minY) + inset),
+        (Int(picture.minX) + inset, Int(picture.maxY) - inset - 1),
+        (Int(picture.maxX) - inset - 1, Int(picture.maxY) - inset - 1),
+      ]
+      for (index, point) in points.enumerated() {
+        let got = frame.rgb(point.0, point.1)
+        #expect(near(got, variant.corners[index], 60), "\(camera) \(name) corner \(index): \(got) vs \(variant.corners[index])", sourceLocation: sourceLocation)
+      }
+      // Proportions: the picture keeps its aspect, so the shown size equals the fitted rect.
+      if variant.shown.width > variant.shown.height {
+        let scale = picture.width / 480
+        let across = run(frame, from: Int(picture.minX) + 1, Int(picture.minY) + 10, step: 1, 0, colour: Self.red)
+        let down = run(frame, from: Int(picture.minX) + 10, Int(picture.minY) + 1, step: 0, 1, colour: Self.red)
+        #expect(abs(Double(across) - 60 * scale) <= 4, "\(camera) \(name) red width \(across)", sourceLocation: sourceLocation)
+        #expect(abs(Double(down) - 40 * scale) <= 4, "\(camera) \(name) red height \(down)", sourceLocation: sourceLocation)
+      } else {
+        // Portrait picture in a wider cell: the pillar boxes stay black and the picture is as wide as the fit says.
+        let midY = Int(picture.midY)
+        var extent = 0
+        let tile = try cell(plan, camera)
+        for x in Int(tile.minX)..<Int(tile.maxX) where frame.rgb(x, midY).reduce(0, +) > 120 { extent += 1 }
+        #expect(abs(Double(extent) - picture.width) <= 4, "\(camera) \(name) picture width \(extent) vs \(picture.width)", sourceLocation: sourceLocation)
+      }
+    }
+  }
+
+  // MARK: Orientation
+
+  private static let sixUpright: [(Camera, String)] = [
+    (.front, "rot90"), (.back, "rot180"), (.left, "mirror"),
+    (.right, "rot90-mirror"), (.left_pillar, "anamorphic"), (.right_pillar, "rot270"),
+  ]
+  private static let sixMixed: [(Camera, String)] = [
+    (.front, "portrait-rot90"), (.back, "portrait-rot270"), (.left, "upright"),
+    (.right, "rot90"), (.left_pillar, "anamorphic"), (.right_pillar, "rot90-mirror"),
+  ]
+
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func metalExportShowsRotatedMirroredAndAnamorphicClipsUpright() async throws {
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    try await assertCells(Self.sixUpright, forceCPU: false)
+  }
+
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func cpuExportShowsRotatedMirroredAndAnamorphicClipsUpright() async throws {
+    try await assertCells(Self.sixUpright, forceCPU: true)
+  }
+
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func metalExportFitsPortraitAndLandscapePicturesIntoOneGrid() async throws {
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    try await assertCells(Self.sixMixed, forceCPU: false)
+  }
+
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func cpuExportFitsPortraitAndLandscapePicturesIntoOneGrid() async throws {
+    try await assertCells(Self.sixMixed, forceCPU: true)
+  }
+
+  // MARK: Decoder output (shared by preview playback and both export decoders)
+
+  @Test func pixelAspectScaleIsIdentityForSquarePixelsAndStretchesAnamorphicClips() {
+    #expect(PreviewOrientation.pixelAspectScale(stored: CGSize(width: 480, height: 270), natural: CGSize(width: 480, height: 270)).isIdentity)
+    // Within half a pixel counts as square (odd sizes are not resampled for nothing).
+    #expect(PreviewOrientation.pixelAspectScale(stored: CGSize(width: 480, height: 270), natural: CGSize(width: 480.4, height: 270)).isIdentity)
+    let stretch = PreviewOrientation.pixelAspectScale(stored: CGSize(width: 240, height: 270), natural: CGSize(width: 480, height: 270))
+    #expect(stretch.a == 2 && stretch.d == 1)
+    #expect(PreviewOrientation.pixelAspectScale(stored: .zero, natural: CGSize(width: 480, height: 270)).isIdentity)
+  }
+
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func readerOutputIsUprightAndSquareForEveryVariant() async throws {
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    for name in Self.variants.keys.sorted() {
+      let variant = try #require(Self.variants[name])
+      let url = try Self.makeMarksClip(variant, in: dir.url)
+      let asset = AVURLAsset(url: url)
+      let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+      let reader = try AVAssetReader(asset: asset)
+      let output = PreviewOrientation.makeReaderOutput(
+        track: track, settings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+      )
+      reader.add(output)
+      #expect(reader.startReading())
+      let sample = try #require(output.copyNextSampleBuffer(), "\(name) has a frame")
+      let pixels = try #require(CMSampleBufferGetImageBuffer(sample))
+      #expect(CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels)) == variant.shown, "\(name) size")
+      CVPixelBufferLockBaseAddress(pixels, .readOnly)
+      defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+      let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
+      let stride = CVPixelBufferGetBytesPerRow(pixels)
+      let base = try #require(CVPixelBufferGetBaseAddress(pixels))
+      func rgb(_ x: Int, _ y: Int) -> [Int] {
+        let p = base.advanced(by: y * stride + x * 4).assumingMemoryBound(to: UInt8.self)
+        return [Int(p[2]), Int(p[1]), Int(p[0])]
+      }
+      let got = [rgb(3, 3), rgb(width - 4, 3), rgb(3, height - 4), rgb(width - 4, height - 4)]
+      for corner in 0..<4 {
+        #expect(near(got[corner], variant.corners[corner], 40), "\(name) corner \(corner): \(got[corner]) vs \(variant.corners[corner])")
+      }
+    }
+  }
+
+  // MARK: Colour
+
+  /// What the export promises (docs/architecture/domain-contract.md, "Orientation and colour"):
+  /// limited-range BT.709 SDR, fully tagged; every source converts to it from its own tags and
+  /// untagged sources are taken as BT.709. Values are read back as BGRA, within rounding of the
+  /// 4:2:0 / 4:2:2 conversion.
+  private func assertColour(forceCPU: Bool) async throws {
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    let sources: [(Camera, String, String?, Bool)] = [
+      (.front, "709-tv", "bt709", false), (.back, "601-tv", "smpte170m", false),
+      (.left, "709-pc", "bt709", true), (.right, "untagged", nil, false),
+    ]
+    var files: [Camera: URL] = [:]
+    var shown: [Camera: CGSize] = [:]
+    for (camera, name, matrix, full) in sources {
+      files[camera] = try Self.makePatchClip(named: name, matrix: matrix, fullRange: full, in: dir.url)
+      shown[camera] = CGSize(width: 160, height: 180)
+    }
+    let output = dir.url.appendingPathComponent("out.mov")
+    let (plan, _) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
+
+    let keys = try await formatDescriptionKeys(of: output)
+    #expect(keys.primaries == kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String)
+    #expect(keys.transfer == kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String)
+    #expect(keys.matrix == kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2 as String)
+
+    let frame = try firstFrame(of: output)
+    for (camera, name, _, _) in sources {
+      let cellRect = try cell(plan, camera)
+      for (index, level) in Self.patchLevels.enumerated() {
+        let y = Int(cellRect.minY) + index * 20 + 10
+        let grey = frame.rgb(Int(cellRect.minX) + 40, y)
+        #expect(near(grey, [level, level, level], 6), "\(camera) \(name) grey \(level): \(grey)")
+        let colour = frame.rgb(Int(cellRect.minX) + 120, y)
+        #expect(near(colour, Self.patchColours[index], 8), "\(camera) \(name) colour \(Self.patchColours[index]): \(colour)")
+      }
+    }
+  }
+
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func metalExportConvertsEverySourceMatrixAndRangeToTaggedRec709() async throws {
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    try await assertColour(forceCPU: false)
+  }
+
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func cpuExportConvertsEverySourceMatrixAndRangeToTaggedRec709() async throws {
+    try await assertColour(forceCPU: true)
+  }
+}
+
+/// Displayed-size planning, pinned by the fixture shared with the CLI
+/// (`fixtures/domain/presentation_size.json`).
+struct PresentationSizeTests {
+  private struct Fixture: Decodable {
+    struct Case: Decodable {
+      let name: String
+      let stored: [Double]
+      let rotation: Double?
+      let sar: String?
+      let shown: [Double]
+    }
+    let cases: [Case]
+  }
+
+  @Test func sharedFixtureMatchesTheNativeDisplayedSize() throws {
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("fixtures/domain/presentation_size.json")
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    #expect(fixture.cases.count >= 8)
+    for item in fixture.cases {
+      // AVFoundation's natural size already has the sample aspect ratio applied.
+      var natural = CGSize(width: item.stored[0], height: item.stored[1])
+      let parts = (item.sar ?? "1:1").split(separator: ":").compactMap { Double($0) }
+      if parts.count == 2, parts[0] > 0, parts[1] > 0 {
+        let ratio = parts[0] / parts[1]
+        if ratio > 1 { natural.width = (natural.width * ratio).rounded() }
+        if ratio < 1 { natural.height = (natural.height / ratio).rounded() }
+      }
+      let transform = CGAffineTransform(rotationAngle: -(item.rotation ?? 0) * .pi / 180)
+      let shown = PreviewOrientation.presentationSize(natural: natural, transform: transform)
+      #expect(shown == CGSize(width: item.shown[0], height: item.shown[1]), "\(item.name)")
+    }
+  }
+}

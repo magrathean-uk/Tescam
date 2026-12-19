@@ -242,12 +242,58 @@ def resolve_tools(ffmpeg_arg: Optional[str], ffprobe_arg: Optional[str]) -> tupl
     return ffmpeg, ffprobe
 
 
+def presentation_dimensions(
+    width: int,
+    height: int,
+    rotation: Optional[float] = None,
+    sample_aspect_ratio: Optional[str] = None,
+) -> Dimensions:
+    """Size of the picture as it is shown: square pixels, rotation applied once.
+
+    ``rotation`` is the display-matrix angle ffprobe reports (degrees; only whole
+    quarter turns matter, mirroring never changes the size). A sample aspect ratio
+    wider than 1:1 widens the picture, a narrower one makes it taller, so the
+    result is never smaller than the stored size. This is the size ffmpeg's own
+    autorotate and the fit filter in ``composer`` produce, so layout planning and
+    rendering agree.
+    """
+    shown_w, shown_h = width, height
+    ratio = _parse_ratio(sample_aspect_ratio)
+    if ratio is not None and ratio != 1.0:
+        if ratio > 1.0:
+            shown_w = max(1, int(round(width * ratio)))
+        else:
+            shown_h = max(1, int(round(height / ratio)))
+    if rotation is not None and rotation == rotation and int(round(rotation / 90.0)) % 2 != 0:
+        shown_w, shown_h = shown_h, shown_w
+    return Dimensions(width=shown_w, height=shown_h)
+
+
+def _parse_ratio(value: Optional[str]) -> Optional[float]:
+    if not isinstance(value, str) or ":" not in value:
+        return None
+    left, _, right = value.partition(":")
+    try:
+        numerator, denominator = float(left), float(right)
+    except ValueError:
+        return None
+    if numerator <= 0 or denominator <= 0:
+        return None
+    return numerator / denominator
+
+
 def probe_dimensions(
     ffprobe: Path,
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
 ) -> Optional[Dimensions]:
-    payload = _probe_json(str(ffprobe), str(media_path), "stream=width,height", timeout_seconds)
+    """Displayed size of the first video stream (see ``presentation_dimensions``)."""
+    payload = _probe_json(
+        str(ffprobe),
+        str(media_path),
+        "stream=width,height,sample_aspect_ratio:stream_side_data=rotation",
+        timeout_seconds,
+    )
     streams = payload.get("streams") if isinstance(payload, dict) else None
     if not isinstance(streams, list) or not streams:
         return None
@@ -260,7 +306,15 @@ def probe_dimensions(
         return None
     if width <= 0 or height <= 0:
         return None
-    return Dimensions(width=width, height=height)
+    rotation: Optional[float] = None
+    side_data = stream.get("side_data_list")
+    if isinstance(side_data, list):
+        for entry in side_data:
+            value = entry.get("rotation") if isinstance(entry, dict) else None
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                rotation = float(value)
+                break
+    return presentation_dimensions(width, height, rotation, stream.get("sample_aspect_ratio"))
 
 
 def probe_has_video_stream(

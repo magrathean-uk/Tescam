@@ -1,0 +1,16 @@
+{
+  "description": "Displayed picture size used for layout planning, shared by the native app and the CLI: the stored size with the sample aspect ratio applied (a ratio above 1:1 widens, below 1:1 heightens), then turned by whole quarter turns of the display rotation (mirroring never changes the size). Hand-authored; verified by tests.test_orientation_colour and PresentationSizeTests.",
+  "schema_version": 1,
+  "cases": [
+    {"name": "plain", "stored": [1280, 960], "rotation": null, "sar": null, "shown": [1280, 960]},
+    {"name": "square_pixels_1_1", "stored": [1280, 960], "rotation": 0, "sar": "1:1", "shown": [1280, 960]},
+    {"name": "rotate_90", "stored": [480, 270], "rotation": 90, "sar": null, "shown": [270, 480]},
+    {"name": "rotate_minus_90", "stored": [480, 270], "rotation": -90, "sar": null, "shown": [270, 480]},
+    {"name": "rotate_270", "stored": [480, 270], "rotation": 270, "sar": null, "shown": [270, 480]},
+    {"name": "rotate_180_keeps_size", "stored": [480, 270], "rotation": 180, "sar": null, "shown": [480, 270]},
+    {"name": "wide_pixels", "stored": [240, 270], "rotation": null, "sar": "2:1", "shown": [480, 270]},
+    {"name": "tall_pixels", "stored": [480, 135], "rotation": null, "sar": "1:2", "shown": [480, 270]},
+    {"name": "wide_pixels_then_quarter_turn", "stored": [240, 270], "rotation": 90, "sar": "2:1", "shown": [270, 480]},
+    {"name": "unusable_ratio_is_ignored", "stored": [480, 270], "rotation": null, "sar": "0:1", "shown": [480, 270]}
+  ]
+}
