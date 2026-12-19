@@ -480,8 +480,8 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         end = source.index("private struct TimelineExportCard", start)
         preview_source = source[start:end]
         self.assertIn("cameraOrder: state.gridPreviewCameras", preview_source)
-        self.assertIn("previewLayoutMode: effectivePreviewLayoutMode", preview_source)
-        self.assertIn("return .grid", preview_source)
+        # Grid unless the viewer deliberately expands one camera (#19).
+        self.assertIn("previewLayoutMode: state.inspectedCamera == nil ? .grid : .focus", preview_source)
         self.assertNotIn("playbackUI.telemetryText", preview_source)
         self.assertNotIn("IPadStageTelemetryOverlay", preview_source)
 
@@ -523,7 +523,7 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         start = source.index("private struct PreviewPanelCard")
         end = source.index("private struct TimelineExportCard", start)
         preview_source = source[start:end]
-        self.assertIn("return .grid", preview_source)
+        self.assertIn("state.inspectedCamera == nil ? .grid : .focus", preview_source)
         self.assertNotIn("return .horizontal", preview_source)
         # The demo wall lays out 2 columns for <=4 cameras, 3 for six — not a row.
         wall_start = source.index("private struct DemoVideoWallPlaceholder")
