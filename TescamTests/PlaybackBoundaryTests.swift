@@ -176,6 +176,8 @@ struct PlaybackBoundaryTests {
     _ = state.selectionSummary
     #expect(state.derivedWorkCounters.selectionSummaries >= selections)
     #expect(state.applyTrimStartInput("00:00:30"))
+    // Derived values are lazy: the recompute happens on the next read.
+    #expect(state.selectionSummary.selectedSpanCount >= 1)
     #expect(state.derivedWorkCounters.selectionSummaries > selections)
     #expect(state.selectionSummary.selectedSpanCount >= 1)
   }

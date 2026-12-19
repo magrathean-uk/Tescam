@@ -470,6 +470,9 @@ final class AppState: ObservableObject {
         self?.objectWillChange.send()
       }
       .store(in: &observers)
+    // The clock, current event and clip handover depend on these callbacks, so
+    // they are wired with the controller, not when a view first appears.
+    configurePlaybackCallbacks()
   }
 
   var currentSeconds: Double {
