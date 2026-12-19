@@ -109,6 +109,12 @@ enum TescamTheme {
     static let textTertiary = MagraColor.text2
     static let gapFill = MagraColor.danger.opacity(MagraOpacity.tint)
     static let gapAccent = MagraColor.danger
+    /// Incomplete coverage, excluded cameras: needs attention but nothing failed.
+    /// Distinct from `gapAccent`/danger, which is for failures.
+    static let warning = Color.orange
+    /// Footage backing: always black, so captions over it read the same on any frame.
+    static let footage = Color.black
+    static let captionBacking = Color.black.opacity(0.62)
     static let overlayScrim = Color.black.opacity(0.78)
     static let overlaySurface = MagraColor.well
     static let overlaySurfaceStrong = MagraColor.card

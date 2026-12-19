@@ -44,6 +44,8 @@ nonisolated enum IOSWorkspaceSizing {
   static let transportHeight: CGFloat = 72
   /// Export button bar (large prominent button plus padding).
   static let exportBarHeight: CGFloat = 66
+  /// One-line recording clock between the picture and the transport.
+  static let captionHeight: CGFloat = 24
   /// Form height the stacked arrangement keeps for its scrolling controls
   /// (the timeline and a first row or two of the export range).
   static let minimumFormHeight: CGFloat = 240
@@ -73,7 +75,7 @@ nonisolated enum IOSWorkspaceSizing {
   /// Picture size in the stacked arrangement inside `usable` (the area below any
   /// navigation bar and clear of the home indicator).
   static func stackedCanvas(aspect: CGFloat, usable: CGSize, pagePadding: CGFloat) -> CGSize {
-    let reserved = pictureInset + transportHeight + minimumFormHeight + exportBarHeight
+    let reserved = pictureInset + captionHeight + transportHeight + minimumFormHeight + exportBarHeight
     return fitted(
       aspect: aspect,
       in: CGSize(width: usable.width - pagePadding * 2, height: usable.height - reserved)

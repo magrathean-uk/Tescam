@@ -447,6 +447,15 @@ private struct IOSWorkspace: View {
   // MARK: Sections
 
   private var transportSection: some View {
+    VStack(spacing: 0) {
+      // Recording time sits beside the picture, not on it.
+      RecordingClockLabel(state: state, playbackUI: playbackUI)
+        .frame(height: IOSWorkspaceSizing.captionHeight)
+      transportRow
+    }
+  }
+
+  private var transportRow: some View {
     HStack(spacing: 0) {
       // Balance the row so the transport cluster is optically centred while the
       // rate button sits on the trailing edge.
@@ -526,7 +535,7 @@ private struct IOSWorkspace: View {
   }
 
   private var rangeSection: some View {
-    Section("Export range") {
+    Section {
       HStack(spacing: TescamTheme.Spacing.s) {
         rangeButton("All", id: "range-whole-timeline") { state.setFullRange() }
         rangeButton("1m", id: "range-current-minute") { state.setCurrentMinuteRange() }
@@ -535,6 +544,14 @@ private struct IOSWorkspace: View {
       }
       trimRow("In", text: $trimStartInput, field: .start)
       trimRow("Out", text: $trimEndInput, field: .end)
+    } header: {
+      Text("Export range")
+    } footer: {
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        Text("Selected \(formatHMS(state.selectedTrimDuration)) · \(state.selectionSummary.selectedSpanCount) \(state.selectionSummary.selectedSpanCount == 1 ? "span" : "spans")")
+          .monospacedDigit()
+        CoverageWarningLabel(report: state.coverageReport)
+      }
     }
   }
 
@@ -945,7 +962,7 @@ private struct PreviewPanelCard: View {
 
       ZStack(alignment: .topLeading) {
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous)
-          .fill(TescamTheme.Colors.surface)
+          .fill(TescamTheme.Colors.footage)
           .overlay(
             Group {
               if state.sourceURLs.isEmpty {
@@ -974,26 +991,18 @@ private struct PreviewPanelCard: View {
           cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
         }
 
-        // Labels over the footage sit on a standard material: Liquid Glass stays
-        // with the controls and bars, not the content layer.
-        VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
-          Text(state.privacyMode ? "Privacy" : overlayDate)
-            .font(.headline)
-          Text(state.privacyMode ? "Hidden" : overlayTime)
-            .font(.subheadline.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, TescamTheme.Metrics.chipPaddingHorizontal)
-        .padding(.vertical, TescamTheme.Metrics.chipPaddingVertical)
-        .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
-        .padding(TescamTheme.Spacing.l)
-
         if state.currentGapRange != nil {
-          Text("No recording in this span")
+          Label {
+            Text("No recording in this span")
+          } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(TescamTheme.Colors.warning)
+          }
             .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
             .padding(.horizontal, TescamTheme.Spacing.l)
             .padding(.vertical, TescamTheme.Spacing.m)
-            .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
+            .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
       }
@@ -1006,22 +1015,6 @@ private struct PreviewPanelCard: View {
     }
     .frame(maxWidth: .infinity, maxHeight: fillsContainer ? .infinity : nil)
     .frame(height: fillsContainer ? nil : (fixedHeight ?? maxAvailableHeight))
-  }
-
-  private var overlayDate: String {
-    let parts = playbackUI.overlayText.split(separator: " ")
-    if let first = parts.first {
-      return String(first)
-    }
-    return "Loaded"
-  }
-
-  private var overlayTime: String {
-    let parts = playbackUI.overlayText.split(separator: " ")
-    if parts.count >= 2 {
-      return String(parts[1])
-    }
-    return "00:00:00"
   }
 
   private var previewHeightFactor: CGFloat {
@@ -1130,13 +1123,69 @@ private struct PreviewPanelCard: View {
     }
     return Label(text, systemImage: systemImage)
       .font(.caption.weight(.semibold))
+      .foregroundStyle(.white)
       .padding(.horizontal, TescamTheme.Metrics.chipPaddingHorizontal)
       .padding(.vertical, TescamTheme.Metrics.chipPaddingVertical)
-      .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
+      .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
   }
 
   private func previewHeight(for width: CGFloat) -> CGFloat {
     min(maxAvailableHeight, max(320, width * previewHeightFactor))
+  }
+}
+
+/// The recording time of the picture, in one line beside it (never over the
+/// footage). Labelled so it is not mistaken for the playback position or the length
+/// of the selection. Digits keep their width while the clock runs.
+private struct RecordingClockLabel: View {
+  @ObservedObject var state: AppState
+  @ObservedObject var playbackUI: PlaybackUIState
+
+  var body: some View {
+    let parts = RecordingClock.parts(overlayText: playbackUI.overlayText, privacyMode: state.privacyMode)
+    HStack(spacing: TescamTheme.Spacing.xs) {
+      Text("Recorded")
+        .foregroundStyle(.secondary)
+      Text(parts.date)
+        .fontWeight(.semibold)
+      Text(parts.time)
+        .fontWeight(.semibold)
+        .monospacedDigit()
+    }
+    .font(.callout)
+    .lineLimit(1)
+    .minimumScaleFactor(0.8)
+    .accessibilityIdentifier("recording-clock")
+  }
+}
+
+/// Coverage problems in the selection, one short line, in the warning colour.
+private struct CoverageWarningLabel: View {
+  let report: CoverageReport
+
+  var body: some View {
+    if let line = report.warningLine {
+      Label(line, systemImage: "exclamationmark.triangle.fill")
+        .symbolRenderingMode(.multicolor)
+        .font(.callout)
+        .foregroundStyle(TescamTheme.Colors.warning)
+        .lineLimit(2)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("coverage-warning")
+    }
+  }
+}
+
+private extension AppState {
+  var coverageReport: CoverageReport {
+    CoverageReport.make(
+      gapCount: timelineGapRanges.count,
+      incompleteSpanCount: selectionSummary.partialSetCount,
+      excludedCameraCount: selectionSummary.hiddenCameraCount,
+      duplicateFileCount: duplicateSummary.duplicateFileCount,
+      duplicateTimestampCount: duplicateSummary.duplicateTimestampCount,
+      overlapMinuteCount: duplicateSummary.overlapMinuteCount
+    )
   }
 }
 
@@ -1344,21 +1393,17 @@ private struct TimelineExportCard: View {
     }
   }
 
-  private var selectedSpanSummary: String {
-    "\(formatHMS(state.selectedTrimDuration)) • \(state.selectionSummary.selectedSpanCount) spans"
-  }
-
   private var selectionLine: some View {
-    HStack(spacing: TescamTheme.Spacing.s) {
-      Text("Selected \(formatHMS(state.selectedTrimDuration))")
+    HStack(alignment: .firstTextBaseline, spacing: TescamTheme.Spacing.m) {
+      RecordingClockLabel(state: state, playbackUI: playbackUI)
+      Text("Selected \(formatHMS(state.selectedTrimDuration)) · \(state.selectionSummary.selectedSpanCount) \(state.selectionSummary.selectedSpanCount == 1 ? "span" : "spans")")
         .font(.callout.monospacedDigit().weight(.semibold))
-      Text("· \(state.selectionSummary.selectedSpanCount) span\(state.selectionSummary.selectedSpanCount == 1 ? "" : "s")")
-        .font(.callout.monospacedDigit())
-        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .accessibilityIdentifier("selection-summary")
       Spacer(minLength: 0)
+      CoverageWarningLabel(report: state.coverageReport)
+        .frame(maxWidth: 420, alignment: .trailing)
     }
-    .lineLimit(1)
-    .accessibilityIdentifier("selection-summary")
   }
 
   private var cameraRangeAndVehicleDetails: some View {
@@ -1371,8 +1416,7 @@ private struct TimelineExportCard: View {
 
       ClipInformationPanel(
         state: state,
-        playbackUI: playbackUI,
-        statusText: selectedSpanSummary
+        playbackUI: playbackUI
       )
       .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -1613,23 +1657,54 @@ private struct TimelineExportCard: View {
 private struct ClipInformationPanel: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
-  let statusText: String
+
+  @State private var showsVehicle = false
 
   var body: some View {
     GroupBox {
-      LazyVGrid(columns: infoColumns, alignment: .leading, spacing: TescamTheme.Spacing.xs) {
-        ClipInfoTile(title: "Time", value: clipTime)
-        ClipInfoTile(title: "Speed", value: speedText)
-        ClipInfoTile(title: "GPS", value: gpsText)
-        ClipInfoTile(title: "Heading", value: headingText)
-        ClipInfoTile(title: "Gear", value: gearText, warning: telemetryModel?.brakeApplied == true)
-        ClipInfoTile(title: "Signal", value: signalText)
-        ClipInfoTile(title: "Selection", value: statusText)
-        ClipInfoTile(title: "Coverage", value: coverageText)
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        // Coverage first, in words: what is missing, then what is merely noted.
+        ForEach(state.coverageReport.items) { item in
+          Label(item.text, systemImage: icon(for: item.severity))
+            .font(.caption)
+            .foregroundStyle(color(for: item.severity))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Text(exportHUDText)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+        // Vehicle readings stay out of the way until asked for.
+        DisclosureGroup("Vehicle", isExpanded: $showsVehicle) {
+          LazyVGrid(columns: infoColumns, alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+            ClipInfoTile(title: "Speed", value: speedText)
+            ClipInfoTile(title: "GPS", value: gpsText)
+            ClipInfoTile(title: "Heading", value: headingText)
+            ClipInfoTile(title: "Gear", value: gearText)
+            ClipInfoTile(title: "Signal", value: signalText)
+          }
+          .padding(.top, TescamTheme.Spacing.xs)
+        }
+        .font(.caption)
       }
       .frame(maxWidth: .infinity, alignment: .topLeading)
     } label: {
-      Label("Clip information", systemImage: "info.circle")
+      Label("Coverage and vehicle", systemImage: "info.circle")
+    }
+  }
+
+  private func icon(for severity: CoverageReport.Severity) -> String {
+    switch severity {
+    case .complete: return "checkmark.circle"
+    case .warning: return "exclamationmark.triangle.fill"
+    case .note: return "info.circle"
+    }
+  }
+
+  private func color(for severity: CoverageReport.Severity) -> Color {
+    switch severity {
+    case .complete, .note: return .secondary
+    case .warning: return TescamTheme.Colors.warning
     }
   }
 
@@ -1639,10 +1714,6 @@ private struct ClipInformationPanel: View {
 
   private var telemetryModel: TelemetryDisplayModel? {
     state.privacyMode ? nil : state.telemetryModel
-  }
-
-  private var clipTime: String {
-    playbackUI.overlayText.isEmpty ? "--" : playbackUI.overlayText
   }
 
   private var speedText: String {
@@ -1673,33 +1744,14 @@ private struct ClipInformationPanel: View {
   }
 
   private var exportHUDText: String {
-    state.effectiveExportOverlayOptions.telemetryHUD ? "Engraved" : "Preview only"
+    state.effectiveExportOverlayOptions.telemetryHUD ? "Telemetry is engraved in the export" : "Telemetry shows in the preview only"
   }
 
-  private var coverageText: String {
-    var parts = [
-      "G\(state.timelineGapRanges.count)",
-      "P\(state.selectionSummary.partialSetCount)",
-      "H\(state.selectionSummary.hiddenCameraCount)"
-    ]
-    if state.duplicateSummary.duplicateFileCount > 0 {
-      parts.append("D\(state.duplicateSummary.duplicateFileCount)")
-    }
-    if state.duplicateSummary.duplicateTimestampCount > 0 {
-      parts.append("C\(state.duplicateSummary.duplicateTimestampCount)")
-    }
-    if state.duplicateSummary.overlapMinuteCount > 0 {
-      parts.append("O\(state.duplicateSummary.overlapMinuteCount)")
-    }
-    parts.append(exportHUDText)
-    return parts.joined(separator: " ")
-  }
 }
 
 private struct ClipInfoTile: View {
   let title: String
   let value: String
-  var warning: Bool = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 1) {
@@ -1708,7 +1760,7 @@ private struct ClipInfoTile: View {
         .foregroundStyle(.secondary)
       Text(value)
         .font(.caption.monospaced())
-        .foregroundStyle(warning ? TescamTheme.Colors.gapAccent : .primary)
+        .foregroundStyle(.primary)
         .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
