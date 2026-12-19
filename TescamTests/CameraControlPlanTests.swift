@@ -164,6 +164,71 @@ struct CameraControlPlanTests {
     #expect(p.notes.first?.text.hasPrefix("Nothing to export") == true)
   }
 
+  // MARK: Single-camera inspection
+
+  @Test func inspectionOnlyAcceptsRecordedCameras() {
+    #expect(CameraInspection.resolved(.back, recorded: [.front, .back]) == .back)
+    #expect(CameraInspection.resolved(.left, recorded: [.front, .back]) == nil)
+    #expect(CameraInspection.resolved(nil, recorded: [.front]) == nil)
+  }
+
+  @Test func inspectionHeaderNamesTheCameraAndWhyItIsBlack() {
+    #expect(CameraInspection.headerText(camera: .front, state: .live) == "Front")
+    #expect(CameraInspection.headerText(camera: .left_pillar, state: .ended) == "Left Pillar · Clip ended")
+    #expect(CameraInspection.headerText(camera: .back, state: .absent) == "Back · No footage")
+  }
+
+  @Test func normalizedCellsTileTheWholePicture() throws {
+    for recorded in [four, six] {
+      let layout = CameraLayoutPlan.build(
+        requestedProfile: .auto, detectedCameras: recorded, enabledCameras: recorded, naturalSizes: [:]
+      )
+      var area = 0.0
+      for camera in layout.renderOrder {
+        let rect = try #require(CameraInspection.normalizedCell(for: camera, in: layout))
+        #expect(rect.minX >= 0 && rect.maxX <= 1.0001 && rect.minY >= 0 && rect.maxY <= 1.0001)
+        area += Double(rect.width * rect.height)
+      }
+      #expect(abs(area - 1) < 0.0001)
+    }
+  }
+
+  @Test func expandingACameraChangesNothingButTheView() {
+    let state = AppState()
+    state.camerasDetected = [.front, .back, .left_repeater, .right_repeater]
+    state.selectedExportCameras = [.front, .back]
+    state.focusedCamera = .back
+    state.currentSeconds = 12
+    state.playbackRate = 2
+    let selectedBefore = state.selectedExportCameras
+    let activeBefore = state.activeExportCameras
+    let trackBefore = state.cameraTrack
+
+    for camera in state.camerasDetected {
+      state.inspectCamera(camera)
+      #expect(state.inspectedCamera == camera)
+      #expect(state.currentSeconds == 12)
+      #expect(state.playbackRate == 2)
+      #expect(state.selectedExportCameras == selectedBefore)
+      #expect(state.activeExportCameras == activeBefore)
+      #expect(state.focusedCamera == .back)
+      #expect(state.cameraTrack == trackBefore)
+      #expect(state.gridPreviewCameras == Camera.hw3ClassicOrder)
+      state.showAllCameras()
+      #expect(state.inspectedCamera == nil)
+    }
+  }
+
+  @Test func inspectingAnUnrecordedCameraIsIgnored() {
+    let state = AppState()
+    state.camerasDetected = [.front, .back]
+    state.inspectCamera(.left)
+    #expect(state.inspectedCamera == nil)
+    state.inspectCamera(.front)
+    state.camerasDetected = [.back]
+    #expect(state.inspectedCamera == nil)
+  }
+
   @Test func appStateKeepsTheLastExportedCameraSwitchedOn() {
     let state = AppState()
     state.camerasDetected = [.front, .back, .left_repeater, .right_repeater]

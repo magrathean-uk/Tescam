@@ -953,8 +953,8 @@ private struct PreviewPanelCard: View {
                   playback: state.playback,
                   cameraOrder: state.gridPreviewCameras,
                   layoutRequest: state.layoutRequest,
-                  previewLayoutMode: effectivePreviewLayoutMode,
-                  focusedCamera: nil,
+                  previewLayoutMode: state.inspectedCamera == nil ? .grid : .focus,
+                  focusedCamera: state.inspectedCamera,
                   naturalSizes: state.currentPreviewNaturalSizes,
                   suspendForExport: state.exporter.isExporting
                 )
@@ -962,6 +962,10 @@ private struct PreviewPanelCard: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous))
           )
+
+        if !state.sourceURLs.isEmpty {
+          cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
+        }
 
         // Labels over the footage sit on a standard material: Liquid Glass stays
         // with the controls and bars, not the content layer.
@@ -1024,10 +1028,104 @@ private struct PreviewPanelCard: View {
     }
   }
 
-  private var effectivePreviewLayoutMode: PreviewLayoutMode {
-    // Always a grid — 2×2 for four cameras, 3×2 for six. (Previously a single
-    // horizontal row on compact phones, which the portrait layout doesn't want.)
-    return .grid
+  /// Tap targets and camera names over the grid, placed from the same layout
+  /// plan the renderer draws; or, with one camera expanded, its name and the
+  /// way back. Viewing only: nothing here touches export inclusion, the clock or trim.
+  @ViewBuilder
+  private func cameraTileOverlay(size: CGSize) -> some View {
+    let plan = state.cameraControlPlan
+    if let camera = state.inspectedCamera {
+      inspectedOverlay(camera: camera, plan: plan)
+    } else {
+      let cameras = state.gridPreviewCameras
+      let layout = CameraLayoutPlan.build(
+        requestedProfile: state.layoutRequest,
+        detectedCameras: Set(cameras),
+        enabledCameras: Set(cameras),
+        naturalSizes: state.currentPreviewNaturalSizes
+      )
+      ZStack(alignment: .topLeading) {
+        ForEach(cameras, id: \.self) { camera in
+          if let cell = CameraInspection.normalizedCell(for: camera, in: layout) {
+            ZStack(alignment: .bottomLeading) {
+              Rectangle()
+                .fill(Color.clear)
+                .contentShape(Rectangle())
+                .onTapGesture { state.inspectCamera(camera) }
+              Button {
+                state.inspectCamera(camera)
+              } label: {
+                cameraChip(camera, plan: plan, systemImage: "arrow.up.left.and.arrow.down.right")
+              }
+              .buttonStyle(.plain)
+              .padding(TescamTheme.Spacing.s)
+              .help("Expand \(camera.displayName)")
+              .accessibilityLabel("Expand \(camera.displayName)")
+              .accessibilityIdentifier("expand-camera-\(camera.rawValue)")
+            }
+            .frame(width: cell.width * size.width, height: cell.height * size.height)
+            .offset(x: cell.minX * size.width, y: cell.minY * size.height)
+          }
+        }
+      }
+      .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+  }
+
+  private func inspectedOverlay(camera: Camera, plan: CameraControlPlan) -> some View {
+    // Read the clock so the header follows the camera ending mid-playback.
+    _ = playbackUI.currentSeconds
+    let snapshot = state.playback.snapshot()
+    let previewState = CameraPreviewState.resolve(
+      hasFile: snapshot.files[camera] != nil,
+      isUnreadable: snapshot.unreadableCameras.contains(camera),
+      seconds: snapshot.itemSeconds,
+      duration: snapshot.cameraDurations[camera]
+    )
+    return ZStack {
+      VStack {
+        HStack {
+          Spacer(minLength: 0)
+          Button {
+            state.showAllCameras()
+          } label: {
+            Label("All cameras", systemImage: "square.grid.2x2")
+          }
+          .buttonStyle(.bordered)
+          .keyboardShortcut(.cancelAction)
+          .help("Show every camera again (Esc)")
+          .accessibilityIdentifier("all-cameras")
+        }
+        Spacer(minLength: 0)
+        HStack {
+          cameraChip(
+            camera,
+            plan: plan,
+            systemImage: "viewfinder",
+            state: previewState
+          )
+          Spacer(minLength: 0)
+        }
+      }
+      .padding(TescamTheme.Spacing.l)
+    }
+  }
+
+  private func cameraChip(
+    _ camera: Camera,
+    plan: CameraControlPlan,
+    systemImage: String,
+    state previewState: CameraPreviewState = .live
+  ) -> some View {
+    var text = CameraInspection.headerText(camera: camera, state: previewState)
+    if plan.control(for: camera)?.status == .excludedFromExport {
+      text += " · Not exported"
+    }
+    return Label(text, systemImage: systemImage)
+      .font(.caption.weight(.semibold))
+      .padding(.horizontal, TescamTheme.Metrics.chipPaddingHorizontal)
+      .padding(.vertical, TescamTheme.Metrics.chipPaddingVertical)
+      .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
   }
 
   private func previewHeight(for width: CGFloat) -> CGFloat {

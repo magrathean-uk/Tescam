@@ -362,6 +362,10 @@ final class AppState: ObservableObject {
   @Published var previewLayoutMode: PreviewLayoutMode = .grid
   @Published var layoutRequest: CameraLayoutRequest = .auto
   @Published var focusedCamera: Camera?
+  /// The camera the viewer has expanded to inspect. Viewing only: independent
+  /// of `focusedCamera` and the camera track (which shape the export), of the
+  /// export switches, the clock, rate and trim.
+  @Published private(set) var inspectedCameraRequest: Camera?
   @Published var cameraTrack: CameraTrack = .empty
   @Published var clipHealthFacts: [ClipHealthFact] = []
   @Published var layoutPresetStatus: String = ""
@@ -887,6 +891,20 @@ final class AppState: ObservableObject {
       naturalSizes: currentPreviewNaturalSizes
     )
     return CameraControlPlan.make(layout: layout, recorded: detected, selected: selectedExportCameras)
+  }
+
+  /// The expanded camera, nil while the grid shows.
+  var inspectedCamera: Camera? {
+    CameraInspection.resolved(inspectedCameraRequest, recorded: camerasDetected)
+  }
+
+  func inspectCamera(_ camera: Camera) {
+    guard CameraInspection.resolved(camera, recorded: camerasDetected) != nil else { return }
+    inspectedCameraRequest = camera
+  }
+
+  func showAllCameras() {
+    inspectedCameraRequest = nil
   }
 
   func setFocusedCamera(_ camera: Camera?) {

@@ -574,6 +574,37 @@ nonisolated struct CameraControlPlan: Equatable {
   }
 }
 
+/// How the preview shows one camera inspected on its own. Pure so the rules
+/// (what counts as inspectable, what the header says) are testable.
+nonisolated enum CameraInspection {
+  /// The camera to show full frame, or nil for the grid. A camera the footage
+  /// does not contain can never be inspected.
+  static func resolved(_ requested: Camera?, recorded: [Camera]) -> Camera? {
+    guard let requested, recorded.contains(requested) else { return nil }
+    return requested
+  }
+
+  /// Header text beside the single camera: its name, plus why the picture is
+  /// black when it has ended or has no footage at this moment.
+  static func headerText(camera: Camera, state: CameraPreviewState) -> String {
+    guard let label = state.label else { return camera.displayName }
+    return "\(camera.displayName) · \(label)"
+  }
+
+  /// Position of a camera's cell as fractions of the whole picture (0...1), so
+  /// tile overlays and tap targets can be placed over the Metal view.
+  static func normalizedCell(for camera: Camera, in layout: CameraLayoutPlan) -> CGRect? {
+    guard let cell = layout.cellByCamera[camera],
+          layout.canvasSize.width > 0, layout.canvasSize.height > 0 else { return nil }
+    return CGRect(
+      x: cell.minX / layout.canvasSize.width,
+      y: cell.minY / layout.canvasSize.height,
+      width: cell.width / layout.canvasSize.width,
+      height: cell.height / layout.canvasSize.height
+    )
+  }
+}
+
 /// Source video codec detected from a clip's video track. Tesla hardware
 /// generations differ: older cars (HW2/2.5/3) record H.264, HW4 records HEVC
 /// (H.265). The export pipeline adopts this codec so H.264 footage is never
