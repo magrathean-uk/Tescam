@@ -1,0 +1,130 @@
+import SwiftUI
+
+/// Scan progress as a title, a count and, once the total is known, a determinate bar.
+struct ScanProgressContent: View {
+  let progress: ScanProgress?
+
+  var body: some View {
+    let progress = progress ?? .starting
+    VStack(spacing: TescamTheme.Spacing.s) {
+      if let fraction = progress.fraction {
+        ProgressView(value: fraction)
+          .progressViewStyle(.linear)
+      } else {
+        ProgressView()
+          .progressViewStyle(.linear)
+      }
+      Text(progress.detail)
+        .font(.callout.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .accessibilityIdentifier("indexing-count")
+    }
+    .frame(maxWidth: 320)
+  }
+}
+
+/// A replacement scan over a timeline that keeps working until the scan succeeds.
+struct ScanProgressBanner: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    let progress = state.scanProgress ?? .starting
+    HStack(spacing: TescamTheme.Spacing.m) {
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        Text(progress.title)
+          .font(.subheadline.weight(.semibold))
+        ScanProgressContent(progress: progress)
+      }
+      Spacer(minLength: 0)
+      Text("The current timeline stays until the new one is ready.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(2)
+        .frame(maxWidth: 220, alignment: .trailing)
+    }
+    .padding(TescamTheme.Spacing.m)
+    .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
+    .padding(TescamTheme.Spacing.s)
+    .accessibilityIdentifier("scan-progress-banner")
+  }
+}
+
+/// Says that only part of the previous session reopened, and offers the way back.
+struct RestorationBanner: View {
+  @ObservedObject var state: AppState
+  let report: RestorationReport
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
+      Label(report.title, systemImage: "exclamationmark.triangle")
+        .font(.subheadline.weight(.semibold))
+      Text(report.message)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack {
+        Button("Choose Folder…") { state.chooseFolder() }
+          .disabled(state.exporter.isExporting)
+        Button("Try Again") { state.retryRestoration() }
+          .disabled(state.exporter.isExporting || state.isIndexing)
+        Button("Dismiss") { state.dismissRestorationReport() }
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+    }
+    .padding(TescamTheme.Spacing.m)
+    .frame(maxWidth: 520, alignment: .leading)
+    .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
+    .padding(TescamTheme.Spacing.s)
+    .accessibilityIdentifier("restoration-banner")
+  }
+}
+
+/// Shown over the window only while something is being dragged onto it.
+struct DropTargetOverlay: View {
+  var body: some View {
+    RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous)
+      .strokeBorder(.tint, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+      .background(.tint.opacity(0.08), in: .rect(cornerRadius: TescamTheme.Metrics.cardCorner))
+      .overlay {
+        Label("Drop to open these recordings", systemImage: "square.and.arrow.down")
+          .font(.title3.weight(.semibold))
+          .padding(TescamTheme.Spacing.l)
+          .background(.regularMaterial, in: .capsule)
+      }
+      .padding(TescamTheme.Spacing.s)
+      .allowsHitTesting(false)
+      .accessibilityIdentifier("drop-target-overlay")
+  }
+}
+
+/// Keeps Demo identifiable at any height: it never hides with the camera labels.
+struct DemoBadge: View {
+  var body: some View {
+    Label("Demo", systemImage: "play.rectangle")
+      .font(.caption.weight(.semibold))
+      .padding(.horizontal, TescamTheme.Spacing.m)
+      .padding(.vertical, TescamTheme.Spacing.xs)
+      .background(.regularMaterial, in: .capsule)
+      .padding(TescamTheme.Spacing.s)
+      .help("Demo: sample footage, not a recording")
+      .accessibilityIdentifier("demo-badge")
+  }
+}
+
+/// Notices over a loaded workspace: the partial-restoration report and a
+/// replacement scan in progress. Empty (zero height) when there is neither.
+struct LoadedSourceNotices: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if !state.clipSets.isEmpty, let report = state.restorationReport {
+        RestorationBanner(state: state, report: report)
+      }
+      if state.isIndexing, !state.clipSets.isEmpty {
+        ScanProgressBanner(state: state)
+      }
+    }
+  }
+}

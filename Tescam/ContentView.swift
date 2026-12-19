@@ -34,14 +34,19 @@ struct ContentView: View {
       .onChange(of: state.clipSets.isEmpty) { applyScreenshotSceneIfNeeded() }
       #endif
       .alert("Unable to continue", isPresented: $state.showError) {
-        if state.clipSets.isEmpty {
-          Button("Choose folder") { state.chooseFolder() }
-        }
+        // A failed replacement leaves the working timeline in place; another
+        // folder can still be chosen from here as well as from the source menu.
+        Button(state.clipSets.isEmpty ? "Choose folder" : "Choose Another Folder…") { state.chooseFolder() }
         Button("OK", role: .cancel) {}
       } message: {
         Text(state.errorMessage)
       }
       .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTarget, perform: handleFileDrop(providers:))
+      .overlay {
+        if isDropTarget && !state.exporter.isExporting { DropTargetOverlay() }
+      }
+      // Drag feedback never outlives the drag: a drop, a cancel or a scan clears it.
+      .onChange(of: state.isIndexing) { isDropTarget = false }
       .onOpenURL { url in
         state.indexSources([url])
       }
@@ -73,6 +78,7 @@ struct ContentView: View {
   }
 
   private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
+    isDropTarget = false
     guard !state.exporter.isExporting else { return false }
     let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
     guard !fileProviders.isEmpty, let selection = state.reserveSourceSelection() else { return false }
@@ -137,7 +143,7 @@ private struct MacContentView: View {
       TescamSceneBackground()
 
       Group {
-        if state.isIndexing {
+        if state.isIndexing && state.clipSets.isEmpty {
           IndexingScreen(state: state)
         } else if state.clipSets.isEmpty {
           OnboardingScreen(state: state)
@@ -146,6 +152,7 @@ private struct MacContentView: View {
         }
       }
       .disabled(state.exporter.isExporting)
+      .safeAreaInset(edge: .top, spacing: 0) { LoadedSourceNotices(state: state) }
     }
     .frame(minWidth: 1100, minHeight: 760)
     .exportStatusSheet(state: state)
@@ -239,7 +246,7 @@ private struct IOSContentView: View {
       // own ignoresSafeArea.
       let isWide = arrangement.isSideColumn
       Group {
-        if state.isIndexing {
+        if state.isIndexing && state.clipSets.isEmpty {
           IndexingScreen(state: state)
         } else if state.clipSets.isEmpty {
           OnboardingScreen(state: state)
@@ -256,6 +263,7 @@ private struct IOSContentView: View {
         }
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
+      .safeAreaInset(edge: .top, spacing: 0) { LoadedSourceNotices(state: state) }
       .disabled(state.exporter.isExporting)
       // The wide workspace gives the footage grid the whole height; the portrait
       // workspace and the empty states carry the system navigation bar.
@@ -268,7 +276,7 @@ private struct IOSContentView: View {
   }
 
   private var showsWorkspace: Bool {
-    !state.isIndexing && !state.clipSets.isEmpty
+    !state.clipSets.isEmpty
   }
 
   private var navigationSubtitle: String {
@@ -480,17 +488,28 @@ private struct IOSWorkspace: View {
   }
 
   private var exportButton: some View {
-    Button {
-      state.exportRange()
-    } label: {
-      Label(exportButtonTitle, systemImage: "square.and.arrow.up")
+    VStack(spacing: TescamTheme.Spacing.xs) {
+      Button {
+        state.exportRange()
+      } label: {
+        Label(exportButtonTitle, systemImage: "square.and.arrow.up")
+      }
+      .buttonStyle(.glassProminent)
+      .controlSize(.large)
+      .buttonSizing(.flexible)
+      .disabled(!state.canExport)
+      .help(state.exportAvailability.unavailableReason ?? "")
+      .accessibilityIdentifier("export-video")
+      .accessibilityFocused($exportActionFocused)
+
+      // Touch screens have no pointer help: say why Demo cannot be exported.
+      if state.isDemo {
+        Text(state.exportAvailability.unavailableReason ?? "")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+      }
     }
-    .buttonStyle(.glassProminent)
-    .controlSize(.large)
-    .buttonSizing(.flexible)
-    .disabled(state.clipSets.isEmpty || state.exporter.isExporting)
-    .accessibilityIdentifier("export-video")
-    .accessibilityFocused($exportActionFocused)
     .frame(maxWidth: isWide ? .infinity : contentColumnWidth)
     .frame(maxWidth: .infinity)
     .padding(.horizontal, isWide ? TescamTheme.Spacing.m : pagePadding)
@@ -969,22 +988,28 @@ private struct OnboardingScreen: View {
   @ObservedObject var state: AppState
 
   var body: some View {
-    ContentUnavailableView {
-      Label("Drop dashcam folder.\nGet timeline.", systemImage: "archivebox")
-    } description: {
-      Text("Tescam scans nested folders, keeps true clock time, marks every clock jump where nothing was recorded, and exports one native timeline.")
-    } actions: {
-      Button("Choose Folder") { state.chooseFolder() }
-        .buttonStyle(.borderedProminent)
-        .disabled(state.exporter.isExporting)
-        .accessibilityIdentifier("choose-folder")
+    VStack(spacing: 0) {
+      if let report = state.restorationReport {
+        RestorationBanner(state: state, report: report)
+      }
+      ContentUnavailableView {
+        Label("Open dashcam recordings", systemImage: "externaldrive")
+      } description: {
+        Text("Choose the folder from your dashcam drive, or drop it on this window. Tescam reads Tesla dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time.")
+      } actions: {
+        Button("Open Dashcam Recordings…") { state.chooseFolder() }
+          .buttonStyle(.borderedProminent)
+          .disabled(state.exporter.isExporting)
+          .accessibilityIdentifier("choose-folder")
 
-      Button("Demo") { state.loadDemoTimeline() }
-        .buttonStyle(.bordered)
-        .disabled(state.exporter.isExporting)
-        .accessibilityIdentifier("load-demo")
+        Button("Try the Demo") { state.loadDemoTimeline() }
+          .buttonStyle(.bordered)
+          .disabled(state.exporter.isExporting)
+          .help("Sample footage to look around with. Demo is not a recording and cannot be exported.")
+          .accessibilityIdentifier("load-demo")
+      }
+      .controlSize(.large)
     }
-    .controlSize(.large)
     .accessibilityIdentifier("onboarding-screen")
   }
 }
@@ -995,23 +1020,16 @@ private struct IndexingScreen: View {
   var body: some View {
     ContentUnavailableView {
       Label {
-        Text("Putting the timeline together")
+        Text(state.scanProgress?.title ?? ScanProgress.starting.title)
       } icon: {
         ProgressView()
           .controlSize(.large)
           .accessibilityLabel("Scanning recordings")
       }
     } description: {
-      Text(indexingSubtitle)
-        .accessibilityIdentifier("indexing-count")
+      ScanProgressContent(progress: state.scanProgress)
     }
     .accessibilityIdentifier("indexing-screen")
-  }
-
-  private var indexingSubtitle: String {
-    state.scanDiscoveredClipCount > 0
-      ? "\(state.scanDiscoveredClipCount) clips found"
-      : "Scanning clips"
   }
 }
 
@@ -1060,6 +1078,11 @@ private struct PreviewPanelCard: View {
 
         if !state.isDemo {
           cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
+        }
+
+        if state.isDemo {
+          DemoBadge()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
 
         if state.currentGapRange != nil {
@@ -1588,19 +1611,20 @@ private struct TimelineExportCard: View {
         .buttonStyle(.borderedProminent)
         .buttonSizing(.flexible)
         .frame(width: exportWidth)
-        .disabled(state.clipSets.isEmpty || state.exporter.isExporting)
+        .disabled(!state.canExport)
+        .help(state.exportAvailability.unavailableReason ?? "")
         .accessibilityLabel(exportButtonTitle)
         .accessibilityIdentifier("export-video")
         .accessibilityFocused($exportActionFocused, equals: layout)
         .focusable()
         .focused($exportKeyboardFocused, equals: layout)
         .onKeyPress(.return) {
-          guard !state.clipSets.isEmpty, !state.exporter.isExporting else { return .ignored }
+          guard state.canExport else { return .ignored }
           state.exportRange()
           return .handled
         }
         .onKeyPress(.space) {
-          guard !state.clipSets.isEmpty, !state.exporter.isExporting else { return .ignored }
+          guard state.canExport else { return .ignored }
           state.exportRange()
           return .handled
         }

@@ -67,20 +67,30 @@ final class SourceStore {
     userDefaults.set(bookmarks, forKey: bookmarkKey)
   }
 
-  /// Resolves the persisted bookmarks. Stale bookmarks are refreshed in place,
-  /// missing files are dropped, and the persisted blob is rewritten if any
-  /// bookmark was refreshed. Returns the live URLs that survived resolution
-  /// (empty if nothing usable persists).
-  func restoreBookmarkedURLs() -> [URL] {
+  /// What reopening the remembered folders found.
+  struct BookmarkRestoration: Equatable {
+    var urls: [URL]
+    /// Names of remembered folders that could not be reopened (empty name: unknown).
+    var missingNames: [String]
+  }
+
+  /// Resolves the persisted bookmarks. Stale bookmarks are refreshed in place and
+  /// the persisted blob is rewritten only for that. A bookmark that does not
+  /// resolve, or whose folder is gone, stays in the blob: the drive may only be
+  /// unplugged, and "try again" must find it once it is back. Choosing a new
+  /// source replaces the blob.
+  func restoreBookmarks() -> BookmarkRestoration {
     guard
       let bookmarks = userDefaults.array(forKey: bookmarkKey) as? [Data],
       !bookmarks.isEmpty
     else {
-      return []
+      return BookmarkRestoration(urls: [], missingNames: [])
     }
 
     var restored: [URL] = []
-    var refreshedBookmarks: [Data] = []
+    var missing: [String] = []
+    var persisted: [Data] = []
+    var refreshedAny = false
     for bookmark in bookmarks {
       var stale = false
       guard
@@ -91,6 +101,9 @@ final class SourceStore {
           bookmarkDataIsStale: &stale
         )
       else {
+        let name = URL.resourceValues(forKeys: [.nameKey], fromBookmarkData: bookmark)?.name
+        missing.append(name ?? "")
+        persisted.append(bookmark)
         continue
       }
       // Existence must be probed with security-scoped access started: a
@@ -99,6 +112,8 @@ final class SourceStore {
       // startAccessing and the probe still works.)
       let exists = withSecurityScopedAccess(for: url) { fileExists(url.path) }
       guard exists else {
+        missing.append(url.lastPathComponent)
+        persisted.append(bookmark)
         continue
       }
       restored.append(url)
@@ -108,16 +123,22 @@ final class SourceStore {
           includingResourceValuesForKeys: nil,
           relativeTo: nil
          ) {
-        refreshedBookmarks.append(refreshed)
+        persisted.append(refreshed)
+        refreshedAny = true
       } else {
-        refreshedBookmarks.append(bookmark)
+        persisted.append(bookmark)
       }
     }
 
-    if !refreshedBookmarks.isEmpty, restored.count == refreshedBookmarks.count {
-      userDefaults.set(refreshedBookmarks, forKey: bookmarkKey)
+    if refreshedAny {
+      userDefaults.set(persisted, forKey: bookmarkKey)
     }
-    return restored
+    return BookmarkRestoration(urls: restored, missingNames: missing)
+  }
+
+  /// The live URLs that survived resolution (empty if nothing usable persists).
+  func restoreBookmarkedURLs() -> [URL] {
+    restoreBookmarks().urls
   }
 
   /// A scan owns its own access until it finishes, independent of the session.

@@ -30,10 +30,15 @@ final class ClipIndexer {
     inputURLs: [URL],
     duplicatePolicy: DuplicateClipPolicy = .mergeByTime,
     timeZone: TimeZone = .current,
+    phase: ((ScanProgress) -> Void)? = nil,
     progress: @escaping (Int) -> Void
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
       let fm = FileManager.default
+      // Discovery, probing and matching are reported separately and coalesced, so a
+      // large folder shows movement through the slow probe rather than a stuck count.
+      let reporter = phase.map { ScanProgressReporter(sink: $0) }
+      var discovered = 0
       let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .nameKey, .isHiddenKey]
 
       var map: [String: IndexedClipSetBuilder] = [:]
@@ -95,6 +100,10 @@ final class ClipIndexer {
             }
 
             fileURLs.append(fileURL)
+            discovered += 1
+            if discovered % 100 == 0 {
+              reporter?.report(ScanProgress(phase: .discovering, completed: discovered, total: nil))
+            }
           }
 
           fileURLs.sort { $0.path < $1.path }
@@ -113,12 +122,16 @@ final class ClipIndexer {
         let ext = url.pathExtension.lowercased()
         return (ext == "mp4" || ext == "mov") && firstMatch(in: url.lastPathComponent) != nil
       }
-      prewarmMetadata(clipURLs, cache: &metadataCache)
+      reporter?.report(ScanProgress(phase: .probing, completed: 0, total: clipURLs.count))
+      prewarmMetadata(clipURLs, cache: &metadataCache) { done in
+        reporter?.report(ScanProgress(phase: .probing, completed: done, total: clipURLs.count))
+      }
 
       // Pass 3: build the index in deterministic order. parseClipFile now hits
       // the warmed cache, so this pass does no blocking media I/O.
       let dateFormatter = makeDateFormatter(timeZone: timeZone)
-      for fileURL in orderedURLs {
+      for (position, fileURL) in orderedURLs.enumerated() {
+        reporter?.report(ScanProgress(phase: .matching, completed: position, total: orderedURLs.count))
         parseClipFile(
           fileURL,
           duplicatePolicy: duplicatePolicy,
@@ -135,6 +148,7 @@ final class ClipIndexer {
           progress: progress
         )
       }
+      reporter?.report(ScanProgress(phase: .matching, completed: orderedURLs.count, total: orderedURLs.count))
 
       var sets: [ClipSet]
       if duplicatePolicy == .keepAll {
@@ -437,7 +451,11 @@ final class ClipIndexer {
   /// each `computeMetadata` bridges its own async load via a private
   /// semaphore on a worker thread, distinct from the Swift cooperative pool
   /// that runs the loads — so there is no thread-pool deadlock.
-  private static nonisolated func prewarmMetadata(_ urls: [URL], cache: inout [String: ClipAssetProbe]) {
+  private static nonisolated func prewarmMetadata(
+    _ urls: [URL],
+    cache: inout [String: ClipAssetProbe],
+    probed progress: @escaping (Int) -> Void = { _ in }
+  ) {
     var toProbe: [URL] = []
     var seen = Set<String>()
     toProbe.reserveCapacity(urls.count)
@@ -456,20 +474,23 @@ final class ClipIndexer {
       for url in toProbe {
         cache[url.path] = computeMetadataAwayFromMainThread(for: url)
       }
+      progress(toProbe.count)
       return
     }
 
     let lock = NSLock()
-    var probed: [String: ClipAssetProbe] = [:]
-    probed.reserveCapacity(toProbe.count)
+    var results: [String: ClipAssetProbe] = [:]
+    results.reserveCapacity(toProbe.count)
     DispatchQueue.concurrentPerform(iterations: toProbe.count) { index in
       let url = toProbe[index]
       let probe = computeMetadataAwayFromMainThread(for: url)
       lock.lock()
-      probed[url.path] = probe
+      results[url.path] = probe
+      let done = results.count
       lock.unlock()
+      progress(done)
     }
-    for (path, probe) in probed {
+    for (path, probe) in results {
       cache[path] = probe
     }
   }

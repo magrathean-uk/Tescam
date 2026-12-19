@@ -1447,11 +1447,13 @@ struct TescamTests {
     #expect(blobAfter == blobBeforeRevoke)
   }
 
-  @Test func sourceStoreRestoreDropsMissingBookmarkAndShrinksBlobToSurvivors() async throws {
+  @Test func sourceStoreRestoreKeepsTheMissingBookmarkAndReportsItByName() async throws {
     // Partial-survivor scenario: two folders bookmarked, one gets removed.
-    // restore() must return only the survivor and rewrite the persisted
-    // blob to drop the dead bookmark — otherwise the missing folder lingers
-    // forever in the blob, polluting subsequent restores.
+    // restore() must return only the survivor and report the missing folder by
+    // name. Updated for #24: the persisted blob now KEEPS the unreachable
+    // bookmark (it used to shrink to the survivors). A drive that is only
+    // unplugged must be recoverable with "Try Again"; choosing a new source
+    // is what replaces the blob.
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let kept = root.url.appendingPathComponent("kept", isDirectory: true)
@@ -1482,7 +1484,9 @@ struct TescamTests {
       bookmarkCreationOptions: [],
       bookmarkResolutionOptions: []
     )
-    let restored = readStore.restoreBookmarkedURLs()
+    let restoration = readStore.restoreBookmarks()
+    let restored = restoration.urls
+    #expect(restoration.missingNames == ["removed"])
 
     // Compare via resolvingSymlinksInPath so the assertion is independent
     // of the temp-directory /var ↔ /private/var aliasing (matches the
@@ -1490,9 +1494,9 @@ struct TescamTests {
     let canonical = { (url: URL) in url.resolvingSymlinksInPath().standardizedFileURL.path }
     #expect(restored.map(canonical) == [canonical(kept)])
 
-    // Blob shrunk to the survivor only.
+    // Blob untouched: the missing folder's bookmark is kept for a later retry.
     let blobAfter = defaults.array(forKey: key) as? [Data] ?? []
-    #expect(blobAfter.count == 1)
+    #expect(blobAfter == blobBefore)
   }
 
   @Test func indexerScansRealFootageWhenSourceIsAvailable() async throws {

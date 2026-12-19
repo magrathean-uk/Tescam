@@ -12,14 +12,14 @@ final class TescamUITests: XCTestCase {
   func testBlankLaunchShowsOnboarding() throws {
     let app = launchApp(mode: "blank")
 
-    XCTAssertTrue(app.buttons["Choose Folder"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
   }
 
   @MainActor
   func testDefaultLaunchShowsOnboarding() throws {
     let app = launchApp(mode: "blank")
 
-    XCTAssertTrue(app.buttons["Choose Folder"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
   }
 
   @MainActor
@@ -29,8 +29,11 @@ final class TescamUITests: XCTestCase {
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
   }
 
+  /// Demo is sample footage, not a recording (#24): neither the button nor the
+  /// menu shortcut may start an export. The blocking export overlay needs a
+  /// source-backed fixture, which these launch modes do not provide.
   @MainActor
-  func testSampleExportShowsBlockingOverlay() throws {
+  func testSampleExportIsUnavailableInDemo() throws {
     let app = XCUIApplication()
     app.launchEnvironment["TESCAM_UI_TEST_MODE"] = "sample"
     app.launchEnvironment["TESCAM_DEBUG_EXPORT_DIR"] = NSTemporaryDirectory()
@@ -39,17 +42,14 @@ final class TescamUITests: XCTestCase {
     dismissCrashRecoveryIfNeeded(in: app)
 
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
-    #if os(macOS)
-    app.typeKey("e", modifierFlags: .command)
-    #else
     let exportButton = app.descendants(matching: .any)["export-video"]
     XCTAssertTrue(exportButton.waitForExistence(timeout: 5))
-    exportButton.tap()
+    XCTAssertFalse(exportButton.isEnabled)
+    XCTAssertTrue(app.descendants(matching: .any)["demo-badge"].exists)
+    #if os(macOS)
+    app.typeKey("e", modifierFlags: .command)
     #endif
-    XCTAssertTrue(app.descendants(matching: .any)["export-overlay"].waitForExistence(timeout: 5))
-    let exportTitle = app.descendants(matching: .any)["export-overlay-title"]
-    expectation(for: NSPredicate(format: "label ==[c] %@", "Export complete"), evaluatedWith: exportTitle)
-    waitForExpectations(timeout: 60)
+    XCTAssertFalse(app.descendants(matching: .any)["export-overlay"].waitForExistence(timeout: 2))
   }
 
   @MainActor
@@ -238,7 +238,7 @@ final class TescamUITests: XCTestCase {
   @MainActor
   func testDesignReviewScreenshots() throws {
     let blank = launchApp(mode: "blank")
-    XCTAssertTrue(blank.buttons["Choose Folder"].waitForExistence(timeout: 5))
+    XCTAssertTrue(blank.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
     try capture(blank, named: "00-onboarding")
     blank.terminate()
 
@@ -251,17 +251,7 @@ final class TescamUITests: XCTestCase {
     let exportButton = app.descendants(matching: .any)["export-video"]
     XCTAssertTrue(exportButton.waitForExistence(timeout: 10))
     try capture(app, named: "01-workspace")
-    #if os(macOS)
-    app.typeKey("e", modifierFlags: .command)
-    #else
-    activate(exportButton)
-    #endif
-    XCTAssertTrue(app.descendants(matching: .any)["export-overlay"].firstMatch.waitForExistence(timeout: 5))
-    let complete = app.descendants(matching: .any).matching(
-      NSPredicate(format: "label ==[c] %@ OR value ==[c] %@", "Export complete", "Export complete")
-    ).firstMatch
-    XCTAssertTrue(complete.waitForExistence(timeout: 60))
-    try capture(app, named: "06-export-status")
+    // The 06-export-status scene needs a real source: Demo cannot export (#24).
   }
 
   private func launchApp(mode: String) -> XCUIApplication {
