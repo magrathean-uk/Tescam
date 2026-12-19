@@ -13,6 +13,7 @@ final class MultiCamPlaybackController: ObservableObject {
   private(set) var files: [Camera: URL] = [:]
   private(set) var cameraDurations: [Camera: Double] = [:]
   private(set) var cameraFrameRates: [Camera: Double] = [:]
+  private(set) var unreadableCameras: Set<Camera> = []
   private(set) var currentDuration: Double = 0
   /// Changes whenever different footage is adopted (load, gap, stop), even when
   /// the new files share paths or durations with the old ones.
@@ -43,7 +44,8 @@ final class MultiCamPlaybackController: ObservableObject {
       isPlaying: isPlaying,
       files: files,
       cameraDurations: cameraDurations,
-      cameraFrameRates: cameraFrameRates
+      cameraFrameRates: cameraFrameRates,
+      unreadableCameras: unreadableCameras
     )
   }
 
@@ -52,6 +54,7 @@ final class MultiCamPlaybackController: ObservableObject {
       files: set.files,
       cameraDurations: set.cameraDurations,
       cameraFrameRates: set.cameraFrameRates,
+      unreadableCameras: set.unreadableCameras,
       duration: max(0.1, set.duration),
       startSeconds: startSeconds
     )
@@ -65,6 +68,7 @@ final class MultiCamPlaybackController: ObservableObject {
     files: [Camera: URL],
     cameraDurations: [Camera: Double] = [:],
     cameraFrameRates: [Camera: Double] = [:],
+    unreadableCameras: Set<Camera> = [],
     duration: Double,
     startSeconds: Double = 0
   ) {
@@ -74,6 +78,7 @@ final class MultiCamPlaybackController: ObservableObject {
     self.files = files
     self.cameraDurations = cameraDurations
     self.cameraFrameRates = cameraFrameRates
+    self.unreadableCameras = unreadableCameras
     currentDuration = max(0.1, duration)
     currentSecondsValue = min(max(0, startSeconds), currentDuration)
     lastTickHostTime = timeProvider()
@@ -110,6 +115,7 @@ final class MultiCamPlaybackController: ObservableObject {
     files.removeAll()
     cameraDurations.removeAll()
     cameraFrameRates.removeAll()
+    unreadableCameras.removeAll()
     currentDuration = 0
     currentSecondsValue = 0
   }

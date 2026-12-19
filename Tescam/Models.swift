@@ -70,6 +70,53 @@ nonisolated enum Camera: String, CaseIterable, Hashable, Codable {
   }
 }
 
+/// What one camera's cell shows at an instant. Only `.live` may present a
+/// decoded frame (the sample covering the time, or a short hold while it
+/// decodes); every other state is a black cell with a state label, never the
+/// last frame. Export reports the same distinction in its warnings.
+nonisolated enum CameraPreviewState: Equatable {
+  /// The camera has footage covering this time.
+  case live
+  /// The set has no clip for this camera (or the timeline is in a gap).
+  case absent
+  /// The clip is shorter than the set and has finished (or its stream ran out early).
+  case ended
+  /// The clip failed to probe (corrupt or truncated media).
+  case unreadable
+  /// The clip probed fine but this sample could not be decoded.
+  case failed
+
+  /// Short, system-styled text for the cell; nil when nothing needs explaining.
+  var label: String? {
+    switch self {
+    case .live: return nil
+    case .absent: return "No footage"
+    case .ended: return "Clip ended"
+    case .unreadable: return "Unreadable clip"
+    case .failed: return "Can\u{2019}t decode"
+    }
+  }
+
+  /// Slack past a clip's duration before it counts as ended.
+  static let endTolerance = 0.001
+
+  /// State from what is known without decoding. `streamEnd` is where the
+  /// stream actually ran out, when that is earlier than its declared duration.
+  static func resolve(
+    hasFile: Bool,
+    isUnreadable: Bool,
+    seconds: Double,
+    duration: Double?,
+    streamEnd: Double? = nil
+  ) -> CameraPreviewState {
+    guard hasFile else { return .absent }
+    if isUnreadable { return .unreadable }
+    if let duration, duration.isFinite, seconds > duration + endTolerance { return .ended }
+    if let streamEnd, seconds >= streamEnd { return .ended }
+    return .live
+  }
+}
+
 nonisolated enum CameraLayoutProfile: String, CaseIterable, Identifiable {
   case hw3FourCam
   case hw4SixCam

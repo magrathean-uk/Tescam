@@ -17,6 +17,8 @@ nonisolated struct PlaybackSnapshot {
   var files: [Camera: URL] = [:]
   var cameraDurations: [Camera: Double] = [:]
   var cameraFrameRates: [Camera: Double] = [:]
+  /// Cameras whose clip failed to probe; their cells stay black with a label.
+  var unreadableCameras: Set<Camera> = []
 }
 
 /// Identity of one decoded preview frame: the footage that was loaded, the
@@ -59,6 +61,13 @@ nonisolated enum PreviewFrameTiming {
   static func decodedFrameMatches(actual: Double, requested: Double, interval: Double) -> Bool {
     guard actual.isFinite else { return false }
     return abs(actual - requested) <= interval
+  }
+
+  /// Index of the last sample of a clip, so a time within rounding of the
+  /// declared end still resolves to a sample that exists.
+  static func lastSampleIndex(duration: Double, interval: Double) -> Int {
+    guard duration.isFinite, duration > 0 else { return 0 }
+    return max(0, Int((duration / interval - 1e-6).rounded(.up)) - 1)
   }
 
   /// During forward playback a frame that is behind the target is acceptable
@@ -121,4 +130,18 @@ nonisolated private final class OwnerBox: @unchecked Sendable {
   private var owners: [AnyObject]?
   init(_ owners: [AnyObject]) { self.owners = owners }
   func releaseOwners() { lock.lock(); owners = nil; lock.unlock() }
+}
+
+/// Where a cell's state label goes: centred in the camera's fixed cell, at its
+/// natural pixel size, shrunk only if the cell is smaller. Pure so layout can be tested.
+nonisolated enum PreviewStateLabelLayout {
+  static func rect(tileX: Double, tileY: Double, tileWidth: Double, tileHeight: Double,
+                   labelWidth: Double, labelHeight: Double) -> (x: Double, y: Double, width: Double, height: Double) {
+    guard tileWidth > 0, tileHeight > 0, labelWidth > 0, labelHeight > 0 else {
+      return (tileX, tileY, 0, 0)
+    }
+    let scale = min(1, (tileWidth * 0.9) / labelWidth, (tileHeight * 0.9) / labelHeight)
+    let w = (labelWidth * scale).rounded(), h = (labelHeight * scale).rounded()
+    return (tileX + ((tileWidth - w) / 2).rounded(), tileY + ((tileHeight - h) / 2).rounded(), w, h)
+  }
 }

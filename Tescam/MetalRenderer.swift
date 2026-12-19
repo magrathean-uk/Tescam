@@ -2,6 +2,7 @@ import Foundation
 import Metal
 import MetalKit
 import AVFoundation
+import CoreText
 
 /// A decoded preview frame together with whatever must stay alive while the GPU
 /// samples it. `owner` is the Core Video wrapper (`CVMetalTexture`) for
@@ -24,8 +25,23 @@ protocol PreviewFrameCaching: AnyObject {
     onReady: @escaping () -> Void
   ) -> PreviewFrame?
 
+  /// Why a camera's cell is (or is not) showing footage right now. Anything but
+  /// `.live` is a black cell with a label, never a frame.
+  func previewState(for camera: Camera, snapshot: PlaybackSnapshot) -> CameraPreviewState
+
   func invalidate(camera: Camera)
   func invalidateAll()
+}
+
+extension PreviewFrameCaching {
+  func previewState(for camera: Camera, snapshot: PlaybackSnapshot) -> CameraPreviewState {
+    CameraPreviewState.resolve(
+      hasFile: snapshot.files[camera] != nil,
+      isUnreadable: snapshot.unreadableCameras.contains(camera),
+      seconds: snapshot.itemSeconds,
+      duration: snapshot.cameraDurations[camera]
+    )
+  }
 }
 
 private final class PreviewImageResultBox: @unchecked Sendable {
@@ -75,6 +91,9 @@ final class PreviewFrameCache: PreviewFrameCaching {
   // per interval and lets the tile fall back to black instead of a stale frame.
   private var failedFrameKeys: [PreviewFrameKey: Date] = [:]
   private let failedFrameRetryInterval: TimeInterval = 1.0
+  // Where a stream really ran out (earlier than its declared duration), per
+  // file path, as learned by the sequential reader: truncated clips.
+  private var streamEnds: [String: Double] = [:]
 
   /// A seek generation that changed this recently counts as a scrub in
   /// progress: the previous frame of the same file may stay up instead of black.
@@ -117,19 +136,21 @@ final class PreviewFrameCache: PreviewFrameCaching {
     let scrubbing = noteSeekGeneration(snapshot.seekGeneration)
 
     guard let url = snapshot.files[camera] else {
-      invalidate(camera: camera)
+      retire(camera: camera)
       return nil
     }
 
     let seconds = max(0, snapshot.itemSeconds.isFinite ? snapshot.itemSeconds : 0)
     let interval = PreviewFrameTiming.frameInterval(frameRate: snapshot.cameraFrameRates[camera])
-    if let duration = snapshot.cameraDurations[camera], seconds > duration + (1.0 / 30.0) {
-      invalidate(camera: camera)
+    // Absent, unreadable or past its end: a black, labelled cell. The last
+    // frame of a clip never stands in beyond the time it covers.
+    if baseState(camera: camera, snapshot: snapshot, url: url) != .live {
+      retire(camera: camera)
       return nil
     }
 
     let epoch = snapshot.loadEpoch
-    let index = PreviewFrameTiming.sampleIndex(at: seconds, interval: interval)
+    let index = frameIndex(seconds: seconds, interval: interval, duration: snapshot.cameraDurations[camera])
     let key = PreviewFrameKey(loadEpoch: epoch, path: url.path, sampleIndex: index)
 
     // The frame already on screen is exactly the sample covering this time.
@@ -144,6 +165,13 @@ final class PreviewFrameCache: PreviewFrameCaching {
     // within one clip drives a per-camera AVAssetReader that decodes in order.
     var holdable: PreviewFrame?
     if snapshot.isPlaying, let decoder = sequentialDecoder(for: camera) {
+      if let tail = decoder.tail(for: url) {
+        recordStreamTail(tail, path: url.path)
+        if baseState(camera: camera, snapshot: snapshot, url: url) != .live {
+          retire(camera: camera)
+          return nil
+        }
+      }
       let previousLinear = lastLinearTime[camera]
       let isLinearForward = decoder.currentURL == url
         && previousLinear != nil
@@ -180,12 +208,14 @@ final class PreviewFrameCache: PreviewFrameCaching {
     // If this exact frame recently failed to decode, don't re-queue it on every
     // draw. Show black (not another time's frame) until the backoff window
     // elapses, then allow a single retry.
+    // The failure stays on record (and the cell labelled) through the retry,
+    // until a decode succeeds.
     if let failedAt = recentDecodeFailure(for: key) {
-      if Date().timeIntervalSince(failedAt) < failedFrameRetryInterval {
-        clearShown(camera)
-        return nil
+      clearShown(camera)
+      if Date().timeIntervalSince(failedAt) >= failedFrameRetryInterval {
+        queuePreviewDecode(camera: camera, key: key, url: url, interval: interval, onReady: onReady)
       }
-      clearDecodeFailure(for: key)
+      return nil
     }
 
     queuePreviewDecode(camera: camera, key: key, url: url, interval: interval, onReady: onReady)
@@ -195,6 +225,64 @@ final class PreviewFrameCache: PreviewFrameCaching {
     // Once seeks stop the window lapses and only the covering sample is shown.
     if let holdable { return holdable }
     return scrubbing ? shown?.frame : nil
+  }
+
+  func previewState(for camera: Camera, snapshot: PlaybackSnapshot) -> CameraPreviewState {
+    guard let url = snapshot.files[camera] else { return .absent }
+    let base = baseState(camera: camera, snapshot: snapshot, url: url)
+    guard base == .live else { return base }
+    let seconds = max(0, snapshot.itemSeconds.isFinite ? snapshot.itemSeconds : 0)
+    let interval = PreviewFrameTiming.frameInterval(frameRate: snapshot.cameraFrameRates[camera])
+    let key = PreviewFrameKey(
+      loadEpoch: snapshot.loadEpoch,
+      path: url.path,
+      sampleIndex: frameIndex(seconds: seconds, interval: interval, duration: snapshot.cameraDurations[camera])
+    )
+    cacheLock.lock()
+    defer { cacheLock.unlock() }
+    if failedFrameKeys[key] != nil { return .failed }
+    return .live
+  }
+
+  /// State knowable without decoding: file, readability, declared duration and
+  /// where the stream was seen to run out.
+  private func baseState(camera: Camera, snapshot: PlaybackSnapshot, url: URL) -> CameraPreviewState {
+    let seconds = max(0, snapshot.itemSeconds.isFinite ? snapshot.itemSeconds : 0)
+    cacheLock.lock()
+    let endedAt = streamEnds[url.path]
+    cacheLock.unlock()
+    let state = CameraPreviewState.resolve(
+      hasFile: true,
+      isUnreadable: snapshot.unreadableCameras.contains(camera),
+      seconds: seconds,
+      duration: snapshot.cameraDurations[camera],
+      streamEnd: endedAt
+    )
+    return state
+  }
+
+  private func frameIndex(seconds: Double, interval: Double, duration: Double?) -> Int {
+    let index = PreviewFrameTiming.sampleIndex(at: seconds, interval: interval)
+    guard let duration else { return index }
+    return min(index, PreviewFrameTiming.lastSampleIndex(duration: duration, interval: interval))
+  }
+
+  private func recordStreamTail(_ tail: SequentialCameraDecoder.Tail, path: String) {
+    // A reader error is not an end: the exact path decodes (or labels) that sample.
+    guard case .ended(let at) = tail else { return }
+    cacheLock.lock()
+    streamEnds[path] = at
+    cacheLock.unlock()
+  }
+
+  /// Drop what the camera showed or decoded, only when there is something to drop.
+  private func retire(camera: Camera) {
+    cacheLock.lock()
+    let hasState = shownByCamera[camera] != nil || queuedFrameKeysByCamera[camera] != nil
+    cacheLock.unlock()
+    if hasState || sequentialDecoders[camera]?.currentURL != nil || lastLinearTime[camera] != nil {
+      invalidate(camera: camera)
+    }
   }
 
   /// Records seek generation changes; true while one happened within the hold window.
@@ -231,6 +319,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
     cachedFrameOrder.removeAll()
     cachedTextureBytes = 0
     failedFrameKeys.removeAll()
+    streamEnds.removeAll()
     cacheLock.unlock()
     // Generators hold an asset per path: a file replaced at the same path
     // must be opened afresh.
@@ -481,6 +570,14 @@ private actor PreviewImageGeneratorBox {
 /// Every `reposition`/`tearDown` starts a new generation. Frames decoded under
 /// an older generation are discarded, never published.
 private final class SequentialCameraDecoder {
+  /// Where the reader's stream stopped before the caller's target: it ran out
+  /// of samples (`ended`) or the reader failed (`failed`). Times are the end of
+  /// the last sample that was decoded.
+  enum Tail: Equatable {
+    case ended(at: Double)
+    case failed(at: Double)
+  }
+
   private let textureCache: CVMetalTextureCache
   private let queue = DispatchQueue(label: "com.magrathean.Tescam.seq-decoder", qos: .userInitiated)
   private let lock = NSLock()
@@ -492,12 +589,14 @@ private final class SequentialCameraDecoder {
   private var generation = 0
   private var pendingReposition: (url: URL, seconds: Double)?
   private var pendingTearDown = false
+  private var _tail: (url: URL, tail: Tail)?
 
   // Decode-thread-only state.
   private var reader: AVAssetReader?
   private var output: AVAssetReaderTrackOutput?
   private var readerURL: URL?
   private var pending: CMSampleBuffer?
+  private var lastPTS: Double?
 
   init(textureCache: CVMetalTextureCache) {
     self.textureCache = textureCache
@@ -506,6 +605,12 @@ private final class SequentialCameraDecoder {
   var currentURL: URL? {
     lock.lock(); defer { lock.unlock() }
     return _currentURL
+  }
+
+  func tail(for url: URL) -> Tail? {
+    lock.lock(); defer { lock.unlock() }
+    guard let _tail, _tail.url == url else { return nil }
+    return _tail.tail
   }
 
   /// Returns the latest decoded frame if it is at or before `target`, and
@@ -538,6 +643,7 @@ private final class SequentialCameraDecoder {
     generation += 1
     _currentURL = url
     current = nil
+    _tail = nil
     pendingReposition = (url, seconds)
     let willDispatch = !decoding
     if willDispatch { decoding = true }
@@ -553,6 +659,7 @@ private final class SequentialCameraDecoder {
     generation += 1
     current = nil
     _currentURL = nil
+    _tail = nil
     pendingReposition = nil
     pendingTearDown = true
     let willDispatch = !decoding
@@ -583,7 +690,7 @@ private final class SequentialCameraDecoder {
       lock.unlock()
       if tearDown {
         reader?.cancelReading()
-        reader = nil; output = nil; readerURL = nil; pending = nil
+        reader = nil; output = nil; readerURL = nil; pending = nil; lastPTS = nil
       }
       if let request {
         recreateReader(url: request.url, at: request.seconds)
@@ -603,9 +710,21 @@ private final class SequentialCameraDecoder {
         if superseded { break }
         let sample = pending ?? output.copyNextSampleBuffer()
         pending = nil
-        guard let sample else { break } // EOF: keep the last frame
+        guard let sample else {
+          // EOF or a read error: remember where the stream stopped so the
+          // cache labels the cell instead of holding this frame forever.
+          if let last = lastPTS {
+            let at = last + interval
+            let tail: Tail? = reader.status == .completed ? .ended(at: at) : (reader.status == .failed ? .failed(at: at) : nil)
+            lock.lock()
+            if let tail, generation == startedGeneration { _tail = (url, tail) }
+            lock.unlock()
+          }
+          break
+        }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         guard pts.isFinite else { continue }
+        lastPTS = max(lastPTS ?? pts, pts)
         if pts <= target + epsilon {
           if let imageBuffer = CMSampleBufferGetImageBuffer(sample),
              let made = makeTexture(from: imageBuffer) {
@@ -637,7 +756,7 @@ private final class SequentialCameraDecoder {
 
   private func recreateReader(url: URL, at seconds: Double) {
     reader?.cancelReading()
-    reader = nil; output = nil; pending = nil; readerURL = nil
+    reader = nil; output = nil; pending = nil; readerURL = nil; lastPTS = nil
 
     let asset = AVURLAsset(url: url)
     guard let track = loadFirstVideoTrack(asset),
@@ -705,6 +824,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   private let sampler: MTLSamplerState
   private let vertexBuffer: MTLBuffer
   private let blackTexture: MTLTexture
+  private let stateLabels = StateLabelTextures()
   private weak var view: MTKView?
   private let frameCache: PreviewFrameCaching
 
@@ -808,11 +928,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       view.setNeedsDisplay()
       #endif
     }
+    var states: [Camera: CameraPreviewState] = [:]
     for camera in cameraOrder {
       if let frame = frameCache.frame(for: camera, snapshot: snapshot, onReady: onReady) {
         lastFrames[camera] = frame
+        states[camera] = .live
       } else {
         lastFrames[camera] = nil
+        // Black either way; the state says whether that is "still decoding"
+        // (live, no label) or a camera that has nothing to show.
+        states[camera] = frameCache.previewState(for: camera, snapshot: snapshot)
       }
     }
 
@@ -838,6 +963,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       encoder.setViewport(viewport)
       encoder.setFragmentTexture(texture, index: 0)
       encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+
+      if lastFrames[camera] == nil, let state = states[camera], state != .live,
+         let label = stateLabels.texture(for: state, device: device, tileHeight: tileViewport.height) {
+        let rect = PreviewStateLabelLayout.rect(
+          tileX: tileViewport.originX, tileY: tileViewport.originY,
+          tileWidth: tileViewport.width, tileHeight: tileViewport.height,
+          labelWidth: Double(label.width), labelHeight: Double(label.height)
+        )
+        encoder.setViewport(MTLViewport(originX: rect.x, originY: rect.y, width: rect.width, height: rect.height, znear: 0, zfar: 1))
+        encoder.setFragmentTexture(label, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+      }
     }
 
     encoder.endEncoding()
@@ -972,5 +1109,60 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         zfar: tile.zfar
       )
     }
+  }
+}
+
+/// Small system-styled state labels ("Clip ended"...) rendered once per state
+/// and size with Core Text, drawn into a camera's cell in place of footage.
+private final class StateLabelTextures {
+  private struct Key: Hashable { let state: String; let points: Int }
+  private var textures: [Key: MTLTexture] = [:]
+
+  func texture(for state: CameraPreviewState, device: MTLDevice, tileHeight: Double) -> MTLTexture? {
+    guard let text = state.label else { return nil }
+    let points = Int(min(26, max(11, (tileHeight * 0.05).rounded())))
+    let key = Key(state: text, points: points)
+    if let existing = textures[key] { return existing }
+    guard let made = Self.render(text: text, points: CGFloat(points), device: device) else { return nil }
+    textures[key] = made
+    return made
+  }
+
+  private static func render(text: String, points: CGFloat, device: MTLDevice) -> MTLTexture? {
+    let font = CTFontCreateUIFontForLanguage(.system, points, nil) ?? CTFontCreateWithName("Helvetica" as CFString, points, nil)
+    let gray = CGColor(gray: 0.82, alpha: 1)
+    let attributes: [NSAttributedString.Key: Any] = [
+      NSAttributedString.Key(kCTFontAttributeName as String): font,
+      NSAttributedString.Key(kCTForegroundColorAttributeName as String): gray
+    ]
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+    let bounds = CTLineGetBoundsWithOptions(line, [])
+    let padX = (points * 0.9).rounded(), padY = (points * 0.5).rounded()
+    let width = Int((bounds.width + padX * 2).rounded(.up))
+    let height = Int((bounds.height + padY * 2).rounded(.up))
+    guard width > 0, height > 0,
+          let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+          ),
+          let data = context.data else { return nil }
+    context.setFillColor(CGColor(gray: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let capsule = CGPath(
+      roundedRect: CGRect(x: 0.5, y: 0.5, width: CGFloat(width) - 1, height: CGFloat(height) - 1),
+      cornerWidth: CGFloat(height) / 2, cornerHeight: CGFloat(height) / 2, transform: nil
+    )
+    context.addPath(capsule)
+    context.setFillColor(CGColor(gray: 0.16, alpha: 1))
+    context.fillPath()
+    context.textPosition = CGPoint(x: padX - bounds.minX, y: padY - bounds.minY)
+    CTLineDraw(line, context)
+
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+    descriptor.usage = [.shaderRead]
+    guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+    texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: data, bytesPerRow: width * 4)
+    return texture
   }
 }

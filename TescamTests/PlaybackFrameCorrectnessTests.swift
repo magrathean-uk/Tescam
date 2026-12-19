@@ -532,4 +532,91 @@ struct PreviewFrameCacheSettlingTests {
     let otherEpoch = cache.frame(for: .front, snapshot: snapshot(epoch: 2, generation: 3, seconds: 5, files: [.front: fixture.front]), onReady: {})
     #expect(otherEpoch == nil)
   }
+
+  // MARK: Camera states (#13)
+
+  @Test func absentEndedAndUnreadableCamerasShowNoFrameWhileHealthyOnesKeepTheirs() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let cache = try requireCache()
+    var snap = snapshot(epoch: 1, generation: 1, seconds: 30, files: [.front: fixture.front, .back: fixture.back, .left: fixture.back])
+    snap.cameraDurations[.back] = 20          // shorter than the set
+    snap.unreadableCameras = [.left]
+    let cameras: [Camera] = [.front, .back, .left, .right]
+
+    let healthy = try await settle(cache, snap, cameras: [.front])
+    #expect(healthy[.front] == 900)
+    for camera in cameras where camera != .front {
+      #expect(cache.frame(for: camera, snapshot: snap, onReady: {}) == nil)
+    }
+    #expect(cache.previewState(for: .front, snapshot: snap) == .live)
+    #expect(cache.previewState(for: .back, snapshot: snap) == .ended)
+    #expect(cache.previewState(for: .left, snapshot: snap) == .unreadable)
+    #expect(cache.previewState(for: .right, snapshot: snap) == .absent)
+
+    // The ended camera showed a frame earlier in its life; it must not linger.
+    var earlier = snap; earlier.seekGeneration = 2; earlier.itemSeconds = 10
+    let back = try await settle(cache, earlier, cameras: [.back])
+    #expect(back[.back] == 300)
+    var later = snap; later.seekGeneration = 3; later.itemSeconds = 20.5
+    #expect(cache.frame(for: .back, snapshot: later, onReady: {}) == nil)
+    #expect(cache.previewState(for: .back, snapshot: later) == .ended)
+    // Seeking back brings it back: states are per instant, not sticky.
+    let again = try await settle(cache, earlier, cameras: [.back])
+    #expect(again[.back] == 300)
+  }
+
+  @Test func aTruncatedClipThatCannotDecodeIsFailedNotFrozen() async throws {
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    let short = dir.url.appendingPathComponent("short.mp4")
+    guard try FrameNumberedClip.make(at: short, seconds: 5, offset: 0) else { Issue.record("ffmpeg unavailable: fixture not generated"); return }
+    let cache = try requireCache()
+    // The set declares 45 s for a file that really holds 5 s.
+    let snap = snapshot(epoch: 1, generation: 1, seconds: 30, files: [.front: short])
+    var state = CameraPreviewState.live
+    for _ in 0..<400 {
+      #expect(cache.frame(for: .front, snapshot: snap, onReady: {}) == nil)
+      state = cache.previewState(for: .front, snapshot: snap)
+      if state == .failed { break }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    #expect(state == .failed)
+  }
+}
+
+struct CameraPreviewStateTests {
+  @Test func resolveDistinguishesAbsentUnreadableEndedAndLive() {
+    typealias S = CameraPreviewState
+    #expect(S.resolve(hasFile: false, isUnreadable: false, seconds: 1, duration: nil) == .absent)
+    #expect(S.resolve(hasFile: false, isUnreadable: true, seconds: 1, duration: 5) == .absent)
+    #expect(S.resolve(hasFile: true, isUnreadable: true, seconds: 1, duration: 5) == .unreadable)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 4.99, duration: 5) == .live)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 5.0, duration: 5) == .live)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 5.02, duration: 5) == .ended)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 99, duration: nil) == .live)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 3, duration: 5, streamEnd: 3) == .ended)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 2.9, duration: 5, streamEnd: 3) == .live)
+  }
+
+  @Test func onlyLiveHasNoLabel() {
+    #expect(CameraPreviewState.live.label == nil)
+    for state in [CameraPreviewState.absent, .ended, .unreadable, .failed] {
+      #expect(state.label?.isEmpty == false)
+    }
+  }
+
+  @Test func lastSampleIndexStaysInsideTheClip() {
+    let interval = 1.0 / 30.0
+    #expect(PreviewFrameTiming.lastSampleIndex(duration: 10, interval: interval) == 299)
+    #expect(PreviewFrameTiming.lastSampleIndex(duration: 10.01, interval: interval) == 300)
+    #expect(PreviewFrameTiming.lastSampleIndex(duration: 0, interval: interval) == 0)
+  }
+
+  @Test func stateLabelIsCentredInItsCellAndShrinksInTinyCells() {
+    let big = PreviewStateLabelLayout.rect(tileX: 100, tileY: 50, tileWidth: 400, tileHeight: 300, labelWidth: 100, labelHeight: 20)
+    #expect(big.x == 250 && big.y == 190 && big.width == 100 && big.height == 20)
+    let tiny = PreviewStateLabelLayout.rect(tileX: 0, tileY: 0, tileWidth: 50, tileHeight: 50, labelWidth: 100, labelHeight: 20)
+    #expect(tiny.width <= 45 && tiny.x >= 0 && tiny.x + tiny.width <= 50)
+  }
 }
