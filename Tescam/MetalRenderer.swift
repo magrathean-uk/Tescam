@@ -1033,6 +1033,53 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   private let inFlight = InFlightWorkGate(limit: 3)
   private var lastFrames: [Camera: PreviewFrame] = [:]
 
+  /// Main thread only. Decides when the view draws; see `RedrawPolicy`.
+  private(set) var redrawPolicy = RedrawPolicy()
+  private(set) var drawCounters = DrawCounters()
+  private var retryPending = false
+
+  /// Feeds an event to the policy, reconfigures the view's drawing mode and
+  /// requests one draw when the policy asks for it.
+  func handle(_ event: RedrawPolicy.Event) {
+    let wantsDraw = redrawPolicy.apply(event)
+    guard let view else { return }
+    configure(view)
+    if wantsDraw { requestDraw(view) }
+  }
+
+  private func configure(_ view: MTKView) {
+    switch redrawPolicy.mode {
+    case .timed:
+      view.enableSetNeedsDisplay = false
+      view.isPaused = false
+      view.preferredFramesPerSecond = 30
+    case .onDemand, .suspended:
+      view.enableSetNeedsDisplay = true
+      view.isPaused = true
+    }
+  }
+
+  private func requestDraw(_ view: MTKView) {
+    #if os(macOS)
+    view.needsDisplay = true
+    #else
+    view.setNeedsDisplay()
+    #endif
+  }
+
+  /// A draw that could not run (GPU backlog, no drawable) is retried once shortly,
+  /// so a change-driven view is not left showing the old image. Timed views retry on their own.
+  private func deferDraw(in view: MTKView) {
+    drawCounters.deferred += 1
+    guard redrawPolicy.mode == .onDemand, !retryPending else { return }
+    retryPending = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self, weak view] in
+      guard let self, let view else { return }
+      self.retryPending = false
+      if self.redrawPolicy.mode == .onDemand { self.requestDraw(view) }
+    }
+  }
+
   init?(mtkView: MTKView) {
     guard let device = MTLCreateSystemDefaultDevice() else { return nil }
     self.device = device
@@ -1103,25 +1150,26 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     }
   }
 
-  func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+  func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+    // Called during layout: hop out of it before asking for the refresh.
+    DispatchQueue.main.async { [weak self] in self?.handle(.resized) }
+  }
 
   func draw(in view: MTKView) {
+    if redrawPolicy.mode == .suspended {
+      drawCounters.suppressed += 1
+      return
+    }
     guard let drawable = view.currentDrawable,
-          let pass = view.currentRenderPassDescriptor else { return }
+          let pass = view.currentRenderPassDescriptor else { deferDraw(in: view); return }
     // Skip this tick rather than block the main thread when the GPU is behind.
-    guard inFlight.tryAcquire() else { return }
+    guard inFlight.tryAcquire() else { deferDraw(in: view); return }
     var submitted = false
     defer { if !submitted { inFlight.release() } }
 
     let snapshot = snapshotProvider?() ?? PlaybackSnapshot()
-    let onReady: () -> Void = { [weak view] in
-      guard let view else { return }
-      #if os(macOS)
-      view.needsDisplay = true
-      #else
-      view.setNeedsDisplay()
-      #endif
-    }
+    // A late valid decode: refresh a paused view once (coalesced by the view).
+    let onReady: () -> Void = { [weak self] in self?.handle(.decoded) }
     let w = Double(view.drawableSize.width)
     let h = Double(view.drawableSize.height)
     let viewSize = CGSize(width: w, height: h)
@@ -1183,6 +1231,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     submitted = true
     commandBuffer.present(drawable)
     commandBuffer.commit()
+    drawCounters.submitted += 1
   }
 
   private func previewViewports(in size: CGSize) -> [(Camera, MTLViewport)] {

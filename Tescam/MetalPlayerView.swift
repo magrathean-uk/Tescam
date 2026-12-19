@@ -11,23 +11,29 @@ struct MetalPlayerView: NSViewRepresentable {
   var previewLayoutMode: PreviewLayoutMode = .grid
   var focusedCamera: Camera?
   var naturalSizes: [Camera: CGSize] = [:]
+  /// A modal export owns the machine: the preview stops drawing until it ends.
+  var suspendForExport = false
+  @Environment(\.scenePhase) private var scenePhase
 
   func makeCoordinator() -> Coordinator {
     Coordinator()
   }
 
   func makeNSView(context: Context) -> MTKView {
-    let view = MTKView()
+    let view = PlayerMTKView()
     view.wantsLayer = true
     view.layer?.backgroundColor = NSColor.black.cgColor
-    view.enableSetNeedsDisplay = false
-    view.isPaused = false
+    view.enableSetNeedsDisplay = true
+    view.isPaused = true
     view.preferredFramesPerSecond = 30
 
     if let renderer = MetalRenderer(mtkView: view) {
       context.coordinator.renderer = renderer
       applyState(to: renderer)
       view.delegate = renderer
+      view.onVisibilityChange = { [weak renderer] visible in renderer?.handle(.visible(visible)) }
+      renderer.handle(.visible(view.isReallyVisible))
+      renderer.handle(.contentChanged)
     }
 
     return view
@@ -36,7 +42,12 @@ struct MetalPlayerView: NSViewRepresentable {
   func updateNSView(_ nsView: MTKView, context: Context) {
     guard let renderer = context.coordinator.renderer else { return }
     applyState(to: renderer)
-    nsView.needsDisplay = true
+    renderer.handle(.playing(playback.isPlaying))
+    renderer.handle(.foreground(scenePhase != .background))
+    renderer.handle(.exporting(suspendForExport))
+    // A seek, layout or source change reaches here through the observed
+    // playback state; a paused view draws once, a suspended one when it returns.
+    renderer.handle(.contentChanged)
   }
 
   static func dismantleNSView(_ nsView: MTKView, coordinator: Coordinator) {
@@ -56,5 +67,42 @@ struct MetalPlayerView: NSViewRepresentable {
   final class Coordinator: NSObject {
     var renderer: MetalRenderer?
   }
+}
+
+/// MTKView that reports whether it can be seen at all (window occluded,
+/// minimised, app hidden, or view hidden), so hidden footage costs nothing.
+final class PlayerMTKView: MTKView {
+  var onVisibilityChange: ((Bool) -> Void)?
+  private var observers: [NSObjectProtocol] = []
+
+  var isReallyVisible: Bool {
+    guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+    return window.occlusionState.contains(.visible) && !window.isMiniaturized
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    observers.forEach(NotificationCenter.default.removeObserver)
+    observers = []
+    if let window {
+      let names: [Notification.Name] = [
+        NSWindow.didChangeOcclusionStateNotification,
+        NSWindow.didMiniaturizeNotification,
+        NSWindow.didDeminiaturizeNotification
+      ]
+      observers = names.map { name in
+        NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+          guard let self else { return }
+          self.onVisibilityChange?(self.isReallyVisible)
+        }
+      }
+    }
+    onVisibilityChange?(isReallyVisible)
+  }
+
+  override func viewDidHide() { super.viewDidHide(); onVisibilityChange?(isReallyVisible) }
+  override func viewDidUnhide() { super.viewDidUnhide(); onVisibilityChange?(isReallyVisible) }
+
+  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 }
 #endif

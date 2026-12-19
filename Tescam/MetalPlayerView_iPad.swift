@@ -11,6 +11,9 @@ struct MetalPlayerView: UIViewRepresentable {
   var previewLayoutMode: PreviewLayoutMode = .grid
   var focusedCamera: Camera?
   var naturalSizes: [Camera: CGSize] = [:]
+  /// A modal export owns the device: the preview stops drawing until it ends.
+  var suspendForExport = false
+  @Environment(\.scenePhase) private var scenePhase
 
   func makeCoordinator() -> Coordinator {
     Coordinator()
@@ -19,14 +22,15 @@ struct MetalPlayerView: UIViewRepresentable {
   func makeUIView(context: Context) -> MTKView {
     let view = MTKView()
     view.backgroundColor = UIColor.black
-    view.enableSetNeedsDisplay = false
-    view.isPaused = false
+    view.enableSetNeedsDisplay = true
+    view.isPaused = true
     view.preferredFramesPerSecond = 30
 
     if let renderer = MetalRenderer(mtkView: view) {
       context.coordinator.renderer = renderer
       applyState(to: renderer)
       view.delegate = renderer
+      renderer.handle(.contentChanged)
     }
 
     return view
@@ -35,7 +39,10 @@ struct MetalPlayerView: UIViewRepresentable {
   func updateUIView(_ uiView: MTKView, context: Context) {
     guard let renderer = context.coordinator.renderer else { return }
     applyState(to: renderer)
-    uiView.setNeedsDisplay()
+    renderer.handle(.playing(playback.isPlaying))
+    renderer.handle(.foreground(scenePhase == .active))
+    renderer.handle(.exporting(suspendForExport))
+    renderer.handle(.contentChanged)
   }
 
   static func dismantleUIView(_ uiView: MTKView, coordinator: Coordinator) {

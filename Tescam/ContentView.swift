@@ -955,7 +955,8 @@ private struct PreviewPanelCard: View {
                   layoutRequest: state.layoutRequest,
                   previewLayoutMode: effectivePreviewLayoutMode,
                   focusedCamera: nil,
-                  naturalSizes: state.currentPreviewNaturalSizes
+                  naturalSizes: state.currentPreviewNaturalSizes,
+                  suspendForExport: state.exporter.isExporting
                 )
               }
             }
