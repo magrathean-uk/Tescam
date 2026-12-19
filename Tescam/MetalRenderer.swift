@@ -227,7 +227,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
     }
 
     let epoch = snapshot.loadEpoch
-    let index = frameIndex(seconds: seconds, interval: interval, duration: snapshot.cameraDurations[camera])
+    let index = frameIndex(seconds: seconds, interval: interval, duration: heldEnd(camera: camera, snapshot: snapshot, url: url))
     let key = PreviewFrameKey(loadEpoch: epoch, path: url.path, sampleIndex: index)
 
     // The frame already on screen is exactly the sample covering this time.
@@ -328,7 +328,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
     let key = PreviewFrameKey(
       loadEpoch: snapshot.loadEpoch,
       path: url.path,
-      sampleIndex: frameIndex(seconds: seconds, interval: interval, duration: snapshot.cameraDurations[camera])
+      sampleIndex: frameIndex(seconds: seconds, interval: interval, duration: heldEnd(camera: camera, snapshot: snapshot, url: url))
     )
     cacheLock.lock()
     defer { cacheLock.unlock() }
@@ -351,6 +351,16 @@ final class PreviewFrameCache: PreviewFrameCaching {
       streamEnd: endedAt
     )
     return state
+  }
+
+  /// Where the camera's samples stop: its declared duration, or earlier where
+  /// its stream was seen to run out. Inside the end grace the last sample is held.
+  private func heldEnd(camera: Camera, snapshot: PlaybackSnapshot, url: URL) -> Double? {
+    cacheLock.lock()
+    let endedAt = streamEnds[url.path]
+    cacheLock.unlock()
+    guard let declared = snapshot.cameraDurations[camera] else { return endedAt }
+    return endedAt.map { min($0, declared) } ?? declared
   }
 
   private func frameIndex(seconds: Double, interval: Double, duration: Double?) -> Int {

@@ -660,6 +660,9 @@ struct PreviewFrameCacheSettlingTests {
     var later = snap; later.seekGeneration = 3; later.itemSeconds = 20.5
     #expect(cache.frame(for: .back, snapshot: later, onReady: {}) == nil)
     #expect(cache.previewState(for: .back, snapshot: later) == .ended)
+    // 0.2 s past its own end is inside the end grace: still live, black only after 0.25 s.
+    var grace = snap; grace.seekGeneration = 4; grace.itemSeconds = 20.2
+    #expect(cache.previewState(for: .back, snapshot: grace) == .live)
     // Seeking back brings it back: states are per instant, not sticky.
     let again = try await settle(cache, earlier, cameras: [.back])
     #expect(again[.back] == 300)
@@ -692,10 +695,26 @@ struct CameraPreviewStateTests {
     #expect(S.resolve(hasFile: true, isUnreadable: true, seconds: 1, duration: 5) == .unreadable)
     #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 4.99, duration: 5) == .live)
     #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 5.0, duration: 5) == .live)
-    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 5.02, duration: 5) == .ended)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 5.02, duration: 5) == .live)   // inside the end grace
     #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 99, duration: nil) == .live)
-    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 3, duration: 5, streamEnd: 3) == .ended)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 3.3, duration: 5, streamEnd: 3) == .ended)
     #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 2.9, duration: 5, streamEnd: 3) == .live)
+  }
+
+  @Test func aCameraShortOfItsSetHoldsItsLastSampleForTheEndGraceThenGoesBlack() {
+    typealias S = CameraPreviewState
+    #expect(S.normalEndGrace == 0.25)
+    // The set is 10 s; this camera's clip ends at 9.95 (0.05 s short): held through the grace.
+    for t in [9.95, 9.99, 10.0, 10.1] {
+      #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: t, duration: 9.95) == .live)
+    }
+    // 1.0 s short (9.0): held until 0.25 s past its end, black after.
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.2, duration: 9.0) == .live)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.25, duration: 9.0) == .live)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.26, duration: 9.0) == .ended)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 10.0, duration: 9.0) == .ended)
+    // A stream that ran out early gets the same grace.
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 3.2, duration: 5, streamEnd: 3) == .live)
   }
 
   @Test func onlyLiveHasNoLabel() {

@@ -100,6 +100,13 @@ nonisolated enum CameraPreviewState: Equatable {
   /// Slack past a clip's duration before it counts as ended.
   static let endTolerance = 0.001
 
+  /// NORMAL END GRACE: per-camera durations routinely differ by tens of ms, so
+  /// a camera whose clip ends before its set holds its last valid sample for
+  /// this long past its own end. Only after it does the cell go black with the
+  /// "Clip ended" state. Same rule as the export side (see the end-grace rule
+  /// in docs/architecture/domain-contract.md); keep the two values equal.
+  static let normalEndGrace = 0.25
+
   /// State from what is known without decoding. `streamEnd` is where the
   /// stream actually ran out, when that is earlier than its declared duration.
   static func resolve(
@@ -111,8 +118,8 @@ nonisolated enum CameraPreviewState: Equatable {
   ) -> CameraPreviewState {
     guard hasFile else { return .absent }
     if isUnreadable { return .unreadable }
-    if let duration, duration.isFinite, seconds > duration + endTolerance { return .ended }
-    if let streamEnd, seconds >= streamEnd { return .ended }
+    if let duration, duration.isFinite, seconds > duration + normalEndGrace + endTolerance { return .ended }
+    if let streamEnd, seconds >= streamEnd + normalEndGrace { return .ended }
     return .live
   }
 }
