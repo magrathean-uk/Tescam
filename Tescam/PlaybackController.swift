@@ -12,7 +12,14 @@ final class MultiCamPlaybackController: ObservableObject {
 
   private(set) var files: [Camera: URL] = [:]
   private(set) var cameraDurations: [Camera: Double] = [:]
+  private(set) var cameraFrameRates: [Camera: Double] = [:]
   private(set) var currentDuration: Double = 0
+  /// Changes whenever different footage is adopted (load, gap, stop), even when
+  /// the new files share paths or durations with the old ones.
+  private(set) var loadEpoch: Int = 0
+  /// Changes on every seek and every load. Decoded frames are bound to the
+  /// request that asked for them, so late completions can be recognised.
+  private(set) var seekGeneration: Int = 0
   var playbackRate: Double = 1.0
   private var currentSecondsValue: Double = 0
   private var timer: Timer?
@@ -28,8 +35,26 @@ final class MultiCamPlaybackController: ObservableObject {
     CMTime(seconds: projectedCurrentSeconds(), preferredTimescale: 600)
   }
 
+  func snapshot() -> PlaybackSnapshot {
+    PlaybackSnapshot(
+      loadEpoch: loadEpoch,
+      seekGeneration: seekGeneration,
+      itemSeconds: projectedCurrentSeconds(),
+      isPlaying: isPlaying,
+      files: files,
+      cameraDurations: cameraDurations,
+      cameraFrameRates: cameraFrameRates
+    )
+  }
+
   func load(set: ClipSet, startSeconds: Double = 0) {
-    load(files: set.files, cameraDurations: set.cameraDurations, duration: max(0.1, set.duration), startSeconds: startSeconds)
+    load(
+      files: set.files,
+      cameraDurations: set.cameraDurations,
+      cameraFrameRates: set.cameraFrameRates,
+      duration: max(0.1, set.duration),
+      startSeconds: startSeconds
+    )
   }
 
   func loadGap(duration: Double, startSeconds: Double = 0) {
@@ -39,12 +64,16 @@ final class MultiCamPlaybackController: ObservableObject {
   func load(
     files: [Camera: URL],
     cameraDurations: [Camera: Double] = [:],
+    cameraFrameRates: [Camera: Double] = [:],
     duration: Double,
     startSeconds: Double = 0
   ) {
     pause()
+    loadEpoch &+= 1
+    seekGeneration &+= 1
     self.files = files
     self.cameraDurations = cameraDurations
+    self.cameraFrameRates = cameraFrameRates
     currentDuration = max(0.1, duration)
     currentSecondsValue = min(max(0, startSeconds), currentDuration)
     lastTickHostTime = timeProvider()
@@ -76,14 +105,20 @@ final class MultiCamPlaybackController: ObservableObject {
 
   func stop() {
     pause()
+    loadEpoch &+= 1
+    seekGeneration &+= 1
     files.removeAll()
     cameraDurations.removeAll()
+    cameraFrameRates.removeAll()
     currentDuration = 0
     currentSecondsValue = 0
   }
 
   func seek(to seconds: Double, exact: Bool = true) {
+    // Every seek, exact or live, is a new request: the renderer settles on the
+    // sample covering the final position, so `exact` needs no separate path.
     let _ = exact
+    seekGeneration &+= 1
     currentSecondsValue = min(max(0, seconds), currentDuration)
     lastTickHostTime = timeProvider()
     onTimeUpdate?(currentSecondsValue)

@@ -1,0 +1,477 @@
+import Foundation
+import AVFoundation
+import Metal
+import MetalKit
+import Testing
+@testable import Tescam
+
+// Frame correctness for preview playback (#11 identity, #12 backward seeks,
+// #14 preview texture lifetime). Pure helpers are tested directly; the frame
+// cache is exercised against synthetic frame-numbered clips made with FFmpeg.
+
+// MARK: - Pure helpers
+
+@MainActor
+struct PreviewFrameTimingTests {
+  @Test func sampleIndexCoversTheRequestedTime() {
+    let interval = 1.0 / 30.0
+    #expect(PreviewFrameTiming.sampleIndex(at: 10.0, interval: interval) == 300)
+    #expect(PreviewFrameTiming.sampleIndex(at: 10.0 - 1e-9, interval: interval) == 300)
+    #expect(PreviewFrameTiming.sampleIndex(at: 10.03, interval: interval) == 300)
+    #expect(PreviewFrameTiming.sampleIndex(at: 10.0334, interval: interval) == 301)
+    #expect(PreviewFrameTiming.sampleIndex(at: -3, interval: interval) == 0)
+    #expect(PreviewFrameTiming.sampleIndex(at: .nan, interval: interval) == 0)
+  }
+
+  @Test func twoTargetsInOnePreviewBucketGetDistinctKeys() {
+    // The old cache key was floor(seconds * 12): 10.0 and 10.05 shared bucket 120.
+    let interval = PreviewFrameTiming.frameInterval(frameRate: 30)
+    let a = PreviewFrameKey(loadEpoch: 1, path: "/x.mp4", sampleIndex: PreviewFrameTiming.sampleIndex(at: 10.0, interval: interval))
+    let b = PreviewFrameKey(loadEpoch: 1, path: "/x.mp4", sampleIndex: PreviewFrameTiming.sampleIndex(at: 10.05, interval: interval))
+    #expect(Int(10.0 * 12) == Int(10.05 * 12))
+    #expect(a != b)
+  }
+
+  @Test func keysAreBoundToEpochAndPath() {
+    let base = PreviewFrameKey(loadEpoch: 1, path: "/a.mp4", sampleIndex: 5)
+    #expect(base != PreviewFrameKey(loadEpoch: 2, path: "/a.mp4", sampleIndex: 5))
+    #expect(base != PreviewFrameKey(loadEpoch: 1, path: "/b.mp4", sampleIndex: 5))
+  }
+
+  @Test func frameIntervalFallsBackForBrokenFrameRates() {
+    #expect(PreviewFrameTiming.frameInterval(frameRate: nil) == 1.0 / 30.0)
+    #expect(PreviewFrameTiming.frameInterval(frameRate: 0) == 1.0 / 30.0)
+    #expect(PreviewFrameTiming.frameInterval(frameRate: .infinity) == 1.0 / 30.0)
+    #expect(PreviewFrameTiming.frameInterval(frameRate: 36) == 1.0 / 36.0)
+  }
+
+  @Test func requestTimeIsTheMiddleOfTheSampleInterval() {
+    let interval = 1.0 / 30.0
+    let t = PreviewFrameTiming.requestTime(forSample: 300, interval: interval)
+    #expect(PreviewFrameTiming.sampleIndex(at: t, interval: interval) == 300)
+    #expect(abs(t - 10.0 - interval / 2) < 1e-9)
+  }
+
+  @Test func decodedFrameMustBeWithinOneInterval() {
+    let interval = 1.0 / 30.0
+    #expect(PreviewFrameTiming.decodedFrameMatches(actual: 10.0, requested: 10.0167, interval: interval))
+    #expect(!PreviewFrameTiming.decodedFrameMatches(actual: 40.0, requested: 10.0167, interval: interval))
+    #expect(!PreviewFrameTiming.decodedFrameMatches(actual: .nan, requested: 10, interval: interval))
+  }
+
+  @Test func catchingUpMayHoldEarlierFramesButNeverLaterOnes() {
+    #expect(PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: 9.8, target: 10.0))
+    #expect(!PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: 40.0, target: 10.0))
+    #expect(!PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: 10.2, target: 10.0))
+    #expect(!PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: 5.0, target: 10.0))
+  }
+}
+
+// MARK: - Controller identity
+
+@MainActor
+struct PlaybackIdentityTests {
+  @Test func everyLoadStopAndGapStartsANewEpochEvenForIdenticalFiles() {
+    let controller = MultiCamPlaybackController()
+    let set = ClipSet(timestamp: "t", date: Date(timeIntervalSince1970: 0), duration: 60,
+                      files: [.front: URL(fileURLWithPath: "/tmp/same.mp4")], cameraFrameRates: [.front: 36])
+    controller.load(set: set)
+    let first = controller.snapshot()
+    controller.load(set: set)
+    let second = controller.snapshot()
+    #expect(second.loadEpoch != first.loadEpoch)
+    #expect(second.files == first.files)
+    #expect(second.cameraFrameRates[.front] == 36)
+    controller.loadGap(duration: 5)
+    #expect(controller.snapshot().loadEpoch != second.loadEpoch)
+    let beforeStop = controller.loadEpoch
+    controller.stop()
+    #expect(controller.loadEpoch != beforeStop)
+    #expect(controller.snapshot().files.isEmpty)
+  }
+
+  @Test func everySeekIsANewGenerationWithinTheSameEpoch() {
+    let controller = MultiCamPlaybackController()
+    controller.load(files: [:], duration: 60)
+    let loaded = controller.snapshot()
+    controller.seek(to: 40, exact: false)
+    let a = controller.snapshot()
+    controller.seek(to: 10, exact: true)
+    let b = controller.snapshot()
+    #expect(a.loadEpoch == loaded.loadEpoch && b.loadEpoch == loaded.loadEpoch)
+    #expect(loaded.seekGeneration < a.seekGeneration && a.seekGeneration < b.seekGeneration)
+    #expect(abs(b.itemSeconds - 10) < 0.001)
+  }
+}
+
+// MARK: - Source switching (#11)
+
+@MainActor
+struct SourceSwitchPlaybackTests {
+  private func index(folder: URL, files: [Camera: String], date: TimeInterval = 100, duration: Double = 60) -> ClipIndex {
+    let start = Date(timeIntervalSince1970: date)
+    let urls = Dictionary(uniqueKeysWithValues: files.map { ($0.key, folder.appendingPathComponent($0.value)) })
+    let set = ClipSet(timestamp: folder.lastPathComponent, date: start, duration: duration, files: urls)
+    return ClipIndex(sets: [set], minDate: start, maxDate: set.endDate, totalDuration: duration,
+                     camerasFound: Set(urls.keys), layoutProfile: .mixedUnknown,
+                     duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0))
+  }
+
+  private func makeState(_ completions: Box<[(Result<ClipIndex, Error>) -> Void]>) throws -> (AppState, UserDefaults, String) {
+    let suite = "TescamTests.switch.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in completions.value.append(finish) })
+    return (state, defaults, suite)
+  }
+
+  final class Box<T> { var value: T; init(_ v: T) { value = v } }
+
+  private func settle() async {
+    await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+  }
+
+  @Test func switchingToARecordingWithEqualFirstDurationsReplacesTheLoadedFiles() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let a = root.url.appendingPathComponent("a", isDirectory: true)
+    let b = root.url.appendingPathComponent("b", isDirectory: true)
+    for folder in [a, b] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data("clip".utf8).write(to: folder.appendingPathComponent("front.mp4"))
+    }
+    let completions = Box<[(Result<ClipIndex, Error>) -> Void]>([])
+    let (state, defaults, suite) = try makeState(completions)
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    state.indexSources([a])
+    completions.value[0](.success(index(folder: a, files: [.front: "front.mp4"])))
+    await settle()
+    let epochA = state.playback.loadEpoch
+    #expect(state.playback.files[.front] == a.standardizedFileURL.appendingPathComponent("front.mp4")
+            || state.playback.files[.front]?.lastPathComponent == "front.mp4")
+    let filesA = state.playback.files
+
+    // B: same first duration, same segment index and offset, different footage.
+    state.indexSources([b])
+    completions.value[1](.success(index(folder: b, files: [.front: "front.mp4"])))
+    await settle()
+    #expect(state.playback.files != filesA)
+    #expect(state.playback.files[.front]?.deletingLastPathComponent().lastPathComponent == "b")
+    #expect(state.playback.loadEpoch != epochA)
+    #expect(state.clipSets.first?.files == state.playback.files)
+    state.shutdownForTermination()
+  }
+
+  @Test func reloadingReplacedFilesAtTheSamePathsRetiresTheCachedFrames() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let a = root.url.appendingPathComponent("a", isDirectory: true)
+    try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+    try Data("clip".utf8).write(to: a.appendingPathComponent("front.mp4"))
+    let completions = Box<[(Result<ClipIndex, Error>) -> Void]>([])
+    let (state, defaults, suite) = try makeState(completions)
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    state.indexSources([a])
+    completions.value[0](.success(index(folder: a, files: [.front: "front.mp4"])))
+    await settle()
+    let before = state.playback.snapshot()
+
+    try Data("replaced".utf8).write(to: a.appendingPathComponent("front.mp4"))
+    state.reloadSources()
+    completions.value[1](.success(index(folder: a, files: [.front: "front.mp4"])))
+    await settle()
+    let after = state.playback.snapshot()
+    #expect(after.files == before.files)
+    #expect(after.loadEpoch != before.loadEpoch)
+    // The frame cache keys on the epoch, so frames of the old file cannot match.
+    let oldKey = PreviewFrameKey(loadEpoch: before.loadEpoch, path: before.files[.front]!.path, sampleIndex: 0)
+    let newKey = PreviewFrameKey(loadEpoch: after.loadEpoch, path: after.files[.front]!.path, sampleIndex: 0)
+    #expect(oldKey != newKey)
+    state.shutdownForTermination()
+  }
+
+  @Test func failedAndSupersededScansKeepTheLastValidRecording() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let a = root.url.appendingPathComponent("a", isDirectory: true)
+    let b = root.url.appendingPathComponent("b", isDirectory: true)
+    for folder in [a, b] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data("clip".utf8).write(to: folder.appendingPathComponent("front.mp4"))
+    }
+    let completions = Box<[(Result<ClipIndex, Error>) -> Void]>([])
+    let (state, defaults, suite) = try makeState(completions)
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    state.indexSources([a])
+    completions.value[0](.success(index(folder: a, files: [.front: "front.mp4"])))
+    await settle()
+    state.stepPlayback(by: 30)
+    let files = state.playback.files
+    let epoch = state.playback.loadEpoch
+    let seconds = state.currentSeconds
+
+    // Failed scan.
+    state.indexSources([b])
+    completions.value[1](.failure(ClipIndexError.noClipsFound))
+    await settle()
+    #expect(state.playback.files == files)
+    #expect(state.playback.loadEpoch == epoch)
+    #expect(state.currentSeconds == seconds)
+    #expect(state.clipSets.count == 1 && state.clipSets[0].files == files)
+
+    // Superseded scan: the first of two finishes after the second was requested.
+    state.indexSources([b])
+    state.indexSources([b])
+    completions.value[2](.success(index(folder: b, files: [.front: "front.mp4"])))
+    await settle()
+    #expect(state.playback.files == files)
+    #expect(state.playback.loadEpoch == epoch)
+    state.shutdownForTermination()
+  }
+}
+
+// MARK: - Texture lifetime (#14, preview)
+
+private final class FakeCommandBuffer: CompletionRegistering {
+  var handlers: [@Sendable () -> Void] = []
+  func registerCompletion(_ block: @escaping @Sendable () -> Void) { handlers.append(block) }
+  func complete() {
+    let run = handlers
+    handlers.removeAll()
+    run.forEach { $0() }
+  }
+}
+
+private final class FakeWrapper {}
+
+@MainActor
+struct PreviewTextureLifetimeTests {
+  @Test func wrappersSurviveReplacementAndAreReleasedOnlyAfterCompletion() {
+    let buffer = FakeCommandBuffer()
+    let gate = InFlightWorkGate(limit: 3)
+    #expect(gate.tryAcquire())
+    weak var weakWrapper: FakeWrapper?
+    do {
+      var wrapper: FakeWrapper? = FakeWrapper()
+      weakWrapper = wrapper
+      retainUntilCompletion([wrapper!], gate: gate, on: buffer)
+      // The decoder replaces its frame, a seek / source switch drops the cache:
+      // the cache's own reference goes away.
+      wrapper = nil
+    }
+    #expect(weakWrapper != nil, "owner must stay alive while the GPU may still sample it")
+    #expect(gate.count == 1)
+    buffer.complete()
+    #expect(weakWrapper == nil, "owner must be released once the command buffer completed")
+    #expect(gate.count == 0)
+  }
+
+  @Test func wrappersAreReleasedAtCompletionEvenIfTheSubmissionKeepsItsBlock() {
+    let buffer = FakeCommandBuffer()
+    weak var weakWrapper: FakeWrapper?
+    do {
+      let wrapper = FakeWrapper()
+      weakWrapper = wrapper
+      retainUntilCompletion([wrapper], on: buffer)
+    }
+    let kept = buffer.handlers // submission retains the block after running it
+    kept.forEach { $0() }
+    #expect(weakWrapper == nil)
+    withExtendedLifetime(kept) {}
+  }
+
+  @Test func teardownBeforeCompletionDoesNotReleaseInFlightOwners() {
+    let buffers = (0..<3).map { _ in FakeCommandBuffer() }
+    let gate = InFlightWorkGate(limit: 3)
+    var weakOwners: [WeakBox] = []
+    var holder: [FakeWrapper]? = []
+    for buffer in buffers {
+      #expect(gate.tryAcquire())
+      let w = FakeWrapper()
+      holder?.append(w)
+      weakOwners.append(WeakBox(w))
+      retainUntilCompletion([w], gate: gate, on: buffer)
+    }
+    holder = nil // renderer / cache torn down
+    #expect(weakOwners.allSatisfy { $0.value != nil })
+    #expect(!gate.tryAcquire(), "work in flight is bounded")
+    buffers[0].complete()
+    #expect(weakOwners[0].value == nil && weakOwners[1].value != nil)
+    #expect(gate.tryAcquire())
+    buffers[1].complete(); buffers[2].complete()
+    #expect(weakOwners.allSatisfy { $0.value == nil })
+  }
+
+  private final class WeakBox { weak var value: FakeWrapper?; init(_ v: FakeWrapper) { value = v } }
+
+  @Test func gateNeverGoesNegative() {
+    let gate = InFlightWorkGate(limit: 1)
+    gate.release()
+    #expect(gate.count == 0)
+    #expect(gate.tryAcquire())
+    #expect(!gate.tryAcquire())
+  }
+}
+
+// MARK: - Frame cache against synthetic frame-numbered clips (#12)
+
+/// 12 white/black 16 px blocks along the top edge encode the frame number
+/// (plus `offset`) in binary, so a decoded texture says which sample it shows.
+private enum FrameNumberedClip {
+  static let bits = 12
+
+  static func ffmpegURL() -> URL? {
+    ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+      .map { URL(fileURLWithPath: $0) }
+      .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+  }
+
+  static func make(at url: URL, seconds: Int, offset: Int) throws -> Bool {
+    guard let ffmpeg = ffmpegURL() else { return false }
+    var filters: [String] = []
+    for bit in 0..<bits {
+      filters.append("drawbox=x=\(bit * 16):y=0:w=16:h=16:color=white:t=fill:enable='bitand(n+\(offset)\\,\(1 << bit))'")
+    }
+    let process = Process()
+    process.executableURL = ffmpeg
+    process.arguments = [
+      "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=256x144:r=30:d=\(seconds)",
+      "-vf", filters.joined(separator: ","), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8",
+      "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0", url.path
+    ]
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus == 0 && FileManager.default.fileExists(atPath: url.path)
+  }
+
+  /// Decodes the frame number from the texture's top-left blocks.
+  static func number(of texture: MTLTexture) -> Int {
+    var pixels = [UInt8](repeating: 0, count: texture.width * 4)
+    texture.getBytes(&pixels, bytesPerRow: texture.width * 4, from: MTLRegionMake2D(0, 0, texture.width, 1), mipmapLevel: 0)
+    var value = 0
+    for bit in 0..<bits {
+      let x = bit * 16 + 8
+      let luma = Int(pixels[x * 4]) + Int(pixels[x * 4 + 1]) + Int(pixels[x * 4 + 2])
+      if luma > 3 * 128 { value |= 1 << bit }
+    }
+    return value
+  }
+}
+
+@MainActor
+struct PreviewFrameCacheSettlingTests {
+  private final class Fixture {
+    let dir: TemporaryDirectory
+    let front: URL
+    let back: URL
+    init(dir: TemporaryDirectory) {
+      self.dir = dir
+      front = dir.url.appendingPathComponent("front.mp4")
+      back = dir.url.appendingPathComponent("back.mp4")
+    }
+  }
+
+  private func makeFixture() throws -> Fixture? {
+    let dir = try TemporaryDirectory.make()
+    let fixture = Fixture(dir: dir)
+    guard try FrameNumberedClip.make(at: fixture.front, seconds: 45, offset: 0),
+          try FrameNumberedClip.make(at: fixture.back, seconds: 45, offset: 0) else {
+      try? dir.remove()
+      return nil
+    }
+    return fixture
+  }
+
+  private func snapshot(epoch: Int, generation: Int, seconds: Double, files: [Camera: URL]) -> PlaybackSnapshot {
+    PlaybackSnapshot(loadEpoch: epoch, seekGeneration: generation, itemSeconds: seconds, isPlaying: false,
+                     files: files, cameraDurations: files.mapValues { _ in 45 }, cameraFrameRates: files.mapValues { _ in 30 })
+  }
+
+  /// Polls like the draw loop until the cache has a frame for every camera.
+  private func settle(_ cache: PreviewFrameCache, _ snap: PlaybackSnapshot, cameras: [Camera]) async throws -> [Camera: Int] {
+    var numbers: [Camera: Int] = [:]
+    for _ in 0..<400 {
+      numbers.removeAll()
+      for camera in cameras {
+        if let frame = cache.frame(for: camera, snapshot: snap, onReady: {}) {
+          numbers[camera] = FrameNumberedClip.number(of: frame.texture)
+        }
+      }
+      if numbers.count == cameras.count { return numbers }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    return numbers
+  }
+
+  private func requireCache() throws -> PreviewFrameCache {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    return PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil)
+  }
+
+  @Test func backwardSeekSettlesOnTheSampleCoveringTheTargetForEveryCamera() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let cache = try requireCache()
+    let files: [Camera: URL] = [.front: fixture.front, .back: fixture.back]
+    let cameras: [Camera] = [.front, .back]
+
+    // 40 s is requested, then the scrub goes back to 10 s before it can finish.
+    for camera in cameras { _ = cache.frame(for: camera, snapshot: snapshot(epoch: 1, generation: 1, seconds: 40, files: files), onReady: {}) }
+    let settled = try await settle(cache, snapshot(epoch: 1, generation: 2, seconds: 10, files: files), cameras: cameras)
+    #expect(settled == [.front: 300, .back: 300])
+
+    // Late completions of the 40 s decode must not replace the settled frame.
+    try await Task.sleep(nanoseconds: 600_000_000)
+    for camera in cameras {
+      let frame = cache.frame(for: camera, snapshot: snapshot(epoch: 1, generation: 2, seconds: 10, files: files), onReady: {})
+      #expect(frame.map { FrameNumberedClip.number(of: $0.texture) } == 300)
+    }
+  }
+
+  @Test func reverseDirectionAndTargetsInOnePreviewBucketResolveToTheirOwnSamples() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let cache = try requireCache()
+    let files: [Camera: URL] = [.front: fixture.front]
+    var generation = 0
+    func at(_ seconds: Double) async throws -> Int? {
+      generation += 1
+      return try await settle(cache, snapshot(epoch: 1, generation: generation, seconds: seconds, files: files), cameras: [.front])[.front]
+    }
+    #expect(try await at(10.0) == 300)
+    #expect(try await at(10.05) == 301)   // same 1/12 s bucket as 10.0
+    #expect(try await at(10.0) == 300)    // paused step back
+    #expect(try await at(10.0 + 1.0 / 30.0 + 0.001) == 301)
+    #expect(try await at(30.0) == 900)
+    #expect(try await at(29.9) == 897)
+    // Direction changes while decodes are pending: only the last request counts.
+    for seconds in [20.0, 5.0, 25.0, 12.0] {
+      generation += 1
+      _ = cache.frame(for: .front, snapshot: snapshot(epoch: 1, generation: generation, seconds: seconds, files: files), onReady: {})
+    }
+    let final = try await settle(cache, snapshot(epoch: 1, generation: generation, seconds: 12.0, files: files), cameras: [.front])
+    #expect(final[.front] == 360)
+  }
+
+  @Test func replacedFileAtTheSamePathNeverReturnsCachedFramesOfTheOldFile() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let cache = try requireCache()
+    let files: [Camera: URL] = [.front: fixture.front]
+    let old = try await settle(cache, snapshot(epoch: 1, generation: 1, seconds: 10, files: files), cameras: [.front])
+    #expect(old[.front] == 300)
+
+    // Same path, different footage (numbering offset 1000), same duration.
+    try FileManager.default.removeItem(at: fixture.front)
+    #expect(try FrameNumberedClip.make(at: fixture.front, seconds: 45, offset: 1000))
+
+    // New load epoch: the very first answer is either pending or the new file, never 300.
+    let first = cache.frame(for: .front, snapshot: snapshot(epoch: 2, generation: 2, seconds: 10, files: files), onReady: {})
+    #expect(first == nil)
+    let new = try await settle(cache, snapshot(epoch: 2, generation: 2, seconds: 10, files: files), cameras: [.front])
+    #expect(new[.front] == 1300)
+  }
+}

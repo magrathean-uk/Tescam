@@ -49,9 +49,7 @@ struct MetalPlayerView: UIViewRepresentable {
     renderer.previewLayoutMode = previewLayoutMode
     renderer.focusedCamera = focusedCamera
     renderer.naturalSizes = naturalSizes
-    renderer.itemTimeProvider = { playback.currentItemTime() }
-    renderer.fileURLsProvider = { playback.files }
-    renderer.cameraDurationsProvider = { playback.cameraDurations }
+    renderer.snapshotProvider = { [playback] in playback.snapshot() }
   }
 
   final class Coordinator: NSObject {

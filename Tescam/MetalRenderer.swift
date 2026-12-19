@@ -3,28 +3,47 @@ import Metal
 import MetalKit
 import AVFoundation
 
+/// A decoded preview frame together with whatever must stay alive while the GPU
+/// samples it. `owner` is the Core Video wrapper (`CVMetalTexture`) for
+/// zero-copy frames; the texture is only valid while that wrapper lives.
+struct PreviewFrame {
+  let texture: MTLTexture
+  /// Presentation time of the sample this frame really shows.
+  let sampleTime: Double
+  let sampleIndex: Int
+  let owner: AnyObject?
+}
+
 protocol PreviewFrameCaching: AnyObject {
-  func texture(
+  /// The frame to draw for `camera` at the snapshot's time, or nil while the
+  /// right frame is not ready (draw black, never a frame from another time,
+  /// file or recording). `onReady` fires when a decode finishes.
+  func frame(
     for camera: Camera,
-    at itemTime: CMTime,
-    from fileURLs: [Camera: URL],
-    cameraDurations: [Camera: Double],
-    previousTexture: MTLTexture?,
+    snapshot: PlaybackSnapshot,
     onReady: @escaping () -> Void
-  ) -> MTLTexture?
+  ) -> PreviewFrame?
 
   func invalidate(camera: Camera)
+  func invalidateAll()
 }
 
 private final class PreviewImageResultBox: @unchecked Sendable {
   nonisolated(unsafe) var image: CGImage?
+  nonisolated(unsafe) var actualTime: CMTime = .invalid
 }
 
 final class PreviewFrameCache: PreviewFrameCaching {
+  private struct ShownFrame {
+    let epoch: Int
+    let path: String
+    let frame: PreviewFrame
+  }
+
   private let textureLoader: MTKTextureLoader
   // Sequential-decode path (zero-copy AVAssetReader -> CVMetalTextureCache) used
-  // during linear playback; falls back to the image-generator path below for
-  // seeks/scrubs/backward motion. nil when no Metal device was supplied (tests).
+  // during linear playback; the image-generator path below serves every paused,
+  // seeked or scrubbed position exactly. nil when no Metal device was supplied (tests).
   private let device: MTLDevice?
   private let metalTextureCache: CVMetalTextureCache?
   private var sequentialDecoders: [Camera: SequentialCameraDecoder] = [:]
@@ -37,11 +56,14 @@ final class PreviewFrameCache: PreviewFrameCaching {
   private let decodeQueue = DispatchQueue(label: "com.magrathean.Tescam.preview-cache", qos: .userInitiated, attributes: .concurrent)
   private let cacheLock = NSLock()
   private let generatorLock = NSLock()
-  private var pendingFrameKeys: Set<String> = []
-  private var queuedFrameKeysByCamera: [Camera: String] = [:]
-  private var lastFrameKeysByCamera: [Camera: String] = [:]
-  private var cachedTextures: [String: MTLTexture] = [:]
-  private var cachedTextureOrder: [String] = []
+  // Loaded-footage identity the cache currently serves. A different epoch means
+  // other files (or the same paths, replaced): everything decoded so far is dropped.
+  private var activeEpoch: Int?
+  private var shownByCamera: [Camera: ShownFrame] = [:]
+  private var pendingFrameKeys: Set<PreviewFrameKey> = []
+  private var queuedFrameKeysByCamera: [Camera: PreviewFrameKey] = [:]
+  private var cachedFrames: [PreviewFrameKey: PreviewFrame] = [:]
+  private var cachedFrameOrder: [PreviewFrameKey] = []
   private var cachedTextureBytes = 0
   private let maxCachedTextureCount = 90
   // Byte ceiling on the texture cache. 90 full-res BGRA frames can be ~1.9 GB;
@@ -51,7 +73,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
   // corrupt/truncated clip would otherwise be re-queued on every 30 Hz draw
   // (an unbounded decode spin); this backs each failed key off to one retry
   // per interval and lets the tile fall back to black instead of a stale frame.
-  private var failedFrameKeys: [String: Date] = [:]
+  private var failedFrameKeys: [PreviewFrameKey: Date] = [:]
   private let failedFrameRetryInterval: TimeInterval = 1.0
 
   init(textureLoader: MTKTextureLoader, device: MTLDevice? = nil) {
@@ -74,129 +96,204 @@ final class PreviewFrameCache: PreviewFrameCaching {
     return decoder
   }
 
-  func texture(
+  func frame(
     for camera: Camera,
-    at itemTime: CMTime,
-    from fileURLs: [Camera: URL],
-    cameraDurations: [Camera: Double],
-    previousTexture: MTLTexture?,
+    snapshot: PlaybackSnapshot,
     onReady: @escaping () -> Void
-  ) -> MTLTexture? {
-    guard let url = fileURLs[camera] else {
+  ) -> PreviewFrame? {
+    adoptEpoch(snapshot.loadEpoch)
+
+    guard let url = snapshot.files[camera] else {
       invalidate(camera: camera)
       return nil
     }
 
-    let seconds = max(0, itemTime.seconds.isFinite ? itemTime.seconds : 0)
-    if let duration = cameraDurations[camera], seconds > duration + (1.0 / 30.0) {
+    let seconds = max(0, snapshot.itemSeconds.isFinite ? snapshot.itemSeconds : 0)
+    let interval = PreviewFrameTiming.frameInterval(frameRate: snapshot.cameraFrameRates[camera])
+    if let duration = snapshot.cameraDurations[camera], seconds > duration + (1.0 / 30.0) {
       invalidate(camera: camera)
       return nil
     }
 
-    // Sequential-decode fast path for linear playback: when time advances
-    // forward by a small step within the same clip, drive a per-camera
-    // AVAssetReader that decodes in order and hands back zero-copy textures.
-    // This delivers native-frame-rate playback without the per-frame
-    // random-access GOP decode + main-thread upload the generator path does.
-    if let decoder = sequentialDecoder(for: camera) {
+    let epoch = snapshot.loadEpoch
+    let index = PreviewFrameTiming.sampleIndex(at: seconds, interval: interval)
+    let key = PreviewFrameKey(loadEpoch: epoch, path: url.path, sampleIndex: index)
+
+    // The frame already on screen is exactly the sample covering this time.
+    let shown = shownFrame(for: camera, epoch: epoch, path: url.path)
+    if let shown, shown.frame.sampleIndex == index {
+      return shown.frame
+    }
+
+    // Sequential-decode fast path, only while playing. Paused, stepped and
+    // scrubbed positions always take the exact path below so they settle on the
+    // sample covering the requested time. Time moving forward by a small step
+    // within one clip drives a per-camera AVAssetReader that decodes in order.
+    var holdable: PreviewFrame?
+    if snapshot.isPlaying, let decoder = sequentialDecoder(for: camera) {
       let previousLinear = lastLinearTime[camera]
-      let sameClip = decoder.currentURL == url
-      let isLinearForward = sameClip
+      let isLinearForward = decoder.currentURL == url
         && previousLinear != nil
         && seconds >= (previousLinear! - 0.05)
         && (seconds - previousLinear!) < 1.0
+      lastLinearTime[camera] = seconds
       if isLinearForward {
-        lastLinearTime[camera] = seconds
-        if let texture = decoder.requestTexture(url: url, at: seconds, onReady: onReady) {
-          lastFrameKeysByCamera[camera] = nil
-          return texture
+        if let decoded = decoder.requestFrame(url: url, at: seconds, interval: interval, onReady: onReady) {
+          setShown(decoded, camera: camera, epoch: epoch, path: url.path)
+          return decoded
         }
-        return previousTexture
+        // The decoder is still catching up: a frame behind the target may stay
+        // for now, a frame ahead of it never.
+        if let shown, PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: shown.frame.sampleTime, target: seconds) {
+          return shown.frame
+        }
       } else {
-        // New clip / seek / scrub-backward: position the reader here for the
-        // playback that will follow, and serve this instant from the generator
-        // path below (fast and tolerant of arbitrary times).
+        // New clip / seek / resume: position the reader here for the playback
+        // that follows; this instant is served by the exact path below.
         decoder.reposition(url: url, at: seconds)
-        lastLinearTime[camera] = seconds
+        holdable = shown.flatMap {
+          PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: $0.frame.sampleTime, target: seconds) ? $0.frame : nil
+        }
       }
+    } else {
+      lastLinearTime[camera] = nil
     }
 
-    let bucket = Int((seconds * 12.0).rounded(.down))
-    let frameKey = "\(url.path)#\(bucket)"
-    if lastFrameKeysByCamera[camera] == frameKey {
-      return previousTexture
-    }
-    if let texture = cachedTexture(for: frameKey) {
-      lastFrameKeysByCamera[camera] = frameKey
-      return texture
+    if let cached = cachedFrame(for: key) {
+      setShown(cached, camera: camera, epoch: epoch, path: url.path)
+      return cached
     }
 
     // If this exact frame recently failed to decode, don't re-queue it on every
-    // draw. Show black (not the previous clip's stale frame) until the backoff
-    // window elapses, then allow a single retry.
-    if let failedAt = recentDecodeFailure(for: frameKey) {
+    // draw. Show black (not another time's frame) until the backoff window
+    // elapses, then allow a single retry.
+    if let failedAt = recentDecodeFailure(for: key) {
       if Date().timeIntervalSince(failedAt) < failedFrameRetryInterval {
+        clearShown(camera)
         return nil
       }
-      clearDecodeFailure(for: frameKey)
+      clearDecodeFailure(for: key)
     }
 
-    queuePreviewDecode(camera: camera, frameKey: frameKey, url: url, seconds: seconds, onReady: onReady)
-    return previousTexture
+    queuePreviewDecode(camera: camera, key: key, url: url, interval: interval, onReady: onReady)
+    // Pending: nothing wrong may stand in for the requested sample.
+    return holdable
   }
 
   func invalidate(camera: Camera) {
     cacheLock.lock()
-    lastFrameKeysByCamera[camera] = nil
+    shownByCamera[camera] = nil
     queuedFrameKeysByCamera[camera] = nil
     cacheLock.unlock()
     lastLinearTime[camera] = nil
     sequentialDecoders[camera]?.tearDown()
   }
 
+  func invalidateAll() {
+    cacheLock.lock()
+    activeEpoch = nil
+    shownByCamera.removeAll()
+    queuedFrameKeysByCamera.removeAll()
+    pendingFrameKeys.removeAll()
+    cachedFrames.removeAll()
+    cachedFrameOrder.removeAll()
+    cachedTextureBytes = 0
+    failedFrameKeys.removeAll()
+    cacheLock.unlock()
+    // Generators hold an asset per path: a file replaced at the same path
+    // must be opened afresh.
+    generatorLock.lock()
+    fallbackGenerators.removeAll()
+    generatorOrder.removeAll()
+    generatorLock.unlock()
+    lastLinearTime.removeAll()
+    for decoder in sequentialDecoders.values { decoder.tearDown() }
+  }
+
+  /// Retire every frame, pending request and reader that belongs to other footage.
+  private func adoptEpoch(_ epoch: Int) {
+    cacheLock.lock()
+    let current = activeEpoch
+    cacheLock.unlock()
+    guard current != epoch else { return }
+    invalidateAll()
+    cacheLock.lock()
+    activeEpoch = epoch
+    cacheLock.unlock()
+  }
+
+  private func shownFrame(for camera: Camera, epoch: Int, path: String) -> ShownFrame? {
+    cacheLock.lock()
+    defer { cacheLock.unlock() }
+    guard let shown = shownByCamera[camera], shown.epoch == epoch, shown.path == path else { return nil }
+    return shown
+  }
+
+  private func setShown(_ frame: PreviewFrame, camera: Camera, epoch: Int, path: String) {
+    cacheLock.lock()
+    shownByCamera[camera] = ShownFrame(epoch: epoch, path: path, frame: frame)
+    cacheLock.unlock()
+  }
+
+  private func clearShown(_ camera: Camera) {
+    cacheLock.lock()
+    shownByCamera[camera] = nil
+    cacheLock.unlock()
+  }
+
   private func queuePreviewDecode(
     camera: Camera,
-    frameKey: String,
+    key: PreviewFrameKey,
     url: URL,
-    seconds: Double,
+    interval: Double,
     onReady: @escaping () -> Void
   ) {
-    guard beginQueuedDecode(camera: camera, frameKey: frameKey) else { return }
+    guard beginQueuedDecode(camera: camera, key: key) else { return }
 
     decodeQueue.async { [weak self] in
       guard let self else { return }
-      guard self.shouldDecode(camera: camera, frameKey: frameKey) else {
-        self.finishQueuedDecode(camera: camera, frameKey: frameKey)
+      // A newer request for this camera (rapid scrub, direction change, new
+      // footage) supersedes this one before any work starts.
+      guard self.shouldDecode(camera: camera, key: key) else {
+        self.finishQueuedDecode(camera: camera, key: key)
         return
       }
 
-      let image = self.copyPreviewImage(url: url, seconds: seconds)
+      let decoded = self.copyPreviewImage(url: url, sampleIndex: key.sampleIndex, interval: interval)
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         defer {
-          self.finishQueuedDecode(camera: camera, frameKey: frameKey)
+          self.finishQueuedDecode(camera: camera, key: key)
           onReady()
         }
 
-        guard let image,
+        guard let decoded,
               let texture = try? self.textureLoader.newTexture(
-                cgImage: image,
+                cgImage: decoded.image,
                 options: [MTKTextureLoader.Option.SRGB: false]
               )
         else {
           // Decode/upload failed — record it so the draw loop backs off
           // instead of re-queuing this frame 30 times a second.
-          self.recordDecodeFailure(for: frameKey)
+          self.recordDecodeFailure(for: key)
           return
         }
 
-        self.clearDecodeFailure(for: frameKey)
-        self.storeCachedTexture(texture, for: frameKey)
+        self.clearDecodeFailure(for: key)
+        // Stored under its own identity: a late completion can only ever be
+        // found by a request for the same recording, file and sample.
+        self.storeCachedFrame(
+          PreviewFrame(texture: texture, sampleTime: decoded.actualTime, sampleIndex: key.sampleIndex, owner: nil),
+          for: key
+        )
       }
     }
   }
 
-  private func copyPreviewImage(url: URL, seconds: Double) -> CGImage? {
+  /// Exact decode of one sample: zero tolerance, asked for in the middle of the
+  /// sample's interval. The image is accepted only if the generator reports a
+  /// time within one interval of the request.
+  private func copyPreviewImage(url: URL, sampleIndex: Int, interval: Double) -> (image: CGImage, actualTime: Double)? {
     generatorLock.lock()
     let generator: PreviewImageGeneratorBox
     if let existing = fallbackGenerators[url] {
@@ -204,13 +301,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
       generatorOrder.removeAll { $0 == url }
       generatorOrder.append(url)
     } else {
-      let asset = AVURLAsset(url: url)
-      // Half a frame (~1 cache bucket) instead of ±1.0s. The old 1-second
-      // tolerance let adjacent camera tiles show frames up to ~2s apart while
-      // presented as simultaneous — wrong for incident review. The remaining
-      // small ladder only covers keyframe-sparse clips.
-      let tolerance = CMTime(value: 1, timescale: 48)
-      let box = PreviewImageGeneratorBox(asset: asset, tolerance: tolerance)
+      let box = PreviewImageGeneratorBox(asset: AVURLAsset(url: url))
       fallbackGenerators[url] = box
       generatorOrder.append(url)
       while generatorOrder.count > maxGenerators {
@@ -221,75 +312,81 @@ final class PreviewFrameCache: PreviewFrameCaching {
     }
     generatorLock.unlock()
 
-    let attempts = [seconds, max(0, seconds - 1.0 / 24.0), seconds + 1.0 / 24.0, seconds + 1.0 / 12.0]
-    for candidate in attempts {
-      if let image = waitForImage(from: generator, at: CMTime(seconds: candidate, preferredTimescale: 600)) {
-        return image
-      }
+    let requested = PreviewFrameTiming.requestTime(forSample: sampleIndex, interval: interval)
+    let result = waitForImage(from: generator, at: CMTime(seconds: requested, preferredTimescale: 6000))
+    guard let image = result.image, result.actualTime.isValid else { return nil }
+    let actual = result.actualTime.seconds
+    guard PreviewFrameTiming.decodedFrameMatches(actual: actual, requested: requested, interval: interval) else {
+      return nil
     }
-    return nil
+    return (image, actual)
   }
 
-  private func waitForImage(from generator: PreviewImageGeneratorBox, at time: CMTime) -> CGImage? {
+  private func waitForImage(from generator: PreviewImageGeneratorBox, at time: CMTime) -> PreviewImageResultBox {
     let semaphore = DispatchSemaphore(value: 0)
     let resultBox = PreviewImageResultBox()
     Task.detached(priority: .userInitiated) {
-      resultBox.image = await generator.image(at: time)
+      if let generated = await generator.image(at: time) {
+        resultBox.image = generated.image
+        resultBox.actualTime = generated.actualTime
+      }
       semaphore.signal()
     }
     semaphore.wait()
-    return resultBox.image
+    return resultBox
   }
 
-  private func beginQueuedDecode(camera: Camera, frameKey: String) -> Bool {
+  private func beginQueuedDecode(camera: Camera, key: PreviewFrameKey) -> Bool {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    queuedFrameKeysByCamera[camera] = frameKey
-    if pendingFrameKeys.contains(frameKey) {
+    queuedFrameKeysByCamera[camera] = key
+    if pendingFrameKeys.contains(key) {
       return false
     }
-    pendingFrameKeys.insert(frameKey)
+    pendingFrameKeys.insert(key)
     return true
   }
 
-  private func shouldDecode(camera: Camera, frameKey: String) -> Bool {
+  private func shouldDecode(camera: Camera, key: PreviewFrameKey) -> Bool {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    return queuedFrameKeysByCamera[camera] == frameKey
+    return queuedFrameKeysByCamera[camera] == key
   }
 
-  private func finishQueuedDecode(camera: Camera, frameKey: String) {
+  private func finishQueuedDecode(camera: Camera, key: PreviewFrameKey) {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    pendingFrameKeys.remove(frameKey)
-    if queuedFrameKeysByCamera[camera] == frameKey {
+    pendingFrameKeys.remove(key)
+    if queuedFrameKeysByCamera[camera] == key {
       queuedFrameKeysByCamera[camera] = nil
     }
   }
 
-  private func cachedTexture(for frameKey: String) -> MTLTexture? {
+  private func cachedFrame(for key: PreviewFrameKey) -> PreviewFrame? {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    return cachedTextures[frameKey]
+    return cachedFrames[key]
   }
 
-  private func storeCachedTexture(_ texture: MTLTexture, for frameKey: String) {
+  private func storeCachedFrame(_ frame: PreviewFrame, for key: PreviewFrameKey) {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    if let existing = cachedTextures[frameKey] {
-      cachedTextureBytes -= Self.textureByteSize(existing)
+    // Footage was replaced while this decode ran: its identity is gone.
+    guard key.loadEpoch == activeEpoch else { return }
+    if let existing = cachedFrames[key] {
+      cachedTextureBytes -= Self.textureByteSize(existing.texture)
     }
-    cachedTextures[frameKey] = texture
-    cachedTextureBytes += Self.textureByteSize(texture)
-    cachedTextureOrder.removeAll { $0 == frameKey }
-    cachedTextureOrder.append(frameKey)
+    cachedFrames[key] = frame
+    cachedTextureBytes += Self.textureByteSize(frame.texture)
+    cachedFrameOrder.removeAll { $0 == key }
+    cachedFrameOrder.append(key)
     // Evict by count AND by total bytes — 90 full-res BGRA frames can exceed
     // 1.9 GB, so the byte ceiling is the real bound. Keep at least one frame.
-    while cachedTextureOrder.count > 1,
-          cachedTextureOrder.count > maxCachedTextureCount || cachedTextureBytes > maxCachedTextureBytes {
-      let oldest = cachedTextureOrder.removeFirst()
-      if let evicted = cachedTextures.removeValue(forKey: oldest) {
-        cachedTextureBytes -= Self.textureByteSize(evicted)
+    while cachedFrameOrder.count > 1,
+          cachedFrameOrder.count > maxCachedTextureCount || cachedTextureBytes > maxCachedTextureBytes {
+      let oldest = cachedFrameOrder.removeFirst()
+      if let evicted = cachedFrames.removeValue(forKey: oldest) {
+        cachedTextureBytes -= Self.textureByteSize(evicted.texture)
       }
     }
   }
@@ -299,10 +396,11 @@ final class PreviewFrameCache: PreviewFrameCaching {
     max(0, texture.width * texture.height * 4)
   }
 
-  private func recordDecodeFailure(for frameKey: String) {
+  private func recordDecodeFailure(for key: PreviewFrameKey) {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    failedFrameKeys[frameKey] = Date()
+    guard key.loadEpoch == activeEpoch else { return }
+    failedFrameKeys[key] = Date()
     // Keep the failure map bounded; drop entries already past their backoff.
     if failedFrameKeys.count > 256 {
       let now = Date()
@@ -310,31 +408,35 @@ final class PreviewFrameCache: PreviewFrameCaching {
     }
   }
 
-  private func recentDecodeFailure(for frameKey: String) -> Date? {
+  private func recentDecodeFailure(for key: PreviewFrameKey) -> Date? {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    return failedFrameKeys[frameKey]
+    return failedFrameKeys[key]
   }
 
-  private func clearDecodeFailure(for frameKey: String) {
+  private func clearDecodeFailure(for key: PreviewFrameKey) {
     cacheLock.lock()
     defer { cacheLock.unlock() }
-    failedFrameKeys.removeValue(forKey: frameKey)
+    failedFrameKeys.removeValue(forKey: key)
   }
 }
 
 private actor PreviewImageGeneratorBox {
   private let generator: AVAssetImageGenerator
 
-  init(asset: AVAsset, tolerance: CMTime) {
+  init(asset: AVAsset) {
     generator = AVAssetImageGenerator(asset: asset)
     generator.appliesPreferredTrackTransform = true
-    generator.requestedTimeToleranceBefore = tolerance
-    generator.requestedTimeToleranceAfter = tolerance
+    // Exact: the sample covering the requested time, not a nearby keyframe.
+    // (A half-frame tolerance let a scrub back land on a later sample.)
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
   }
 
-  func image(at time: CMTime) async -> CGImage? {
-    try? await generator.image(at: time).image
+  /// The image and the time of the sample it really shows.
+  func image(at time: CMTime) async -> (image: CGImage, actualTime: CMTime)? {
+    guard let result = try? await generator.image(at: time) else { return nil }
+    return (result.image, result.actualTime)
   }
 }
 
@@ -343,6 +445,9 @@ private actor PreviewImageGeneratorBox {
 /// publishes the most recent frame at/just-before the requested time as a
 /// zero-copy Metal texture (via `CVMetalTextureCache`). Returning nil is safe —
 /// `PreviewFrameCache` falls back to its image-generator path.
+///
+/// Every `reposition`/`tearDown` starts a new generation. Frames decoded under
+/// an older generation are discarded, never published.
 private final class SequentialCameraDecoder {
   private let textureCache: CVMetalTextureCache
   private let queue = DispatchQueue(label: "com.magrathean.Tescam.seq-decoder", qos: .userInitiated)
@@ -350,8 +455,11 @@ private final class SequentialCameraDecoder {
 
   // Lock-guarded state shared with the main (draw) thread.
   private var _currentURL: URL?
-  private var current: (time: Double, texture: MTLTexture, retain: CVMetalTexture)?
+  private var current: PreviewFrame?
   private var decoding = false
+  private var generation = 0
+  private var pendingReposition: (url: URL, seconds: Double)?
+  private var pendingTearDown = false
 
   // Decode-thread-only state.
   private var reader: AVAssetReader?
@@ -368,90 +476,130 @@ private final class SequentialCameraDecoder {
     return _currentURL
   }
 
-  /// Returns the most recent decoded texture (or nil) and schedules a forward
-  /// decode toward `target`. Non-blocking; safe to call every draw.
-  func requestTexture(url: URL, at target: Double, onReady: @escaping () -> Void) -> MTLTexture? {
+  /// Returns the latest decoded frame if it is at or before `target`, and
+  /// schedules a forward decode toward `target`. Non-blocking; safe to call
+  /// every draw. A frame after `target` is never returned.
+  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping () -> Void) -> PreviewFrame? {
     lock.lock()
-    let tex = current?.texture
-    let needAdvance = (_currentURL == url) && (current == nil || current!.time < target - 0.001)
+    guard _currentURL == url else { lock.unlock(); return nil }
+    let frame = current.flatMap { $0.sampleTime <= target + interval * 0.05 ? $0 : nil }
+    let needAdvance = current == nil || current!.sampleTime < target - 0.001
     let willDispatch = needAdvance && !decoding
-    if willDispatch { decoding = true }
-    lock.unlock()
-
-    if willDispatch {
-      queue.async { [weak self] in self?.advance(url: url, to: target, onReady: onReady) }
-    }
-    return tex
-  }
-
-  /// Point the reader at `seconds` in `url` for the playback that follows a
-  /// seek / clip change. The instant itself is served by the generator path.
-  func reposition(url: URL, at seconds: Double) {
-    lock.lock()
-    let sameURL = (_currentURL == url)
-    _currentURL = url
-    if !sameURL { current = nil }
-    let willDispatch = !decoding
+    let startedGeneration = generation
     if willDispatch { decoding = true }
     lock.unlock()
 
     if willDispatch {
       queue.async { [weak self] in
-        guard let self else { return }
-        self.recreateReader(url: url, at: seconds)
-        self.lock.lock(); self.decoding = false; self.lock.unlock()
+        self?.advance(url: url, to: target, interval: interval, generation: startedGeneration, onReady: onReady)
       }
+    }
+    return frame
+  }
+
+  /// Point the reader at `seconds` in `url` for the playback that follows a
+  /// seek / clip change. Always takes effect: if the reader is busy the request
+  /// is applied as soon as its current step ends, and any frame it produced for
+  /// the old position is discarded.
+  func reposition(url: URL, at seconds: Double) {
+    lock.lock()
+    generation += 1
+    _currentURL = url
+    current = nil
+    pendingReposition = (url, seconds)
+    let willDispatch = !decoding
+    if willDispatch { decoding = true }
+    lock.unlock()
+
+    if willDispatch {
+      queue.async { [weak self] in self?.drainRepositions() }
     }
   }
 
   func tearDown() {
-    queue.async { [weak self] in
-      guard let self else { return }
-      self.reader?.cancelReading()
-      self.reader = nil
-      self.output = nil
-      self.readerURL = nil
-      self.pending = nil
-      self.lock.lock()
-      self.current = nil
-      self._currentURL = nil
-      self.decoding = false
-      self.lock.unlock()
+    lock.lock()
+    generation += 1
+    current = nil
+    _currentURL = nil
+    pendingReposition = nil
+    pendingTearDown = true
+    let willDispatch = !decoding
+    if willDispatch { decoding = true }
+    lock.unlock()
+
+    if willDispatch {
+      queue.async { [weak self] in self?.drainRepositions() }
     }
   }
 
   // MARK: - Decode thread
 
-  private func advance(url: URL, to target: Double, onReady: @escaping () -> Void) {
+  /// Runs with `decoding == true`; applies queued repositions/teardowns until
+  /// none are left, then clears the flag.
+  private func drainRepositions() {
+    while true {
+      lock.lock()
+      let request = pendingReposition
+      let tearDown = pendingTearDown
+      pendingReposition = nil
+      pendingTearDown = false
+      if request == nil && !tearDown {
+        decoding = false
+        lock.unlock()
+        return
+      }
+      lock.unlock()
+      if tearDown {
+        reader?.cancelReading()
+        reader = nil; output = nil; readerURL = nil; pending = nil
+      }
+      if let request {
+        recreateReader(url: request.url, at: request.seconds)
+      }
+    }
+  }
+
+  private func advance(url: URL, to target: Double, interval: Double, generation startedGeneration: Int, onReady: @escaping () -> Void) {
     if readerURL != url {
       recreateReader(url: url, at: target)
     }
-    guard let output, let reader, reader.status == .reading else {
-      lock.lock(); decoding = false; lock.unlock()
-      return
-    }
     var produced = false
-    let epsilon = 1.0 / 120.0
-    while true {
-      let sample = pending ?? output.copyNextSampleBuffer()
-      pending = nil
-      guard let sample else { break } // EOF: keep the last frame
-      let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-      guard pts.isFinite else { continue }
-      if pts <= target + epsilon {
-        if let imageBuffer = CMSampleBufferGetImageBuffer(sample),
-           let made = makeTexture(from: imageBuffer) {
-          lock.lock()
-          current = (pts, made.texture, made.retain)
-          lock.unlock()
-          produced = true
+    if let output, let reader, reader.status == .reading {
+      let epsilon = interval * 0.25
+      while true {
+        lock.lock(); let superseded = generation != startedGeneration; lock.unlock()
+        if superseded { break }
+        let sample = pending ?? output.copyNextSampleBuffer()
+        pending = nil
+        guard let sample else { break } // EOF: keep the last frame
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        guard pts.isFinite else { continue }
+        if pts <= target + epsilon {
+          if let imageBuffer = CMSampleBufferGetImageBuffer(sample),
+             let made = makeTexture(from: imageBuffer) {
+            lock.lock()
+            if generation == startedGeneration {
+              current = PreviewFrame(
+                texture: made.texture,
+                sampleTime: pts,
+                sampleIndex: PreviewFrameTiming.sampleIndex(at: pts, interval: interval),
+                owner: made.retain
+              )
+              produced = true
+            }
+            lock.unlock()
+          }
+        } else {
+          pending = sample // future frame; consume on the next advance
+          break
         }
-      } else {
-        pending = sample // future frame; consume on the next advance
-        break
       }
     }
-    lock.lock(); decoding = false; lock.unlock()
+    lock.lock()
+    let hasQueuedWork = pendingReposition != nil || pendingTearDown
+    if !hasQueuedWork { decoding = false }
+    lock.unlock()
+    if hasQueuedWork { drainRepositions() }
     if produced { DispatchQueue.main.async { onReady() } }
   }
 
@@ -509,6 +657,15 @@ private final class SequentialCameraDecoder {
   }
 }
 
+/// Adapts a Metal command buffer to `CompletionRegistering`.
+struct MetalCommandBufferCompletion: CompletionRegistering {
+  let commandBuffer: MTLCommandBuffer
+
+  func registerCompletion(_ block: @escaping @Sendable () -> Void) {
+    commandBuffer.addCompletedHandler { _ in block() }
+  }
+}
+
 final class MetalRenderer: NSObject, MTKViewDelegate {
   private let device: MTLDevice
   private let commandQueue: MTLCommandQueue
@@ -524,11 +681,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   var previewLayoutMode: PreviewLayoutMode = .grid
   var focusedCamera: Camera?
   var naturalSizes: [Camera: CGSize] = [:]
-  var itemTimeProvider: (() -> CMTime)?
-  var fileURLsProvider: (() -> [Camera: URL])?
-  var cameraDurationsProvider: (() -> [Camera: Double])?
+  var snapshotProvider: (() -> PlaybackSnapshot)?
 
-  private var lastTextures: [Camera: MTLTexture] = [:]
+  /// Bounds command buffers in flight so frame owners cannot pile up behind a slow GPU.
+  private let inFlight = InFlightWorkGate(limit: 3)
+  private var lastFrames: [Camera: PreviewFrame] = [:]
 
   init?(mtkView: MTKView) {
     guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -605,30 +762,25 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   func draw(in view: MTKView) {
     guard let drawable = view.currentDrawable,
           let pass = view.currentRenderPassDescriptor else { return }
+    // Skip this tick rather than block the main thread when the GPU is behind.
+    guard inFlight.tryAcquire() else { return }
+    var submitted = false
+    defer { if !submitted { inFlight.release() } }
 
-    let itemTime = itemTimeProvider?() ?? .zero
-    let fileURLs = fileURLsProvider?() ?? [:]
-    let cameraDurations = cameraDurationsProvider?() ?? [:]
+    let snapshot = snapshotProvider?() ?? PlaybackSnapshot()
+    let onReady: () -> Void = { [weak view] in
+      guard let view else { return }
+      #if os(macOS)
+      view.needsDisplay = true
+      #else
+      view.setNeedsDisplay()
+      #endif
+    }
     for camera in cameraOrder {
-      let onReady: () -> Void = { [weak view] in
-        guard let view else { return }
-        #if os(macOS)
-        view.needsDisplay = true
-        #else
-        view.setNeedsDisplay()
-        #endif
-      }
-      if let texture = frameCache.texture(
-        for: camera,
-        at: itemTime,
-        from: fileURLs,
-        cameraDurations: cameraDurations,
-        previousTexture: lastTextures[camera],
-        onReady: onReady
-      ) {
-        lastTextures[camera] = texture
+      if let frame = frameCache.frame(for: camera, snapshot: snapshot, onReady: onReady) {
+        lastFrames[camera] = frame
       } else {
-        lastTextures[camera] = nil
+        lastFrames[camera] = nil
       }
     }
 
@@ -645,7 +797,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     let viewports = previewViewports(in: viewSize)
 
     for (camera, tileViewport) in viewports {
-      let texture = lastTextures[camera] ?? blackTexture
+      let texture = lastFrames[camera]?.texture ?? blackTexture
       let viewport = aspectFitViewport(
         tile: tileViewport,
         textureWidth: texture.width,
@@ -657,6 +809,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     }
 
     encoder.endEncoding()
+    // Every frame this command buffer samples keeps its Core Video wrapper
+    // alive until the GPU has finished with it, however the cache, a seek, a
+    // source switch or view teardown replaces it in the meantime.
+    let owners: [AnyObject] = viewports.compactMap { lastFrames[$0.0]?.owner }
+    retainUntilCompletion(owners, gate: inFlight, on: MetalCommandBufferCompletion(commandBuffer: commandBuffer))
+    submitted = true
     commandBuffer.present(drawable)
     commandBuffer.commit()
   }

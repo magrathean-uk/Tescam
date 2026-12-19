@@ -429,6 +429,13 @@ final class AppState: ObservableObject {
   private var telemetryTimeline: TelemetryTimeline?
   private var telemetryURL: URL?
   private var telemetryRouteByURL: [URL: [TelemetryRoutePoint]] = [:]
+  /// Bumped whenever telemetry is cleared or reloaded, so a parse that finishes
+  /// for retired footage (even at an identical path) cannot publish.
+  private var telemetryLoadToken = 0
+  /// Set when a new index is adopted: the controller still holds the previous
+  /// recording's files, which must be replaced even if the first segment looks
+  /// identical (same index, offset and duration).
+  private var playbackNeedsReload = false
 
   init(sourceStore: SourceStore = SourceStore(), scanRunner: @escaping ScanRunner = { urls, policy, progress, completion in
     let scanTimeZone = TimeZone.current
@@ -630,10 +637,13 @@ final class AppState: ObservableObject {
           // (Previously done up front; moved here so a failed scan keeps the
           // old session intact — see the prologue note above.)
           self.currentEvent = nil
-          self.telemetryModel = nil
-          self.telemetryRoute = []
-          self.telemetryEventMarkers = []
-          self.telemetryText = ""
+          // Retire the previous recording's frames and telemetry together: the
+          // controller drops its files and cached frames (new load epoch), and
+          // the telemetry timeline, route cache and in-flight parses go too.
+          self.playback.stop()
+          self.playbackNeedsReload = true
+          self.clearTelemetry()
+          self.telemetryRouteByURL.removeAll()
           self.eventSearchText = ""
           self.eventReasonFilter = "all"
           self.cameraTrack = .empty
@@ -1370,11 +1380,13 @@ final class AppState: ObservableObject {
     let upperBound = max(0, totalDuration - (1.0 / 30.0))
     let clamped = max(0, min(time, upperBound))
     let segment = timelineSegment(at: clamped)
-    let segmentChanged = !segment.matchesLoadedSegment(
+    let loadedFilesMatch = segment.clipIndex.map { clipSets.indices.contains($0) && playback.files == clipSets[$0].files } ?? playback.files.isEmpty
+    let segmentChanged = playbackNeedsReload || !loadedFilesMatch || !segment.matchesLoadedSegment(
       clipIndex: currentSegmentClipIndex,
       startSeconds: currentSegmentStartSeconds,
       duration: playback.currentDuration
     )
+    playbackNeedsReload = false
     currentSegmentStartSeconds = segment.startSeconds
     currentSegmentClipIndex = segment.clipIndex
     let local = max(0, min(clamped - segment.startSeconds, segment.duration))
@@ -1423,6 +1435,7 @@ final class AppState: ObservableObject {
   }
 
   private func clearTelemetry() {
+    telemetryLoadToken &+= 1
     telemetryTimeline = nil
     telemetryURL = nil
     telemetryModel = nil
@@ -1434,6 +1447,8 @@ final class AppState: ObservableObject {
 
   private func loadTelemetry(for set: ClipSet?) {
     let url = set?.file(for: .front) ?? set?.file(for: .back) ?? set?.files.values.first
+    telemetryLoadToken &+= 1
+    let loadToken = telemetryLoadToken
     telemetryTimeline = nil
     telemetryModel = nil
     telemetryRoute = url.flatMap { telemetryRouteByURL[$0] } ?? []
@@ -1448,7 +1463,7 @@ final class AppState: ObservableObject {
       let route = timeline.map { TelemetryProcessor.routePoints(from: $0) } ?? []
       let markers = timeline.map { TelemetryEventMarker.markers(from: $0) } ?? []
       DispatchQueue.main.async {
-        guard self.telemetryURL == fileURL else { return }
+        guard self.telemetryURL == fileURL, self.telemetryLoadToken == loadToken else { return }
         self.telemetryTimeline = timeline
         self.telemetryRouteByURL[fileURL] = route
         self.telemetryRoute = route
