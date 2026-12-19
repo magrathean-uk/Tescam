@@ -1363,6 +1363,9 @@ struct TescamEventSummary: Identifiable, Hashable {
   let reason: String
   let camera: String
   let coordinate: TelemetryCoordinate?
+  /// False when the event has no readable trigger timestamp and `timestamp` is only
+  /// the clip's own start, so playback falls back to the folder start.
+  var hasRecordedTrigger: Bool = true
 
   var locationTitle: String {
     let trimmedStreet = street.trimmingCharacters(in: .whitespacesAndNewlines)

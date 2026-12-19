@@ -237,7 +237,8 @@ nonisolated enum TelemetryProcessor {
       street: payload?.street ?? "",
       reason: payload?.reason ?? "recording",
       camera: payload?.camera ?? "",
-      coordinate: coordinate.isUsable ? coordinate : nil
+      coordinate: coordinate.isUsable ? coordinate : nil,
+      hasRecordedTrigger: payload?.parsedTimestamp != nil
     )
   }
 }

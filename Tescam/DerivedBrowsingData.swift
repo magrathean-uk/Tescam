@@ -43,8 +43,8 @@ final class DerivedBrowsingCache {
   private var filterKey: EventFilterKey?
   private var filtered: [TescamEventSummary] = []
 
-  private var offsetsKey: [Int]?
-  private var offsets: [Double] = []
+  private var triggersKey: [Int]?
+  private var triggers = EventTriggerTable.empty
 
   private var selectionKey: SelectionSummaryKey?
   private var selection = SelectionSummary()
@@ -67,27 +67,20 @@ final class DerivedBrowsingCache {
     return filtered
   }
 
-  /// The last event, in list order, whose clip starts within half a second of `seconds`.
-  func currentEvent(
-    in events: [TescamEventSummary],
+  /// Each event's resolved trigger, rebuilt only when the events or the timeline change.
+  func triggerTable(
+    for events: [TescamEventSummary],
     revision: Int,
     timelineRevision: Int,
-    at seconds: Double,
-    startOffset: (Int) -> Double
-  ) -> TescamEventSummary? {
+    build: ([TescamEventSummary]) -> EventTriggerTable
+  ) -> EventTriggerTable {
     let key = [revision, timelineRevision]
-    if offsetsKey != key {
+    if triggersKey != key {
       counters.eventOffsetBuilds += 1
-      offsets = events.map { startOffset($0.clipIndex) }
-      offsetsKey = key
+      triggers = build(events)
+      triggersKey = key
     }
-    guard offsets.count == events.count else { return nil }
-    var index = offsets.count - 1
-    while index >= 0 {
-      if offsets[index] <= seconds + 0.5 { return events[index] }
-      index -= 1
-    }
-    return nil
+    return triggers
   }
 
   func selectionSummary(key: SelectionSummaryKey, compute: () -> SelectionSummary) -> SelectionSummary {
@@ -109,6 +102,7 @@ final class DerivedBrowsingCache {
       return event.locationTitle.lowercased().contains(query)
         || event.reasonTitle.lowercased().contains(query)
         || TescamFormatters.timelineSameDay.string(from: event.timestamp).lowercased().contains(query)
+        || TescamFormatters.fullDateTime.string(from: event.timestamp).lowercased().contains(query)
     }
     switch mode {
     case .oldestFirst:

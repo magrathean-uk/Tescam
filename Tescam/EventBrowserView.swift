@@ -19,6 +19,8 @@ struct EventBrowserList: View {
       reason: state.eventReasonFilter
     )
 
+    let times = EventTimeLabels.labels(for: events)
+
     ScrollViewReader { proxy in
       List(selection: selection(in: events)) {
         if showsSource {
@@ -50,7 +52,7 @@ struct EventBrowserList: View {
         Section {
           if emptyState == .hasRows {
             ForEach(events) { event in
-              EventBrowserRow(event: event)
+              EventBrowserRow(event: event, timeText: times[event.id] ?? "")
                 .tag(event.id)
                 .id(event.id)
             }
@@ -142,12 +144,14 @@ struct EventBrowserList: View {
 
 struct EventBrowserRow: View {
   let event: TescamEventSummary
+  /// Minutes, with the date or seconds added where minutes alone would collide.
+  let timeText: String
 
   var body: some View {
     VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
       Text(event.locationTitle)
         .lineLimit(1)
-      Text("\(TescamFormatters.timelineSameDay.string(from: event.timestamp)) · \(event.reasonTitle)")
+      Text("\(timeText) · \(event.reasonTitle)")
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .lineLimit(1)
@@ -222,6 +226,8 @@ struct SourceMenuButton: View {
         .lineLimit(1)
     }
     .menuIndicator(.visible)
+    // The title is clipped to the toolbar; the full path is on the pointer help.
+    .help(state.isDemo ? "Demo: sample footage, not a recording" : state.sourceSummary)
     .accessibilityIdentifier("source-menu")
   }
 

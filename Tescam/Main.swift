@@ -256,8 +256,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       return !state.exporter.exportHistory.isEmpty
     case #selector(togglePlay), #selector(stepBack), #selector(stepForward), #selector(restartPlayback):
       return !state.clipSets.isEmpty
-    case #selector(previousEvent), #selector(nextEvent):
-      return !state.eventSummaries.isEmpty
+    case #selector(previousEvent):
+      return state.canJumpToEvent(direction: -1)
+    case #selector(nextEvent):
+      return state.canJumpToEvent(direction: 1)
     default:
       return true
     }

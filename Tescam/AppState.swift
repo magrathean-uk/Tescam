@@ -877,39 +877,46 @@ final class AppState: ObservableObject {
     seekToGlobalTime(currentSeconds + seconds, exact: true)
   }
 
+  /// Every event's trigger, resolved once per events/timeline change. Row
+  /// highlight, row activation, playback and the previous/next commands read this.
+  var eventTriggers: EventTriggerTable {
+    derived.triggerTable(for: eventSummaries, revision: eventsRevision, timelineRevision: clipSetsRevision) { events in
+      EventTriggerTable.build(
+        events: events,
+        totalDuration: totalDuration,
+        folderStart: { clipStartOffset(at: $0) },
+        seconds: { globalSeconds(for: $0) }
+      )
+    }
+  }
+
   func jumpToEvent(_ event: TescamEventSummary) {
     guard clipSets.indices.contains(event.clipIndex) else { return }
-    // Seek to the recorded trigger moment (event.json timestamp), not the start
-    // of the clip folder. Tesla writes ~70s of pre-roll before the trigger, so
-    // landing at the folder start buries the actual incident. #17
-    let folderStart = clipStartOffset(at: event.clipIndex)
-    let triggerSeconds = globalSeconds(for: event.timestamp)
-    let seconds: Double
-    if triggerSeconds.isFinite, triggerSeconds >= folderStart - 0.5, triggerSeconds < totalDuration {
-      seconds = triggerSeconds
-    } else {
-      // No / out-of-range trigger timestamp (e.g. a plain RecentClips folder) —
-      // fall back to the folder start.
-      seconds = folderStart
-    }
+    let seconds = eventTriggers.seconds(for: event) ?? clipStartOffset(at: event.clipIndex)
     seekToGlobalTime(seconds, exact: true)
     currentEvent = event
     debug("event jump \(event.id) -> \(String(format: "%.1f", seconds))s", category: "event")
   }
 
+  /// The event the previous/next commands would go to: the neighbouring row of the
+  /// browser as it is shown now (search, type filter and sort applied).
+  func eventTarget(direction: Int) -> TescamEventSummary? {
+    EventNavigation.target(
+      visible: filteredEventSummaries,
+      triggers: eventTriggers,
+      current: currentEvent,
+      playhead: currentSeconds,
+      direction: direction
+    )
+  }
+
+  func canJumpToEvent(direction: Int) -> Bool {
+    eventTarget(direction: direction) != nil
+  }
+
   func jumpToNextEvent(direction: Int = 1) {
-    guard !eventSummaries.isEmpty else { return }
-    let sorted = derived.eventsByTime(eventSummaries, revision: eventsRevision)
-    let current = currentSeconds
-    let target: TescamEventSummary?
-    if direction >= 0 {
-      target = sorted.first { clipStartOffset(at: $0.clipIndex) > current + 0.5 } ?? sorted.first
-    } else {
-      target = sorted.reversed().first { clipStartOffset(at: $0.clipIndex) < current - 0.5 } ?? sorted.last
-    }
-    if let target {
-      jumpToEvent(target)
-    }
+    guard let target = eventTarget(direction: direction) else { return }
+    jumpToEvent(target)
   }
 
   func restart() {
@@ -1684,11 +1691,15 @@ final class AppState: ObservableObject {
     // write invalidates every observer even for an equal value.
     let overlay = overlayClock.string(from: date(forGlobalSeconds: globalSeconds))
     if overlayText != overlay { overlayText = overlay }
-    let event = derived.currentEvent(
-      in: eventSummaries, revision: eventsRevision, timelineRevision: clipSetsRevision, at: globalSeconds,
-      startOffset: { [weak self] in self?.clipStartOffset(at: $0) ?? 0 }
-    )
-    if currentEvent?.id != event?.id { currentEvent = event }
+    let triggers = eventTriggers
+    let event = triggers.event(at: globalSeconds)
+    // Two events can share one trigger: keep the one the user picked.
+    var keepsSelection = false
+    if let selected = currentEvent, let event,
+       let selectedSeconds = triggers.seconds(for: selected), let eventSeconds = triggers.seconds(for: event) {
+      keepsSelection = abs(selectedSeconds - eventSeconds) < 0.001
+    }
+    if !keepsSelection, currentEvent?.id != event?.id { currentEvent = event }
     guard clipIndex != nil else {
       if telemetryModel != nil { telemetryModel = nil }
       let none = TelemetryReading.unavailable(source: nil, requestedSeconds: 0)
