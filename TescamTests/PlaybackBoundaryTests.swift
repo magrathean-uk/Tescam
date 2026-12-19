@@ -1,0 +1,196 @@
+import Foundation
+import Combine
+import Testing
+@testable import Tescam
+
+struct PlaybackBoundaryTests {
+  private typealias ID = PlaybackBoundary.SegmentID
+
+  // MARK: pure rules
+
+  @Test func nextSegmentStartsExactlyWhereTheFinishedOneEnds() {
+    // Clips A [0,60), B [60,120): B owns 60.
+    let a = ID(clipIndex: 0, startSeconds: 0)
+    let b = ID(clipIndex: 1, startSeconds: 60)
+    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 120, gapEnd: { _ in nil },
+                                     resolve: { $0 >= 60 ? b : a })
+    #expect(next == .segment(startSeconds: 60))   // not 60 + 1/30
+  }
+
+  @Test func gapsAreSkippedToTheirExactEnd() {
+    let a = ID(clipIndex: 0, startSeconds: 0)
+    let b = ID(clipIndex: 1, startSeconds: 90)
+    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 150,
+                                     gapEnd: { (60..<90).contains($0) ? 90 : nil },
+                                     resolve: { $0 >= 90 ? b : a })
+    #expect(next == .segment(startSeconds: 90))
+  }
+
+  @Test func theLastSegmentFinishesInsteadOfAdvancing() {
+    let a = ID(clipIndex: 0, startSeconds: 0)
+    #expect(PlaybackBoundary.next(after: a, duration: 60, totalDuration: 60, gapEnd: { _ in nil }, resolve: { _ in a }) == .finished)
+    // Floating-point residue below the end is still the end.
+    #expect(PlaybackBoundary.next(after: a, duration: 59.9999999, totalDuration: 60, gapEnd: { _ in nil }, resolve: { _ in a }) == .finished)
+  }
+
+  @Test func anEndThatStillResolvesToTheFinishedSegmentStepsPastTheLookupToleranceOnly() {
+    // The timeline's search is tolerant: for a moment past the end it still answers "A".
+    let a = ID(clipIndex: 0, startSeconds: 0)
+    let b = ID(clipIndex: 1, startSeconds: 60.0005)
+    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 120, gapEnd: { _ in nil },
+                                     resolve: { $0 >= 60.0005 && $0 > 60.0005 - 1e-9 ? b : a })
+    guard case .segment(let start) = next else { Issue.record("expected a segment"); return }
+    #expect(start > 60)
+    #expect(start - 60 < 1.0 / 60.0)   // far less than any frame period
+    #expect(start - 60 >= PlaybackBoundary.lookupTolerance)
+  }
+
+  @Test func playStartsOverOnlyAtTheEnd() {
+    #expect(PlaybackBoundary.playStart(currentSeconds: 42, totalDuration: 120) == 42)
+    #expect(PlaybackBoundary.playStart(currentSeconds: 0, totalDuration: 120) == 0)
+    #expect(PlaybackBoundary.playStart(currentSeconds: 120, totalDuration: 120) == 0)
+    #expect(PlaybackBoundary.playStart(currentSeconds: 120 - 1.0 / 30.0, totalDuration: 120) == 0)
+    #expect(PlaybackBoundary.playStart(currentSeconds: 119, totalDuration: 120) == 119)
+    #expect(PlaybackBoundary.playStart(currentSeconds: 5, totalDuration: 0) == 0)
+  }
+
+  @Test func presentationCadenceFollowsSourceRateAndSpeedWithinBounds() {
+    #expect(PresentationCadence.preferredFPS(sourceFPS: 30, speed: 1) == 30)
+    #expect(PresentationCadence.preferredFPS(sourceFPS: 30, speed: 0.25) == 15)   // floor
+    #expect(PresentationCadence.preferredFPS(sourceFPS: 30, speed: 4) == 60)      // ceiling
+    #expect(PresentationCadence.preferredFPS(sourceFPS: 36, speed: 1) == 36)
+    #expect(PresentationCadence.preferredFPS(sourceFPS: nil, speed: 1) == 30)
+    #expect(PresentationCadence.preferredFPS(sourceFPS: .nan, speed: .infinity) == 30)
+    #expect(PresentationCadence.preferredFPS(sourceFPS: 60, speed: 1, displayMax: 30) == 30)
+  }
+
+  // MARK: app state
+
+  private func makeState(clips: Int = 3, withEvents: Bool = false) -> AppState {
+    let state = AppState()
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    state.clipSets = (0..<clips).map { index in
+      ClipSet(timestamp: "clip-\(index)", date: base.addingTimeInterval(Double(index) * 60), duration: 60,
+              files: [.front: URL(fileURLWithPath: "/tmp/tescam-boundary-\(index)-front.mp4")])
+    }
+    state.minDate = base
+    state.maxDate = base.addingTimeInterval(Double(clips) * 60)
+    state.rebuildTimelineForTesting()
+    if withEvents {
+      state.eventSummaries = (0..<clips).map { index in
+        TescamEventSummary(id: "e\(index)", clipIndex: index, timestamp: base.addingTimeInterval(Double(index) * 60),
+                           folderURL: nil, thumbnailURL: nil, city: "City\(index)", street: "Street", reason: "drive",
+                           camera: Camera.front.rawValue, coordinate: nil)
+      }
+    }
+    return state
+  }
+
+  @Test func naturalCompletionOfAClipLandsOnTheNextClipsFirstFrame() {
+    let state = makeState()
+    state.stepPlayback(by: 59)           // inside clip 0
+    state.playback.pause()
+    state.playback.onFinished?()         // clip 0 ran out
+    defer { state.playback.pause() }
+    #expect(state.currentIndex == 1)
+    #expect(state.currentSeconds == 60)  // exact start, nothing skipped
+    #expect(state.playback.isPlaying)
+    #expect(state.playback.snapshot().itemSeconds < 0.05)
+  }
+
+  @Test func playAfterNaturalCompletionRestartsFromTheBeginning() {
+    let state = makeState()
+    state.stepPlayback(by: 179)          // clip 2
+    state.playback.onFinished?()         // the last clip ran out
+    #expect(!state.playback.isPlaying)
+    #expect(state.currentSeconds == state.totalDuration)
+    state.togglePlay()
+    defer { state.playback.pause() }
+    #expect(state.playback.isPlaying)
+    #expect(state.currentIndex == 0)
+    #expect(state.currentSeconds == 0)
+    #expect(state.playback.snapshot().itemSeconds < 0.05)
+  }
+
+  @Test func playMidRecordingContinuesFromTheCurrentPosition() {
+    let state = makeState()
+    state.stepPlayback(by: 90)
+    state.playback.pause()
+    state.togglePlay()
+    defer { state.playback.pause() }
+    #expect(state.playback.isPlaying)
+    #expect(state.currentIndex == 1)
+    #expect(abs(state.currentSeconds - 90) < 0.05)
+  }
+
+  @Test func playbackTicksAndSeeksDoNotInvalidateTheWholeUI() {
+    let state = makeState()
+    var changes = 0
+    let sink = state.objectWillChange.sink { changes += 1 }
+    defer { sink.cancel() }
+    state.playback.seek(to: 10)
+    for step in 0..<120 { state.playback.onTimeUpdate?(Double(step) * 0.05) }
+    #expect(changes == 0)
+    state.togglePlay()
+    defer { state.playback.pause() }
+    #expect(changes > 0)                 // play/pause still reaches the UI
+  }
+
+  @Test func aPlaybackTickRebuildsNoEventOrSelectionCollection() {
+    let state = makeState(withEvents: true)
+    _ = state.filteredEventSummaries
+    _ = state.selectionSummary
+    state.jumpToNextEvent(direction: 1)
+    state.stepPlayback(by: 1)
+    let settled = state.derivedWorkCounters
+    #expect(settled.eventFilters == 1)
+    #expect(settled.selectionSummaries >= 1)
+
+    for step in 0..<600 {
+      state.playback.onTimeUpdate?(Double(step % 50) * 0.1)
+      _ = state.filteredEventSummaries
+      _ = state.selectionSummary
+      _ = state.partialSelectedSetCount
+    }
+    let after = state.derivedWorkCounters
+    #expect(after.eventSorts == settled.eventSorts)
+    #expect(after.eventFilters == settled.eventFilters)
+    #expect(after.selectionSummaries == settled.selectionSummaries)
+    #expect(after.eventOffsetBuilds == settled.eventOffsetBuilds)
+  }
+
+  @Test func derivedCollectionsRecomputeWhenTheirInputsChange() {
+    let state = makeState(withEvents: true)
+    _ = state.filteredEventSummaries
+    let first = state.derivedWorkCounters
+    state.eventSortMode = .newestFirst
+    #expect(state.filteredEventSummaries.map(\.id) == ["e2", "e1", "e0"])
+    #expect(state.derivedWorkCounters.eventFilters == first.eventFilters + 1)
+    state.eventSearchText = "city1"
+    #expect(state.filteredEventSummaries.map(\.id) == ["e1"])
+    #expect(state.derivedWorkCounters.eventFilters == first.eventFilters + 2)
+
+    _ = state.selectionSummary
+    let selections = state.derivedWorkCounters.selectionSummaries
+    state.selectedExportCameras = [.front, .back]
+    _ = state.selectionSummary
+    #expect(state.derivedWorkCounters.selectionSummaries >= selections)
+    #expect(state.applyTrimStartInput("00:00:30"))
+    #expect(state.derivedWorkCounters.selectionSummaries > selections)
+    #expect(state.selectionSummary.selectedSpanCount >= 1)
+  }
+
+  @Test func currentEventStillFollowsThePlayheadAndPublishesOnlyWhenItChanges() {
+    let state = makeState(withEvents: true)
+    var changes = 0
+    let sink = state.$currentEvent.dropFirst().sink { _ in changes += 1 }
+    defer { sink.cancel() }
+    state.playback.onTimeUpdate?(10)
+    #expect(state.currentEvent?.id == "e0")
+    let after = changes
+    for step in 0..<100 { state.playback.onTimeUpdate?(10 + Double(step) * 0.1) }
+    #expect(changes == after)            // same event: no republish
+    state.playback.onTimeUpdate?(0)
+    #expect(state.currentEvent?.id == "e0")
+  }
+}

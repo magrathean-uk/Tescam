@@ -62,6 +62,7 @@ struct MetalPlayerView: NSViewRepresentable {
     renderer.focusedCamera = focusedCamera
     renderer.naturalSizes = naturalSizes
     renderer.snapshotProvider = { [playback] in playback.snapshot() }
+    renderer.cadenceHint = (playback.cameraFrameRates.values.max(), playback.playbackRate)
   }
 
   final class Coordinator: NSObject {

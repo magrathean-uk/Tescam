@@ -1201,6 +1201,7 @@ final class PlaybackUIState: ObservableObject {
   @Published var currentSeconds: Double = 0
   @Published var overlayText: String = ""
   @Published var telemetryText: String = ""
+  @Published var telemetryModel: TelemetryDisplayModel?
 }
 
 struct DebugEvent: Identifiable, Hashable {

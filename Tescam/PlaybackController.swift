@@ -5,6 +5,8 @@ import QuartzCore
 
 final class MultiCamPlaybackController: ObservableObject {
   @Published var isPlaying: Bool = false
+  /// Bumped on load, play and seek (not on playback ticks) so a paused view
+  /// observing the controller refreshes; playing views draw on their own clock.
   @Published private(set) var redrawTick: Int = 0
 
   var onTimeUpdate: ((Double) -> Void)?
@@ -143,8 +145,9 @@ final class MultiCamPlaybackController: ObservableObject {
     let delta = max(0, now - lastTickHostTime)
     lastTickHostTime = now
     currentSecondsValue = min(currentDuration, currentSecondsValue + (delta * max(0.1, playbackRate)))
+    // Presentation does not wait for this tick: the display link draws from the
+    // host-time projection. The tick only feeds the slower label publishing.
     onTimeUpdate?(currentSecondsValue)
-    publishRedrawTick()
 
     if currentSecondsValue >= currentDuration {
       pause()

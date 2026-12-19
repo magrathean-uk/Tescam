@@ -315,7 +315,9 @@ final class AppState: ObservableObject {
 
   @Published var rootURL: URL?
   @Published var sourceURLs: [URL] = []
-  @Published var clipSets: [ClipSet] = []
+  @Published var clipSets: [ClipSet] = [] {
+    didSet { clipSetsRevision &+= 1 }
+  }
   @Published var isIndexing: Bool = false
   @Published var indexStatus: String = ""
   @Published var scanStage: ScanStage = .scanningNestedFolders
@@ -343,7 +345,6 @@ final class AppState: ObservableObject {
     duplicateTimestampCount: 0,
     overlapMinuteCount: 0
   )
-  @Published var telemetryModel: TelemetryDisplayModel?
   @Published var telemetryRoute: [TelemetryRoutePoint] = []
   @Published var telemetryEventMarkers: [TelemetryEventMarker] = []
   /// Whether the currently-loaded clip carries usable telemetry. Presence is
@@ -351,7 +352,9 @@ final class AppState: ObservableObject {
   /// map/HUD would otherwise be silently empty on a telemetry-less clip; the
   /// UI uses this to show an explicit "no telemetry" state.
   @Published var telemetryAvailability: TelemetryAvailability = .unknown
-  @Published var eventSummaries: [TescamEventSummary] = []
+  @Published var eventSummaries: [TescamEventSummary] = [] {
+    didSet { eventsRevision &+= 1 }
+  }
   @Published var eventSearchText: String = ""
   @Published var eventReasonFilter: String = "all"
   @Published var eventSortMode: TescamEventSortMode = .oldestFirst
@@ -436,6 +439,11 @@ final class AppState: ObservableObject {
   /// recording's files, which must be replaced even if the first segment looks
   /// identical (same index, offset and duration).
   private var playbackNeedsReload = false
+  private var eventsRevision = 0
+  private var clipSetsRevision = 0
+  private let derived = DerivedBrowsingCache()
+  /// Recomputation counts of the derived collections (test seam).
+  var derivedWorkCounters: DerivedWorkCounters { derived.counters }
 
   init(sourceStore: SourceStore = SourceStore(), scanRunner: @escaping ScanRunner = { urls, policy, progress, completion in
     let scanTimeZone = TimeZone.current
@@ -452,7 +460,12 @@ final class AppState: ObservableObject {
         self?.objectWillChange.send()
       }
       .store(in: &observers)
-    playback.objectWillChange
+    // Only play/pause reaches the whole UI. Seeks and ticks are presented by the
+    // player view and the leaf views that observe `playbackUI`; forwarding them
+    // here rebuilt unrelated browsing and selection views at 12 Hz.
+    playback.$isPlaying
+      .dropFirst()
+      .removeDuplicates()
       .sink { [weak self] _ in
         self?.objectWillChange.send()
       }
@@ -462,6 +475,13 @@ final class AppState: ObservableObject {
   var currentSeconds: Double {
     get { playbackUI.currentSeconds }
     set { playbackUI.currentSeconds = newValue }
+  }
+
+  /// Changes with playback time; lives on `playbackUI` so ticks reach only the
+  /// views that show it, not every view observing `AppState`.
+  var telemetryModel: TelemetryDisplayModel? {
+    get { playbackUI.telemetryModel }
+    set { playbackUI.telemetryModel = newValue }
   }
 
   var overlayText: String {
@@ -729,9 +749,11 @@ final class AppState: ObservableObject {
     if playback.isPlaying {
       playback.pause()
     } else {
+      // At the end of the recording Play starts over from the beginning;
+      // otherwise it continues from the current position.
+      let start = PlaybackBoundary.playStart(currentSeconds: currentSeconds, totalDuration: totalDuration)
       if totalDuration > 0,
-         (playback.currentDuration <= 0 || currentSegmentClipIndex == nil) {
-        let start = currentSeconds >= totalDuration ? 0 : currentSeconds
+         (playback.currentDuration <= 0 || currentSegmentClipIndex == nil || start != currentSeconds) {
         seekToGlobalTime(start, exact: true)
       }
       playback.play()
@@ -787,7 +809,7 @@ final class AppState: ObservableObject {
 
   func jumpToNextEvent(direction: Int = 1) {
     guard !eventSummaries.isEmpty else { return }
-    let sorted = eventSummaries.sorted { $0.timestamp < $1.timestamp }
+    let sorted = derived.eventsByTime(eventSummaries, revision: eventsRevision)
     let current = currentSeconds
     let target: TescamEventSummary?
     if direction >= 0 {
@@ -1075,30 +1097,10 @@ final class AppState: ObservableObject {
   }
 
   var filteredEventSummaries: [TescamEventSummary] {
-    let query = eventSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let selectedReason = eventReasonFilter == "all" ? "" : eventReasonFilter.lowercased()
-    let filtered = eventSummaries.filter { event in
-      let matchesReason = selectedReason.isEmpty || event.reasonTitle.lowercased() == selectedReason
-      guard matchesReason else { return false }
-      guard !query.isEmpty else { return true }
-      return event.locationTitle.lowercased().contains(query)
-        || event.reasonTitle.lowercased().contains(query)
-        || TescamFormatters.timelineSameDay.string(from: event.timestamp).lowercased().contains(query)
-    }
-
-    switch eventSortMode {
-    case .oldestFirst:
-      return filtered.sorted { $0.timestamp < $1.timestamp }
-    case .newestFirst:
-      return filtered.sorted { $0.timestamp > $1.timestamp }
-    case .location:
-      return filtered.sorted {
-        if $0.locationTitle == $1.locationTitle {
-          return $0.timestamp < $1.timestamp
-        }
-        return $0.locationTitle.localizedCaseInsensitiveCompare($1.locationTitle) == .orderedAscending
-      }
-    }
+    derived.filteredEvents(
+      eventSummaries,
+      key: EventFilterKey(revision: eventsRevision, query: eventSearchText, reason: eventReasonFilter, mode: eventSortMode)
+    )
   }
 
   var scanDateRangeSummary: String {
@@ -1137,14 +1139,30 @@ final class AppState: ObservableObject {
     return "\(formatDateTime(trimStartDate))  ->  \(formatDateTime(trimEndDate))"
   }
 
-  var partialSelectedSetCount: Int {
+  var partialSelectedSetCount: Int { selectionSummary.partialSetCount }
+
+  /// Selected spans, partial coverage and hidden cameras; recomputed only when
+  /// the selection, the index or the enabled cameras change.
+  var selectionSummary: SelectionSummary {
     let enabled = activeExportCameras
-    guard !enabled.isEmpty else { return 0 }
-    return selectedSetsForExport.reduce(into: 0) { result, set in
-      let available = Set(set.files.keys).intersection(enabled)
-      if available.count < enabled.count {
-        result += 1
+    let key = SelectionSummaryKey(
+      clipSetsRevision: clipSetsRevision,
+      trimStartSeconds: trimStartSeconds,
+      trimEndSeconds: trimEndSeconds,
+      enabledCameras: enabled,
+      detectedCameras: camerasDetected
+    )
+    return derived.selectionSummary(key: key) {
+      let selected = selectedSetsForExport
+      var partial = 0
+      if !enabled.isEmpty {
+        for set in selected where Set(set.files.keys).intersection(enabled).count < enabled.count { partial += 1 }
       }
+      return SelectionSummary(
+        selectedSpanCount: selected.count,
+        partialSetCount: partial,
+        hiddenCameraCount: camerasDetected.filter { !enabled.contains($0) }.count
+      )
     }
   }
 
@@ -1355,15 +1373,20 @@ final class AppState: ObservableObject {
 
   private func advanceToNextTimelineSegment() {
     guard totalDuration > 0 else { return }
-    let epsilon = 1.0 / 30.0
-    var nextStart = currentSegmentStartSeconds + playback.currentDuration + epsilon
-    // Skip recording gaps during continuous playback: jump straight to the next
-    // real segment instead of playing dead air in real time (a 30-minute gap
-    // between events is otherwise 30 minutes of black screen). #22
-    while let gap = timelineStore.currentGapRange(at: nextStart), gap.endSeconds > nextStart {
-      nextStart = gap.endSeconds
-    }
-    guard nextStart < totalDuration else {
+    // The next segment starts exactly where this one ends (gaps skipped, #22);
+    // no fraction is added, so its first frame is shown.
+    let finished = PlaybackBoundary.SegmentID(clipIndex: currentSegmentClipIndex, startSeconds: currentSegmentStartSeconds)
+    let next = PlaybackBoundary.next(
+      after: finished,
+      duration: playback.currentDuration,
+      totalDuration: totalDuration,
+      gapEnd: { [timelineStore] in timelineStore.currentGapRange(at: $0)?.endSeconds },
+      resolve: { [timelineStore] in
+        let segment = timelineStore.playbackSegment(at: $0)
+        return PlaybackBoundary.SegmentID(clipIndex: segment.clipIndex, startSeconds: segment.startSeconds)
+      }
+    )
+    guard case .segment(let nextStart) = next else {
       currentSeconds = totalDuration
       updateOverlayAndTelemetry(
         globalSeconds: totalDuration,
@@ -1484,23 +1507,30 @@ final class AppState: ObservableObject {
   }
 
   private func updateOverlayAndTelemetry(globalSeconds: Double, clipIndex: Int?, localSeconds: Double) {
-    overlayText = TescamFormatters.fullDateTime.string(from: date(forGlobalSeconds: globalSeconds))
-    currentEvent = eventSummaries.last { event in
-      clipStartOffset(at: event.clipIndex) <= globalSeconds + 0.5
-    }
+    // Everything below is published only when it actually changed: a @Published
+    // write invalidates every observer even for an equal value.
+    let overlay = TescamFormatters.fullDateTime.string(from: date(forGlobalSeconds: globalSeconds))
+    if overlayText != overlay { overlayText = overlay }
+    let event = derived.currentEvent(
+      in: eventSummaries, revision: eventsRevision, timelineRevision: clipSetsRevision, at: globalSeconds,
+      startOffset: { [weak self] in self?.clipStartOffset(at: $0) ?? 0 }
+    )
+    if currentEvent?.id != event?.id { currentEvent = event }
     guard clipIndex != nil, let timeline = telemetryTimeline else {
-      telemetryModel = nil
-      telemetryText = ""
+      if telemetryModel != nil { telemetryModel = nil }
+      if !telemetryText.isEmpty { telemetryText = "" }
       return
     }
     let safeLocal = max(0, localSeconds)
     if let trackCamera = cameraForTrack(at: globalSeconds), camerasDetected.contains(trackCamera) {
-      focusedCamera = trackCamera
-      previewLayoutMode = .focus
+      if focusedCamera != trackCamera { focusedCamera = trackCamera }
+      if previewLayoutMode != .focus { previewLayoutMode = .focus }
     }
     let frame = timeline.closest(to: safeLocal * 1000.0)
-    telemetryModel = frame.map { TelemetryDisplayModel(sei: $0.sei) }
-    telemetryText = privacyMode ? "" : formatTelemetry(frame?.sei)
+    let model = frame.map { TelemetryDisplayModel(sei: $0.sei) }
+    if telemetryModel != model { telemetryModel = model }
+    let text = privacyMode ? "" : formatTelemetry(frame?.sei)
+    if telemetryText != text { telemetryText = text }
   }
 
   private func expectedCoverageCameras(for set: ClipSet) -> Set<Camera> {

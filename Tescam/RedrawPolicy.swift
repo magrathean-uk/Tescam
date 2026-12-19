@@ -60,6 +60,27 @@ nonisolated struct DrawCounters: Equatable {
   var submitted = 0
   /// Draw callbacks that did nothing because the policy was suspended.
   var suppressed = 0
-  /// Draw callbacks that found the GPU or drawable busy and retried later.
+  /// Draw callbacks that found the GPU or drawable busy and retried later:
+  /// presentations skipped for lack of capacity.
   var deferred = 0
+  /// Cameras that had footage to show but no decoded frame yet at draw time:
+  /// missing input, counted apart from skipped presentations.
+  var missingInput = 0
+}
+
+/// How often a playing view asks to draw. No rate is promised: the display and
+/// the decoders decide what is achieved, and `DrawCounters` records the shortfall.
+nonisolated enum PresentationCadence {
+  static let floor = 15
+  static let ceiling = 60
+
+  /// New source frames arrive at `sourceFPS * speed` per second of wall time;
+  /// drawing faster shows nothing new and slower drops source frames. Clamped
+  /// to what a 60 Hz class display and the decoders can reasonably deliver.
+  static func preferredFPS(sourceFPS: Double?, speed: Double, displayMax: Int = ceiling) -> Int {
+    let source = (sourceFPS ?? 30).isFinite && (sourceFPS ?? 30) > 0 ? (sourceFPS ?? 30) : 30
+    let rate = speed.isFinite && speed > 0 ? speed : 1
+    let wanted = Int((source * rate).rounded(.up))
+    return max(floor, min(wanted, min(ceiling, max(floor, displayMax))))
+  }
 }

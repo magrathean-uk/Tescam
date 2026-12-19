@@ -1233,7 +1233,7 @@ private struct TimelineExportCard: View {
   }
 
   private var selectedSpanSummary: String {
-    "\(formatHMS(state.selectedTrimDuration)) • \(state.selectedSetsForExport.count) spans"
+    "\(formatHMS(state.selectedTrimDuration)) • \(state.selectionSummary.selectedSpanCount) spans"
   }
 
   private func macControlStack(minDate _: Date, maxDate _: Date) -> some View {
@@ -1530,8 +1530,8 @@ private struct ClipInformationPanel: View {
   private var coverageText: String {
     var parts = [
       "G\(state.timelineGapRanges.count)",
-      "P\(state.partialSelectedSetCount)",
-      "H\(state.hiddenExportCameraNames.count)"
+      "P\(state.selectionSummary.partialSetCount)",
+      "H\(state.selectionSummary.hiddenCameraCount)"
     ]
     if state.duplicateSummary.duplicateFileCount > 0 {
       parts.append("D\(state.duplicateSummary.duplicateFileCount)")

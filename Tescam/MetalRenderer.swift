@@ -1037,6 +1037,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   private(set) var redrawPolicy = RedrawPolicy()
   private(set) var drawCounters = DrawCounters()
   private var retryPending = false
+  /// Highest source frame rate on screen and the playback speed, for the draw cadence.
+  var cadenceHint: (sourceFPS: Double?, speed: Double) = (nil, 1)
 
   /// Feeds an event to the policy, reconfigures the view's drawing mode and
   /// requests one draw when the policy asks for it.
@@ -1052,7 +1054,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     case .timed:
       view.enableSetNeedsDisplay = false
       view.isPaused = false
-      view.preferredFramesPerSecond = 30
+      view.preferredFramesPerSecond = PresentationCadence.preferredFPS(sourceFPS: cadenceHint.sourceFPS, speed: cadenceHint.speed)
     case .onDemand, .suspended:
       view.enableSetNeedsDisplay = true
       view.isPaused = true
@@ -1188,6 +1190,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         // Black either way; the state says whether that is "still decoding"
         // (live, no label) or a camera that has nothing to show.
         states[camera] = frameCache.previewState(for: camera, snapshot: snapshot)
+        if states[camera] == .live { drawCounters.missingInput += 1 }
       }
     }
 
