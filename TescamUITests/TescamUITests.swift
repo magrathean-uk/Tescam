@@ -251,7 +251,37 @@ final class TescamUITests: XCTestCase {
     let exportButton = app.descendants(matching: .any)["export-video"]
     XCTAssertTrue(exportButton.waitForExistence(timeout: 10))
     try capture(app, named: "01-workspace")
-    // The 06-export-status scene needs a real source: Demo cannot export (#24).
+    // Demo cannot export (#24): the export control is disabled and says why. The
+    // finished export status needs synthetic footage, see testSourceExportStatusScreenshot.
+    XCTAssertFalse(exportButton.isEnabled)
+    try capture(app, named: "05-export-demo")
+  }
+
+  /// The export status of a source-backed export. Needs synthetic footage from
+  /// script/make_store_demo_footage.py or script/make_incident_sample.py in
+  /// TESCAM_DEBUG_SOURCE (set in the environment that runs the tests); skipped without it.
+  @MainActor
+  func testSourceExportStatusScreenshot() throws {
+    let source = ProcessInfo.processInfo.environment["TESCAM_DEBUG_SOURCE"] ?? ""
+    try XCTSkipIf(source.isEmpty, "Set TESCAM_DEBUG_SOURCE to a synthetic footage folder.")
+
+    let app = XCUIApplication()
+    // "source" is neither blank nor sample: the app loads TESCAM_DEBUG_SOURCE and
+    // exports into TESCAM_DEBUG_EXPORT_DIR without a save panel.
+    app.launchEnvironment["TESCAM_UI_TEST_MODE"] = "source"
+    app.launchEnvironment["TESCAM_DEBUG_SOURCE"] = source
+    app.launchEnvironment["TESCAM_DEBUG_EXPORT_DIR"] = NSTemporaryDirectory()
+    app.launchArguments.append(contentsOf: ["--tescam-ui-test-mode", "source"])
+    app.launch()
+    dismissCrashRecoveryIfNeeded(in: app)
+
+    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 30))
+    let exportButton = app.descendants(matching: .any)["export-video"]
+    XCTAssertTrue(exportButton.waitForExistence(timeout: 10))
+    XCTAssertTrue(exportButton.isEnabled)
+    activate(exportButton)
+    XCTAssertTrue(app.descendants(matching: .any)["export-overlay"].waitForExistence(timeout: 20))
+    try capture(app, named: "06-export-status")
   }
 
   private func launchApp(mode: String) -> XCUIApplication {

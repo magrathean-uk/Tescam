@@ -1977,13 +1977,16 @@ final class AppState: ObservableObject {
       }
     }
 
-    if environment[DebugEnvironment.xCTestConfiguration] != nil {
+    let rawSource = environment[DebugEnvironment.source] ?? ""
+    // A UI test given a synthetic source (TESCAM_DEBUG_SOURCE) still loads it.
+    if environment[DebugEnvironment.xCTestConfiguration] != nil, rawSource.isEmpty {
       return true
     }
 
-    guard let raw = environment[DebugEnvironment.source], !raw.isEmpty else {
+    guard !rawSource.isEmpty else {
       return false
     }
+    let raw = rawSource
 
     let urls = raw
       .split(separator: ":")
@@ -2011,9 +2014,19 @@ final class AppState: ObservableObject {
     return nil
   }
 
-  private func debugOutputURL() -> URL? {
+  /// Starts the export of the 06-export-status screenshot scene into the debug
+  /// export folder, never a save panel. Demo has no recording, so it does nothing
+  /// there and the scene shows the workspace with its Demo explanation.
+  func exportRangeForScreenshotScene() {
+    guard !clipSets.isEmpty, !isDemo, !exporter.isExporting else { return }
+    guard let url = debugOutputURL(requireUITestMode: false) else { return }
+    normalizeRange()
+    exportRange(to: url, previewOnly: false, queued: false)
+  }
+
+  private func debugOutputURL(requireUITestMode: Bool = true) -> URL? {
     let environment = ProcessInfo.processInfo.environment
-    guard environment[DebugEnvironment.uiTestMode] != nil else {
+    guard !requireUITestMode || environment[DebugEnvironment.uiTestMode] != nil else {
       return nil
     }
     let fileManager = FileManager.default

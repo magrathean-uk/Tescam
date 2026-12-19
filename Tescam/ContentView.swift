@@ -123,9 +123,13 @@ struct ContentView: View {
       // The sample timeline is 30 seconds, shorter than every preset; trim a visible span.
       state.updateTrimRange(startSeconds: 8, endSeconds: 20)
     case "05-export":
+      // Demo cannot export (#24): the scene shows the export controls and the Demo
+      // explanation. With TESCAM_DEBUG_SOURCE footage the same scene is source-backed.
       state.exportOverlayOptions.telemetryHUD = true
     case "06-export-status":
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { state.exportRange() }
+      // Source-backed only: exports into TESCAM_DEBUG_EXPORT_DIR (or the temporary
+      // folder) without a save panel. In Demo it is a no-op.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { state.exportRangeForScreenshotScene() }
     default:
       break
     }
