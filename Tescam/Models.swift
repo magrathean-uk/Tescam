@@ -948,6 +948,26 @@ struct ExportPreflightSummary {
   }
 }
 
+/// The inputs the planned-export summary depends on.
+nonisolated struct ExportPlanKey: Equatable {
+  var clipSetsRevision: Int
+  var trimStartSeconds: Double
+  var trimEndSeconds: Double
+  var cameras: Set<Camera>
+  var preset: ExportPreset
+  var overlay: ExportOverlayOptions
+  var evidence: Bool
+  var layout: CameraLayoutRequest
+  var hasCameraTrack: Bool
+}
+
+/// A computed summary and the settings it was computed for; nil summary means
+/// the selection cannot be planned (no clips in range).
+struct ExportPlanResult {
+  let key: ExportPlanKey
+  let summary: ExportPlanSummary?
+}
+
 struct TimelineTrimSelection: Equatable {
   var startSeconds: Double
   var endSeconds: Double

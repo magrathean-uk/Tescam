@@ -438,12 +438,15 @@ private struct IOSWorkspace: View {
         rangeSection
         cameraSection
         exportSection
+        exportPlanSection
       }
       .scrollContentBackground(.hidden)
       // The top bar holds the pinned player and transport, so content scrolling
       // under it takes the hard edge that HIG gives pinned content.
       .scrollEdgeEffectStyle(.hard, for: .top)
       .scrollDismissesKeyboard(.interactively)
+      // The plan beside Export follows every setting that changes the movie.
+      .task(id: state.exportPlanKey) { await state.refreshExportPlanAfterSettling() }
       .onAppear {
         #if DEBUG
         guard let scene = ProcessInfo.processInfo.environment["TESCAM_SCREENSHOT_SCENE"] else { return }
@@ -472,10 +475,12 @@ private struct IOSWorkspace: View {
       .buttonStyle(.glassProminent)
       .controlSize(.large)
       .buttonSizing(.flexible)
-      .disabled(!state.canExport)
-      .help(state.exportAvailability.unavailableReason ?? "")
+      .disabled(!state.canExport || state.exportPlanBlocker != nil)
+      .help(state.exportPlanBlocker ?? state.exportAvailability.unavailableReason ?? "")
       .accessibilityIdentifier("export-video")
       .accessibilityFocused($exportActionFocused)
+
+      ExportPlanCaption(state: state)
 
       // Touch screens have no pointer help: say why Demo cannot be exported.
       if state.isDemo {
@@ -651,6 +656,13 @@ private struct IOSWorkspace: View {
         .accessibilityIdentifier("engrave-telemetry-toggle")
         .accessibilityHint("Burns the telemetry HUD into the exported video. Off keeps a lossless, faster muxed copy.")
 
+      if state.effectiveExportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
+        LabeledContent("Placement") {
+          TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 40)
+        }
+        .accessibilityIdentifier("telemetry-placement")
+      }
+
       Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
         .accessibilityIdentifier("evidence-files-toggle")
         .accessibilityHint("Also saves a manifest with SHA-256 hashes, a telemetry CSV and a GPX track next to the video.")
@@ -659,6 +671,14 @@ private struct IOSWorkspace: View {
     } footer: {
       Text(state.exportModeCaption)
         .monospaced()
+    }
+  }
+
+  private var exportPlanSection: some View {
+    Section {
+      ExportPlanDetails(state: state)
+    } header: {
+      Text("Export plan")
     }
   }
 
@@ -1271,6 +1291,7 @@ private struct TimelineExportCard: View {
   @AccessibilityFocusState private var exportActionFocused: ExportLayout?
   @State private var visibleExportLayout: ExportLayout = .wide
   @State private var showsDetailsPopover = false
+  @State private var showsPlanPopover = false
 
   var body: some View {
     // The player layout offers this dock the height left after the picture's
@@ -1281,6 +1302,7 @@ private struct TimelineExportCard: View {
       dock(detailsInline: false)
     }
     .padding(.vertical, TescamTheme.Spacing.xs)
+    .task(id: state.exportPlanKey) { await state.refreshExportPlanAfterSettling() }
     .onAppear(perform: syncTrimInputs)
     .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
       if oldValue && !newValue {
@@ -1472,6 +1494,11 @@ private struct TimelineExportCard: View {
           .accessibilityIdentifier("engrave-telemetry-toggle")
           .accessibilityHint("Burns the telemetry HUD into the exported video.")
 
+        if state.effectiveExportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
+          TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 26)
+            .accessibilityIdentifier("telemetry-placement")
+        }
+
         Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
           .toggleStyle(.switch)
           .fixedSize()
@@ -1480,11 +1507,7 @@ private struct TimelineExportCard: View {
 
         Spacer(minLength: 0)
 
-        Text(state.exportModeCaption)
-          .font(.caption.monospaced())
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .minimumScaleFactor(0.7)
+        planButton
       }
 
       selectionLine
@@ -1534,8 +1557,8 @@ private struct TimelineExportCard: View {
         .buttonStyle(.borderedProminent)
         .buttonSizing(.flexible)
         .frame(width: exportWidth)
-        .disabled(!state.canExport)
-        .help(state.exportAvailability.unavailableReason ?? "")
+        .disabled(!state.canExport || state.exportPlanBlocker != nil)
+        .help(state.exportPlanBlocker ?? state.exportAvailability.unavailableReason ?? "")
         .accessibilityLabel(exportButtonTitle)
         .accessibilityIdentifier("export-video")
         .accessibilityFocused($exportActionFocused, equals: layout)
@@ -1571,6 +1594,47 @@ private struct TimelineExportCard: View {
         .minimumScaleFactor(0.72)
     }
     .frame(width: width, alignment: .leading)
+  }
+
+  /// The planned movie in one line beside Export; a warning mark when something
+  /// needs a look. The full plan opens in a popover. A clean plan changes nothing:
+  /// Export is still one click.
+  private var planButton: some View {
+    Button {
+      showsPlanPopover = true
+    } label: {
+      if let plan = state.currentExportPlan {
+        Label {
+          Text(plan.headline)
+        } icon: {
+          if plan.isBlocked {
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+          } else if !plan.isClean {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .symbolRenderingMode(.multicolor)
+          } else {
+            Image(systemName: "info.circle")
+          }
+        }
+      } else {
+        Text(state.exportModeCaption)
+          .monospaced()
+      }
+    }
+    .buttonStyle(.borderless)
+    .font(.caption)
+    .lineLimit(1)
+    .minimumScaleFactor(0.7)
+    .help("Show what this export will contain")
+    .popover(isPresented: $showsPlanPopover, arrowEdge: .top) {
+      ScrollView {
+        ExportPlanDetails(state: state)
+          .padding(TescamTheme.Spacing.m)
+      }
+      .frame(width: 460)
+      .frame(maxHeight: 420)
+    }
+    .accessibilityIdentifier("export-plan-button")
   }
 
   private var codecPickerField: some View {
@@ -1904,6 +1968,124 @@ extension View {
     )) {
       ExportStatusSheet(state: state)
     }
+  }
+}
+
+/// The first line of the plan under the iPhone/iPad Export button: the movie in
+/// one line, or why Export is unavailable.
+private struct ExportPlanCaption: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    if let blocker = state.exportPlanBlocker {
+      Label(blocker, systemImage: "xmark.octagon.fill")
+        .font(.caption)
+        .foregroundStyle(.red)
+        .multilineTextAlignment(.leading)
+        .accessibilityIdentifier("export-plan-blocker")
+    } else if let plan = state.currentExportPlan {
+      Label {
+        Text(plan.headline)
+      } icon: {
+        if !plan.isClean {
+          Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+        }
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .lineLimit(2)
+      .multilineTextAlignment(.center)
+      .accessibilityIdentifier("export-plan-headline")
+    }
+  }
+}
+
+/// The resolved export plan: warnings first, each with the correction the
+/// controls offer, then what goes in, what comes out and what will be black.
+private struct ExportPlanDetails: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    if let plan = state.currentExportPlan {
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
+        ForEach(plan.notices) { notice in
+          VStack(alignment: .leading, spacing: 2) {
+            Label(notice.message, systemImage: notice.severity == .blocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+              .symbolRenderingMode(notice.severity == .blocking ? .monochrome : .multicolor)
+              .foregroundStyle(notice.severity == .blocking ? Color.red : TescamTheme.Colors.warning)
+            if let remedy = notice.remedy {
+              Text(remedy)
+                .foregroundStyle(.secondary)
+                .padding(.leading, TescamTheme.Spacing.l)
+            }
+          }
+          .font(.callout)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("export-plan-notice-\(notice.kind.rawValue)")
+        }
+        ForEach(plan.rows) { row in
+          VStack(alignment: .leading, spacing: 1) {
+            Text(row.title)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Text(row.value)
+              .font(.callout)
+              .textSelection(.enabled)
+          }
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        if !plan.blankSpans.isEmpty {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Black in the movie")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            ForEach(plan.blankSpans, id: \.self) { line in
+              Text(line).font(.callout.monospacedDigit())
+            }
+          }
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("export-plan-blank-spans")
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityIdentifier("export-plan")
+    } else if let result = state.exportPlan, result.key == state.exportPlanKey {
+      Text("There is no footage in the selected range.")
+        .foregroundStyle(.secondary)
+    } else if state.clipSets.isEmpty || state.isDemo {
+      Text("Load footage to see what an export will contain.")
+        .foregroundStyle(.secondary)
+    } else {
+      HStack(spacing: TescamTheme.Spacing.s) {
+        ProgressView().controlSize(.small)
+        Text("Working out the export…").foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+/// Where the engraved telemetry panel will sit on the movie: the #31 indicative
+/// bounds drawn on a miniature of the canvas.
+private struct TelemetryPlacementDiagram: View {
+  let canvas: CGSize
+  let mode: ExportTelemetryHUDMode
+  let height: CGFloat
+
+  var body: some View {
+    let aspect = canvas.height > 0 ? canvas.width / canvas.height : 16.0 / 9.0
+    let width = height * aspect
+    ZStack(alignment: .topLeading) {
+      RoundedRectangle(cornerRadius: 3, style: .continuous)
+        .fill(.quaternary)
+      if let placement = ExportPlanSummary.telemetryPlacement(canvas: canvas, mode: mode) {
+        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+          .fill(Color.accentColor.opacity(0.75))
+          .frame(width: placement.width * width, height: placement.height * height)
+          .offset(x: placement.minX * width, y: placement.minY * height)
+      }
+    }
+    .frame(width: width, height: height)
+    .help("Indicative place of the engraved telemetry panel, top left of the movie")
   }
 }
 

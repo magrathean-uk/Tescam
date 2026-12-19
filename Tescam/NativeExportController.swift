@@ -141,6 +141,55 @@ struct ExportPlan {
   }
 }
 
+extension ExportPlan {
+  /// Hardware encoders refuse a canvas wider or taller than this; ProRes (not
+  /// offered in the controls) is exempt.
+  var exceedsEncoderCeiling: Bool {
+    preset != .originalTracksMOV
+      && preset != .editFriendlyProRes
+      && (canvasSize.width > ExportPreflight.hevcEncoderMaxSidePixels
+        || canvasSize.height > ExportPreflight.hevcEncoderMaxSidePixels)
+  }
+
+  var encoderName: String { preset == .maxQualityH264 ? "H.264" : "HEVC" }
+
+  /// The canvas if only `cameras` were exported; nil when it cannot be built.
+  func canvasSize(exporting cameras: Set<Camera>) -> CGSize? {
+    (try? TimelineFrameLayout.build(
+      sets: sets, enabledCameras: cameras, useSixCam: useSixCam, layoutRequest: layoutRequest
+    ))?.canvasSize
+  }
+
+  /// Cameras to switch off, largest recording first, that bring an oversized
+  /// canvas under the encoder ceiling; nil when no choice of cameras does (the
+  /// codec and preset controls cannot help, as the ceiling applies to both).
+  func camerasToSwitchOffForCeiling() -> [Camera]? {
+    func area(_ camera: Camera) -> CGFloat {
+      sets.compactMap { $0.naturalSize(for: camera) }.map { $0.width * $0.height }.max() ?? 0
+    }
+    var remaining = enabledCameras.intersection(Set(cameraOrder))
+    var dropped: [Camera] = []
+    while remaining.count > 1 {
+      guard let largest = remaining.max(by: { (area($0), $1.rawValue) < (area($1), $0.rawValue) }) else { return nil }
+      remaining.remove(largest)
+      dropped.append(largest)
+      guard let size = canvasSize(exporting: remaining) else { return nil }
+      if size.width <= ExportPreflight.hevcEncoderMaxSidePixels, size.height <= ExportPreflight.hevcEncoderMaxSidePixels {
+        return dropped
+      }
+    }
+    return nil
+  }
+
+  /// What can be done about an oversized canvas with the controls that exist.
+  var oversizeRemedyText: String {
+    if let dropped = camerasToSwitchOffForCeiling() {
+      return "Switch off \(dropped.map(\.displayName).joined(separator: ", ")) in Cameras to bring it under the limit."
+    }
+    return "No camera or codec setting brings it under the limit."
+  }
+}
+
 // Prefer a private sibling in the granted folder. A file-only save-panel
 // grant may require the system's same-volume replacement directory instead.
 final class NativeMovieStaging {
@@ -242,9 +291,16 @@ struct FileManagerExportPreflightFileAccess: ExportPreflightFileAccess {
 }
 
 struct ExportPreflight {
-  private static let minimumDiskHeadroomBytes: Int64 = 256 * 1024 * 1024
+  static let minimumDiskHeadroomBytes: Int64 = 256 * 1024 * 1024
   private static let maximumCoverageWarnings = 6
-  private static let hevcEncoderMaxSidePixels: CGFloat = 8192
+  static let hevcEncoderMaxSidePixels: CGFloat = 8192
+  static let fullDestinationAdvice: String = {
+    #if os(macOS)
+    return "Choose another folder, or shorten the range."
+    #else
+    return "Free up space on this device, or shorten the range."
+    #endif
+  }()
 
   var fileAccess: ExportPreflightFileAccess = FileManagerExportPreflightFileAccess()
 
@@ -290,12 +346,10 @@ struct ExportPreflight {
       }
     }
 
-    if plan.preset != .originalTracksMOV,
-       plan.preset != .editFriendlyProRes,
-       plan.canvasSize.width > Self.hevcEncoderMaxSidePixels || plan.canvasSize.height > Self.hevcEncoderMaxSidePixels {
+    if plan.exceedsEncoderCeiling {
       blocking.append(
         ExportIssue(
-          message: "Composite canvas \(Int(plan.canvasSize.width.rounded(.up)))×\(Int(plan.canvasSize.height.rounded(.up))) exceeds the hardware HEVC encoder ceiling (8192 px per side). Reduce enabled cameras or switch to ProRes preset.",
+          message: "Composite canvas \(Int(plan.canvasSize.width.rounded(.up)))×\(Int(plan.canvasSize.height.rounded(.up))) exceeds the hardware \(plan.encoderName) encoder ceiling (\(Int(Self.hevcEncoderMaxSidePixels)) px per side). \(plan.oversizeRemedyText)",
           isBlocking: true
         )
       )
@@ -311,7 +365,7 @@ struct ExportPreflight {
       if availableBytes < requiredBytes {
         blocking.append(
           ExportIssue(
-            message: "The selected export location has only \(Self.formatBytes(availableBytes)) free. Export preflight requires at least \(Self.formatBytes(requiredBytes)).",
+            message: "The selected export location has only \(Self.formatBytes(availableBytes)) free. Export preflight requires at least \(Self.formatBytes(requiredBytes)). \(Self.fullDestinationAdvice)",
             isBlocking: true
           )
         )
@@ -330,33 +384,323 @@ struct ExportPreflight {
   }
 
   private func estimatedRequiredDiskBytes(for plan: ExportPlan) -> Int64 {
-    let seconds = max(1, plan.renderDuration)
-    let bytesPerSecond: Double
-    switch plan.preset {
-    case .originalTracksMOV:
-      bytesPerSecond = 6 * 1024 * 1024
-    case .editFriendlyProRes:
-      bytesPerSecond = 32 * 1024 * 1024
-    case .maxQualityHEVC:
-      bytesPerSecond = 8 * 1024 * 1024
-    case .maxQualityH264:
-      bytesPerSecond = 11 * 1024 * 1024
-    case .fastHEVC:
-      bytesPerSecond = 4 * 1024 * 1024
-    case .socialShareHEVC:
-      bytesPerSecond = 2 * 1024 * 1024
-    case .proxyHEVC:
-      bytesPerSecond = 1 * 1024 * 1024
-    }
-    let estimatedOutput = Int64((seconds * bytesPerSecond).rounded(.up))
-    return max(Self.minimumDiskHeadroomBytes, estimatedOutput + Self.minimumDiskHeadroomBytes)
+    Self.requiredBytes(preset: plan.preset, seconds: plan.renderDuration)
   }
 
-  private static func formatBytes(_ bytes: Int64) -> String {
+  /// Space an export of `seconds` needs: the estimated movie plus a fixed headroom.
+  static func requiredBytes(preset: ExportPreset, seconds: Double) -> Int64 {
+    max(minimumDiskHeadroomBytes, Int64((max(1, seconds) * bytesPerSecond(of: preset)).rounded(.up)) + minimumDiskHeadroomBytes)
+  }
+
+  /// How long a movie fits in `availableBytes` once the headroom is kept free.
+  static func fittingSeconds(preset: ExportPreset, availableBytes: Int64) -> Double {
+    max(0, Double(availableBytes - minimumDiskHeadroomBytes) / bytesPerSecond(of: preset))
+  }
+
+  private static func bytesPerSecond(of preset: ExportPreset) -> Double {
+    switch preset {
+    case .originalTracksMOV: return 6 * 1024 * 1024
+    case .editFriendlyProRes: return 32 * 1024 * 1024
+    case .maxQualityHEVC: return 8 * 1024 * 1024
+    case .maxQualityH264: return 11 * 1024 * 1024
+    case .fastHEVC: return 4 * 1024 * 1024
+    case .socialShareHEVC: return 2 * 1024 * 1024
+    case .proxyHEVC: return 1 * 1024 * 1024
+    }
+  }
+
+  static func formatBytes(_ bytes: Int64) -> String {
     let formatter = ByteCountFormatter()
     formatter.allowedUnits = [.useMB, .useGB, .useTB]
     formatter.countStyle = .file
     return formatter.string(fromByteCount: bytes)
+  }
+}
+
+// MARK: - Plan summary
+
+/// What only the file system can say about a planned export: where it will be
+/// written, how much room is there and whether the source files can still be opened.
+nonisolated struct ExportPlanEnvironment: Equatable {
+  enum Destination: Equatable {
+    /// iPhone and iPad render into app storage; saving or sharing comes afterwards.
+    case temporaryStorage
+    /// The Mac save panel names the place once Export is pressed.
+    case chosenInSavePanel
+  }
+
+  var destination: Destination
+  /// Free bytes where the movie will be written (or, on the Mac, where the save
+  /// panel opens); nil when it could not be checked.
+  var availableBytes: Int64?
+  /// Source files the index lists for the selected spans that cannot be opened now.
+  var unreadableNow: [String] = []
+}
+
+/// The export as it will run, in words, before anything renders: what goes in,
+/// what comes out, what will be black and why, and what could go wrong, each
+/// with only the corrections the current controls offer. Pure; the app builds
+/// it from the same `ExportPlan` the renderer uses.
+nonisolated struct ExportPlanSummary: Equatable {
+  struct Row: Equatable, Identifiable {
+    let title: String
+    let value: String
+    var id: String { title }
+  }
+
+  struct Notice: Equatable, Identifiable {
+    enum Kind: String, Equatable {
+      case oversizedOutput, unreadableClips, sourceFilesUnavailable
+      case capacityUnknown, destinationFull
+    }
+    enum Severity: Equatable {
+      /// The export cannot start until this is resolved.
+      case blocking
+      case warning
+    }
+    let kind: Kind
+    let severity: Severity
+    let message: String
+    /// Something the current controls can do about it; nil when nothing can.
+    let remedy: String?
+    var id: String { kind.rawValue }
+  }
+
+  let rows: [Row]
+  /// One line per recorded camera that will be black for part of the movie, and why.
+  let blankSpans: [String]
+  let notices: [Notice]
+  let canvas: CGSize
+  let headline: String
+
+  var blockingNotices: [Notice] { notices.filter { $0.severity == .blocking } }
+  var isBlocked: Bool { !blockingNotices.isEmpty }
+  /// Nothing to warn about: Export is simply one click.
+  var isClean: Bool { notices.isEmpty }
+
+  /// Where the telemetry panel would sit, as fractions of the movie (origin at
+  /// the top left, y down) - the #31 indicative bounds, ready to draw.
+  static func telemetryPlacement(canvas: CGSize, mode: ExportTelemetryHUDMode) -> CGRect? {
+    guard canvas.width > 0, canvas.height > 0 else { return nil }
+    let bounds = TelemetryPanelGeometry.indicativeBounds(canvas: canvas, rowCount: mode.indicativeRowCount)
+    return CGRect(
+      x: bounds.minX / canvas.width,
+      y: (canvas.height - bounds.maxY) / canvas.height,
+      width: bounds.width / canvas.width,
+      height: bounds.height / canvas.height
+    )
+  }
+
+  static func make(
+    plan: ExportPlan,
+    cameras: CameraControlPlan,
+    coverage: ClockCoverage,
+    timeZone: TimeZone,
+    codecLabel: String,
+    environment: ExportPlanEnvironment
+  ) -> ExportPlanSummary {
+    var rows: [Row] = []
+    var notices: [Notice] = []
+    let seconds = plan.renderDuration
+    let canvas = plan.canvasSize
+    let width = Int(canvas.width.rounded(.up))
+    let height = Int(canvas.height.rounded(.up))
+
+    rows.append(Row(title: "Footage", value: ClockText.selectionLine(
+      start: plan.trimStartDate,
+      end: plan.trimEndDate,
+      footageSeconds: seconds,
+      jumpsInside: coverage.jumps(inSelection: plan.trimStartSeconds, plan.trimEndSeconds),
+      timeZone: timeZone
+    )))
+    rows.append(Row(
+      title: "Output",
+      value: "\(width) × \(height) px · \(cameras.columns) × \(cameras.rows) grid · \(codecLabel) · .\(plan.preset.defaultExtension)"
+    ))
+
+    func names(_ list: [Camera]) -> String { list.map(\.displayName).joined(separator: ", ") }
+    rows.append(Row(title: "Cameras", value: cameras.exported.isEmpty ? "None" : names(cameras.exported)))
+    if !cameras.excludedFromExport.isEmpty {
+      rows.append(Row(
+        title: "Switched off",
+        value: "\(names(cameras.excludedFromExport)): black cells. Switch them on in Cameras to include them."
+      ))
+    }
+    if !cameras.missingRecordings.isEmpty {
+      rows.append(Row(title: "No recording", value: "\(names(cameras.missingRecordings)): black cells, nothing was recorded."))
+    }
+    if !cameras.omittedByProfile.isEmpty {
+      rows.append(Row(
+        title: "Left out",
+        value: "\(names(cameras.omittedByProfile)): recorded, but the \(cameras.layoutName) has no cell for them."
+      ))
+    }
+
+    let blankSpans = plan.preset == .originalTracksMOV ? [] : Self.blankSpanLines(plan: plan)
+    let unreadable = plan.preset == .originalTracksMOV ? [] : Self.unreadableCameras(plan: plan)
+
+    let overlay = plan.overlayOptions
+    if overlay.telemetryHUD {
+      let placement = telemetryPlacement(canvas: canvas, mode: overlay.telemetryHUDMode)
+      let size = placement.map { "up to \(Int(($0.width * canvas.width).rounded())) × \(Int(($0.height * canvas.height).rounded())) px" } ?? ""
+      rows.append(Row(title: "Telemetry", value: "Engraved in the top left corner, \(size)."))
+    } else if overlay.privacyMask {
+      rows.append(Row(title: "Telemetry", value: "Not engraved: privacy mode is on."))
+    } else {
+      rows.append(Row(title: "Telemetry", value: "Not engraved."))
+    }
+
+    if plan.evidenceFiles {
+      var value = "Manifest with SHA-256 hashes"
+      if overlay.privacyMask {
+        value += "; no telemetry CSV or GPX (privacy mode is on)."
+      } else {
+        value += ", plus a telemetry CSV and GPX track where the clips carry telemetry and GPS."
+      }
+      if environment.destination == .chosenInSavePanel { value += " Saved in a folder you name." }
+      rows.append(Row(title: "Evidence files", value: value))
+    } else {
+      rows.append(Row(title: "Evidence files", value: "Off."))
+    }
+
+    // Warnings, each with a correction only if one exists in the controls.
+    if plan.exceedsEncoderCeiling {
+      let remedy = plan.camerasToSwitchOffForCeiling().map {
+        "Switch off \(names($0)) in Cameras to bring it under the limit."
+      }
+      notices.append(Notice(
+        kind: .oversizedOutput,
+        severity: .blocking,
+        message: "The \(width) × \(height) movie is larger than the \(plan.encoderName) encoder allows (\(Int(ExportPreflight.hevcEncoderMaxSidePixels)) px per side).",
+        remedy: remedy
+      ))
+    }
+
+    if !unreadable.isEmpty {
+      notices.append(Notice(
+        kind: .unreadableClips,
+        severity: .warning,
+        message: "\(names(unreadable)) could not be read when the footage was scanned, so \(unreadable.count == 1 ? "it" : "they") will be black where listed below.",
+        remedy: nil
+      ))
+    }
+    if !environment.unreadableNow.isEmpty {
+      let shown = environment.unreadableNow.prefix(3).joined(separator: ", ")
+      let more = environment.unreadableNow.count > 3 ? " and \(environment.unreadableNow.count - 3) more" : ""
+      notices.append(Notice(
+        kind: .sourceFilesUnavailable,
+        severity: .warning,
+        message: "\(environment.unreadableNow.count) source file(s) cannot be opened now: \(shown)\(more). The drive may have been disconnected.",
+        remedy: "Reconnect the drive, then reload the source."
+      ))
+    }
+
+    let isMac = environment.destination == .chosenInSavePanel
+    let required = ExportPreflight.requiredBytes(preset: plan.preset, seconds: seconds)
+    if let available = environment.availableBytes {
+      if available < required {
+        var fixes: [String] = []
+        if isMac { fixes.append("choose another folder in the save panel") }
+        let fits = ExportPreflight.fittingSeconds(preset: plan.preset, availableBytes: available)
+        if fits >= 1, fits < seconds { fixes.append("shorten the range to about \(ClockText.duration(fits))") }
+        if plan.preset == .maxQualityH264,
+           ExportPreflight.requiredBytes(preset: .maxQualityHEVC, seconds: seconds) <= available {
+          fixes.append("switch the codec to H.265")
+        }
+        if !isMac { fixes.insert("free up space on this device", at: 0) }
+        let place = isMac ? "The folder the save panel opens in" : "This device"
+        notices.append(Notice(
+          kind: .destinationFull,
+          severity: isMac ? .warning : .blocking,
+          message: "\(place) has \(ExportPreflight.formatBytes(available)) free; this export needs about \(ExportPreflight.formatBytes(required)).",
+          remedy: Self.sentence(fixes)
+        ))
+      }
+    } else {
+      notices.append(Notice(
+        kind: .capacityUnknown,
+        severity: .warning,
+        message: "Free space could not be checked, so the export may run out of room.",
+        remedy: isMac ? "Choose a folder with room in the save panel; its space is checked when you confirm." : nil
+      ))
+    }
+
+    let headline = Self.headline(
+      seconds: seconds, width: width, height: height, codecLabel: codecLabel,
+      exported: cameras.exported.count, cells: cameras.controls.count
+    )
+    return ExportPlanSummary(
+      rows: rows, blankSpans: blankSpans, notices: notices, canvas: canvas, headline: headline
+    )
+  }
+
+  /// "Switch off X to ..." style sentence from lowercase clauses: "Choose a, or b."
+  private static func sentence(_ clauses: [String]) -> String? {
+    guard let first = clauses.first else { return nil }
+    let joined = ([first.prefix(1).uppercased() + first.dropFirst()] + clauses.dropFirst()).joined(separator: ", or ")
+    return joined + "."
+  }
+
+  static func headline(seconds: Double, width: Int, height: Int, codecLabel: String, exported: Int, cells: Int) -> String {
+    "\(ClockText.duration(seconds)) · \(width) × \(height) · \(codecLabel) · \(exported) of \(cells) cameras"
+  }
+
+  private static func gaps(plan: ExportPlan) -> [ExportCoverageGap] {
+    let provider = TimelineFrameProvider(
+      sets: plan.sets, intervals: plan.intervals, trimStartDate: plan.trimStartDate, trimEndDate: plan.trimEndDate
+    )
+    return provider.coverageGaps(cameras: plan.cameraOrder.filter { plan.enabledCameras.contains($0) })
+  }
+
+  private static func unreadableCameras(plan: ExportPlan) -> [Camera] {
+    let cameras = Set(gaps(plan: plan).filter { $0.reason == .unreadable }.map(\.camera))
+    return Camera.mixedOrder.filter { cameras.contains($0) }
+  }
+
+  /// One line per exported camera that goes black: total, then each span and its cause.
+  static func blankSpanLines(plan: ExportPlan) -> [String] {
+    let all = gaps(plan: plan)
+    return plan.cameraOrder.compactMap { camera in
+      let mine = all.filter { $0.camera == camera }.sorted { $0.start < $1.start }
+      guard !mine.isEmpty else { return nil }
+      let total = mine.reduce(0) { $0 + ($1.end - $1.start) }
+      var parts = mine.prefix(3).map { "\($0.reasonText) \(ExportCoverageGap.clock($0.start))–\(ExportCoverageGap.clock($0.end))" }
+      if mine.count > 3 { parts.append("\(mine.count - 3) more") }
+      return "\(camera.displayName): black for \(ClockText.duration(total)) (\(parts.joined(separator: "; ")))"
+    }
+  }
+}
+
+nonisolated extension ExportTelemetryHUDMode {
+  /// Rows the engraved panel has in this mode (`TelemetryPanelRow.rows`), which
+  /// sets how tall the indicative placement is.
+  var indicativeRowCount: Int { self == .minimal ? 3 : 6 }
+}
+
+/// Reads the file system for an `ExportPlanEnvironment`. Blocking; call it off
+/// the main thread.
+nonisolated enum ExportPlanEnvironmentProbe {
+  static func probe(
+    sets: [ClipSet],
+    cameras: Set<Camera>,
+    destination: ExportPlanEnvironment.Destination,
+    destinationFolder: URL?,
+    fileAccess: ExportPreflightFileAccess = FileManagerExportPreflightFileAccess(),
+    isReadable: (URL) -> Bool = { FileManager.default.isReadableFile(atPath: $0.path) }
+  ) -> ExportPlanEnvironment {
+    var unreadable: [String] = []
+    var seen = Set<String>()
+    for set in sets {
+      for camera in cameras where !set.unreadableCameras.contains(camera) {
+        guard let url = set.file(for: camera), seen.insert(url.path).inserted else { continue }
+        if !isReadable(url) { unreadable.append(url.lastPathComponent) }
+      }
+    }
+    var available: Int64?
+    if let folder = destinationFolder {
+      available = fileAccess.availableCapacity(forWritingTo: folder.appendingPathComponent("movie"))
+    }
+    return ExportPlanEnvironment(destination: destination, availableBytes: available, unreadableNow: unreadable)
   }
 }
 
@@ -1647,12 +1991,19 @@ private struct TimelineFrameLayout {
     } else {
       requestedProfile = layoutRequest
     }
+    // Only cameras that are exported decide the cell and canvas size. A camera
+    // switched off stays a black cell, but its (possibly larger) recording must
+    // not keep the canvas big: that made "switch the camera off" useless against
+    // an oversized canvas. With no exported camera present, every recording counts.
+    let exported = enabledCameras.intersection(present)
+    let sizing = exported.isEmpty ? present : exported
     let plan = CameraLayoutPlan.build(
       requestedProfile: requestedProfile,
       detectedCameras: present,
       enabledCameras: enabledCameras,
-      naturalSizes: probe.naturalSizes(for: Camera.mixedOrder)
+      naturalSizes: probe.naturalSizes(for: Camera.mixedOrder.filter { sizing.contains($0) })
     )
+    let sizedCells = plan.renderOrder.filter { sizing.contains($0) }
 
     var bounds: [Camera: CGRect] = [:]
     var metalBounds: [Camera: CGRect] = [:]
@@ -1665,7 +2016,7 @@ private struct TimelineFrameLayout {
     return TimelineFrameLayout(
       cameraOrder: plan.renderOrder,
       canvasSize: plan.canvasSize,
-      tileSize: probe.tileSize(for: plan.renderOrder),
+      tileSize: probe.tileSize(for: sizedCells.isEmpty ? plan.renderOrder : sizedCells),
       boundsByCamera: bounds,
       metalBoundsByCamera: metalBounds
     )
@@ -2008,6 +2359,15 @@ nonisolated struct ExportCoverageGap: Equatable {
   var end: Double
   let reason: Reason
 
+  /// Short cause for lists: "no clip", "could not be read", "ended early".
+  var reasonText: String {
+    switch reason {
+    case .absent: return "no clip"
+    case .unreadable: return "could not be read"
+    case .ended: return "ended early"
+    }
+  }
+
   var message: String {
     let what: String
     switch reason {
@@ -2018,7 +2378,7 @@ nonisolated struct ExportCoverageGap: Equatable {
     return "\(camera.displayName) camera \(what): black from \(Self.clock(start)) to \(Self.clock(end))."
   }
 
-  private static func clock(_ seconds: Double) -> String {
+  static func clock(_ seconds: Double) -> String {
     let tenths = Int((max(0, seconds) * 10).rounded())
     let whole = tenths / 10
     return String(format: "%d:%02d.%d", whole / 60, whole % 60, tenths % 10)

@@ -376,6 +376,8 @@ final class AppState: ObservableObject {
   @Published var currentIndex: Int = 0
   @Published var totalDuration: Double = 0
   @Published var clockCoverage = ClockCoverage.empty
+  /// The planned export beside the Export button; recalculated by `refreshExportPlan()`.
+  @Published private(set) var exportPlan: ExportPlanResult?
   @Published var errorMessage: String = ""
   @Published var showError: Bool = false
   @Published var camerasDetected: [Camera] = []
@@ -1371,6 +1373,97 @@ final class AppState: ObservableObject {
 
   var selectedTrimDuration: Double {
     timelineStore.selectedTrimDuration
+  }
+
+  /// Everything the planned export depends on. The plan is recomputed when it changes.
+  var exportPlanKey: ExportPlanKey {
+    ExportPlanKey(
+      clipSetsRevision: clipSetsRevision,
+      trimStartSeconds: trimStartSeconds,
+      trimEndSeconds: trimEndSeconds,
+      cameras: activeExportCameras,
+      preset: effectiveExportPreset,
+      overlay: effectiveExportOverlayOptions,
+      evidence: evidenceFilesEnabled,
+      layout: layoutRequest,
+      hasCameraTrack: !cameraTrack.isEmpty
+    )
+  }
+
+  /// The plan for the current settings, or nil while it is being worked out.
+  var currentExportPlan: ExportPlanSummary? {
+    guard let exportPlan, exportPlan.key == exportPlanKey else { return nil }
+    return exportPlan.summary
+  }
+
+  /// A blocking problem found before rendering; Export stays disabled until it is fixed.
+  var exportPlanBlocker: String? {
+    guard let summary = currentExportPlan, summary.isBlocked else { return nil }
+    return summary.blockingNotices.map { [$0.message, $0.remedy].compactMap { $0 }.joined(separator: " ") }.joined(separator: " ")
+  }
+
+  /// Waits for the controls to stop changing (a trim drag changes the key every
+  /// frame), then refreshes. SwiftUI cancels the wait when the key changes again.
+  func refreshExportPlanAfterSettling() async {
+    try? await Task.sleep(for: .milliseconds(250))
+    guard !Task.isCancelled else { return }
+    await refreshExportPlan()
+  }
+
+  /// Builds the plan off the main thread from the same `ExportPlan` the renderer
+  /// uses, plus the file-system facts only a probe can give. Called by the view
+  /// whenever `exportPlanKey` changes; a stale result is dropped.
+  func refreshExportPlan() async {
+    let key = exportPlanKey
+    guard !clipSets.isEmpty, !isDemo else {
+      exportPlan = nil
+      return
+    }
+    let probeURL = FileManager.default.temporaryDirectory.appendingPathComponent("tescam_plan.\(effectiveExportPreset.defaultExtension)")
+    guard let request = makeExportRequest(for: probeURL, preserveChosenFileURL: true) else {
+      exportPlan = ExportPlanResult(key: key, summary: nil)
+      return
+    }
+    let controls = cameraControlPlan
+    let coverage = clockCoverage
+    let zone = indexTimeZone
+    let codec = exportCodecLabel
+    #if os(macOS)
+    let destination = ExportPlanEnvironment.Destination.chosenInSavePanel
+    let folderSource = rootURL ?? sourceURLs.first
+    #else
+    let destination = ExportPlanEnvironment.Destination.temporaryStorage
+    let folderSource: URL? = FileManager.default.temporaryDirectory
+    #endif
+    let summary: ExportPlanSummary? = await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .utility).async {
+        guard let plan = try? ExportPlan(request: request) else {
+          continuation.resume(returning: nil)
+          return
+        }
+        var folder = folderSource
+        if let candidate = folder,
+           (try? candidate.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+          folder = candidate.deletingLastPathComponent()
+        }
+        let environment = ExportPlanEnvironmentProbe.probe(
+          sets: plan.sets,
+          cameras: plan.enabledCameras,
+          destination: destination,
+          destinationFolder: folder
+        )
+        continuation.resume(returning: ExportPlanSummary.make(
+          plan: plan,
+          cameras: controls,
+          coverage: coverage,
+          timeZone: zone,
+          codecLabel: codec,
+          environment: environment
+        ))
+      }
+    }
+    guard key == exportPlanKey else { return }
+    exportPlan = ExportPlanResult(key: key, summary: summary)
   }
 
   var exportWarningsPreview: [String] {

@@ -655,7 +655,7 @@ struct TescamTests {
     let width = Int(hevcPlan.canvasSize.width.rounded(.up))
     let height = Int(hevcPlan.canvasSize.height.rounded(.up))
     #expect(hevc.blockingIssues.map(\.message) == [
-      "Composite canvas \(width)×\(height) exceeds the hardware HEVC encoder ceiling (8192 px per side). Reduce enabled cameras or switch to ProRes preset."
+      "Composite canvas \(width)×\(height) exceeds the hardware HEVC encoder ceiling (8192 px per side). No camera or codec setting brings it under the limit."
     ])
     #expect(proRes.canExport)
   }
