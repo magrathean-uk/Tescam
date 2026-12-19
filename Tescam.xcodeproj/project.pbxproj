@@ -71,6 +71,8 @@
 		E4DBEAA7CC625E472AC80EEC /* DomainContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CE32C56909B9153D7E4AD3E /* DomainContract.swift */; };
 		939DBC512FC634A418A183B0 /* IOSWorkspaceSizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0767B4F75457501A4A284FD1 /* IOSWorkspaceSizing.swift */; };
 		DFD0F02C6D2B3CA75A42DC63 /* IOSWorkspaceSizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0767B4F75457501A4A284FD1 /* IOSWorkspaceSizing.swift */; };
+		CFEE67C0CB6FE8D38709669B /* MacWorkspaceSizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */; };
+		63C588B2332EFEB2219B5101 /* MacWorkspaceSizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -129,6 +131,7 @@
 		E7761E775BC37CD7C35A556C /* MetalPlayerView_iPad.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MetalPlayerView_iPad.swift; sourceTree = "<group>"; };
 		F6752ADD69F7C76B881977D4 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		0767B4F75457501A4A284FD1 /* IOSWorkspaceSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSWorkspaceSizing.swift; sourceTree = "<group>"; };
+		C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspaceSizing.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -241,6 +244,7 @@
 				50C685462F3526330073314B /* PlaybackController.swift */,
 				AAAA11112F3526330073F001 /* PlaybackFrameIdentity.swift */,
 				BBBB11112F3526330073F031 /* PreviewOrientation.swift */,
+				C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */,
 				0767B4F75457501A4A284FD1 /* IOSWorkspaceSizing.swift */,
 				BBBB11112F3526330073F021 /* DerivedBrowsingData.swift */,
 				BBBB11112F3526330073F011 /* PlaybackBoundary.swift */,
@@ -460,6 +464,7 @@
 				9D396087622135F7A72945A3 /* PlaybackController.swift in Sources */,
 				AAAA11112F3526330073F002 /* PlaybackFrameIdentity.swift in Sources */,
 				BBBB11112F3526330073F032 /* PreviewOrientation.swift in Sources */,
+				CFEE67C0CB6FE8D38709669B /* MacWorkspaceSizing.swift in Sources */,
 				939DBC512FC634A418A183B0 /* IOSWorkspaceSizing.swift in Sources */,
 				BBBB11112F3526330073F022 /* DerivedBrowsingData.swift in Sources */,
 				BBBB11112F3526330073F012 /* PlaybackBoundary.swift in Sources */,
@@ -491,6 +496,7 @@
 				50C685502F3526330073314B /* PlaybackController.swift in Sources */,
 				AAAA11112F3526330073F003 /* PlaybackFrameIdentity.swift in Sources */,
 				BBBB11112F3526330073F033 /* PreviewOrientation.swift in Sources */,
+				63C588B2332EFEB2219B5101 /* MacWorkspaceSizing.swift in Sources */,
 				DFD0F02C6D2B3CA75A42DC63 /* IOSWorkspaceSizing.swift in Sources */,
 				BBBB11112F3526330073F023 /* DerivedBrowsingData.swift in Sources */,
 				BBBB11112F3526330073F013 /* PlaybackBoundary.swift in Sources */,

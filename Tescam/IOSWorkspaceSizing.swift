@@ -138,3 +138,22 @@ nonisolated enum IOSWorkspaceSizing {
 
   private static func area(_ size: CGSize) -> CGFloat { size.width * size.height }
 }
+
+extension AppState {
+  /// Width / height of what the player draws, from the real camera plan (or the
+  /// one expanded camera). Shared by the iPhone/iPad arrangement and the Mac player.
+  var previewCanvasAspect: CGFloat {
+    let cameras = Set(gridPreviewCameras)
+    let plan = CameraLayoutPlan.build(
+      requestedProfile: layoutRequest,
+      detectedCameras: cameras,
+      enabledCameras: cameras,
+      naturalSizes: currentPreviewNaturalSizes
+    )
+    return IOSWorkspaceSizing.canvasAspect(
+      plan: plan,
+      expanded: inspectedCamera,
+      naturalSizes: currentPreviewNaturalSizes
+    )
+  }
+}

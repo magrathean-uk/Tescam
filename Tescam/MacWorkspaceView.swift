@@ -9,7 +9,6 @@ struct MacLoadedWorkspace: View {
   let timelineMarkers: [Date]
   let isSingleDayTimeline: Bool
   let loadedContentMaxWidth: CGFloat
-  let maxPreviewHeight: CGFloat
 
   var body: some View {
     NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -23,8 +22,7 @@ struct MacLoadedWorkspace: View {
           playbackUI: playbackUI,
           timelineMarkers: timelineMarkers,
           isSingleDayTimeline: isSingleDayTimeline,
-          loadedContentMaxWidth: max(980, proxy.size.width - TescamTheme.Metrics.contentPadding * 2),
-          maxPreviewHeight: maxPreviewHeight
+          loadedContentMaxWidth: max(980, proxy.size.width - TescamTheme.Metrics.contentPadding * 2)
         )
       }
       .toolbar {
@@ -40,6 +38,50 @@ struct MacLoadedWorkspace: View {
       }
     }
     .toolbar(removing: .sidebarToggle)
+  }
+}
+
+/// Stacks the player over its dock, sizing the picture from the camera plan's
+/// shape and the dock's measured height (see `MacPlayerSizing`). The first subview
+/// is the player, the second the dock. The dock is offered the height left after
+/// the picture's minimum, so a dock that offers a compact variant (`ViewThatFits`)
+/// folds its secondary details only when the window is short.
+struct MacPlayerDockLayout: Layout {
+  var aspect: CGFloat
+  var maxContentWidth: CGFloat
+  var spacing: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    proposal.replacingUnspecifiedDimensions(by: CGSize(width: 1100, height: 700))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 2 else { return }
+    let contentWidth = min(bounds.width, maxContentWidth)
+    let budget = MacPlayerSizing.dockBudget(
+      bounds: bounds.size,
+      contentWidth: contentWidth,
+      aspect: aspect,
+      spacing: spacing
+    )
+    let dock = subviews[1].sizeThatFits(ProposedViewSize(width: contentWidth, height: budget))
+    let arrangement = MacPlayerSizing.arrange(
+      bounds: bounds.size,
+      maxContentWidth: maxContentWidth,
+      aspect: aspect,
+      spacing: spacing,
+      dockHeight: dock.height
+    )
+    subviews[0].place(
+      at: CGPoint(x: bounds.minX + arrangement.playerOrigin.x, y: bounds.minY + arrangement.playerOrigin.y),
+      anchor: .topLeading,
+      proposal: ProposedViewSize(arrangement.player)
+    )
+    subviews[1].place(
+      at: CGPoint(x: bounds.minX + arrangement.dockOrigin.x, y: bounds.minY + arrangement.dockOrigin.y),
+      anchor: .topLeading,
+      proposal: ProposedViewSize(width: arrangement.dockSize.width, height: arrangement.dockSize.height)
+    )
   }
 }
 

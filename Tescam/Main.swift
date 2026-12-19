@@ -35,20 +35,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     window.isReleasedWhenClosed = false
     let hostingController = NSHostingController(rootView: content)
     window.contentViewController = hostingController
-    window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 900), display: false)
-    window.center()
+    // Reopen where the user left the window if that is still on a screen; the
+    // default 1440 x 900 otherwise. AppKit saves the frame under this name.
+    let frameName = "Tescam.MainWindow"
+    var saved: CGRect?
+    if window.setFrameUsingName(frameName) { saved = window.frame }
+    window.setFrame(
+      MacWindowGeometry.openingFrame(saved: saved, screens: NSScreen.screens.map(\.visibleFrame)),
+      display: false
+    )
+    window.setFrameAutosaveName(frameName)
 
     NSApp.setActivationPolicy(.regular)
 
     self.window = window
     self.mainContentController = hostingController
+    // Once: later calls would pull the app to the front again and steal focus.
     showMainWindow()
-    DispatchQueue.main.async { [weak self] in
-      self?.showMainWindow()
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-      self?.showMainWindow()
-    }
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

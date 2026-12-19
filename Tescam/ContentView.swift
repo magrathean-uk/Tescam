@@ -152,17 +152,14 @@ private struct MacContentView: View {
   }
 
   private var loadedScreen: some View {
-    GeometryReader { proxy in
-      MacLoadedWorkspace(
-        state: state,
-        playback: state.playback,
-        playbackUI: state.playbackUI,
-        timelineMarkers: timelineMarkers,
-        isSingleDayTimeline: isSingleDayTimeline,
-        loadedContentMaxWidth: loadedContentMaxWidth,
-        maxPreviewHeight: loadedPreviewMaxHeight(for: proxy.size.height)
-      )
-    }
+    MacLoadedWorkspace(
+      state: state,
+      playback: state.playback,
+      playbackUI: state.playbackUI,
+      timelineMarkers: timelineMarkers,
+      isSingleDayTimeline: isSingleDayTimeline,
+      loadedContentMaxWidth: loadedContentMaxWidth
+    )
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("loaded-screen")
   }
@@ -190,12 +187,6 @@ private struct MacContentView: View {
     default:
       return 1320
     }
-  }
-
-  private func loadedPreviewMaxHeight(for totalHeight: CGFloat) -> CGFloat {
-    // Keep the controls reachable without scrolling.
-    let reserved: CGFloat = 300
-    return max(240, totalHeight - reserved)
   }
 }
 #endif
@@ -238,21 +229,7 @@ private struct IOSContentView: View {
     ).arrangement
   }
 
-  /// Width / height of what the player draws, from the real camera plan.
-  private var canvasAspect: CGFloat {
-    let cameras = Set(state.gridPreviewCameras)
-    let plan = CameraLayoutPlan.build(
-      requestedProfile: state.layoutRequest,
-      detectedCameras: cameras,
-      enabledCameras: cameras,
-      naturalSizes: state.currentPreviewNaturalSizes
-    )
-    return IOSWorkspaceSizing.canvasAspect(
-      plan: plan,
-      expanded: state.inspectedCamera,
-      naturalSizes: state.currentPreviewNaturalSizes
-    )
-  }
+  private var canvasAspect: CGFloat { state.previewCanvasAspect }
 
   private func loadedContainer(arrangement: IOSWorkspaceSizing.Arrangement) -> some View {
     GeometryReader { proxy in
@@ -870,35 +847,32 @@ struct MacTimelineWorkspace: View {
   let timelineMarkers: [Date]
   let isSingleDayTimeline: Bool
   let loadedContentMaxWidth: CGFloat
-  let maxPreviewHeight: CGFloat
 
   var body: some View {
-    GeometryReader { proxy in
-      let outerPadding = TescamTheme.Spacing.m * 2
-      let controlDockHeight: CGFloat = 300
-      let availablePreviewHeight = max(
-        320,
-        proxy.size.height - outerPadding - controlDockHeight - TescamTheme.Spacing.s
+    // One layout sizes the picture from the camera plan's shape and the dock it
+    // measures; nothing reserves height for the dock in advance.
+    MacPlayerDockLayout(
+      aspect: state.previewCanvasAspect,
+      maxContentWidth: loadedContentMaxWidth,
+      spacing: TescamTheme.Spacing.s
+    ) {
+      PreviewPanelCard(
+        state: state,
+        playbackUI: playbackUI,
+        maxAvailableHeight: 0,
+        fillsContainer: true
       )
-      VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
-        PreviewPanelCard(
-          state: state,
-          playbackUI: playbackUI,
-          maxAvailableHeight: min(maxPreviewHeight, availablePreviewHeight)
-        )
 
-        TimelineExportCard(
-          state: state,
-          playback: playback,
-          playbackUI: playbackUI,
-          timelineMarkers: timelineMarkers,
-          isSingleDayTimeline: isSingleDayTimeline
-        )
-      }
-      .frame(maxWidth: loadedContentMaxWidth, alignment: .top)
-      .padding(TescamTheme.Spacing.m)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      TimelineExportCard(
+        state: state,
+        playback: playback,
+        playbackUI: playbackUI,
+        timelineMarkers: timelineMarkers,
+        isSingleDayTimeline: isSingleDayTimeline
+      )
     }
+    .padding(TescamTheme.Spacing.m)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 #endif
@@ -1179,15 +1153,15 @@ private struct TimelineExportCard: View {
   @AccessibilityFocusState private var exportActionFocused: ExportLayout?
   @FocusState private var exportKeyboardFocused: ExportLayout?
   @State private var visibleExportLayout: ExportLayout = .wide
+  @State private var showsDetailsPopover = false
 
   var body: some View {
-    let minDate = state.minDate ?? Date()
-    let maxDate = state.maxDate ?? Date()
-
-    VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
-      timelineDock
-
-      macControlStack(minDate: minDate, maxDate: maxDate)
+    // The player layout offers this dock the height left after the picture's
+    // minimum. Transport, rate, trim, selected duration and Export are in both
+    // variants; only the camera, range and vehicle details move behind a button.
+    ViewThatFits(in: .vertical) {
+      dock(detailsInline: true)
+      dock(detailsInline: false)
     }
     .padding(.vertical, TescamTheme.Spacing.xs)
     .onAppear(perform: syncTrimInputs)
@@ -1220,6 +1194,13 @@ private struct TimelineExportCard: View {
         commitTrimEndInput()
       }
       lastFocusedTrimField = newValue
+    }
+  }
+
+  private func dock(detailsInline: Bool) -> some View {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
+      timelineDock
+      macControlStack(detailsInline: detailsInline)
     }
   }
 
@@ -1367,7 +1348,37 @@ private struct TimelineExportCard: View {
     "\(formatHMS(state.selectedTrimDuration)) • \(state.selectionSummary.selectedSpanCount) spans"
   }
 
-  private func macControlStack(minDate _: Date, maxDate _: Date) -> some View {
+  private var selectionLine: some View {
+    HStack(spacing: TescamTheme.Spacing.s) {
+      Text("Selected \(formatHMS(state.selectedTrimDuration))")
+        .font(.callout.monospacedDigit().weight(.semibold))
+      Text("· \(state.selectionSummary.selectedSpanCount) span\(state.selectionSummary.selectedSpanCount == 1 ? "" : "s")")
+        .font(.callout.monospacedDigit())
+        .foregroundStyle(.secondary)
+      Spacer(minLength: 0)
+    }
+    .lineLimit(1)
+    .accessibilityIdentifier("selection-summary")
+  }
+
+  private var cameraRangeAndVehicleDetails: some View {
+    HStack(alignment: .top, spacing: TescamTheme.Spacing.s) {
+      MacCameraToggleGrid(state: state, showsExportSummary: false)
+        .frame(width: state.camerasDetected.count > 4 ? 242 : 156, alignment: .topLeading)
+
+      MacRangeGrid(state: state)
+        .frame(width: 152, alignment: .topLeading)
+
+      ClipInformationPanel(
+        state: state,
+        playbackUI: playbackUI,
+        statusText: selectedSpanSummary
+      )
+      .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+  }
+
+  private func macControlStack(detailsInline: Bool) -> some View {
     VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
       ViewThatFits(in: .horizontal) {
         controlTopRow(timeWidth: 118, exportWidth: 176, layout: .wide)
@@ -1400,19 +1411,26 @@ private struct TimelineExportCard: View {
           .minimumScaleFactor(0.7)
       }
 
-      HStack(alignment: .top, spacing: TescamTheme.Spacing.s) {
-        MacCameraToggleGrid(state: state, showsExportSummary: false)
-          .frame(width: state.camerasDetected.count > 4 ? 242 : 156, alignment: .topLeading)
+      selectionLine
 
-        MacRangeGrid(state: state)
-          .frame(width: 152, alignment: .topLeading)
-
-        ClipInformationPanel(
-          state: state,
-          playbackUI: playbackUI,
-          statusText: selectedSpanSummary
-        )
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+      if detailsInline {
+        cameraRangeAndVehicleDetails
+      } else {
+        HStack {
+          Button {
+            showsDetailsPopover = true
+          } label: {
+            Label("Cameras, range and vehicle", systemImage: "slider.horizontal.3")
+          }
+          .buttonStyle(.bordered)
+          .popover(isPresented: $showsDetailsPopover, arrowEdge: .top) {
+            cameraRangeAndVehicleDetails
+              .padding(TescamTheme.Spacing.m)
+              .frame(width: 640)
+          }
+          .accessibilityIdentifier("dock-details")
+          Spacer(minLength: 0)
+        }
       }
     }
   }
