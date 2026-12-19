@@ -528,7 +528,7 @@ final class NativeExportController: ObservableObject {
       id: UUID(),
       request: request,
       phase: .failed,
-      progress: 1,
+      progress: 0,
       phaseLabel: "Export blocked",
       startedAt: now,
       finishedAt: now,
@@ -545,8 +545,9 @@ final class NativeExportController: ObservableObject {
       isTerminal: true,
       canRevealOutput: false,
       canRevealWorkingFiles: false,
-      canRetry: true,
-      isCancelled: false
+      canRetry: false,
+      isCancelled: false,
+      isBlocked: true
     )
 
     activeSession = session
@@ -570,17 +571,16 @@ final class NativeExportController: ObservableObject {
     }
   }
 
+  /// Asks the running export to stop. The job shows a pending stop until the
+  /// writer has decided what the destination holds (a partial movie, the whole
+  /// movie if it was already being finalised, or nothing); only then does it
+  /// become terminal. Asking again, or when nothing runs, changes nothing.
   func cancelExport() {
+    guard isExporting, !cancelRequested else { return }
     cancelRequested = true
     appendLog("\nCancel requested.\n")
     debug("cancel requested", category: "export")
-    updateSession {
-      $0.phase = .cancelled
-      $0.phaseLabel = "Cancelling export"
-      $0.failureCategory = .cancelled
-      $0.failureReason = "Export cancelled by user."
-      $0.isCancelled = true
-    }
+    updateSession { $0.cancelRequested = true }
   }
 
   func revealLog() {
@@ -764,8 +764,10 @@ final class NativeExportController: ObservableObject {
             try staging.publish()
             staging.cleanup()
             try? fm.removeItem(at: tempRoot)
+            // What is on disk now, read from the file; the frame count is the fallback.
+            let savedDuration = Self.movieDuration(at: plan.outputURL) ?? Double(renderedFrames) / fps
             runOnMain {
-              self.finishCancelled(request: request, outputURL: plan.outputURL, keptPartial: true)
+              self.finishCancelled(request: request, outputURL: plan.outputURL, savedDuration: savedDuration)
             }
             return
           }
@@ -934,6 +936,7 @@ final class NativeExportController: ObservableObject {
     var lastReported = 0.0
     var publishedEvidence: [URL] = []
     do {
+      try exportTestHook?("beforeEvidenceWrite")
       let urls = try EvidenceExporter.write(
         plan.evidenceInput,
         prepared: try evidence.prepared.get(),
@@ -1164,7 +1167,8 @@ final class NativeExportController: ObservableObject {
     startNextQueuedExportIfIdle()
   }
 
-  private func finishCancelled(request: ExportRequest, outputURL: URL, keptPartial: Bool) {
+  private func finishCancelled(request: ExportRequest, outputURL: URL, savedDuration: Double?) {
+    let keptPartial = savedDuration != nil
     appendLog("Export cancelled\(keptPartial ? " — partial saved" : "").\n")
     appendStructuredLogEvent(
       "export_cancelled",
@@ -1185,6 +1189,8 @@ final class NativeExportController: ObservableObject {
       $0.isTerminal = true
       $0.canRetry = true
       $0.canRevealOutput = keptPartial
+      $0.savedDuration = savedDuration
+      if let savedDuration { $0.completedDuration = savedDuration }
       $0.canRevealWorkingFiles = false
       $0.tempRootURL = nil
       $0.isIndeterminate = false
@@ -1216,6 +1222,21 @@ final class NativeExportController: ObservableObject {
       }
     }
     return ExportFrameRate.resolve(rates)
+  }
+
+  /// Duration of the movie file as written, in seconds.
+  private static func movieDuration(at url: URL) -> Double? {
+    let asset = AVURLAsset(url: url)
+    let semaphore = DispatchSemaphore(value: 0)
+    var result: Double?
+    Task.detached(priority: .userInitiated) {
+      defer { semaphore.signal() }
+      if let duration = try? await asset.load(.duration), duration.isNumeric, duration.seconds > 0 {
+        result = duration.seconds
+      }
+    }
+    semaphore.wait()
+    return result
   }
 
   private static func probeNominalFrameRate(url: URL) -> Double? {

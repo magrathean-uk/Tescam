@@ -2012,32 +2012,6 @@ private struct MacRangeGrid: View {
   }
 }
 
-extension ExportJobSnapshot {
-  var savedOutputURLs: [URL] {
-    guard canRevealOutput else { return [] }
-    return ([outputURL] + evidenceFileURLs).filter { FileManager.default.fileExists(atPath: $0.path) }
-  }
-
-  var statusDismissLabel: String {
-    savedOutputURLs.isEmpty ? "Back to export settings" : "Done"
-  }
-
-  var statusTitle: String {
-    switch phase {
-    case .completed: return failureReason == nil ? "Export Complete" : "Video saved"
-    case .failed: return "Export Failed"
-    case .cancelled: return "Export Cancelled"
-    default: return "Exporting Video"
-    }
-  }
-
-  var statusDetail: String {
-    let detail = isTerminal ? (failureReason ?? detailText) : detailText
-    let names = savedOutputURLs.map(\.lastPathComponent)
-    return names.isEmpty ? detail : "\(detail)\nSaved: \(names.joined(separator: ", "))"
-  }
-}
-
 extension View {
   /// The export progress and result as a system sheet over the workspace. It
   /// stays up for the whole export and closes only through its own buttons.
@@ -2064,14 +2038,23 @@ private struct ExportStatusSheet: View {
     }
   }
 
+  /// No bar at all for a blocked, failed or cancelled job (an empty or full bar
+  /// would read as completed footage); an unfilled one while a stop settles.
+  @ViewBuilder
   private func progress(for job: ExportJobSnapshot) -> some View {
-    ProgressView(value: max(0, min(job.progress, 1))) {
-      Text(job.phaseLabel)
-    } currentValueLabel: {
-      Text(job.progressPercentText)
-        .monospacedDigit()
+    switch job.presentation.bar {
+    case .none:
+      EmptyView()
+    case .indeterminate:
+      ProgressView { Text("Stopping…") }
+    case .determinate(let value):
+      ProgressView(value: value) {
+        Text(job.phaseLabel)
+      } currentValueLabel: {
+        Text(job.progressPercentText)
+          .monospacedDigit()
+      }
     }
-    .opacity(job.isTerminal ? 0.75 : 1)
   }
 
   #if os(iOS)
@@ -2109,9 +2092,10 @@ private struct ExportStatusSheet: View {
           }
         } else {
           ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel Export", systemImage: "xmark", role: .cancel) {
+            Button(job.presentation.cancelEnabled ? "Cancel Export" : "Stopping…", systemImage: "xmark", role: .cancel) {
               state.cancelExport()
             }
+            .disabled(!job.presentation.cancelEnabled)
           }
         }
       }
@@ -2160,9 +2144,10 @@ private struct ExportStatusSheet: View {
             .buttonStyle(.borderedProminent)
           }
         } else {
-          Button("Cancel Export", role: .cancel) {
+          Button(job.presentation.cancelEnabled ? "Cancel Export" : "Stopping…", role: .cancel) {
             state.cancelExport()
           }
+          .disabled(!job.presentation.cancelEnabled)
         }
       }
       .controlSize(.large)

@@ -2074,6 +2074,13 @@ struct ExportJobSnapshot: Identifiable {
   var isCancelled: Bool
   /// Evidence files written next to `outputURL`, if the option was on.
   var evidenceFileURLs: [URL] = []
+  /// A stop was requested and the job has not settled yet. The phase stays the
+  /// real work phase; the destination decides the outcome.
+  var cancelRequested: Bool = false
+  /// The job never started: preflight refused it. No work, no movie.
+  var isBlocked: Bool = false
+  /// Length of the partial movie that was saved after a stop, read from the file.
+  var savedDuration: Double?
 
   var elapsedTime: TimeInterval {
     (finishedAt ?? Date()).timeIntervalSince(startedAt)
@@ -2091,6 +2098,114 @@ struct ExportJobSnapshot: Identifiable {
       return "\(completedParts) / \(totalParts) clips"
     }
     return request.selectedRangeText
+  }
+}
+
+/// What the export sheet shows for a job. Pure, so each state of the export
+/// controller can be checked against it without a view.
+struct ExportStatusPresentation: Equatable {
+  enum Bar: Equatable {
+    case none
+    case determinate(Double)
+    case indeterminate
+  }
+
+  let title: String
+  let detail: String
+  let bar: Bar
+  /// "Cancel Export" is offered while the job runs; once asked it stays visible but disabled.
+  let showsCancel: Bool
+  let cancelEnabled: Bool
+}
+
+extension ExportJobSnapshot {
+  /// Files that exist on disk and belong to a finished or partial result.
+  var savedOutputURLs: [URL] {
+    guard canRevealOutput else { return [] }
+    return ([outputURL] + evidenceFileURLs).filter { FileManager.default.fileExists(atPath: $0.path) }
+  }
+
+  var statusDismissLabel: String {
+    savedOutputURLs.isEmpty ? "Back to export settings" : "Done"
+  }
+
+  var statusTitle: String { presentation.title }
+  var statusDetail: String { presentation.detail }
+
+  var presentation: ExportStatusPresentation {
+    let saved = !savedOutputURLs.isEmpty
+    let names = savedOutputURLs.map(\.lastPathComponent)
+    func withSaved(_ text: String) -> String { names.isEmpty ? text : "\(text)\nSaved: \(names.joined(separator: ", "))" }
+
+    if !isTerminal {
+      if cancelRequested {
+        return ExportStatusPresentation(
+          title: "Stopping Export",
+          detail: "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.",
+          bar: .indeterminate, showsCancel: true, cancelEnabled: false
+        )
+      }
+      return ExportStatusPresentation(
+        title: "Exporting Video",
+        detail: "\(detailText)\nStopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved.",
+        bar: .determinate(max(0, min(progress, 1))), showsCancel: true, cancelEnabled: true
+      )
+    }
+
+    if isBlocked {
+      return ExportStatusPresentation(
+        title: "Export Blocked",
+        detail: (failureReason ?? "The export cannot start.") + "\nNo movie was created.",
+        bar: .none, showsCancel: false, cancelEnabled: false
+      )
+    }
+
+    switch phase {
+    case .completed:
+      if !saved {
+        return ExportStatusPresentation(
+          title: "Movie Not Found",
+          detail: "The export finished, but \(outputURL.lastPathComponent) is no longer where it was saved.",
+          bar: .none, showsCancel: false, cancelEnabled: false
+        )
+      }
+      var detail = failureReason ?? detailText
+      if cancelRequested, failureReason == nil {
+        detail += "\nThe stop request arrived after the movie was finished, so the whole movie was kept."
+      }
+      return ExportStatusPresentation(
+        title: failureReason == nil ? "Export Complete" : "Video saved",
+        detail: withSaved(detail), bar: .determinate(1), showsCancel: false, cancelEnabled: false
+      )
+    case .failed:
+      return ExportStatusPresentation(
+        title: "Export Failed", detail: withSaved(failureReason ?? detailText),
+        bar: .none, showsCancel: false, cancelEnabled: false
+      )
+    case .cancelled:
+      if saved {
+        var detail = "Export stopped. A partial video was saved."
+        if let savedDuration {
+          detail += " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
+        }
+        return ExportStatusPresentation(
+          title: "Partial Movie Saved", detail: withSaved(detail),
+          bar: .none, showsCancel: false, cancelEnabled: false
+        )
+      }
+      var detail = failureReason ?? "Export cancelled. No partial video was saved."
+      if savedDuration != nil {
+        detail = "Export stopped. A partial video was saved, but it is no longer where it was saved."
+      }
+      return ExportStatusPresentation(
+        title: "Export Cancelled", detail: detail, bar: .none, showsCancel: false, cancelEnabled: false
+      )
+    default:
+      return ExportStatusPresentation(
+        title: "Exporting Video", detail: withSaved(failureReason ?? detailText),
+        bar: .none, showsCancel: false, cancelEnabled: false
+      )
+    }
   }
 }
 
@@ -2118,6 +2233,9 @@ struct MutableExportSession {
   var canRetry: Bool
   var isCancelled: Bool
   var evidenceFileURLs: [URL] = []
+  var cancelRequested: Bool = false
+  var isBlocked: Bool = false
+  var savedDuration: Double?
 
   func snapshot(fileManager: FileManager) -> ExportJobSnapshot {
     ExportJobSnapshot(
@@ -2143,7 +2261,10 @@ struct MutableExportSession {
       canRevealWorkingFiles: canRevealWorkingFiles && tempRootURL != nil,
       canRetry: canRetry,
       isCancelled: isCancelled,
-      evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) }
+      evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) },
+      cancelRequested: cancelRequested,
+      isBlocked: isBlocked,
+      savedDuration: savedDuration
     )
   }
 }
