@@ -401,7 +401,10 @@ def compose(
     output_conflict: OutputConflictPolicy = OutputConflictPolicy.OVERWRITE,
     protected_sources: Sequence[Path] = (),
     output_base: Optional[Path] = None,
+    published: Optional[List[Path]] = None,
 ) -> Path:
+    """Render and publish. ``published`` (optional) receives the path actually
+    published, so a caller interrupted right after publication can still say so."""
     media_probe = plan.media_probe or MediaProbe()
     runner = plan.ffmpeg_runner or FfmpegRunner()
     reporter = plan.render_reporter
@@ -454,7 +457,8 @@ def compose(
             handle.write(f"file '{ffconcat_path(part_path)}'\n")
 
     plan.output_file.parent.mkdir(parents=True, exist_ok=True)
-    published: list[Path] = []
+    if published is None:
+        published = []
     with atomic_output_target(
         output_base or plan.output_file, suffix=plan.output_file.suffix or ".tmp",
         policy=output_conflict, protected_sources=protected_sources, published=published,

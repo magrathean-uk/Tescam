@@ -1,0 +1,264 @@
+"""Human-readable plan and run-outcome text for the CLI (#38).
+
+Pure functions over data the planner already resolved, so they can be tested
+without ffmpeg. Nothing here changes what is rendered or the JSON manifest.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from .frame_rate import DEFAULT_EXPORT_FPS, ResolvedFrameRate
+from .models import Camera, EncoderPlan, LayoutSpec, SelectedSet
+
+# Clock distance between consecutive clip sets that counts as a gap. Clips are
+# nominally a minute long and their container durations differ by fractions of
+# a second, so anything shorter is rounding, not missing footage.
+GAP_TOLERANCE_SECONDS = 1.0
+
+# What the CLI does not do. The native app burns telemetry overlays and can
+# keep the original streams; the CLI never reads SEI telemetry.
+OVERLAY_NOTE = (
+    "none. Speed/GPS/autopilot HUD, privacy masking, camera-track cuts and "
+    "original-stream passthrough are native-app features."
+)
+
+
+def clock_text(seconds: float) -> str:
+    """``m:ss.t`` (or ``h:mm:ss.t``) for a duration in seconds."""
+    tenths = int(max(0.0, seconds) * 10 + 0.5)
+    whole, tenth = divmod(tenths, 10)
+    minutes, secs = divmod(whole, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}.{tenth}"
+    return f"{minutes}:{secs:02d}.{tenth}"
+
+
+@dataclass(frozen=True)
+class ClockGap:
+    start: datetime
+    end: datetime
+
+    @property
+    def seconds(self) -> float:
+        return (self.end - self.start).total_seconds()
+
+
+@dataclass(frozen=True)
+class CameraCoverage:
+    included: List[Tuple[Camera, int]]  # camera, number of selected sets that have it
+    missing: List[Camera]  # in the layout, but no selected set has a clip
+    hidden: List[Camera]  # present in the sources, outside the layout profile
+    set_count: int
+
+
+def recorded_seconds(selected_sets: Iterable[SelectedSet]) -> float:
+    return sum(item.rendered_duration for item in selected_sets)
+
+
+def clock_gaps(selected_sets: Iterable[SelectedSet], tolerance: float = GAP_TOLERANCE_SECONDS) -> List[ClockGap]:
+    """Stretches of the clock inside the selection that no clip set covers.
+
+    The movie plays parts back to back, so these stretches are absent from it.
+    """
+    spans = sorted(
+        (
+            item.clip_set.start_time + timedelta(seconds=item.trim_start),
+            item.clip_set.start_time + timedelta(seconds=item.trim_end),
+        )
+        for item in selected_sets
+    )
+    gaps: List[ClockGap] = []
+    covered_until: Optional[datetime] = None
+    for start, end in spans:
+        if covered_until is not None and (start - covered_until).total_seconds() > tolerance:
+            gaps.append(ClockGap(covered_until, start))
+        covered_until = end if covered_until is None else max(covered_until, end)
+    return gaps
+
+
+def camera_coverage(selected_sets: Sequence[SelectedSet], layout: LayoutSpec) -> CameraCoverage:
+    counts = {camera: 0 for camera in layout.cameras}
+    for item in selected_sets:
+        for camera, path in item.clip_set.files.items():
+            if camera in counts and path.exists():
+                counts[camera] += 1
+    included = [(camera, counts[camera]) for camera in layout.cameras if counts[camera] > 0]
+    missing = [camera for camera in layout.cameras if counts[camera] == 0]
+    return CameraCoverage(
+        included=included,
+        missing=missing,
+        hidden=list(layout.hidden_cameras or []),
+        set_count=len(selected_sets),
+    )
+
+
+def frame_rate_text(fps: float, frame_rate: Optional[ResolvedFrameRate]) -> str:
+    if frame_rate is None:
+        return f"{fps:.3f}"
+    if frame_rate.source == "default":
+        reason = (
+            f"{frame_rate.ignored_sources} source rate(s) unusable"
+            if frame_rate.ignored_sources
+            else "no source rate found"
+        )
+        return f"{fps:.3f} (fallback: {reason}, using the Tesla nominal {DEFAULT_EXPORT_FPS:.3f})"
+    detail = "metadata"
+    if frame_rate.mixed:
+        rates = "/".join(f"{rate:g}" for rate in frame_rate.accepted_rates)
+        detail += f", mixed source rates {rates}; slower sources repeat frames"
+    if frame_rate.ignored_sources:
+        detail += f", {frame_rate.ignored_sources} unusable source rate(s) ignored"
+    return f"{fps:.3f} ({detail})"
+
+
+def encoding_notes(encoder: EncoderPlan) -> List[str]:
+    """What the chosen mode does and does not preserve."""
+    if encoder.mode == "lossless":
+        return [
+            f"{encoder.label}: lossless HEVC of the composed grid. Every camera is first scaled, "
+            "tiled and converted to 8-bit 4:2:0, so the movie is exact to that grid, not to the "
+            "original streams.",
+            "Original video tracks, audio and SEI telemetry are not preserved; "
+            "use the app's Original export to keep the source streams.",
+        ]
+    return [
+        f"{encoder.label}: the cameras are scaled and tiled into one grid and re-encoded; "
+        "original video tracks, audio and SEI telemetry are not preserved.",
+    ]
+
+
+def _camera_list(cameras: Iterable[Camera]) -> str:
+    return ", ".join(camera.value for camera in cameras) or "none"
+
+
+def plan_lines(
+    *,
+    start_time: datetime,
+    end_time: datetime,
+    selected_sets: Sequence[SelectedSet],
+    layout: LayoutSpec,
+    fps: float,
+    frame_rate: Optional[ResolvedFrameRate],
+    encoder: EncoderPlan,
+) -> List[str]:
+    """The detail lines added to the plan summary."""
+    recorded = recorded_seconds(selected_sets)
+    clock = (end_time - start_time).total_seconds()
+    gaps = clock_gaps(selected_sets)
+    lines = [f"  Length: {clock_text(recorded)} of footage will play (clock range {clock_text(clock)})"]
+    if gaps:
+        gap_total = sum(gap.seconds for gap in gaps)
+        lines.append(
+            f"  Gaps:   {len(gaps)} gap(s), {clock_text(gap_total)} of the clock range has no footage "
+            "and is skipped, not shown as black"
+        )
+        for gap in gaps[:5]:
+            lines.append(f"          - {gap.start:%Y-%m-%d %H:%M:%S} -> {gap.end:%H:%M:%S} ({clock_text(gap.seconds)})")
+        if len(gaps) > 5:
+            lines.append(f"          ... {len(gaps) - 5} more")
+    elif clock - recorded > GAP_TOLERANCE_SECONDS:
+        lines.append(
+            f"  Gaps:   none between clips; the rest of the clock range ({clock_text(clock - recorded)}) "
+            "lies outside the recordings"
+        )
+    elif recorded - clock > GAP_TOLERANCE_SECONDS:
+        lines.append(
+            f"  Gaps:   none; {clock_text(recorded - clock)} more footage than clock time (clips overlap)"
+        )
+    lines.append(f"  Canvas: {layout.canvas_width}x{layout.canvas_height} ({layout.kind.value})")
+    lines.append(f"  Rate:   {frame_rate_text(fps, frame_rate)}")
+    coverage = camera_coverage(selected_sets, layout)
+    included = ", ".join(
+        camera.value + ("" if count == coverage.set_count else f" ({count} of {coverage.set_count} clips)")
+        for camera, count in coverage.included
+    ) or "none"
+    lines.append(f"  Cameras: included {included}")
+    if coverage.missing:
+        lines.append(f"           missing {_camera_list(coverage.missing)} (their cells render black)")
+    if coverage.hidden:
+        lines.append(
+            f"           hidden {_camera_list(coverage.hidden)} "
+            f"(in the sources but outside the {layout.kind.value} layout, not exported)"
+        )
+    notes = encoding_notes(encoder)
+    lines.append(f"  Encode: {notes[0]}")
+    lines.extend(f"          {note}" for note in notes[1:])
+    lines.append(f"  Overlays: {OVERLAY_NOTE}")
+    return lines
+
+
+# MARK: Events
+
+
+REASON_COLUMN_WIDTH = 32
+
+
+def reason_cell(reason: str, full: bool) -> str:
+    """The Reason column text. Truncation is marked so it cannot pass as complete."""
+    if full or len(reason) <= REASON_COLUMN_WIDTH:
+        return reason
+    return reason[: REASON_COLUMN_WIDTH - 1] + "…"
+
+
+# MARK: Run outcome
+
+
+@dataclass(frozen=True)
+class FileState:
+    exists: bool
+    signature: Optional[Tuple[int, int, int]] = None
+
+    @staticmethod
+    def of(path: Path) -> "FileState":
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return FileState(False)
+        except OSError:
+            return FileState(False)
+        return FileState(True, (info.st_ino, info.st_size, info.st_mtime_ns))
+
+
+def destination_lines(before: Mapping[Path, FileState], published: Sequence[Path]) -> List[str]:
+    """What a run that did not finish left at its destination paths."""
+    lines: List[str] = []
+    for path in published:
+        lines.append(f"Output was already published: {path}")
+    for path, state in before.items():
+        if path in published:
+            continue
+        now = FileState.of(path)
+        if state.exists and now == state:
+            lines.append(f"Existing output left unchanged: {path}")
+        elif state.exists and not now.exists:
+            lines.append(f"Existing output is gone: {path}")
+        elif state.exists:
+            lines.append(f"Existing output was modified: {path}")
+        elif now.exists:
+            lines.append(f"A file appeared at the destination: {path}")
+        else:
+            lines.append(f"Nothing was written to: {path}")
+    return lines
+
+
+def unfinished_lines(
+    *,
+    kind: str,
+    before: Mapping[Path, FileState],
+    published: Sequence[Path],
+    workdir: Path,
+) -> List[str]:
+    """Status block for an interrupted or failed run: ``kind`` is that word."""
+    published_note = "an output was already published" if published else "no output was published"
+    lines = [f"Status: {kind}; {published_note}."]
+    lines.extend(f"  {line}" for line in destination_lines(before, published))
+    if workdir.exists():
+        lines.append(f"  Work directory kept: {workdir}")
+    else:
+        lines.append("  Work directory removed; nothing is kept from this run.")
+    return lines

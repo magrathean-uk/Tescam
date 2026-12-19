@@ -39,6 +39,7 @@ from .models import (
     ScanResult,
     SelectedSet,
 )
+from .plan_report import FileState, plan_lines, reason_cell, unfinished_lines
 from .probe_cache import RunProbeCache
 from .scanner import cameras_in_sets, format_clip_timestamp, scan_source
 from .safe_output import protect_sources
@@ -225,15 +226,40 @@ class CliPresenter:
             duplicate_file_count=plan.scan_result.duplicate_file_count,
             duplicate_timestamp_count=plan.scan_result.duplicate_timestamp_count,
         )
-        if plan.frame_rate is not None:
-            rate = plan.frame_rate
-            detail = rate.source + (", mixed source rates" if rate.mixed else "")
-            print(f"  FPS:    {rate.fps:.3f} ({detail})")
+        for line in plan_lines(
+            start_time=plan.start_time,
+            end_time=plan.end_time,
+            selected_sets=plan.selected_sets,
+            layout=plan.layout,
+            fps=plan.fps,
+            frame_rate=plan.frame_rate,
+            encoder=plan.encoder,
+        ):
+            print(line)
 
-    def print_done(self, output: Path, workdir: Path, keep_workdir: bool) -> None:
+    def print_done(
+        self,
+        output: Path,
+        workdir: Path,
+        keep_workdir: bool,
+        planned_output: Optional[Path] = None,
+        replaced: bool = False,
+    ) -> None:
+        """``keep_workdir`` means the work directory still exists after the run."""
         print(f"Done: {output}")
+        if planned_output is not None and output != planned_output:
+            print(
+                f"Note: {planned_output} was planned but is taken, so this run published {output}. "
+                "The existing file was not changed."
+            )
+        elif replaced:
+            print(f"Note: replaced the file that was already at {output}.")
         if keep_workdir:
             print(f"Workdir kept: {workdir}")
+
+    def print_unfinished(self, lines: list[str]) -> None:
+        for line in lines:
+            print(line, file=sys.stderr)
 
     def handle_render_event(self, event: RenderEvent) -> None:
         if isinstance(event, RenderStarted):
@@ -269,6 +295,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tescam-cli",
         description="Cross-platform Tescam CLI composer. Default output: Evidence HEVC MP4.",
+        epilog=(
+            "Every mode encodes one new MP4 of the composed camera grid: cameras are scaled, tiled and "
+            "converted to 8-bit 4:2:0 first. 'lossless' is lossless for that grid, not a copy of the "
+            "original streams. Original tracks, audio, SEI telemetry and telemetry overlays are not kept; "
+            "the native app's Original export preserves source streams. "
+            "Exit codes: 0 done, 1 error, 130 interrupted."
+        ),
     )
     parser.add_argument("source", nargs="?", help="Tescam source folder")
     parser.add_argument("-o", "--output", help="Output MP4 path or output directory")
@@ -285,8 +318,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["evidence-hevc", "lossless", "quality", "review", "share"],
         default="evidence-hevc",
         help=(
+            "Every mode re-encodes the composed grid; none preserves the original tracks. "
             "evidence-hevc = app-style evidence export, x265 CRF 6. "
-            "lossless = x265 lossless HEVC (archival, very large). "
+            "lossless = x265 lossless HEVC of the composed grid (archival, very large; "
+            "exact to the grid, not to the source streams). "
             "quality = legacy alias for evidence-hevc. "
             "review = near-source quality at a fraction of the size "
             "(VideoToolbox or x265 CRF 23). "
@@ -318,6 +353,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="List Sentry/Saved events (from event.json) and exit, without rendering.",
     )
     parser.add_argument(
+        "--full-reasons",
+        action="store_true",
+        help="Show event reasons in full with --list-events (the table shortens long ones).",
+    )
+    parser.add_argument(
         "--event",
         type=int,
         metavar="N",
@@ -347,27 +387,39 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
+@dataclass
+class RunState:
+    """What a render attempt had done when it stopped, for honest reporting."""
+
+    workdir: Path
+    before: dict[Path, FileState]
+    published: list[Path]
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    run_state: Optional[RunState] = None
+    presenter = CliPresenter()
 
     try:
         interactive = args.interactive or args.source is None
-        presenter = CliPresenter()
         media_probe = MediaProbe(probe_cache=RunProbeCache())
         ffmpeg, ffprobe = resolve_tools(args.ffmpeg, args.ffprobe)
         duplicate_policy = DuplicatePolicy(args.duplicate_policy)
         output_conflict = OutputConflictPolicy(args.output_conflict)
 
+        selected_event: Optional[tuple[int, CamEvent]] = None
         if args.list_events or args.event is not None:
             if args.source is None:
                 raise RuntimeError("--list-events / --event require a source folder.")
             source_dir = Path(args.source).expanduser().resolve()
             events = scan_events(source_dir)
             if args.list_events:
-                print_events_table(events)
+                print_events_table(events, full_reasons=args.full_reasons)
                 return 0
             event_start, event_end = resolve_event_window(events, args.event, args.pre, args.post)
+            selected_event = (args.event, events[args.event - 1])
             args.start = format_clip_timestamp(event_start)
             args.end = format_clip_timestamp(event_end)
             interactive = False
@@ -401,28 +453,69 @@ def main(argv: Optional[list[str]] = None) -> int:
         plan = RunPlanBuilder(media_probe=media_probe).build(options)
 
         if args.dry_run_json is None:
+            if selected_event is not None:
+                print(describe_event(*selected_event))
             presenter.print_plan(plan)
 
         if args.dry_run or args.dry_run_json is not None:
             if args.dry_run_json is not None:
                 manifest = plan.dry_run_manifest()
                 write_manifest_json(manifest, args.dry_run_json)
+            else:
+                print("Dry run: nothing was rendered or written.")
             return 0
 
         workdir, _workdir_was_explicit = prepare_workdir(plan.workdir_arg)
+        # Paths the run may publish: the planned name and the name the conflict
+        # policy starts from. Their state before the run is the baseline for
+        # reporting what an unfinished run left behind.
+        watched = list(dict.fromkeys([plan.output_file, plan.output_base]))
+        run_state = RunState(
+            workdir=workdir,
+            before={path: FileState.of(path) for path in watched},
+            published=[],
+        )
         compose_plan = plan.to_compose_plan(workdir, media_probe, render_reporter=presenter)
-        output = compose(compose_plan, plan.output_conflict, plan.protected_sources, plan.output_base)
-        presenter.print_done(output, workdir, plan.keep_workdir)
-        if not plan.keep_workdir and workdir.exists():
-            shutil.rmtree(workdir, ignore_errors=True)
+        try:
+            output = compose(
+                compose_plan, plan.output_conflict, plan.protected_sources, plan.output_base,
+                published=run_state.published,
+            )
+        finally:
+            if not plan.keep_workdir and workdir.exists():
+                shutil.rmtree(workdir, ignore_errors=True)
+        replaced = (
+            plan.output_conflict == OutputConflictPolicy.OVERWRITE
+            and run_state.before.get(output, FileState(False)).exists
+        )
+        presenter.print_done(
+            output, workdir, workdir.exists(), planned_output=plan.output_file, replaced=replaced
+        )
+        run_state = None
         return 0
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
+        report_unfinished("interrupted", run_state, presenter)
         return 130
     except (RuntimeError, OSError, ToolResolutionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        report_unfinished("failed", run_state, presenter)
         return 1
 
+
+def report_unfinished(kind: str, state: Optional[RunState], presenter: CliPresenter) -> None:
+    """After an interrupted or failed render: what was and was not left behind."""
+    if state is None:
+        return
+    presenter.print_unfinished(
+        unfinished_lines(kind=kind, before=state.before, published=state.published, workdir=state.workdir)
+    )
+
+
+def describe_event(number: int, event: CamEvent) -> str:
+    when = event.timestamp.strftime("%Y-%m-%d %H:%M:%S") if event.timestamp else "(no timestamp)"
+    kind = "sentry" if event.category == "SentryClips" else "saved"
+    return f"Event {number}: {when} {kind} | {event.reason or '-'} | {event.location}"
 
 
 def selected_sets_to_clip_sets(selected_sets):
@@ -430,17 +523,26 @@ def selected_sets_to_clip_sets(selected_sets):
         yield selected.clip_set
 
 
-def print_events_table(events: list[CamEvent]) -> None:
+def print_events_table(events: list[CamEvent], full_reasons: bool = False) -> None:
     if not events:
         print("No Sentry/Saved events found (no event.json under SentryClips/ or SavedClips/).")
         return
     print(f"{len(events)} event(s):")
     print(f"  {'#':>3}  {'When':19}  {'Kind':6}  {'Reason':32}  Location")
+    shortened = False
     for index, event in enumerate(events, start=1):
         when = event.timestamp.strftime("%Y-%m-%d %H:%M:%S") if event.timestamp else "(no timestamp)"
         kind = "sentry" if event.category == "SentryClips" else "saved"
         reason = event.reason or "-"
-        print(f"  {index:>3}  {when:19}  {kind:6}  {reason:32.32}  {event.location}")
+        cell = reason_cell(reason, full=False)
+        print(f"  {index:>3}  {when:19}  {kind:6}  {cell:32}  {event.location}")
+        if cell != reason:
+            if full_reasons:
+                print(f"       Reason: {reason}")
+            else:
+                shortened = True
+    if shortened:
+        print("\nSome reasons are shortened (marked …). Add --full-reasons to see them in full.")
     print("\nExport one with: tescam-cli <source> --event N -o <out.mp4>")
 
 
@@ -623,9 +725,10 @@ def prompt_run_options(
         default=end_default,
     )
 
-    print("Output mode:")
+    print("Output mode (every mode encodes the composed camera grid into a new MP4;")
+    print("none preserves the original tracks, audio or SEI telemetry):")
     print("  1) evidence-hevc - App-style Evidence HEVC, x265 CRF 6")
-    print("  2) lossless      - H.265 MP4, x265 lossless, very large files")
+    print("  2) lossless      - x265 lossless HEVC of the composed grid (not the source streams), very large files")
     print("  3) review        - near-source quality, much smaller (VideoToolbox/x265 CRF 23)")
     print("  4) share         - small, messageable files (VideoToolbox/x265 CRF 28)")
     mode = prompt_choice(
