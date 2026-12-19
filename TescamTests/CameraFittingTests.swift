@@ -30,12 +30,12 @@ struct CameraFittingTests {
 
   @Test func aspectFitLetterboxesWideSourceVertically() {
     let fitted = CameraFitting.aspectFit(cell: CGRect(x: 100, y: 50, width: 400, height: 400), textureWidth: 1600, textureHeight: 900)
-    #expect(fitted == CGRect(x: 100, y: 50 + (400 - 225) / 2, width: 400, height: 225))
+    #expect(fitted == CGRect(x: 100, y: 137.5, width: 400, height: 225))
   }
 
   @Test func aspectFitPillarboxesTallSourceHorizontally() {
     let fitted = CameraFitting.aspectFit(cell: CGRect(x: 100, y: 50, width: 400, height: 400), textureWidth: 900, textureHeight: 1600)
-    #expect(fitted == CGRect(x: 100 + (400 - 225) / 2, y: 50, width: 225, height: 400))
+    #expect(fitted == CGRect(x: 187.5, y: 50, width: 225, height: 400))
   }
 
   @Test func aspectFitReturnsDegenerateInputsUnchanged() {
