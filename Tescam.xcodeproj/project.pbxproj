@@ -38,11 +38,13 @@
 		BBBB11112F3526330073F022 /* DerivedBrowsingData.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB11112F3526330073F021 /* DerivedBrowsingData.swift */; };
 		BBBB11112F3526330073F012 /* PlaybackBoundary.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB11112F3526330073F011 /* PlaybackBoundary.swift */; };
 		BBBB11112F3526330073F002 /* RedrawPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB11112F3526330073F001 /* RedrawPolicy.swift */; };
+		BBBB22222F3526330073F002 /* TelemetryPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB22222F3526330073F001 /* TelemetryPanel.swift */; };
 		AAAA11112F3526330073F003 /* PlaybackFrameIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAA11112F3526330073F001 /* PlaybackFrameIdentity.swift */; };
 		BBBB11112F3526330073F033 /* PreviewOrientation.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB11112F3526330073F031 /* PreviewOrientation.swift */; };
 		BBBB11112F3526330073F023 /* DerivedBrowsingData.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB11112F3526330073F021 /* DerivedBrowsingData.swift */; };
 		BBBB11112F3526330073F013 /* PlaybackBoundary.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB11112F3526330073F011 /* PlaybackBoundary.swift */; };
 		BBBB11112F3526330073F003 /* RedrawPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB11112F3526330073F001 /* RedrawPolicy.swift */; };
+		BBBB22222F3526330073F003 /* TelemetryPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBB22222F3526330073F001 /* TelemetryPanel.swift */; };
 		50C685502F3526330073314B /* PlaybackController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685462F3526330073314B /* PlaybackController.swift */; };
 		50C685512F3526330073314B /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6853D2F3526330073314B /* AppState.swift */; };
 		50C685522F3526330073314B /* Indexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685402F3526330073314B /* Indexer.swift */; };
@@ -128,6 +130,7 @@
 		BBBB11112F3526330073F021 /* DerivedBrowsingData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DerivedBrowsingData.swift; sourceTree = "<group>"; };
 		BBBB11112F3526330073F011 /* PlaybackBoundary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackBoundary.swift; sourceTree = "<group>"; };
 		BBBB11112F3526330073F001 /* RedrawPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedrawPolicy.swift; sourceTree = "<group>"; };
+		BBBB22222F3526330073F001 /* TelemetryPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryPanel.swift; sourceTree = "<group>"; };
 		50C685462F3526330073314B /* PlaybackController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackController.swift; sourceTree = "<group>"; };
 		5E1D00012F4A00000000E001 /* EvidenceFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EvidenceFiles.swift; sourceTree = "<group>"; };
 		B37D01012F7C000000000001 /* MagraTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MagraTokens.swift; path = Design/MagraUI/MagraTokens.swift; sourceTree = "<group>"; };
@@ -281,6 +284,7 @@
 				98F987FBCE62014BA35E0EC7 /* EventBrowsing.swift */,
 				BBBB11112F3526330073F011 /* PlaybackBoundary.swift */,
 				BBBB11112F3526330073F001 /* RedrawPolicy.swift */,
+				BBBB22222F3526330073F001 /* TelemetryPanel.swift */,
 				50C685482F3526330073314B /* Utils.swift */,
 				5E1D00012F4A00000000E001 /* EvidenceFiles.swift */,
 				B37D01012F7C000000000001 /* MagraTokens.swift */,
@@ -509,6 +513,7 @@
 				B90C21011E00E028E1DB97A1 /* EventBrowsing.swift in Sources */,
 				BBBB11112F3526330073F012 /* PlaybackBoundary.swift in Sources */,
 				BBBB11112F3526330073F002 /* RedrawPolicy.swift in Sources */,
+				BBBB22222F3526330073F002 /* TelemetryPanel.swift in Sources */,
 				4AC0833CC400B8B020F17BB1 /* PlatformFileAccess.swift in Sources */,
 				FE111895BFEC298B65C994A5 /* TescamTelemetry.swift in Sources */,
 				4FC3EC1D1A403F7C27D9DAC2 /* Utils.swift in Sources */,
@@ -549,6 +554,7 @@
 				AC4077E67B331F8B0E74B6D5 /* EventBrowsing.swift in Sources */,
 				BBBB11112F3526330073F013 /* PlaybackBoundary.swift in Sources */,
 				BBBB11112F3526330073F003 /* RedrawPolicy.swift in Sources */,
+				BBBB22222F3526330073F003 /* TelemetryPanel.swift in Sources */,
 				50C685512F3526330073314B /* AppState.swift in Sources */,
 				50C685522F3526330073314B /* Indexer.swift in Sources */,
 				50C685532F3526330073314B /* MetalShaders.metal in Sources */,

@@ -153,3 +153,44 @@ nonisolated enum TelemetryClock {
     set.date.addingTimeInterval(reading.sampleSeconds ?? reading.requestedSeconds)
   }
 }
+
+extension TelemetryPanelRow {
+  /// The rows engraved for one instant. Every row names what it shows, so the
+  /// panel needs no icon column on either platform. Estimated and stale values
+  /// are flagged on the clock row so they never read as exact.
+  static func rows(
+    reading: TelemetryReading,
+    timestampText: String,
+    mode: ExportTelemetryHUDMode,
+    speedUnit: TelemetrySpeedUnit
+  ) -> [TelemetryPanelRow] {
+    var clock = timestampText
+    if reading.hasValues, let caveat = reading.caveat { clock += "  (\(caveat))" }
+    let head = TelemetryPanelRow(text: clock, emphasized: true)
+    func row(_ text: String) -> TelemetryPanelRow { TelemetryPanelRow(text: text, emphasized: false) }
+    guard let telemetry = reading.model else {
+      return [
+        head,
+        row(reading.caveat ?? "No vehicle telemetry"),
+        row("Speed, pedal, GPS and assist data unavailable for this clip")
+      ]
+    }
+    switch mode {
+    case .minimal:
+      return [
+        head,
+        row("Speed \(telemetry.speedText(unit: speedUnit))   Gear \(telemetry.gear)"),
+        row("Assist \(telemetry.autopilot)   Brake \(telemetry.brakeApplied ? "On" : "Off")")
+      ]
+    case .detailed:
+      return [
+        head,
+        row("Speed \(telemetry.speedText(unit: speedUnit))    Pedal \(telemetry.acceleratorText)"),
+        row("Brake \(telemetry.brakeApplied ? "On" : "Off")    Gear \(telemetry.gear)    Assist \(telemetry.autopilot)"),
+        row("Steer \(telemetry.steeringText)    Heading \(telemetry.headingText)"),
+        row("GPS \(telemetry.locationText)"),
+        row("Signal \(telemetry.signalText)    G \(telemetry.gForceText)")
+      ]
+    }
+  }
+}

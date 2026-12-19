@@ -2537,6 +2537,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   private var telemetryCache: [URL: TelemetryTimeline] = [:]
   private var telemetryFailures = Set<URL>()
   private var routeCache: [URL: [TelemetryRoutePoint]] = [:]
+  /// Fonts and laid-out rows kept across frames of one export.
+  private let telemetryPanel = TelemetryPanelRenderer()
   private let pixelBufferPool: CVPixelBufferPool?
   /// Notes every clip the render asks a frame from (for the evidence manifest).
   private let usage: EvidenceSourceUsage?
@@ -2833,7 +2835,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         timeZone: timeZone,
         localSeconds: localSeconds,
         context: context,
-        canvasSize: layout.canvasSize
+        canvasSize: layout.canvasSize,
+        panelRenderer: telemetryPanel
       )
     }
   }
@@ -2970,7 +2973,8 @@ nonisolated private enum ExportOverlayDrawing {
     timeZone: TimeZone,
     localSeconds: Double,
     context: CGContext,
-    canvasSize: CGSize
+    canvasSize: CGSize,
+    panelRenderer: TelemetryPanelRenderer
   ) {
     if options.routeMap, !route.isEmpty {
       drawRouteMap(route: route, currentSeconds: localSeconds, context: context, canvasSize: canvasSize)
@@ -2978,66 +2982,13 @@ nonisolated private enum ExportOverlayDrawing {
 
     guard options.telemetryHUD else { return }
 
-    let panelHeight: CGFloat = options.telemetryHUDMode == .minimal ? 118 : 208
-    let panel = CGRect(
-      x: 26,
-      y: max(26, canvasSize.height - 26 - panelHeight),
-      width: min(680, canvasSize.width * 0.42),
-      height: panelHeight
+    let rows = TelemetryPanelRow.rows(
+      reading: reading,
+      timestampText: Self.timestampText(timestamp, timeZone: timeZone),
+      mode: options.telemetryHUDMode,
+      speedUnit: options.speedUnit
     )
-    context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.58))
-    context.fill(panel)
-    context.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
-    context.stroke(panel, width: 1)
-
-    var timestampText = Self.timestampText(timestamp, timeZone: timeZone)
-    // Estimated and stale values are flagged so they never read as exact.
-    if reading.hasValues, let caveat = reading.caveat {
-      timestampText += "  (\(caveat))"
-    }
-    let rows: [(symbol: String, text: String, emphasized: Bool)]
-    if let telemetry = reading.model {
-      switch options.telemetryHUDMode {
-      case .minimal:
-        rows = [
-          ("calendar", timestampText, true),
-          ("speedometer", "\(telemetry.speedText(unit: options.speedUnit))   Gear \(telemetry.gear)", false),
-          ("pedal.brake", "Assist \(telemetry.autopilot)   Brake \(telemetry.brakeApplied ? "On" : "Off")", false)
-        ]
-      case .detailed:
-        rows = [
-          ("calendar", timestampText, true),
-          ("speedometer", "Speed \(telemetry.speedText(unit: options.speedUnit))    Pedal \(telemetry.acceleratorText)", false),
-          ("pedal.brake", "Brake \(telemetry.brakeApplied ? "On" : "Off")    Gear \(telemetry.gear)    Assist \(telemetry.autopilot)", false),
-          ("steeringwheel", "Steer \(telemetry.steeringText)    Heading \(telemetry.headingText)", false),
-          ("location", "GPS \(telemetry.locationText)", false),
-          ("arrow.triangle.turn.up.right.diamond", "Signal \(telemetry.signalText)    G \(telemetry.gForceText)", false)
-        ]
-      }
-    } else {
-      rows = [
-        ("calendar", timestampText, true),
-        ("speedometer", reading.caveat ?? "No vehicle telemetry", false),
-        ("location.slash", "Speed, pedal, GPS and assist data unavailable for this clip", false)
-      ]
-    }
-    for (index, row) in rows.enumerated() {
-      let y = panel.maxY - 40 - CGFloat(index * 29)
-      drawSymbol(
-        row.symbol,
-        in: CGRect(x: panel.minX + 18, y: y + 2, width: 18, height: 18),
-        context: context,
-        color: CGColor(red: 1, green: 1, blue: 1, alpha: row.emphasized ? 0.95 : 0.70)
-      )
-      drawText(
-        row.text,
-        in: CGRect(x: panel.minX + 44, y: y, width: panel.width - 62, height: 24),
-        context: context,
-        canvasHeight: canvasSize.height,
-        size: row.emphasized ? 19 : 16,
-        color: CGColor(red: 1, green: 1, blue: 1, alpha: row.emphasized ? 0.95 : 0.78)
-      )
-    }
+    panelRenderer.draw(rows: rows, canvas: canvasSize, in: context)
   }
 
   static func drawPrivacyMask(context: CGContext, canvasSize: CGSize, tileRects: [CGRect]) {
@@ -3153,23 +3104,6 @@ nonisolated private enum ExportOverlayDrawing {
     let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: attributed.length), path, nil)
     CTFrameDraw(frame, context)
     context.restoreGState()
-  }
-
-  private static func drawSymbol(
-    _ name: String,
-    in rect: CGRect,
-    context: CGContext,
-    color: CGColor
-  ) {
-    #if canImport(AppKit)
-    guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return }
-    image.isTemplate = true
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-    (NSColor(cgColor: color) ?? .white).set()
-    image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.88)
-    NSGraphicsContext.restoreGraphicsState()
-    #endif
   }
 }
 
