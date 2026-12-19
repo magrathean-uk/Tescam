@@ -41,7 +41,7 @@ struct MacLoadedWorkspace: View {
           } label: {
             Label("Toggle event browser", systemImage: "sidebar.left")
           }
-          .keyboardShortcut("e", modifiers: [.command, .shift])
+          // Shortcut and menu title live in View > Show/Hide Event Browser.
           .accessibilityIdentifier("toggle-event-browser")
         }
       }

@@ -1300,7 +1300,6 @@ private struct TimelineExportCard: View {
   @FocusState private var focusedTrimField: TrimField?
   @State private var lastFocusedTrimField: TrimField?
   @AccessibilityFocusState private var exportActionFocused: ExportLayout?
-  @FocusState private var exportKeyboardFocused: ExportLayout?
   @State private var visibleExportLayout: ExportLayout = .wide
   @State private var showsDetailsPopover = false
 
@@ -1321,7 +1320,6 @@ private struct TimelineExportCard: View {
         // window back before asking the visible export button to take focus.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
           guard !state.exporter.isStatusPresented, !state.exporter.isExporting else { return }
-          exportKeyboardFocused = visibleExportLayout
           exportActionFocused = visibleExportLayout
         }
       }
@@ -1616,18 +1614,9 @@ private struct TimelineExportCard: View {
         .accessibilityLabel(exportButtonTitle)
         .accessibilityIdentifier("export-video")
         .accessibilityFocused($exportActionFocused, equals: layout)
-        .focusable()
-        .focused($exportKeyboardFocused, equals: layout)
-        .onKeyPress(.return) {
-          guard state.canExport else { return .ignored }
-          state.exportRange()
-          return .handled
-        }
-        .onKeyPress(.space) {
-          guard state.canExport else { return .ignored }
-          state.exportRange()
-          return .handled
-        }
+        // No custom key handling and no forced keyboard focus: Space belongs to
+        // Play/Pause, and a focused Export button must never start an export just
+        // because a sheet closed. The button still works by click and by menu.
     }
     .controlSize(.large)
     .onAppear { visibleExportLayout = layout }

@@ -1164,8 +1164,15 @@ final class AppState: ObservableObject {
     exporter.cancelExport()
   }
 
+  /// The newest finished export whose output file still exists. A failed or
+  /// cancelled job, or one whose file was moved or deleted, is skipped.
+  var revealableExport: ExportJobSnapshot? {
+    RevealTarget.newest(in: exporter.exportHistory, savedFiles: { $0.savedOutputURLs })
+  }
+
   func revealLastExport() {
-    exporter.revealOutput(for: exporter.exportHistory.first)
+    guard let job = revealableExport else { return }
+    exporter.revealOutput(for: job)
   }
 
   func dismissExportStatus() {

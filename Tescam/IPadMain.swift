@@ -32,22 +32,26 @@ struct TescamIPadApp: App {
         Button("Back 5s") {
           state.stepPlayback(by: -5)
         }
-        .keyboardShortcut(.leftArrow, modifiers: [])
+        // Command chords, as on the Mac: bare arrows belong to the focused
+        // list or text field, so they are not global shortcuts.
+        .keyboardShortcut(.leftArrow, modifiers: [.command])
 
         Button("Forward 5s") {
           state.stepPlayback(by: 5)
         }
-        .keyboardShortcut(.rightArrow, modifiers: [])
+        .keyboardShortcut(.rightArrow, modifiers: [.command])
 
         Button("Next Event") {
           state.jumpToNextEvent(direction: 1)
         }
-        .keyboardShortcut(.downArrow, modifiers: [])
+        .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
+        .disabled(!state.canJumpToEvent(direction: 1))
 
         Button("Previous Event") {
           state.jumpToNextEvent(direction: -1)
         }
-        .keyboardShortcut(.upArrow, modifiers: [])
+        .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
+        .disabled(!state.canJumpToEvent(direction: -1))
 
         Button("Playback Speed") {
           state.cyclePlaybackRate()

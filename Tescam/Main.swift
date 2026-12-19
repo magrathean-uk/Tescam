@@ -105,11 +105,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private func installMainMenu() {
     let appName = ProcessInfo.processInfo.processName
     let mainMenu = NSMenu()
+
+    // Standard items address the responder chain (nil target), so a text field,
+    // selectable log text or the window itself receives them. Titles only, no icons.
+    func standard(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = [.command]) {
+      let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = key.isEmpty ? [] : modifiers
+    }
+
     let appMenuItem = NSMenuItem()
     mainMenu.addItem(appMenuItem)
-
     let appMenu = NSMenu(title: appName)
-    appMenu.addItem(withTitle: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    standard(appMenu, "About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+    appMenu.addItem(NSMenuItem.separator())
+    standard(appMenu, "Hide \(appName)", #selector(NSApplication.hide(_:)), "h")
+    standard(appMenu, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+    standard(appMenu, "Show All", #selector(NSApplication.unhideAllApplications(_:)))
+    appMenu.addItem(NSMenuItem.separator())
+    standard(appMenu, "Quit \(appName)", #selector(NSApplication.terminate(_:)), "q")
     appMenuItem.submenu = appMenu
 
     let fileMenuItem = NSMenuItem()
@@ -128,13 +141,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     cancelItem.target = self
     let revealItem = fileMenu.addItem(withTitle: "Reveal Last Export", action: #selector(revealLastExport), keyEquivalent: "R")
     revealItem.target = self
+    fileMenu.addItem(NSMenuItem.separator())
+    standard(fileMenu, "Close Window", #selector(NSWindow.performClose(_:)), "w")
     fileMenuItem.submenu = fileMenu
+
+    let editMenuItem = NSMenuItem()
+    mainMenu.addItem(editMenuItem)
+    let editMenu = NSMenu(title: "Edit")
+    standard(editMenu, "Undo", Selector(("undo:")), "z")
+    standard(editMenu, "Redo", Selector(("redo:")), "z", [.command, .shift])
+    editMenu.addItem(NSMenuItem.separator())
+    standard(editMenu, "Cut", #selector(NSText.cut(_:)), "x")
+    standard(editMenu, "Copy", #selector(NSText.copy(_:)), "c")
+    standard(editMenu, "Paste", #selector(NSText.paste(_:)), "v")
+    standard(editMenu, "Select All", #selector(NSText.selectAll(_:)), "a")
+    editMenuItem.submenu = editMenu
 
     let viewMenuItem = NSMenuItem()
     mainMenu.addItem(viewMenuItem)
     let viewMenu = NSMenu(title: "View")
+    let browserItem = viewMenu.addItem(
+      withTitle: MacCommandAvailability.eventBrowserTitle(isVisible: true),
+      action: #selector(toggleEventBrowser),
+      keyEquivalent: "s"
+    )
+    browserItem.keyEquivalentModifierMask = [.command, .control]
+    browserItem.target = self
+    viewMenu.addItem(NSMenuItem.separator())
     let logItem = viewMenu.addItem(withTitle: "Application Logs", action: #selector(showLogWindow), keyEquivalent: "l")
     logItem.target = self
+    viewMenu.addItem(NSMenuItem.separator())
+    standard(viewMenu, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
     viewMenuItem.submenu = viewMenu
 
     // Playback menu — the macOS app previously had no keyboard transport at all.
@@ -165,7 +202,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     restartItem.target = self
     playbackMenuItem.submenu = playbackMenu
 
+    let windowMenuItem = NSMenuItem()
+    mainMenu.addItem(windowMenuItem)
+    let windowMenu = NSMenu(title: "Window")
+    standard(windowMenu, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
+    standard(windowMenu, "Zoom", #selector(NSWindow.performZoom(_:)))
+    windowMenu.addItem(NSMenuItem.separator())
+    standard(windowMenu, "Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
+    windowMenuItem.submenu = windowMenu
+
     NSApp.mainMenu = mainMenu
+    // The system adds and maintains the list of open windows here.
+    NSApp.windowsMenu = windowMenu
   }
 
   @objc private func openFolder() {
@@ -174,6 +222,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc private func reloadSources() {
     state.reloadSources()
+  }
+
+  @objc private func toggleEventBrowser() {
+    state.isEventBrowserVisible.toggle()
   }
 
   @objc private func leaveDemo() {
@@ -237,32 +289,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-    canPerform(action: menuItem.action)
+    if menuItem.action == #selector(toggleEventBrowser) {
+      menuItem.title = MacCommandAvailability.eventBrowserTitle(isVisible: state.isEventBrowserVisible)
+    }
+    guard let command = command(for: menuItem.action) else { return true }
+    return MacCommandAvailability.isEnabled(command, in: commandContext())
   }
 
-  private func canPerform(action: Selector?) -> Bool {
+  private func command(for action: Selector?) -> MacCommand? {
     switch action {
-    case #selector(openFolder):
-      return state.sourceMenuState.canChooseSource
-    case #selector(leaveDemo):
-      return state.sourceMenuState.canReturnFromDemo
-    case #selector(reloadSources):
-      return state.canReloadSources
-    case #selector(exportRange):
-      return state.canExport
-    case #selector(cancelExport):
-      return state.exporter.isExporting
-    case #selector(revealLastExport):
-      return !state.exporter.exportHistory.isEmpty
-    case #selector(togglePlay), #selector(stepBack), #selector(stepForward), #selector(restartPlayback):
-      return !state.clipSets.isEmpty
-    case #selector(previousEvent):
-      return state.canJumpToEvent(direction: -1)
-    case #selector(nextEvent):
-      return state.canJumpToEvent(direction: 1)
-    default:
-      return true
+    case #selector(openFolder): return .openFolder
+    case #selector(leaveDemo): return .leaveDemo
+    case #selector(reloadSources): return .reload
+    case #selector(exportRange): return .exportRange
+    case #selector(cancelExport): return .cancelExport
+    case #selector(revealLastExport): return .revealLastExport
+    case #selector(togglePlay): return .togglePlay
+    case #selector(stepBack): return .stepBack
+    case #selector(stepForward): return .stepForward
+    case #selector(previousEvent): return .previousEvent
+    case #selector(nextEvent): return .nextEvent
+    case #selector(restartPlayback): return .restart
+    case #selector(toggleEventBrowser): return .toggleEventBrowser
+    case #selector(showLogWindow): return .showLogs
+    default: return nil
     }
+  }
+
+  private func commandContext() -> MacCommandContext {
+    let keyWindow = NSApp.keyWindow
+    return MacCommandContext(
+      hasClips: !state.clipSets.isEmpty,
+      isDemo: state.isDemo,
+      hasSource: !state.sourceURLs.isEmpty,
+      isExporting: state.exporter.isExporting,
+      isIndexing: state.isIndexing,
+      hasRevealableExport: state.revealableExport != nil,
+      canGoToPreviousEvent: state.canJumpToEvent(direction: -1),
+      canGoToNextEvent: state.canJumpToEvent(direction: 1),
+      isEventBrowserVisible: state.isEventBrowserVisible,
+      // The field editor is an editable NSText while a search or time field has focus.
+      isTextEditing: (keyWindow?.firstResponder as? NSText)?.isEditable == true,
+      isMainWindowKey: keyWindow != nil && keyWindow === window,
+      isSheetPresented: window?.attachedSheet != nil
+    )
   }
 }
 
