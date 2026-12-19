@@ -49,4 +49,26 @@ struct ExportCancelPartialTests {
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
   }
+
+  @Test func aPartialThatCannotBeSavedIsReportedAsACancelWithoutAPartial() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      if stage == "afterFirstFrame" { DispatchQueue.main.sync { controller.cancelExport() } }
+      if stage == "beforePublish" { throw NSError(domain: "TescamTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "disk full"]) }
+    }
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller))
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .cancelled)
+    #expect(job.failureCategory == .cancelled)
+    #expect(job.failureReason?.contains("could not be saved") == true)
+    #expect(job.failureReason?.contains("disk full") == true)
+    #expect(!job.canRevealOutput)
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
+    #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
+  }
 }

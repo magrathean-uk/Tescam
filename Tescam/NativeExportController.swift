@@ -748,6 +748,8 @@ final class NativeExportController: ObservableObject {
     case preparation(String)
     case encoding(String)
     case cancelled
+    /// Cancelled, but finishing or publishing the partial movie failed.
+    case partialNotSaved(String)
 
     var errorDescription: String? {
       switch self {
@@ -755,6 +757,8 @@ final class NativeExportController: ObservableObject {
         return detail
       case .cancelled:
         return "Export cancelled by user."
+      case .partialNotSaved(let detail):
+        return "Export cancelled. The partial video could not be saved: \(detail)"
       }
     }
   }
@@ -1293,9 +1297,14 @@ final class NativeExportController: ObservableObject {
     fps: Double,
     renderedFrames: Int
   ) throws {
-    try writer.finishWriting()
-    try exportTestHook?("beforePublish")
-    try staging.publish()
+    do {
+      try writer.finishWriting()
+      try exportTestHook?("beforePublish")
+      try staging.publish()
+    } catch {
+      writer.cancel()
+      throw ExportError.partialNotSaved(error.localizedDescription)
+    }
     staging.cleanup()
     try? fm.removeItem(at: tempRoot)
     // What is on disk now, read from the file; the frame count is the fallback.
@@ -1547,7 +1556,7 @@ final class NativeExportController: ObservableObject {
         category = .preparation
       case .encoding:
         category = .partRender
-      case .cancelled:
+      case .cancelled, .partialNotSaved:
         category = .cancelled
       }
     } else {
@@ -1555,6 +1564,8 @@ final class NativeExportController: ObservableObject {
     }
 
     let message = error.localizedDescription
+    var partialLost = false
+    if case .partialNotSaved = error as? ExportError { partialLost = true }
     if category == .cancelled {
       appendLog("Export cancelled: \(message)\n")
     } else {
@@ -1573,7 +1584,9 @@ final class NativeExportController: ObservableObject {
       $0.phaseLabel = category == .cancelled ? "Export cancelled" : "Export failed"
       $0.finishedAt = Date()
       $0.failureCategory = category
-      $0.failureReason = category == .cancelled ? "Export cancelled. No partial video was saved." : message
+      $0.failureReason = category == .cancelled
+        ? (partialLost ? message : "Export cancelled. No partial video was saved.")
+        : message
       $0.isTerminal = true
       $0.canRetry = true
       $0.canRevealWorkingFiles = true
