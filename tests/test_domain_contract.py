@@ -50,6 +50,9 @@ class _StubMediaProbe:
     def fps(self, ffprobe, media_path):
         return 36.027
 
+    def fps_metadata(self, ffprobe, media_path):
+        return 36.027
+
 
 class DomainFixtureParityTests(unittest.TestCase):
     def test_shared_scan_fixtures_match_python_manifest_for_all_duplicate_policies(self):

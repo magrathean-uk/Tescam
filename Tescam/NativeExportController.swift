@@ -689,9 +689,10 @@ final class NativeExportController: ObservableObject {
       // Match the render clock to the actual source frame rate instead of a
       // hardcoded 30. Tesla HW3 footage is 24/36 fps depending on firmware; a
       // 30 fps clock duplicates (24->30) or drops (36->30) ~1 frame in 6 and
-      // wastes encode on the duplicates.
-      let fps = self.sampleSourceFps(for: plan)
-      appendLog("Render fps: \(String(format: "%.3f", fps))\n")
+      // wastes encode on the duplicates. Rule: `ExportFrameRate`.
+      let frameRate = self.resolveExportFrameRate(for: plan)
+      let fps = frameRate.fps
+      appendLog("Render fps: \(String(format: "%.3f", fps)) (\(frameRate.summary))\n")
       let writer = try NativeMovieWriter(outputURL: staging.movieURL, size: plan.canvasSize, preset: plan.preset, frameRate: fps)
       try writer.start()
       do {
@@ -1171,22 +1172,25 @@ final class NativeExportController: ObservableObject {
     startNextQueuedExportIfIdle()
   }
 
-  /// Samples the source frame rate from the first readable clip in the plan so
-  /// the render clock matches the footage (HW3 is 24 or 36 fps). Falls back to
-  /// 30 fps when no clip yields a sane rate.
-  private func sampleSourceFps(for plan: ExportPlan) -> Double {
+  /// The export frame rate (#39): the highest accepted source rate across the
+  /// rendered cameras of every selected clip set, else 36.027. See
+  /// `ExportFrameRate` and the domain contract. Matching the footage's own
+  /// rate keeps duplicated and skipped samples to a minimum: slower sources
+  /// repeat a sample, none is dropped.
+  private func resolveExportFrameRate(for plan: ExportPlan) -> ExportFrameRate.Resolution {
+    var rates: [Double?] = []
+    let cameras = plan.cameraOrder.filter { plan.enabledCameras.contains($0) }
     for set in plan.sets {
-      for camera in plan.cameraOrder {
-        if let indexedFrameRate = set.frameRate(for: camera), indexedFrameRate >= 12, indexedFrameRate <= 60 {
-          return indexedFrameRate
-        }
-        guard let url = set.files[camera] else { continue }
-        if let fps = Self.probeNominalFrameRate(url: url), fps >= 12, fps <= 60 {
-          return fps
+      for camera in cameras {
+        guard let url = set.files[camera], !set.unreadableCameras.contains(camera) else { continue }
+        if let indexed = set.frameRate(for: camera) {
+          rates.append(indexed)
+        } else {
+          rates.append(Self.probeNominalFrameRate(url: url))
         }
       }
     }
-    return 30.0
+    return ExportFrameRate.resolve(rates)
   }
 
   private static func probeNominalFrameRate(url: URL) -> Double? {
@@ -1832,6 +1836,50 @@ nonisolated private struct FrameImageRequest {
   let url: URL
   let seconds: Double
   let rect: CGRect
+}
+
+/// Export frame-rate selection, shared with the CLI (#39). Pinned by
+/// fixtures/domain/frame_rate.json and docs/architecture/domain-contract.md.
+///
+/// A source's metadata rate is accepted when it is finite and within 12...60
+/// fps inclusive. The export rate is the highest accepted rate, rounded half
+/// up to three decimals; with none accepted it is 36.027 (Tesla nominal).
+nonisolated enum ExportFrameRate {
+  static let defaultFPS = 36.027
+  static let minimum = 12.0
+  static let maximum = 60.0
+
+  struct Resolution: Equatable {
+    let fps: Double
+    let isDefault: Bool
+    let isMixed: Bool
+    let acceptedRates: [Double]
+    let ignoredSources: Int
+
+    var summary: String {
+      if isDefault { return "default, no usable source rate (\(ignoredSources) ignored)" }
+      let rates = acceptedRates.map { String(format: "%.3f", $0) }.joined(separator: ", ")
+      return isMixed ? "highest of mixed source rates \(rates)" : "source rate"
+    }
+  }
+
+  static func accepted(_ value: Double?) -> Double? {
+    guard let value, value.isFinite, value >= minimum, value <= maximum else { return nil }
+    return ((value * 1000.0 + 0.5).rounded(.down)) / 1000.0
+  }
+
+  static func resolve(_ rates: [Double?]) -> Resolution {
+    var accepted: [Double] = []
+    var ignored = 0
+    for rate in rates {
+      if let value = Self.accepted(rate) { accepted.append(value) } else { ignored += 1 }
+    }
+    let distinct = Array(Set(accepted)).sorted()
+    guard let highest = distinct.last else {
+      return Resolution(fps: defaultFPS, isDefault: true, isMixed: false, acceptedRates: [], ignoredSources: ignored)
+    }
+    return Resolution(fps: highest, isDefault: false, isMixed: distinct.count > 1, acceptedRates: distinct, ignoredSources: ignored)
+  }
 }
 
 /// Why a camera has no picture at some instant of an export (#13). A normal

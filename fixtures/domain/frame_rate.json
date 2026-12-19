@@ -1,0 +1,31 @@
+{
+  "description": "Export frame-rate selection shared by the native app and the CLI. A source rate is accepted when finite and within min_fps..max_fps inclusive; the export rate is the highest accepted rate rounded half up to three decimals; with none accepted it is default_fps. A null rate is a source with no metadata. Hand-authored; verified by tests.test_frame_rate and ExportFrameRateTests.",
+  "schema_version": 1,
+  "default_fps": 36.027,
+  "min_fps": 12,
+  "max_fps": 60,
+  "cases": [
+    {"name": "all_missing", "rates": [null, null, null],
+     "expected": {"fps": 36.027, "source": "default", "mixed": false, "accepted_rates": [], "ignored_sources": 3}},
+    {"name": "no_sources", "rates": [],
+     "expected": {"fps": 36.027, "source": "default", "mixed": false, "accepted_rates": [], "ignored_sources": 0}},
+    {"name": "uniform_tesla_nominal", "rates": [36.027, 36.027, 36.027, 36.027],
+     "expected": {"fps": 36.027, "source": "metadata", "mixed": false, "accepted_rates": [36.027], "ignored_sources": 0}},
+    {"name": "fractional_ntsc", "rates": [29.97003, 29.97003],
+     "expected": {"fps": 29.97, "source": "metadata", "mixed": false, "accepted_rates": [29.97], "ignored_sources": 0}},
+    {"name": "mixed_24_and_36_with_missing", "rates": [24, 36.027, null, 24],
+     "expected": {"fps": 36.027, "source": "metadata", "mixed": true, "accepted_rates": [24, 36.027], "ignored_sources": 1}},
+    {"name": "mixed_order_does_not_matter", "rates": [36.027, 24],
+     "expected": {"fps": 36.027, "source": "metadata", "mixed": true, "accepted_rates": [24, 36.027], "ignored_sources": 0}},
+    {"name": "lone_slow_source", "rates": [24, null],
+     "expected": {"fps": 24, "source": "metadata", "mixed": false, "accepted_rates": [24], "ignored_sources": 1}},
+    {"name": "out_of_range_is_ignored", "rates": [1000, 0, -5, 11.999, 60.001],
+     "expected": {"fps": 36.027, "source": "default", "mixed": false, "accepted_rates": [], "ignored_sources": 5}},
+    {"name": "bounds_are_inclusive", "rates": [12, 60],
+     "expected": {"fps": 60, "source": "metadata", "mixed": true, "accepted_rates": [12, 60], "ignored_sources": 0}},
+    {"name": "out_of_range_does_not_beat_valid", "rates": [240, 30],
+     "expected": {"fps": 30, "source": "metadata", "mixed": false, "accepted_rates": [30], "ignored_sources": 1}},
+    {"name": "rounds_to_three_decimals", "rates": [29.9996, 29.9994],
+     "expected": {"fps": 30, "source": "metadata", "mixed": true, "accepted_rates": [29.999, 30], "ignored_sources": 0}}
+  ]
+}

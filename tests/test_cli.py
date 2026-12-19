@@ -41,7 +41,10 @@ class FakeMediaProbe:
         return Dimensions(width=160, height=90)
 
     def fps(self, _ffprobe, _media_path):
-        return 10.0
+        return 25.0
+
+    def fps_metadata(self, _ffprobe, _media_path):
+        return 25.0
 
     def has_video_stream(self, _ffprobe, _media_path):
         return True
@@ -187,7 +190,13 @@ class CliPathTests(unittest.TestCase):
 
         self.assertEqual(len(plan.selected_sets), 1)
         self.assertEqual(plan.layout.kind.value, "4up")
-        self.assertEqual(plan.fps, 10.0)
+        self.assertEqual(plan.fps, 25.0)
+        self.assertEqual(plan.frame_rate.source, "metadata")
+        manifest = plan.dry_run_manifest()
+        self.assertEqual(manifest["fps"], 25.0)
+        self.assertEqual(manifest["frame_rate"]["fps"], 25.0)
+        self.assertEqual(manifest["frame_rate"]["source"], "metadata")
+        self.assertEqual(manifest["schema_version"], 1)
         self.assertEqual(plan.encoder.label, "lossless_fake")
 
     def test_dry_run_does_not_create_workdir(self):

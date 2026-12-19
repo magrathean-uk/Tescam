@@ -108,6 +108,14 @@ class MediaProbe:
             lambda: probe_fps(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
         )
 
+    def fps_metadata(self, ffprobe: Path, media_path: Path) -> Optional[float]:
+        return self._with_cache(
+            ffprobe,
+            media_path,
+            "fps_metadata",
+            lambda: probe_fps_metadata(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
+        )
+
     def has_video_stream(self, ffprobe: Path, media_path: Path) -> bool:
         return self._with_cache(
             ffprobe,
@@ -294,22 +302,32 @@ def probe_duration(
     return duration if duration > 0.0 else DEFAULT_DURATION_SECONDS
 
 
-def probe_fps(
+def probe_fps_metadata(
     ffprobe: Path,
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
-) -> float:
+) -> Optional[float]:
+    """The first video stream's declared rate, or ``None`` when it has none."""
     payload = _probe_json(str(ffprobe), str(media_path), "stream=avg_frame_rate,r_frame_rate", timeout_seconds)
     streams = payload.get("streams") if isinstance(payload, dict) else None
     if not isinstance(streams, list) or not streams:
-        return DEFAULT_FPS
+        return None
     stream = streams[0] if isinstance(streams[0], dict) else {}
     for key in ("avg_frame_rate", "r_frame_rate"):
         value = stream.get(key)
         fps = _parse_rate(value)
         if fps is not None and fps > 0:
             return fps
-    return DEFAULT_FPS
+    return None
+
+
+def probe_fps(
+    ffprobe: Path,
+    media_path: Path,
+    timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
+) -> float:
+    fps = probe_fps_metadata(ffprobe, media_path, timeout_seconds=timeout_seconds)
+    return fps if fps is not None else DEFAULT_FPS
 
 
 def _parse_rate(value: object) -> Optional[float]:

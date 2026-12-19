@@ -74,6 +74,9 @@ class StubMediaProbe:
     def fps(self, ffprobe, media_path):
         return 36.027
 
+    def fps_metadata(self, ffprobe, media_path):
+        return 36.027
+
 
 def materialize_synthetic_source(root: Path, count: int) -> None:
     """Write ``count`` HW4 timestamps (6 cameras each) under ``root``."""

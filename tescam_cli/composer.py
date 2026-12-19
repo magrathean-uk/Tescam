@@ -10,6 +10,7 @@ from typing import Callable, Dict, Hashable, Iterable, List, Optional, Protocol,
 
 from .concat_safety import ffconcat_path
 from .ffmpeg_tools import FfmpegRunner, MediaProbe
+from .frame_rate import ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
 from .safe_output import atomic_output_target
 
@@ -333,17 +334,47 @@ def probe_dimensions_for_selection(
 
 
 
+def resolve_selection_fps(
+    ffprobe: Path,
+    selected_sets: Iterable[SelectedSet],
+    cameras: Optional[Iterable[Camera]] = None,
+    media_probe: Optional[MediaProbe] = None,
+) -> ResolvedFrameRate:
+    """Resolve the export rate with the shared rule in ``frame_rate``.
+
+    Every readable clip of the rendered ``cameras`` (all cameras when ``None``)
+    in the selected sets contributes its declared rate.
+    """
+    probe = media_probe or MediaProbe()
+    wanted = set(cameras) if cameras is not None else None
+    paths: List[Path] = []
+    seen = set()
+    for selected in selected_sets:
+        for camera in MIXED_CAMERA_ORDER:
+            clip_path = selected.clip_set.files.get(camera)
+            if clip_path is None or clip_path in seen or (wanted is not None and camera not in wanted):
+                continue
+            seen.add(clip_path)
+            if clip_path.exists():
+                paths.append(clip_path)
+    jobs = [(path, (lambda p=path: _declared_rate(probe, ffprobe, p))) for path in paths]
+    rates = _concurrent_probe(jobs)
+    return resolve_export_fps([rates[path] for path in paths])
+
+
+def _declared_rate(probe: MediaProbe, ffprobe: Path, path: Path) -> Optional[float]:
+    if not probe.has_video_stream(ffprobe, path):
+        return None
+    return probe.fps_metadata(ffprobe, path)
+
+
 def probe_selection_fps(
     ffprobe: Path,
     selected_sets: Iterable[SelectedSet],
     media_probe: Optional[MediaProbe] = None,
+    cameras: Optional[Iterable[Camera]] = None,
 ) -> float:
-    probe = media_probe or MediaProbe()
-    for selected in selected_sets:
-        source = first_existing_clip(selected.clip_set, ffprobe=ffprobe, media_probe=probe)
-        if source is not None:
-            return probe.fps(ffprobe, source)
-    return 36.027
+    return resolve_selection_fps(ffprobe, selected_sets, cameras=cameras, media_probe=media_probe).fps
 
 
 
@@ -392,6 +423,7 @@ def compose(
     if gaps:
         emit_render_event(reporter, RenderCoverageGaps(gaps=gaps))
 
+    frame_counts = part_frame_counts([item.trim_end - item.trim_start for item in plan.selected_sets], plan.fps)
     for index, selected in enumerate(plan.selected_sets, start=1):
         part_path = parts_dir / f"{index:06d}_{selected.clip_set.timestamp}.{plan.encoder.output_extension}"
         emit_render_event(
@@ -404,7 +436,7 @@ def compose(
                 trim_end=selected.trim_end,
             ),
         )
-        command = build_part_command(plan, selected, part_path, clip_readability)
+        command = build_part_command(plan, selected, part_path, clip_readability, frame_count=frame_counts[index - 1])
         runner.run(command)
         part_paths.append(part_path)
 
@@ -442,6 +474,29 @@ def compose(
     return published[0]
 
 
+def part_frame_counts(durations: Sequence[float], fps: float) -> List[int]:
+    """Frames each part contributes so the movie follows the selected intervals.
+
+    Parts are encoded one by one and joined. Rounding every part up to whole
+    frames adds up to a frame per part, so a long export would drift later and
+    later against the footage (about 0.5 s over twenty 2-second parts at
+    36.027 fps). Each part instead gets the difference of the rounded
+    cumulative frame positions: the join of N parts is within half a frame of
+    the selected total, and no part is longer than its own duration plus one
+    frame. Rule: round half up, every part at least one frame.
+    """
+    counts: List[int] = []
+    cumulative = 0.0
+    emitted = 0
+    for duration in durations:
+        cumulative += max(0.0, duration)
+        target = int(cumulative * fps + 0.5)
+        count = max(1, target - emitted)
+        counts.append(count)
+        emitted += count
+    return counts
+
+
 def emit_render_event(reporter: Optional[RenderReporter], event: RenderEvent) -> None:
     if reporter is not None:
         reporter.handle_render_event(event)
@@ -453,6 +508,7 @@ def build_part_command(
     selected: SelectedSet,
     part_path: Path,
     clip_readability: Optional[Dict[Path, bool]] = None,
+    frame_count: Optional[int] = None,
 ) -> List[str]:
     input_args: List[str] = []
     filter_parts: List[str] = []
@@ -544,6 +600,7 @@ def build_part_command(
         "-an",
         "-r",
         fps_text,
+        *(["-frames:v", str(frame_count)] if frame_count is not None else []),
         *plan.encoder.args,
         str(part_path),
     ]

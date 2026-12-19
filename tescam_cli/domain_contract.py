@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
+from .frame_rate import ResolvedFrameRate
 from .safe_output import _publish_without_replacing
 from .models import (
     Camera,
@@ -158,9 +159,10 @@ def dry_run_manifest(
     dimensions: Mapping[Camera, Dimensions],
     fps: float,
     encoder_label: str,
+    frame_rate: Optional[ResolvedFrameRate] = None,
 ) -> Dict[str, Any]:
     selected_sets_list = list(selected_sets)
-    return {
+    manifest = {
         "schema_version": SCHEMA_VERSION,
         "type": "tescam.dry-run",
         "source_dir": str(source_dir),
@@ -187,6 +189,10 @@ def dry_run_manifest(
         "layout": layout_manifest(layout),
         "dimensions": dimensions_manifest(dimensions),
     }
+    if frame_rate is not None:
+        # Additive: how "fps" was resolved. Consumers of schema 1 may ignore it.
+        manifest["frame_rate"] = frame_rate.manifest()
+    return manifest
 
 
 def manifest_json(manifest: Mapping[str, Any]) -> str:

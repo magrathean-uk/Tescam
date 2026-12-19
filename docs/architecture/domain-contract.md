@@ -54,6 +54,25 @@ Native preview/export can layer camera-track cuts over this base layout. A camer
 
 Native export presets are intent labels over native codecs: Original passthrough, Evidence HEVC, Fast Review HEVC, Social 25 MB HEVC, Proxy HEVC, and Master ProRes. The portable CLI exposes `evidence-hevc` as the app-style default plus its existing ffmpeg adapters (`lossless`, `quality`, `review`, `share`) unless a fixture explicitly expands the shared contract. Original passthrough muxing is native-only.
 
+## Export frame rate
+
+Both renderers resolve one constant export rate for the whole movie with the same rule. Pinned by `fixtures/domain/frame_rate.json`, `tests/test_frame_rate.py` and `ExportFrameRateTests`.
+
+- Every readable clip of a rendered camera in the selected clip sets contributes its declared rate (`avg_frame_rate`, else `r_frame_rate` in the CLI; the indexed or nominal rate in the app). A missing rate is simply not a candidate.
+- A rate is accepted when it is finite and between 12 and 60 fps inclusive. Anything else is ignored.
+- The export rate is the highest accepted rate, rounded half up to three decimals. Order of cameras or clip sets never matters. The slower sources repeat a sample; no source sample is skipped.
+- With no accepted rate the export uses 36.027 fps, the Tesla nominal rate. The app no longer falls back to 30.
+- The CLI dry-run manifest keeps `fps` and adds a `frame_rate` object (`fps`, `source` of `metadata` or `default`, `mixed`, `accepted_rates`, `ignored_sources`, `policy`). Schema version stays 1.
+
+Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path.
+
+## Camera endpoints
+
+No renderer may show a camera's last picture after that camera's footage ends, is absent, unreadable or fails. A camera is covered from the start of its clip to the end of its last sample; beyond that its cell is black while the other cameras keep playing and the movie keeps its full duration. Warnings name the camera and the interval on the movie's clock.
+
+- App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`). The planner stops requesting a camera at its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than 0.25 s) are reported in preflight and the export log; endings found while decoding (truncated media) are reported in the log after the render.
+- CLI tail policy (`SHORT_STREAM_TAIL_POLICY = "black-after-eof"`): each readable camera is overlaid on a black source of exactly the part duration with `overlay eof_action=pass`, after resampling to the part rate. Missing or unreadable cameras are black inputs. The run prints the same warnings.
+
 ## Output naming and conflicts
 
 Default CLI output names use:

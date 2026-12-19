@@ -20,11 +20,12 @@ from .composer import (
     compose,
     prepare_workdir,
     probe_dimensions_for_selection,
-    probe_selection_fps,
+    resolve_selection_fps,
     select_clip_sets,
 )
 from .domain_contract import dry_run_manifest, write_manifest_json
 from .events import CamEvent, scan_events
+from .frame_rate import ResolvedFrameRate
 from .ffmpeg_tools import FfmpegRunner, MediaProbe, ToolResolutionError, resolve_tools
 from .layouts import PROFILE_LABELS, build_camera_layout_plan, fill_missing_dimensions
 from .models import (
@@ -85,6 +86,7 @@ class RunPlan:
     encoder: EncoderPlan
     protected_sources: list[Path]
     output_base: Path
+    frame_rate: Optional[ResolvedFrameRate] = None
 
     def to_compose_plan(
         self,
@@ -127,6 +129,7 @@ class RunPlan:
             dimensions=self.dimensions,
             fps=self.fps,
             encoder_label=self.encoder.label,
+            frame_rate=self.frame_rate,
         )
 
 
@@ -174,7 +177,10 @@ class RunPlanBuilder:
         )
         layout = build_camera_layout_plan(options.profile, available_cameras, probed_dimensions)
         dimensions = fill_missing_dimensions(layout.kind, probed_dimensions)
-        fps = probe_selection_fps(options.ffprobe, selected_sets, media_probe=self.media_probe)
+        frame_rate = resolve_selection_fps(
+            options.ffprobe, selected_sets, cameras=layout.cameras, media_probe=self.media_probe
+        )
+        fps = frame_rate.fps
         encoder = self.media_probe.choose_encoder(options.ffmpeg, options.mode, options.x265_preset)
 
         return RunPlan(
@@ -200,6 +206,7 @@ class RunPlanBuilder:
             encoder=encoder,
             protected_sources=protected_sources,
             output_base=output_base,
+            frame_rate=frame_rate,
         )
 
 
@@ -218,6 +225,10 @@ class CliPresenter:
             duplicate_file_count=plan.scan_result.duplicate_file_count,
             duplicate_timestamp_count=plan.scan_result.duplicate_timestamp_count,
         )
+        if plan.frame_rate is not None:
+            rate = plan.frame_rate
+            detail = rate.source + (", mixed source rates" if rate.mixed else "")
+            print(f"  FPS:    {rate.fps:.3f} ({detail})")
 
     def print_done(self, output: Path, workdir: Path, keep_workdir: bool) -> None:
         print(f"Done: {output}")

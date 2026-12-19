@@ -80,6 +80,9 @@ class StubMediaProbe:
     def fps(self, ffprobe: Path, media_path: Path) -> float:  # noqa: ARG002
         return 36.027
 
+    def fps_metadata(self, ffprobe: Path, media_path: Path) -> float:  # noqa: ARG002
+        return 36.027
+
 
 def materialize_case(case: Dict[str, Any], source: Path) -> None:
     """Write the fixture's declared file tree under ``source``."""

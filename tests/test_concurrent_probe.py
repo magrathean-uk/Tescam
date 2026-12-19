@@ -59,6 +59,9 @@ class _SleepProbe:
         self.fps_calls += 1
         return 36.027
 
+    def fps_metadata(self, ffprobe, media_path):
+        return self.fps(ffprobe, media_path)
+
     def has_video_stream(self, ffprobe, media_path):
         time.sleep(self.delay)
         self.video_stream_calls += 1

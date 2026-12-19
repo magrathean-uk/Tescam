@@ -49,7 +49,7 @@ tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o event.mp4
 
 ## Options
 
-`--profile` accepts `auto`, `legacy4`, or `sixcam`. `--duplicate-policy` accepts `merge-by-time`, `prefer-newest`, or `keep-all`. `--dry-run` prints the resolved plan without rendering. `--dry-run-json PATH` writes the schema version 1 manifest to a fresh file, or to standard output when `PATH` is `-`.
+`--profile` accepts `auto`, `legacy4`, or `sixcam`. `--duplicate-policy` accepts `merge-by-time`, `prefer-newest`, or `keep-all`. `--dry-run` prints the resolved plan without rendering. `--dry-run-json PATH` writes the schema version 1 manifest to a fresh file, or to standard output when `PATH` is `-`. The manifest's `fps` is the resolved export rate and the additive `frame_rate` object says how it was chosen: the highest declared source rate between 12 and 60 fps, else 36.027 (see the domain contract). A camera whose clip ends early, is missing or cannot be read renders black from that point, and the run prints the camera and the interval.
 
 Use a separate output directory for exports. With `--output-conflict`, `unique` takes the next available numbered name at publication and `error` leaves an occupied name in place. `overwrite` replaces an unrelated destination after a successful encode. The CLI refuses destinations that point to source recordings.
 
