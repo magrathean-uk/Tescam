@@ -1,6 +1,6 @@
 # Small-tile scaling: measurement report (#37)
 
-**Outcome: measured, no product change.** Linear sampling is visibly unstable below half scale, and both candidate reductions fix most of it, but the cases where it matters are the minority, the native export never minifies at all, and the candidate cannot be verified in the app from this environment. The numbers are here so the issue can be closed with them; a design for the one cheap variant worth building is at the end.
+**Outcome: measured, then the paused-frame variant was built (see "Implementation" at the end).** The measurement below is the basis. Linear sampling is visibly unstable below half scale, and both candidate reductions fix most of it, but the cases where it matters are the minority, the native export never minifies at all, and the candidate cannot be verified in the app from this environment. The numbers are here so the issue can be closed with them; a design for the one cheap variant worth building is at the end.
 
 ## What was measured
 
@@ -160,3 +160,23 @@ If the lead wants it, the cheapest variant with the clearest payoff is **mips fo
 - A trilinear sampler with `mipFilter = .linear` is harmless for textures without mips (level 0 only), so the sampler can be the same for both routes.
 - The mip texture depends only on the frame's identity (file, sample, epoch), not on the tile, so a resize needs no invalidation of it; the per-draw viewport already comes from the drawable size on each draw. It must be dropped with the frame on a seek, a source switch, a profile change and a source with different dimensions. Image boundaries are unaffected (clamp to edge, same quad, same viewport).
 - It leaves `framebufferOnly = false` and the per-draw viewport maths alone; neither was measured to matter here.
+
+## Implementation (lead decision: paused mips under half scale)
+
+`MetalRenderer` now builds a mip chain once per paused, native-size preview frame and samples it trilinearly, but only for a tile whose aspect-fit scale (tile pixels over source pixels) is below 0.5. Everything else is unchanged: playback, scrubbing, reduced-size scrub images, tiles at or above 0.5 and the export compositor (which never minifies) keep the single linear pass. No sharpening.
+
+- **Pure policy** (`SmallTileMips`, `PausedMipLedger`, tests in `SmallTileMipTests`): when mips apply, the byte limit, and the bookkeeping of which frame each camera's chain was built from.
+- **Draw time:** one blit encoder at the front of the draw's own command buffer (copy level 0, `generateMipmaps`), no extra render pass. The sampler for those tiles has `mipFilter = .linear`; the linear sampler is used for the rest.
+- **Invalidation:** a chain is valid only for the same source texture, size, sample index and sample time. A new frame, seek, source switch or profile/source size change therefore rebuilds. A window resize, grid/focus change that keeps the tile under half needs no rebuild (the chain does not depend on the tile); growing a tile to half or more, starting playback, or a camera leaving the layout drops its chain at once; hiding the view or exporting drops all of them. Viewports are still computed from the drawable on each draw, so image boundaries, aspect fit and camera order are untouched.
+- **Memory:** one chain per camera (4/3 of a frame: 6.25 MiB at 1280x960), reused in place while the size stays the same, held only while paused under 0.5, and never more than 192 MiB in total; a camera that would exceed it keeps the linear route.
+- **Left alone on purpose:** `framebufferOnly = false` and the per-draw viewport arithmetic (neither was measured to matter).
+
+### Before and after (harness, Apple M3 Pro, six 1280x960 sources, GPU time median of 150)
+
+| Tile scale | Before: linear (every frame) | After, paused first draw (build + trilinear pass) | After, paused redraw (chain kept) | Chain memory, six cameras |
+| --- | --- | --- | --- | --- |
+| 0.35 (448x336) | 0.329 ms, 1 pass | 0.494 ms, blit + 1 pass | 0.143 ms, 1 pass | 37.5 MiB |
+| 0.25 (320x240) | 0.347 ms, 1 pass | 0.509 ms, blit + 1 pass | 0.131 ms, 1 pass | 37.5 MiB |
+| 0.15 (192x144) | 0.193 ms, 1 pass | 0.489 ms, blit + 1 pass | 0.117 ms, 1 pass | 37.5 MiB |
+
+Image stability is the `mips` rows of the tables above (same shader, same trilinear sampler, same chain): at 0.35 the isolated 1 px mark moves from 0..237 to 41..81 (reference 51..89) and `lines3` shimmer from 118 to 36; at 0.25 `lines3` RMSE from 90 to 0.4; a static line no longer disappears while the window is resized. Playback cost is unchanged (the linear path). Paused cost is a one-off 0.15 ms and every later redraw is cheaper than before, because the trilinear read comes from a smaller level. Not verifiable here: the draw loop on screen (needs the running app and a display), real footage, and the memory of a live six-camera session; the numbers are from the harness, which reproduces the pipeline state rather than driving `MetalRenderer`.

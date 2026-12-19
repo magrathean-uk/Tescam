@@ -1021,11 +1021,99 @@ struct MetalCommandBufferCompletion: CompletionRegistering {
   }
 }
 
+/// Paused inspection of a tile drawn under half its source size: linear
+/// sampling skips source texels and fine marks shimmer or vanish (measured in
+/// docs/architecture/small-tile-scaling-report.md). Those tiles sample a mip
+/// chain built once from the paused, native-size frame. Playback, scrubbing,
+/// reduced scrub images and tiles at or above half size keep the single linear
+/// pass. No sharpening; the chain is a plain box reduction.
+nonisolated enum SmallTileMips {
+  /// Mips only help below this tile scale; at and above it they blur (measured).
+  static let scaleThreshold = 0.5
+  /// Extra memory the chains may hold in total. A tile that would exceed it
+  /// keeps the linear route.
+  static let byteLimit = 192 * 1024 * 1024
+
+  /// Tile pixels over source pixels for an aspect-fit draw.
+  static func tileScale(tileWidth: Double, tileHeight: Double, textureWidth: Int, textureHeight: Int) -> Double? {
+    guard textureWidth > 0, textureHeight > 0, tileWidth.isFinite, tileHeight.isFinite, tileWidth > 0, tileHeight > 0 else { return nil }
+    return min(tileWidth / Double(textureWidth), tileHeight / Double(textureHeight))
+  }
+
+  static func wantsMips(paused: Bool, fullQuality: Bool, scale: Double?) -> Bool {
+    guard paused, fullQuality, let scale, scale > 0 else { return false }
+    return scale < scaleThreshold
+  }
+
+  static func levelCount(width: Int, height: Int) -> Int {
+    var levels = 1
+    var side = max(width, height)
+    while side > 1 { side /= 2; levels += 1 }
+    return levels
+  }
+
+  /// A full chain is the base level plus a third.
+  static func chainBytes(width: Int, height: Int, bytesPerPixel: Int = 4) -> Int {
+    width * height * bytesPerPixel * 4 / 3
+  }
+}
+
+/// Which frame each camera's mip chain was built from. Pure bookkeeping: the
+/// renderer owns the textures. A chain is valid only for the exact texture,
+/// size and sample it was built from, so a new frame, a seek, a source or
+/// profile change (different texture or size) always rebuilds, and a resize,
+/// focus or grid change needs no rebuild because the chain does not depend on
+/// the tile.
+nonisolated struct PausedMipLedger {
+  struct Key: Equatable {
+    let textureID: ObjectIdentifier
+    let width: Int
+    let height: Int
+    let sampleIndex: Int
+    let sampleTime: Double
+  }
+  enum Action: Equatable { case reuse, build, linear }
+
+  private(set) var keys: [Camera: Key] = [:]
+  private(set) var builds = 0
+  private(set) var reuses = 0
+  let byteLimit: Int
+
+  init(byteLimit: Int = SmallTileMips.byteLimit) { self.byteLimit = byteLimit }
+
+  var totalBytes: Int { keys.values.reduce(0) { $0 + SmallTileMips.chainBytes(width: $1.width, height: $1.height) } }
+
+  /// What to do for `camera` this draw. Anything that does not want mips drops
+  /// the camera's chain, so memory is held only while it is used.
+  mutating func plan(camera: Camera, key: Key, paused: Bool, fullQuality: Bool, scale: Double?) -> Action {
+    guard SmallTileMips.wantsMips(paused: paused, fullQuality: fullQuality, scale: scale) else {
+      keys[camera] = nil
+      return .linear
+    }
+    if keys[camera] == key { reuses += 1; return .reuse }
+    keys[camera] = nil
+    let bytes = SmallTileMips.chainBytes(width: key.width, height: key.height)
+    guard totalBytes + bytes <= byteLimit else { return .linear }
+    keys[camera] = key
+    builds += 1
+    return .build
+  }
+
+  /// Drops chains of cameras that are no longer drawn (layout or focus change).
+  mutating func retain(only cameras: Set<Camera>) {
+    for camera in keys.keys where !cameras.contains(camera) { keys[camera] = nil }
+  }
+
+  mutating func removeAll() { keys.removeAll() }
+  mutating func removeAll(for camera: Camera) { keys[camera] = nil }
+}
+
 final class MetalRenderer: NSObject, MTKViewDelegate {
   private let device: MTLDevice
   private let commandQueue: MTLCommandQueue
   private let pipeline: MTLRenderPipelineState
   private let sampler: MTLSamplerState
+  private let trilinearSampler: MTLSamplerState
   private let vertexBuffer: MTLBuffer
   private let blackTexture: MTLTexture
   private let stateLabels = StateLabelTextures()
@@ -1042,6 +1130,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   /// Bounds command buffers in flight so frame owners cannot pile up behind a slow GPU.
   private let inFlight = InFlightWorkGate(limit: 3)
   private var lastFrames: [Camera: PreviewFrame] = [:]
+  /// Mip chains for paused, native-size frames in tiles under half size.
+  /// Main thread only. `mipSources` keeps the source texture each chain was
+  /// built from so its identity in the ledger cannot be reused by another texture.
+  private var mipLedger = PausedMipLedger()
+  private var mipTextures: [Camera: MTLTexture] = [:]
+  private var mipSources: [Camera: MTLTexture] = [:]
 
   /// Main thread only. Decides when the view draws; see `RedrawPolicy`.
   private(set) var redrawPolicy = RedrawPolicy()
@@ -1125,6 +1219,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     samplerDesc.sAddressMode = .clampToEdge
     samplerDesc.tAddressMode = .clampToEdge
     sampler = device.makeSamplerState(descriptor: samplerDesc)!
+    samplerDesc.mipFilter = .linear
+    trilinearSampler = device.makeSamplerState(descriptor: samplerDesc)!
 
     let quad: [Float] = [
       -1, -1, 0, 1,
@@ -1170,6 +1266,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   func draw(in view: MTKView) {
     if redrawPolicy.mode == .suspended {
       drawCounters.suppressed += 1
+      // Hidden or exporting: hold no mip memory; a return redraws and rebuilds.
+      if !mipTextures.isEmpty { mipLedger.removeAll(); mipTextures.removeAll(); mipSources.removeAll() }
       return
     }
     guard let drawable = view.currentDrawable,
@@ -1204,15 +1302,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       }
     }
 
-    guard let commandBuffer = commandQueue.makeCommandBuffer(),
-          let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+    guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+    let mipped = prepareMips(viewports: viewports, paused: redrawPolicy.mode == .onDemand && !snapshot.isPlaying, commandBuffer: commandBuffer)
+    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
     encoder.setRenderPipelineState(pipeline)
     encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
     encoder.setFragmentSamplerState(sampler, index: 0)
 
     for (camera, tileViewport) in viewports {
-      let texture = lastFrames[camera]?.texture ?? blackTexture
+      let mipTexture = mipped.contains(camera) ? mipTextures[camera] : nil
+      let texture = mipTexture ?? lastFrames[camera]?.texture ?? blackTexture
+      encoder.setFragmentSamplerState(mipTexture != nil ? trilinearSampler : sampler, index: 0)
       let viewport = aspectFitViewport(
         tile: tileViewport,
         textureWidth: texture.width,
@@ -1245,6 +1346,69 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     commandBuffer.present(drawable)
     commandBuffer.commit()
     drawCounters.submitted += 1
+  }
+
+  /// Builds or reuses the mip chain of every paused, native-size frame drawn
+  /// under half size, in the draw's own command buffer (one blit encoder, so no
+  /// extra render pass). Returns the cameras that sample their chain.
+  private func prepareMips(viewports: [(Camera, MTLViewport)], paused: Bool, commandBuffer: MTLCommandBuffer) -> Set<Camera> {
+    mipLedger.retain(only: Set(viewports.map { $0.0 }))
+    var sampling: Set<Camera> = []
+    var blit: MTLBlitCommandEncoder?
+    for (camera, tile) in viewports {
+      guard let frame = lastFrames[camera] else { mipLedger.removeAll(for: camera); continue }
+      let source = frame.texture
+      let aspectFit = aspectFitViewport(tile: tile, textureWidth: source.width, textureHeight: source.height)
+      let key = PausedMipLedger.Key(
+        textureID: ObjectIdentifier(source), width: source.width, height: source.height,
+        sampleIndex: frame.sampleIndex, sampleTime: frame.sampleTime
+      )
+      let scale = SmallTileMips.tileScale(
+        tileWidth: aspectFit.width, tileHeight: aspectFit.height, textureWidth: source.width, textureHeight: source.height
+      )
+      switch mipLedger.plan(camera: camera, key: key, paused: paused, fullQuality: frame.isFullQuality, scale: scale) {
+      case .linear:
+        break
+      case .reuse:
+        if mipTextures[camera] != nil { sampling.insert(camera) }
+      case .build:
+        let target = reusableMipTexture(for: camera, like: source)
+        guard let target, let encoder = blit ?? commandBuffer.makeBlitCommandEncoder() else {
+          mipLedger.removeAll(for: camera)
+          continue
+        }
+        blit = encoder
+        encoder.copy(
+          from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+          sourceSize: MTLSize(width: source.width, height: source.height, depth: 1),
+          to: target, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+        )
+        encoder.generateMipmaps(for: target)
+        mipTextures[camera] = target
+        mipSources[camera] = source
+        sampling.insert(camera)
+      }
+    }
+    blit?.endEncoding()
+    // Chains the ledger dropped are released now; nothing else holds them.
+    for camera in Array(mipTextures.keys) where mipLedger.keys[camera] == nil {
+      mipTextures[camera] = nil
+      mipSources[camera] = nil
+    }
+    return sampling
+  }
+
+  private func reusableMipTexture(for camera: Camera, like source: MTLTexture) -> MTLTexture? {
+    if let existing = mipTextures[camera], existing.width == source.width, existing.height == source.height,
+       existing.pixelFormat == source.pixelFormat {
+      return existing
+    }
+    let desc = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: source.pixelFormat, width: source.width, height: source.height, mipmapped: true
+    )
+    desc.usage = [.shaderRead]
+    desc.storageMode = .private
+    return device.makeTexture(descriptor: desc)
   }
 
   private func previewViewports(in size: CGSize) -> [(Camera, MTLViewport)] {

@@ -268,3 +268,44 @@ for scale in scales {
     print(String(format: "%.2f  %4dx%-4d %-7@ %d       %.3f    %.1f", scale, tw, th, method.rawValue as NSString, passes(method, tw: tw, th: th), c.ms, Double(c.gpuBytes) / 1_048_576))
   }
 }
+
+// MARK: product route (#37 implementation): chain built once per paused frame, redraws reuse it
+// MetalRenderer builds the chain for a paused, native-size frame under half tile scale (one blit encoder in
+// the draw's command buffer) and every redraw of that frame afterwards is one trilinear pass.
+func pausedRedrawTime(tw: Int, th: Int, runs: Int = 150) -> Double {
+  let chains = (0..<6).map { _ in texture(sw, sh, mips: true, shared: false) }
+  let canvas = texture(tw * 3, th * 2, target: true)
+  let pixels = [UInt8](repeating: 128, count: sw * sh * 4)
+  let upload = texture(sw, sh)
+  upload.replace(region: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0, withBytes: pixels, bytesPerRow: sw * 4)
+  let cb0 = queue.makeCommandBuffer()!
+  let blit = cb0.makeBlitCommandEncoder()!
+  for c in chains {
+    blit.copy(from: upload, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: sw, height: sh, depth: 1),
+              to: c, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+    blit.generateMipmaps(for: c)
+  }
+  blit.endEncoding(); cb0.commit(); cb0.waitUntilCompleted()
+  var times: [Double] = []
+  for run in 0..<(runs + 20) {
+    let cb = queue.makeCommandBuffer()!
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = canvas; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+    cb.makeRenderCommandEncoder(descriptor: pass)!.endEncoding()
+    for i in 0..<6 {
+      draw(cb, from: chains[i], to: canvas, viewport: MTLViewport(originX: Double((i % 3) * tw), originY: Double((i / 3) * th), width: Double(tw), height: Double(th), znear: 0, zfar: 1), mip: true, load: .load)
+    }
+    cb.commit(); cb.waitUntilCompleted()
+    if run >= 20 { times.append((cb.gpuEndTime - cb.gpuStartTime) * 1000) }
+  }
+  times.sort()
+  return times[times.count / 2]
+}
+print("")
+print("product route per six-camera frame: playback = linear; paused first draw = build chain + trilinear pass (the mips row); paused redraw = trilinear pass on the kept chain")
+print("scale tile      linear ms  first-draw ms  redraw ms  chain MB (six cameras, held only while paused under 0.5)")
+for scale in scales where scale < 0.5 {
+  let tw = Int((Double(sw) * scale).rounded()), th = Int((Double(sh) * scale).rounded())
+  let lin = gpuTime(.linear, tw: tw, th: th), first = gpuTime(.mips, tw: tw, th: th)
+  print(String(format: "%.2f  %4dx%-4d %.3f      %.3f          %.3f      %.1f", scale, tw, th, lin.ms, first.ms, pausedRedrawTime(tw: tw, th: th), 6 * Double(sw * sh * 4 * 4 / 3) / 1_048_576))
+}
