@@ -1598,7 +1598,7 @@ private struct ClipInformationPanel: View {
     if state.privacyMode {
       return "Hidden"
     }
-    return telemetryModel?.speedText(unit: state.exportOverlayOptions.speedUnit) ?? "No data"
+    return state.telemetryReading.speedLabel(unit: state.exportOverlayOptions.speedUnit)
   }
 
   private var gpsText: String {

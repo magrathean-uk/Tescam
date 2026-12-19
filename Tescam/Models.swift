@@ -1250,27 +1250,31 @@ struct ClipHealthFact: Codable, Equatable, Hashable, Identifiable {
 }
 
 nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
-  let speedKmh: Double
-  let acceleratorPercent: Double
-  let steeringAngleDeg: Double
+  /// A reading the file could not supply (corrupt SEI decodes raw bits into
+  /// NaN/Inf) is nil, never 0: a genuine zero must stay distinguishable from
+  /// invalid data.
+  let speedKmh: Double?
+  let acceleratorPercent: Double?
+  let steeringAngleDeg: Double?
   let gear: String
   let autopilot: String
   let brakeApplied: Bool
   let blinkerLeft: Bool
   let blinkerRight: Bool
-  let headingDeg: Double
+  let headingDeg: Double?
   let coordinate: TelemetryCoordinate?
-  let accelX: Double
-  let accelY: Double
-  let accelZ: Double
+  let accelX: Double?
+  let accelY: Double?
+  let accelZ: Double?
 
-  /// Non-finite (NaN/Inf) guard. Corrupt SEI decodes raw bit patterns into
-  /// Float/Double, so a garbage clip could otherwise put "nan km/h" in the HUD.
-  private static func finite(_ value: Double) -> Double { value.isFinite ? value : 0 }
+  private static func finite(_ value: Double) -> Double? { value.isFinite ? value : nil }
+
+  /// Placeholder for an unreadable value in text.
+  static let missingValueText = "--"
 
   init(sei: SeiMetadata) {
-    speedKmh = Self.finite(Double(sei.vehicleSpeedMps)) * 3.6
-    acceleratorPercent = max(0, Self.finite(Double(sei.acceleratorPedalPosition)))
+    speedKmh = Self.finite(Double(sei.vehicleSpeedMps)).map { $0 * 3.6 }
+    acceleratorPercent = Self.finite(Double(sei.acceleratorPedalPosition)).map { max(0, $0) }
     steeringAngleDeg = Self.finite(Double(sei.steeringWheelAngle))
     switch sei.gearState {
     case .park: gear = "P"
@@ -1300,20 +1304,20 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
   }
 
   func speedText(unit: TelemetrySpeedUnit) -> String {
-    let speed = unit.speed(fromKmh: speedKmh)
-    return String(format: "%.1f %@", speed, unit.displayName)
+    guard let speedKmh else { return Self.missingValueText }
+    return String(format: "%.1f %@", unit.speed(fromKmh: speedKmh), unit.displayName)
   }
 
   var acceleratorText: String {
-    String(format: "%.0f%%", acceleratorPercent)
+    acceleratorPercent.map { String(format: "%.0f%%", $0) } ?? Self.missingValueText
   }
 
   var steeringText: String {
-    String(format: "%.0f deg", steeringAngleDeg)
+    steeringAngleDeg.map { String(format: "%.0f deg", $0) } ?? Self.missingValueText
   }
 
   var headingText: String {
-    String(format: "%.0f deg", headingDeg)
+    headingDeg.map { String(format: "%.0f deg", $0) } ?? Self.missingValueText
   }
 
   var locationText: String {
@@ -1335,7 +1339,8 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
   }
 
   var gForceText: String {
-    String(format: "%.2f/%.2f/%.2f", accelX, accelY, accelZ)
+    func part(_ value: Double?) -> String { value.map { String(format: "%.2f", $0) } ?? Self.missingValueText }
+    return "\(part(accelX))/\(part(accelY))/\(part(accelZ))"
   }
 
   var compactText: String {
@@ -1419,6 +1424,7 @@ final class PlaybackUIState: ObservableObject {
   @Published var overlayText: String = ""
   @Published var telemetryText: String = ""
   @Published var telemetryModel: TelemetryDisplayModel?
+  @Published var telemetryReading = TelemetryReading.unavailable(source: nil, requestedSeconds: 0)
 }
 
 struct DebugEvent: Identifiable, Hashable {

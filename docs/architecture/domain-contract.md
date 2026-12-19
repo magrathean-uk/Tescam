@@ -75,6 +75,16 @@ Normal end grace: real clip sets routinely differ per camera by tens of millisec
 - App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`). The planner stops requesting a camera 0.25 s after its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than the 0.25 s grace) are reported in preflight and the export log; endings found while decoding (truncated media) are reported in the log after the render.
 - CLI tail policy (`SHORT_STREAM_TAIL_POLICY = "black-after-eof"`): each readable camera is overlaid on a black source of exactly the part duration with `overlay eof_action=pass`, after resampling to the part rate and padding the clip with `tpad=stop_mode=clone:stop_duration=0.25` (the grace). Missing or unreadable cameras are black inputs. The run prints the same warnings.
 
+## Telemetry readings (app only)
+
+The preview, the native HUD and the evidence files read telemetry through one rule (`TelemetrySource`, `TelemetryReading`); the CLI has no telemetry overlay.
+
+- Source: the clip of the first camera in the order front, back, left_repeater, right_repeater, left, right, left_pillar, right_pillar. Cameras whose clip failed to probe are used only when nothing readable remains. Dictionary order never decides.
+- Instant: a reading is looked up at the seconds from the clip's start on the source clock; the sample's date is the clip date plus the sample's own time, shown in the zone the footage was indexed in (the evidence time zone), not the device's current zone.
+- Status: `pending` (still reading), `unavailable` (no source, unreadable file, no samples), `current` (timed by the file, nearest sample within 1.0 s), `estimated` (the file had no sample timing; spacing is nominal) and `stale` (nearest sample more than 1.0 s away). Only `current` is shown without a caveat.
+- Validity: non-finite numbers are missing, never 0; a genuine 0 stays 0. A coordinate at 0,0 or out of range is "No GPS". Speed is stored in m/s by the file, shown as km/h or mph (x 0.621371).
+- Evidence files list only real samples with their own timestamps, so gaps stay visible as gaps; estimated timing is flagged per row and counted in the manifest.
+
 ## Output naming and conflicts
 
 Default CLI output names use:

@@ -446,7 +446,11 @@ final class AppState: ObservableObject {
   }
 
   private var timelineStore = TimelineStore()
-  private var indexTimeZone = TimeZone.current
+  private var indexTimeZone = TimeZone.current {
+    didSet { overlayClock = TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: indexTimeZone) }
+  }
+  /// Clip clock shown over the preview: the footage's own zone, as in evidence.
+  private var overlayClock = TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: .current)
   private let exportStore = ExportStore()
   typealias ScanRunner = ([URL], DuplicateClipPolicy, @escaping (Int) -> Void, @escaping (Result<ClipIndex, Error>) -> Void) -> Void
   private let sourceStore: SourceStore
@@ -459,6 +463,8 @@ final class AppState: ObservableObject {
   private var wasPlayingBeforeSeek = false
   private var telemetryTimeline: TelemetryTimeline?
   private var telemetryURL: URL?
+  private var telemetryChoice: TelemetrySource.Choice?
+  private var telemetryIsLoading = false
   private var telemetryRouteByURL: [URL: [TelemetryRoutePoint]] = [:]
   /// Bumped whenever telemetry is cleared or reloaded, so a parse that finishes
   /// for retired footage (even at an identical path) cannot publish.
@@ -513,6 +519,13 @@ final class AppState: ObservableObject {
   var telemetryModel: TelemetryDisplayModel? {
     get { playbackUI.telemetryModel }
     set { playbackUI.telemetryModel = newValue }
+  }
+
+  /// The sample behind `telemetryModel` with its camera, source instant and
+  /// status (pending, unavailable, estimated, stale or current).
+  var telemetryReading: TelemetryReading {
+    get { playbackUI.telemetryReading }
+    set { playbackUI.telemetryReading = newValue }
   }
 
   var overlayText: String {
@@ -1496,7 +1509,7 @@ final class AppState: ObservableObject {
     } else {
       if let clipIndex = segment.clipIndex {
         currentIndex = clipIndex
-        if exact, telemetryURL != clipSets[clipIndex].file(for: .front) ?? clipSets[clipIndex].file(for: .back) ?? clipSets[clipIndex].files.values.first {
+        if exact, telemetryURL != TelemetrySource.choose(for: clipSets[clipIndex])?.url {
           loadTelemetry(for: clipSets[clipIndex])
         }
       } else {
@@ -1520,7 +1533,10 @@ final class AppState: ObservableObject {
     telemetryLoadToken &+= 1
     telemetryTimeline = nil
     telemetryURL = nil
+    telemetryChoice = nil
+    telemetryIsLoading = false
     telemetryModel = nil
+    telemetryReading = .unavailable(source: nil, requestedSeconds: 0)
     telemetryRoute = []
     telemetryEventMarkers = []
     telemetryText = ""
@@ -1528,7 +1544,9 @@ final class AppState: ObservableObject {
   }
 
   private func loadTelemetry(for set: ClipSet?) {
-    let url = set?.file(for: .front) ?? set?.file(for: .back) ?? set?.files.values.first
+    // The shared source rule: the same camera the HUD and evidence files use.
+    let choice = set.flatMap { TelemetrySource.choose(for: $0) }
+    let url = choice?.url
     telemetryLoadToken &+= 1
     let loadToken = telemetryLoadToken
     telemetryTimeline = nil
@@ -1536,8 +1554,13 @@ final class AppState: ObservableObject {
     telemetryRoute = url.flatMap { telemetryRouteByURL[$0] } ?? []
     telemetryEventMarkers = []
     telemetryURL = url
+    telemetryChoice = choice
+    telemetryIsLoading = url != nil
+    telemetryReading = url == nil
+      ? .unavailable(source: nil, requestedSeconds: 0)
+      : .pending(source: choice, requestedSeconds: 0)
     telemetryText = ""
-    telemetryAvailability = .unknown
+    telemetryAvailability = url == nil ? .unavailable : .unknown
     guard let fileURL = url else { return }
     debug("telemetry load \(fileURL.lastPathComponent)", category: "telemetry")
     DispatchQueue.global(qos: .utility).async {
@@ -1547,6 +1570,7 @@ final class AppState: ObservableObject {
       DispatchQueue.main.async {
         guard self.telemetryURL == fileURL, self.telemetryLoadToken == loadToken else { return }
         self.telemetryTimeline = timeline
+        self.telemetryIsLoading = false
         self.telemetryRouteByURL[fileURL] = route
         self.telemetryRoute = route
         self.telemetryEventMarkers = markers
@@ -1568,27 +1592,35 @@ final class AppState: ObservableObject {
   private func updateOverlayAndTelemetry(globalSeconds: Double, clipIndex: Int?, localSeconds: Double) {
     // Everything below is published only when it actually changed: a @Published
     // write invalidates every observer even for an equal value.
-    let overlay = TescamFormatters.fullDateTime.string(from: date(forGlobalSeconds: globalSeconds))
+    let overlay = overlayClock.string(from: date(forGlobalSeconds: globalSeconds))
     if overlayText != overlay { overlayText = overlay }
     let event = derived.currentEvent(
       in: eventSummaries, revision: eventsRevision, timelineRevision: clipSetsRevision, at: globalSeconds,
       startOffset: { [weak self] in self?.clipStartOffset(at: $0) ?? 0 }
     )
     if currentEvent?.id != event?.id { currentEvent = event }
-    guard clipIndex != nil, let timeline = telemetryTimeline else {
+    guard clipIndex != nil else {
       if telemetryModel != nil { telemetryModel = nil }
+      let none = TelemetryReading.unavailable(source: nil, requestedSeconds: 0)
+      if telemetryReading != none { telemetryReading = none }
       if !telemetryText.isEmpty { telemetryText = "" }
       return
     }
-    let safeLocal = max(0, localSeconds)
     if let trackCamera = cameraForTrack(at: globalSeconds), camerasDetected.contains(trackCamera) {
       if focusedCamera != trackCamera { focusedCamera = trackCamera }
       if previewLayoutMode != .focus { previewLayoutMode = .focus }
     }
-    let frame = timeline.closest(to: safeLocal * 1000.0)
-    let model = frame.map { TelemetryDisplayModel(sei: $0.sei) }
-    if telemetryModel != model { telemetryModel = model }
-    let text = privacyMode ? "" : formatTelemetry(frame?.sei)
+    // Same lookup as the native HUD: nearest sample of the shared source, with
+    // its status, at the instant `localSeconds` into the clip.
+    let reading = TelemetryReading.resolve(
+      timeline: telemetryTimeline,
+      source: telemetryChoice,
+      localSeconds: localSeconds,
+      isLoading: telemetryIsLoading
+    )
+    if telemetryReading != reading { telemetryReading = reading }
+    if telemetryModel != reading.model { telemetryModel = reading.model }
+    let text = privacyMode ? "" : formatTelemetry(reading)
     if telemetryText != text { telemetryText = text }
   }
 
@@ -1596,8 +1628,8 @@ final class AppState: ObservableObject {
     TelemetryProcessor.expectedCoverageCameras(for: set, layoutProfile: layoutProfile)
   }
 
-  private func formatTelemetry(_ sei: SeiMetadata?) -> String {
-    TelemetryProcessor.formatTelemetryDetailed(sei, unit: exportOverlayOptions.speedUnit)
+  private func formatTelemetry(_ reading: TelemetryReading) -> String {
+    TelemetryProcessor.formatTelemetryDetailed(reading, unit: exportOverlayOptions.speedUnit)
   }
 
   private func orderCameras(_ cams: [Camera], profile: CameraLayoutProfile) -> [Camera] {
@@ -1966,9 +1998,11 @@ final class AppState: ObservableObject {
   }
 
   private func demoTelemetryTimeline() -> TelemetryTimeline {
-    TelemetryTimeline(frames: [
-      TelemetryFrame(timestampMs: 0, sei: demoTelemetryMetadata())
-    ])
+    // One sample every half second across the 10 s demo clips, so a seek never
+    // lands on a stale sample.
+    TelemetryTimeline(frames: (0...20).map { index in
+      TelemetryFrame(timestampMs: Double(index) * 500, sei: demoTelemetryMetadata())
+    })
   }
 
   private func demoTelemetryMetadata() -> SeiMetadata {

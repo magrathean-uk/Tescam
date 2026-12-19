@@ -726,10 +726,11 @@ nonisolated enum EvidenceExporter {
     return best ?? file.lastPathComponent
   }
 
-  /// The clip a set's telemetry is read from: front, else back, else the first
-  /// file by path. It need not be one of the exported cameras.
+  /// The clip a set's telemetry is read from, chosen by `TelemetrySource` (the
+  /// same rule the preview and the native HUD use): front, else back, else the
+  /// next camera in the fixed camera order. It need not be an exported camera.
   static func telemetrySourceURL(for set: ClipSet) -> URL? {
-    set.file(for: .front) ?? set.file(for: .back) ?? set.files.values.sorted { $0.path < $1.path }.first
+    TelemetrySource.choose(for: set)?.url
   }
 
   private static func stamp(_ url: URL) -> (size: Int64, modified: Date?) {
@@ -781,7 +782,8 @@ nonisolated enum EvidenceExporter {
   private struct TelemetryStream {
     var csv: EvidenceStreamFile?
     var gpx: EvidenceStreamFile?
-    var sourceURLs: [URL] = []
+    var sources: [TelemetrySource.Choice] = []
+    var clipStarts: [Date] = []
     var sampleCount = 0
     var estimatedCount = 0
   }
@@ -804,8 +806,8 @@ nonisolated enum EvidenceExporter {
       for item in ResolvedClipInterval.resolve(selected, sets: input.sets) {
         if shouldCancel() { throw EvidenceError.cancelled }
         let set = item.set
-        guard let url = telemetrySourceURL(for: set),
-              let timeline = try? TelemetryParser.parseTimeline(url: url) else { continue }
+        guard let choice = TelemetrySource.choose(for: set),
+              let timeline = try? TelemetryParser.parseTimeline(url: choice.url) else { continue }
         var contributed = false
         for frame in timeline.frames {
           let local = frame.timestampMs / 1000
@@ -830,7 +832,10 @@ nonisolated enum EvidenceExporter {
           if sample.timeEstimated { result.estimatedCount += 1 }
           contributed = true
         }
-        if contributed { result.sourceURLs.append(url) }
+        if contributed {
+          result.sources.append(choice)
+          result.clipStarts.append(set.date)
+        }
       }
       try result.gpx?.append(GPXWriter.footer)
     } catch {
@@ -918,13 +923,12 @@ nonisolated enum EvidenceExporter {
       }
 
       var telemetrySources: [EvidenceSourceRecord] = []
-      for url in telemetry.sourceURLs {
-        let source = try hashed(url)
-        let owner = input.sets.first { $0.files.values.contains(url) }
+      for (choice, clipStart) in zip(telemetry.sources, telemetry.clipStarts) {
+        let source = try hashed(choice.url)
         telemetrySources.append(EvidenceSourceRecord(
-          path: relativePath(of: url, roots: input.sourceRoots),
-          camera: owner?.files.first { $0.value == url }?.key.rawValue ?? "unknown",
-          clipStart: owner?.date ?? input.trimStartDate,
+          path: relativePath(of: choice.url, roots: input.sourceRoots),
+          camera: choice.camera.rawValue,
+          clipStart: clipStart,
           byteCount: source.fingerprint.byteCount,
           sha256: source.fingerprint.sha256
         ))

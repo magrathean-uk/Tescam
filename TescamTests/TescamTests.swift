@@ -1637,10 +1637,12 @@ struct TescamTests {
     sei.latitudeDeg = .nan
     sei.longitudeDeg = 1.0e30
     let model = TelemetryDisplayModel(sei: sei)
-    #expect(model.speedKmh.isFinite)
-    #expect(model.steeringAngleDeg.isFinite)
-    #expect(model.headingDeg.isFinite)
-    #expect(model.accelX.isFinite)
+    // Invalid numbers are missing, never a real 0.
+    #expect(model.speedKmh == nil)
+    #expect(model.steeringAngleDeg == nil)
+    #expect(model.headingDeg == nil)
+    #expect(model.accelX == nil)
+    #expect(model.speedText(unit: .kilometersPerHour) == TelemetryDisplayModel.missingValueText)
     #expect(model.coordinate == nil)
     #expect(!model.speedText(unit: .kilometersPerHour).lowercased().contains("nan"))
   }

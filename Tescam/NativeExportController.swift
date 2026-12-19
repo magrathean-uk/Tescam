@@ -736,6 +736,7 @@ final class NativeExportController: ObservableObject {
         layout: layout,
         enabledCameras: plan.enabledCameras,
         overlayOptions: plan.overlayOptions,
+        timeZone: plan.evidenceTimeZone,
         usage: usage
       )
       composer.faults = exportFaults
@@ -2521,6 +2522,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   let layout: TimelineFrameLayout
   let enabledCameras: Set<Camera>
   let overlayOptions: ExportOverlayOptions
+  /// Zone of the burned-in clock: the footage's index-time zone.
+  let timeZone: TimeZone
   private var exportDecoders: [URL: SequentialExportDecoder] = [:]
   private var lastImages: [URL: CGImage] = [:]
   var stats = ExportRenderStats()
@@ -2540,9 +2543,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     layout: TimelineFrameLayout,
     enabledCameras: Set<Camera>,
     overlayOptions: ExportOverlayOptions = ExportOverlayOptions(),
+    timeZone: TimeZone = .current,
     usage: EvidenceSourceUsage? = nil
   ) {
     self.usage = usage
+    self.timeZone = timeZone
     self.layout = layout
     self.enabledCameras = enabledCameras
     self.overlayOptions = overlayOptions
@@ -2812,16 +2817,18 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       )
     }
     if overlayOptions.needsTelemetry {
-      let telemetryURL = usage?.recordOverlaySource(for: set) ?? EvidenceExporter.telemetrySourceURL(for: set)
-      let timeline = telemetryURL.flatMap { telemetryTimeline(for: $0) }
-      let frame = timeline?.closest(to: max(0, localSeconds) * 1000.0)
-      let telemetry = frame.map { TelemetryDisplayModel(sei: $0.sei) }
-      let route = telemetryURL.flatMap { routePoints(for: $0, timeline: timeline) } ?? []
+      // The same source choice as the preview and the evidence files.
+      let choice = TelemetrySource.choose(for: set)
+      _ = usage?.recordOverlaySource(for: set)
+      let timeline = choice.flatMap { telemetryTimeline(for: $0.url) }
+      let reading = TelemetryReading.resolve(timeline: timeline, source: choice, localSeconds: localSeconds)
+      let route = choice.flatMap { routePoints(for: $0.url, timeline: timeline) } ?? []
       ExportOverlayDrawing.drawTelemetryOverlay(
         options: overlayOptions,
-        telemetry: telemetry,
+        reading: reading,
         route: route,
         timestamp: set.date.addingTimeInterval(max(0, localSeconds)),
+        timeZone: timeZone,
         localSeconds: localSeconds,
         context: context,
         canvasSize: layout.canvasSize
@@ -2945,27 +2952,20 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 }
 
 nonisolated private enum ExportOverlayDrawing {
-  private static let dateFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone.current
-    formatter.dateFormat = "yyyy-MM-dd"
-    return formatter
-  }()
-
-  private static let timeFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone.current
-    formatter.dateFormat = "HH:mm:ss"
-    return formatter
-  }()
+  /// The burned-in clock is the footage's own (index-time) zone, not the
+  /// device's current one, so it matches the evidence files after a zone change.
+  static func timestampText(_ date: Date, timeZone: TimeZone) -> String {
+    let day = TelemetryClock.formatter("yyyy-MM-dd", timeZone: timeZone).string(from: date)
+    let time = TelemetryClock.formatter("HH:mm:ss", timeZone: timeZone).string(from: date)
+    return "\(day)  \(time)"
+  }
 
   static func drawTelemetryOverlay(
     options: ExportOverlayOptions,
-    telemetry: TelemetryDisplayModel?,
+    reading: TelemetryReading,
     route: [TelemetryRoutePoint],
     timestamp: Date,
+    timeZone: TimeZone,
     localSeconds: Double,
     context: CGContext,
     canvasSize: CGSize
@@ -2988,9 +2988,13 @@ nonisolated private enum ExportOverlayDrawing {
     context.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
     context.stroke(panel, width: 1)
 
-    let timestampText = "\(ExportOverlayDrawing.dateFormatter.string(from: timestamp))  \(ExportOverlayDrawing.timeFormatter.string(from: timestamp))"
+    var timestampText = Self.timestampText(timestamp, timeZone: timeZone)
+    // Estimated and stale values are flagged so they never read as exact.
+    if reading.hasValues, let caveat = reading.caveat {
+      timestampText += "  (\(caveat))"
+    }
     let rows: [(symbol: String, text: String, emphasized: Bool)]
-    if let telemetry {
+    if let telemetry = reading.model {
       switch options.telemetryHUDMode {
       case .minimal:
         rows = [
@@ -3011,7 +3015,7 @@ nonisolated private enum ExportOverlayDrawing {
     } else {
       rows = [
         ("calendar", timestampText, true),
-        ("speedometer", "No vehicle telemetry", false),
+        ("speedometer", reading.caveat ?? "No vehicle telemetry", false),
         ("location.slash", "Speed, pedal, GPS and assist data unavailable for this clip", false)
       ]
     }

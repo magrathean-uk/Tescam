@@ -42,8 +42,20 @@ nonisolated enum TelemetryProcessor {
 
   static func formatTelemetryDetailed(_ sei: SeiMetadata?, unit: TelemetrySpeedUnit = .kilometersPerHour) -> String {
     guard let sei else { return "" }
-    let model = TelemetryDisplayModel(sei: sei)
-    return [
+    return formatTelemetryDetailed(TelemetryDisplayModel(sei: sei), unit: unit)
+  }
+
+  /// Detailed one-line text for a reading: the caveat (pending, unavailable,
+  /// estimated or stale) leads, so such values never read as exact.
+  static func formatTelemetryDetailed(_ reading: TelemetryReading, unit: TelemetrySpeedUnit = .kilometersPerHour) -> String {
+    guard let model = reading.model else { return reading.caveat ?? "" }
+    let text = formatTelemetryDetailed(model, unit: unit)
+    guard let caveat = reading.caveat else { return text }
+    return "[\(caveat)]  \(text)"
+  }
+
+  static func formatTelemetryDetailed(_ model: TelemetryDisplayModel, unit: TelemetrySpeedUnit = .kilometersPerHour) -> String {
+    [
       "Speed: \(model.speedText(unit: unit))",
       "Pedal: \(model.acceleratorText)",
       "Steer: \(model.steeringText)",

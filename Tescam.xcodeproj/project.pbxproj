@@ -16,6 +16,7 @@
 		195FACF22EF24C7709F0D524 /* Indexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685402F3526330073314B /* Indexer.swift */; };
 		2EB20178CD3CD202893526D6 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685452F3526330073314B /* Models.swift */; };
 		31E19FA2404A5A723BC406D1 /* TelemetryProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B832DA43FCA85C989EFF678 /* TelemetryProcessor.swift */; };
+		7A1C0DE5B30F4A6E9D2C4F11 /* TelemetryReading.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0DE5B30F4A6E9D2C4F10 /* TelemetryReading.swift */; };
 		3511B676858F49141F09DA72 /* DomainContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CE32C56909B9153D7E4AD3E /* DomainContract.swift */; };
 		43856EFDACD28E283764B079 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 50C6855D2F3526330073314B /* Assets.xcassets */; };
 		4AC0833CC400B8B020F17BB1 /* PlatformFileAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B9A79DBE9E309C323846661 /* PlatformFileAccess.swift */; };
@@ -60,6 +61,7 @@
 		A7D7A1002F52000100000003 /* MacWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D7A1002F52000100000001 /* MacWorkspaceView.swift */; };
 		B3749F963B09DDA60FA98763 /* SourceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFC3905691B5A214C7F12DC6 /* SourceStore.swift */; };
 		B4FFA09213F66C171AF20512 /* TelemetryProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B832DA43FCA85C989EFF678 /* TelemetryProcessor.swift */; };
+		7A1C0DE5B30F4A6E9D2C4F12 /* TelemetryReading.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0DE5B30F4A6E9D2C4F10 /* TelemetryReading.swift */; };
 		B582B85BBFA5AFDD00630B73 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6853E2F3526330073314B /* ContentView.swift */; };
 		C310E15FCC440A1D947222CD /* MetalPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685422F3526330073314B /* MetalPlayerView.swift */; };
 		C31C5F6B1CDA0C816258DD9A /* MetalPlayerView_iPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7761E775BC37CD7C35A556C /* MetalPlayerView_iPad.swift */; };
@@ -115,6 +117,7 @@
 		50C6855C2F3526330073314B /* NativeExportController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeExportController.swift; sourceTree = "<group>"; };
 		50C6855D2F3526330073314B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		53FEA6CD4150968355138666 /* IPadMain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = IPadMain.swift; sourceTree = "<group>"; };
+		7A1C0DE5B30F4A6E9D2C4F10 /* TelemetryReading.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TelemetryReading.swift; sourceTree = "<group>"; };
 		5B832DA43FCA85C989EFF678 /* TelemetryProcessor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TelemetryProcessor.swift; sourceTree = "<group>"; };
 		8CE32C56909B9153D7E4AD3E /* DomainContract.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DomainContract.swift; sourceTree = "<group>"; };
 		9B9A79DBE9E309C323846661 /* PlatformFileAccess.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PlatformFileAccess.swift; sourceTree = "<group>"; };
@@ -249,6 +252,7 @@
 				53FEA6CD4150968355138666 /* IPadMain.swift */,
 				3615C866A634FF23B9D53ACE /* Tescam_iPad.entitlements */,
 				5B832DA43FCA85C989EFF678 /* TelemetryProcessor.swift */,
+				7A1C0DE5B30F4A6E9D2C4F10 /* TelemetryReading.swift */,
 				BFC3905691B5A214C7F12DC6 /* SourceStore.swift */,
 				8CE32C56909B9153D7E4AD3E /* DomainContract.swift */,
 			);
@@ -463,6 +467,7 @@
 				B37D01012F7C000000000004 /* MagraTypeAndMotion.swift in Sources */,
 				8878B92A5590887F535BD892 /* IPadMain.swift in Sources */,
 				31E19FA2404A5A723BC406D1 /* TelemetryProcessor.swift in Sources */,
+				7A1C0DE5B30F4A6E9D2C4F11 /* TelemetryReading.swift in Sources */,
 				B3749F963B09DDA60FA98763 /* SourceStore.swift in Sources */,
 				3511B676858F49141F09DA72 /* DomainContract.swift in Sources */,
 			);
@@ -495,6 +500,7 @@
 				CDDBB87778F9005CECFA36F5 /* PlatformFileAccess.swift in Sources */,
 				945262A252D4EA95FA645B73 /* TescamTelemetry.swift in Sources */,
 				B4FFA09213F66C171AF20512 /* TelemetryProcessor.swift in Sources */,
+				7A1C0DE5B30F4A6E9D2C4F12 /* TelemetryReading.swift in Sources */,
 				5471D882A47D8B38EC261269 /* SourceStore.swift in Sources */,
 				E4DBEAA7CC625E472AC80EEC /* DomainContract.swift in Sources */,
 			);
