@@ -349,6 +349,10 @@ final class NativeExportController: ObservableObject {
   private var cancelRequested = false
   // Test seam for deterministic collision and cancellation timing.
   var exportTestHook: ((String) throws -> Void)?
+  // Test seams for GPU failure and CPU-only composition, and the counters from
+  // the most recent render.
+  var exportFaults = ExportFaultInjection()
+  private(set) var lastRenderStats: ExportRenderStats?
   private var activeOutputScopeURL: URL?
   private lazy var logFileURL: URL = {
     let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -686,11 +690,20 @@ final class NativeExportController: ObservableObject {
         overlayOptions: plan.overlayOptions,
         usage: usage
       )
+      composer.faults = exportFaults
+      defer {
+        let finalStats = composer.stats
+        runOnMain { self.lastRenderStats = finalStats }
+      }
       appendLog("Render pipeline: \(composer.pipelineDescription)\n")
       let frameCount = max(1, Int((frameProvider.totalDuration * fps).rounded(.up)))
       var renderedFrames = 0
       var pendingFrame: PendingFrameBuffer?
+      // Whatever way this scope is left (finish, cancel, error), the GPU must be
+      // done with the pending frame's textures before they are released.
+      defer { pendingFrame?.drain() }
       var renderMetrics = ExportRenderMetrics()
+      let shouldCancel = { self.cancelRequested }
 
       for frameIndex in 0..<frameCount {
         if cancelRequested {
@@ -743,11 +756,12 @@ final class NativeExportController: ObservableObject {
             renderMetrics.recordPrepare(prepareStarted.duration(to: .now))
             if let pendingFrame {
               let compositeStarted = ContinuousClock.now
-              pendingFrame.complete()
+              try pendingFrame.complete()
               renderMetrics.recordComposite(compositeStarted.duration(to: .now))
               let appendStarted = ContinuousClock.now
-              let writerWait = try writer.append(buffer: pendingFrame.buffer, at: pendingFrame.presentationTime)
+              let writerWait = try writer.append(buffer: pendingFrame.buffer, at: pendingFrame.presentationTime, shouldCancel: shouldCancel)
               renderMetrics.recordAppend(appendStarted.duration(to: .now), writerWait: writerWait)
+              if writerWait > 0 { composer.stats.writerWaits += 1; composer.stats.writerWaitSeconds += writerWait }
               renderedFrames += 1
               if renderedFrames == 1 { try exportTestHook?("afterFirstFrame") }
               if renderMetrics.shouldLog(frame: renderedFrames, fps: fps) {
@@ -760,20 +774,33 @@ final class NativeExportController: ObservableObject {
           // A compose/encode failure mid-render: tear the writer down cleanly
           // and report it as an encoding failure (not "Unknown Failure").
           writer.cancel()
+          if error is NativeMovieWriter.Cancelled { throw ExportError.cancelled }
           throw ExportError.encoding(error.localizedDescription)
         }
       }
 
-      if let pendingFrame {
-        let compositeStarted = ContinuousClock.now
-        pendingFrame.complete()
-        renderMetrics.recordComposite(compositeStarted.duration(to: .now))
-        let appendStarted = ContinuousClock.now
-        let writerWait = try writer.append(buffer: pendingFrame.buffer, at: pendingFrame.presentationTime)
-        renderMetrics.recordAppend(appendStarted.duration(to: .now), writerWait: writerWait)
-        renderedFrames += 1
+      if let lastFrame = pendingFrame {
+        do {
+          let compositeStarted = ContinuousClock.now
+          try lastFrame.complete()
+          renderMetrics.recordComposite(compositeStarted.duration(to: .now))
+          let appendStarted = ContinuousClock.now
+          let writerWait = try writer.append(buffer: lastFrame.buffer, at: lastFrame.presentationTime, shouldCancel: shouldCancel)
+          renderMetrics.recordAppend(appendStarted.duration(to: .now), writerWait: writerWait)
+          if writerWait > 0 { composer.stats.writerWaits += 1; composer.stats.writerWaitSeconds += writerWait }
+          renderedFrames += 1
+        } catch {
+          writer.cancel()
+          if error is NativeMovieWriter.Cancelled { throw ExportError.cancelled }
+          throw ExportError.encoding(error.localizedDescription)
+        }
+        pendingFrame = nil
       }
       appendLog(renderMetrics.summaryLine(frame: renderedFrames, totalFrames: frameCount, renderSeconds: renderDuration))
+      appendLog(composer.stats.summary)
+      for url in composer.stats.unreadableSources.sorted(by: { $0.path < $1.path }) {
+        appendLog("Warning: \(url.lastPathComponent) could not be read; its tile was left black.\n")
+      }
 
       runOnMain {
         self.updateSession {
@@ -1641,14 +1668,18 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
   private var pending: CMSampleBuffer?
   private var lastTime: Double = -1
   private var lastImage: CGImage?
+  /// Set when the source cannot be opened. Reopening the asset every frame
+  /// for a damaged clip costs far more than the frame is worth.
+  private(set) var isUnreadable = false
 
   init(url: URL) { self.url = url }
 
   /// The frame at/just-before `target` seconds. Advances the reader forward;
   /// only a backward jump recreates it (rare in an offline forward render).
   func image(at target: Double) -> CGImage? {
-    if reader == nil || target < lastTime - 0.001 {
+    if !isUnreadable, reader == nil || target < lastTime - 0.001 {
       recreate(at: target)
+      if reader == nil { isUnreadable = true }
     }
     guard let output, let reader, reader.status == .reading else { return lastImage }
     while true {
@@ -1735,10 +1766,30 @@ nonisolated private struct FrameImageRequest {
   let rect: CGRect
 }
 
+/// A composed frame whose GPU work may still be running.
+///
+/// `complete` waits for that work and throws if it cannot produce a valid frame
+/// (after any fallback the composer allows). `drain` only waits; it is for the
+/// cancel and error paths that drop the frame without appending it.
 nonisolated private struct PendingFrameBuffer {
   let buffer: CVPixelBuffer
   let presentationTime: CMTime
-  let complete: () -> Void
+  let complete: () throws -> Void
+  var drain: () -> Void = {}
+}
+
+/// Why a GPU command buffer did not produce a usable frame, or nil if it did.
+nonisolated enum ExportGPUCompletion {
+  static func failure(status: MTLCommandBufferStatus, error: Error?) -> String? {
+    if let error { return error.localizedDescription }
+    switch status {
+    case .completed: return nil
+    case .error: return "GPU command buffer finished with an error."
+    case .notEnqueued, .enqueued, .committed, .scheduled:
+      return "GPU command buffer did not finish (status \(status.rawValue))."
+    @unknown default: return "GPU command buffer ended in an unknown state."
+    }
+  }
 }
 
 nonisolated private struct DecodedMetalFrame {
@@ -1746,12 +1797,47 @@ nonisolated private struct DecodedMetalFrame {
   let retainedTexture: CVMetalTexture
 }
 
-nonisolated private struct PendingMetalComposite {
+/// Owns everything the GPU reads or writes for one composited frame: the input
+/// texture wrappers, the target wrapper and the command buffer. Core Video may
+/// recycle a texture's backing store once its wrapper is released, so the
+/// wrappers live exactly as long as this object, and releasing it waits for the
+/// command buffer. That makes cancellation, errors and teardown safe without
+/// every exit path having to remember to wait.
+nonisolated private final class PendingMetalComposite: @unchecked Sendable {
   let commandBuffer: MTLCommandBuffer
-  let retainedTextures: [CVMetalTexture]
+  private var retainedTextures: [CVMetalTexture]
+  private var retainedTarget: CVMetalTexture?
+  private let injectedFailure: Bool
 
-  func complete() {
-    _ = retainedTextures
+  init(commandBuffer: MTLCommandBuffer, retainedTextures: [CVMetalTexture], retainedTarget: CVMetalTexture, injectedFailure: Bool = false) {
+    self.commandBuffer = commandBuffer
+    self.retainedTextures = retainedTextures
+    self.retainedTarget = retainedTarget
+    self.injectedFailure = injectedFailure
+  }
+
+  /// Waits for the GPU. Returns a failure description, or nil when the target
+  /// holds a fully rendered frame. Releases the wrappers once the GPU is done.
+  func complete() -> String? {
+    commandBuffer.waitUntilCompleted()
+    let failure = injectedFailure
+      ? "injected GPU failure"
+      : ExportGPUCompletion.failure(status: commandBuffer.status, error: commandBuffer.error)
+    release()
+    return failure
+  }
+
+  func drain() {
+    commandBuffer.waitUntilCompleted()
+    release()
+  }
+
+  private func release() {
+    retainedTextures.removeAll()
+    retainedTarget = nil
+  }
+
+  deinit {
     commandBuffer.waitUntilCompleted()
   }
 }
@@ -1768,6 +1854,8 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   private var pending: CMSampleBuffer?
   private var lastTime: Double = -1
   private var current: DecodedMetalFrame?
+  /// Set when the source cannot be opened; see `SequentialExportDecoder`.
+  private(set) var isUnreadable = false
 
   init(url: URL, textureCache: CVMetalTextureCache) {
     self.url = url
@@ -1775,8 +1863,9 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   }
 
   func frame(at target: Double) -> DecodedMetalFrame? {
-    if reader == nil || target < lastTime - 0.001 {
+    if !isUnreadable, reader == nil || target < lastTime - 0.001 {
       recreate(at: target)
+      if reader == nil { isUnreadable = true }
     }
     guard let output, let reader, reader.status == .reading else { return current }
     while true {
@@ -1921,10 +2010,14 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
 
   /// Composites the requested cameras into `outputBuffer`. Returns nil if the
   /// buffer can't be wrapped, in which case the caller uses the CPU path.
+  /// Sources that cannot be opened at all are left as black cells and reported
+  /// through `onUnreadable`; every other missing frame returns nil.
   func composite(
     requests: [FrameImageRequest],
     canvasSize: CGSize,
-    into outputBuffer: CVPixelBuffer
+    into outputBuffer: CVPixelBuffer,
+    injectFailure: Bool = false,
+    onUnreadable: (URL) -> Void = { _ in }
   ) -> PendingMetalComposite? {
     let width = CVPixelBufferGetWidth(outputBuffer)
     let height = CVPixelBufferGetHeight(outputBuffer)
@@ -1972,7 +2065,16 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
     // iOS; a failed GPU read falls back to the CPU compositor below instead
     // of silently leaving that camera's cell black.
     for (index, item) in decoderRequests.enumerated() {
-      guard let draw = makeDraw(index: index, item: item) else { return nil }
+      guard let draw = makeDraw(index: index, item: item) else {
+        // A clip that cannot be opened yields a black cell on the CPU path too,
+        // so sending the whole grid there every frame would only double the
+        // decoders. Keep the grid on the GPU and say which source is damaged.
+        if item.decoder.isUnreadable {
+          onUnreadable(item.request.url)
+          continue
+        }
+        return nil
+      }
       draws.append(draw)
     }
 
@@ -2001,7 +2103,9 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
     }
     return PendingMetalComposite(
       commandBuffer: commandBuffer,
-      retainedTextures: draws.map { $0.frame.retainedTexture }
+      retainedTextures: draws.map { $0.frame.retainedTexture },
+      retainedTarget: cvTarget,
+      injectedFailure: injectFailure
     )
   }
 
@@ -2035,12 +2139,57 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
   }
 }
 
+/// Memory limits for one export. A 5760x2160 BGRA canvas is ~47.5 MiB, so each
+/// pooled buffer is expensive: keep few resident and cap the total.
+nonisolated enum ExportMemoryPolicy {
+  /// Buffers the pool keeps allocated. One being composed, one pending on the
+  /// GPU and one in the writer is enough to keep the pipeline moving.
+  static let poolMinimumBuffers = 3
+  /// Hard cap on buffers in flight (pending + encoder backlog). Allocation waits
+  /// for a buffer to come back instead of growing past this.
+  static let poolAllocationThreshold = 12
+}
+
+/// Counters for one export, used for the log and for tests.
+nonisolated struct ExportRenderStats: Equatable {
+  var metalFrames = 0
+  var cpuFrames = 0
+  /// Frames that went to the CPU because Metal decoding or texture wrapping failed.
+  var decodeFallbackFrames = 0
+  /// Frames whose GPU command buffer finished in error and were redrawn on the CPU.
+  var gpuFailureFrames = 0
+  var unreadableSources = Set<URL>()
+  var writerWaits = 0
+  var writerWaitSeconds: Double = 0
+  /// Most full-size decoded images held at once by the CPU path.
+  var peakRetainedImages = 0
+  var peakCachedTelemetrySources = 0
+  var poolWaits = 0
+
+  var summary: String {
+    "perf fallback metal_frames=\(metalFrames) cpu_frames=\(cpuFrames) decode_fallback_frames=\(decodeFallbackFrames) gpu_failure_frames=\(gpuFailureFrames) unreadable_sources=\(unreadableSources.count) writer_waits=\(writerWaits) writer_wait_ms=\(String(format: "%.1f", writerWaitSeconds * 1000)) pool_waits=\(poolWaits) peak_retained_images=\(peakRetainedImages)\n"
+  }
+}
+
+/// Test seam: forces the failure paths that real hardware rarely takes.
+nonisolated struct ExportFaultInjection {
+  /// Frame indexes (in composition order) whose GPU command buffer reports an error.
+  var failGPUFrames = Set<Int>()
+  /// Compose every frame on the CPU, as when no Metal device exists.
+  var forceCPUComposite = false
+  /// Make the CPU redraw after a GPU failure fail too.
+  var failCPUFallback = false
+}
+
 nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   let layout: TimelineFrameLayout
   let enabledCameras: Set<Camera>
   let overlayOptions: ExportOverlayOptions
   private var exportDecoders: [URL: SequentialExportDecoder] = [:]
   private var lastImages: [URL: CGImage] = [:]
+  var stats = ExportRenderStats()
+  var faults = ExportFaultInjection()
+  private var composedFrames = 0
   // GPU compositor — composites the camera grid on the GPU. nil when no Metal
   // device is available, in which case the CoreGraphics CPU path is used.
   private let metalCompositor: MetalExportCompositor?
@@ -2065,7 +2214,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     let width = Int(layout.canvasSize.width.rounded(.up))
     let height = Int(layout.canvasSize.height.rounded(.up))
     let poolAttributes: [String: Any] = [
-      kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+      kCVPixelBufferPoolMinimumBufferCountKey as String: ExportMemoryPolicy.poolMinimumBuffers
     ]
     let pixelAttributes: [String: Any] = [
       kCVPixelBufferCGImageCompatibilityKey as String: true,
@@ -2100,7 +2249,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       cameraOverride: cameraOverride,
       presentationTime: .zero
     )
-    pending.complete()
+    try pending.complete()
     return pending.buffer
   }
 
@@ -2119,9 +2268,20 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
     ]
     var buffer: CVPixelBuffer?
-    let status: CVReturn
+    var status: CVReturn
     if let pixelBufferPool {
-      status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pixelBufferPool, &buffer)
+      // Bounded pool: when the cap is reached the writer still holds buffers,
+      // so wait for one to come back rather than growing without limit.
+      let auxiliary = [
+        kCVPixelBufferPoolAllocationThresholdKey as String: ExportMemoryPolicy.poolAllocationThreshold
+      ] as CFDictionary
+      let deadline = ContinuousClock.now + .seconds(60)
+      repeat {
+        status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pixelBufferPool, auxiliary, &buffer)
+        if status != kCVReturnWouldExceedAllocationThreshold { break }
+        stats.poolWaits += 1
+        Thread.sleep(forTimeInterval: 0.002)
+      } while ContinuousClock.now < deadline
     } else {
       status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
     }
@@ -2149,26 +2309,71 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       metalRequests = imageRequests
     }
 
-    if let metalCompositor,
-       let composite = metalCompositor.composite(requests: metalRequests, canvasSize: layout.canvasSize, into: buffer) {
-      return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime) { [weak self] in
-        composite.complete()
-        guard let self else { return }
-        if set != nil, overlayOptions.privacyMask || overlayOptions.needsTelemetry {
-          withCGContext(for: buffer, width: width, height: height) { context in
-            self.drawOverlays(
-              in: context,
-              set: set,
-              localSeconds: localSeconds,
-              drawFocusCamera: drawFocusCamera,
-              focusRect: focusRect
-            )
-          }
-        }
+    let frameNumber = composedFrames
+    composedFrames += 1
+
+    if !faults.forceCPUComposite, let metalCompositor {
+      if let composite = metalCompositor.composite(
+        requests: metalRequests,
+        canvasSize: layout.canvasSize,
+        into: buffer,
+        injectFailure: faults.failGPUFrames.contains(frameNumber),
+        onUnreadable: { [weak self] url in self?.stats.unreadableSources.insert(url) }
+      ) {
+        return PendingFrameBuffer(
+          buffer: buffer,
+          presentationTime: presentationTime,
+          complete: { [weak self] in
+            let failure = composite.complete()
+            guard let self else {
+              if let failure { throw NSError(domain: "Tescam", code: 8, userInfo: [NSLocalizedDescriptionKey: "GPU composite failed: \(failure)"]) }
+              return
+            }
+            if let failure {
+              // Never publish a frame the GPU did not finish. Redraw it whole on
+              // the CPU, or fail the export if that cannot be done either.
+              self.stats.gpuFailureFrames += 1
+              guard !self.faults.failCPUFallback else {
+                throw NSError(domain: "Tescam", code: 8, userInfo: [NSLocalizedDescriptionKey: "GPU composite failed (\(failure)) and the CPU fallback was unavailable."])
+              }
+              try self.renderOnCPU(
+                buffer: buffer, width: width, height: height, imageRequests: imageRequests,
+                set: set, localSeconds: localSeconds, drawFocusCamera: drawFocusCamera, focusRect: focusRect
+              )
+              return
+            }
+            self.stats.metalFrames += 1
+            if set != nil, self.overlayOptions.privacyMask || self.overlayOptions.needsTelemetry {
+              self.withCGContext(for: buffer, width: width, height: height) { context in
+                self.drawOverlays(
+                  in: context,
+                  set: set,
+                  localSeconds: localSeconds,
+                  drawFocusCamera: drawFocusCamera,
+                  focusRect: focusRect
+                )
+              }
+            }
+          },
+          drain: { composite.drain() }
+        )
       }
+      stats.decodeFallbackFrames += 1
     }
 
-    // CPU fallback: CoreGraphics composite + overlay.
+    // CPU path: CoreGraphics composite + overlay.
+    try renderOnCPU(
+      buffer: buffer, width: width, height: height, imageRequests: imageRequests,
+      set: set, localSeconds: localSeconds, drawFocusCamera: drawFocusCamera, focusRect: focusRect
+    )
+    return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime, complete: {})
+  }
+
+  private func renderOnCPU(
+    buffer: CVPixelBuffer, width: Int, height: Int, imageRequests: [FrameImageRequest],
+    set: ClipSet?, localSeconds: Double, drawFocusCamera: Camera?, focusRect: CGRect
+  ) throws {
+    stats.cpuFrames += 1
     CVPixelBufferLockBaseAddress(buffer, [])
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
     guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else {
@@ -2192,9 +2397,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
     context.fill(CGRect(origin: .zero, size: layout.canvasSize))
 
-    guard set != nil else {
-      return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime) {}
-    }
+    guard set != nil else { return }
 
     let images = images(for: imageRequests)
     for request in imageRequests {
@@ -2203,7 +2406,6 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       context.draw(image, in: fitted)
     }
     drawOverlays(in: context, set: set, localSeconds: localSeconds, drawFocusCamera: drawFocusCamera, focusRect: focusRect)
-    return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime) {}
   }
 
   /// The per-camera frame requests for `set` at `localSeconds`, plus the focus
@@ -2296,7 +2498,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     }
     do {
       let timeline = try TelemetryParser.parseTimeline(url: url)
-      telemetryCache[url] = timeline
+      // Export time only moves forward through clips, so earlier timelines and
+      // routes are dead weight; keep just the source being drawn.
+      telemetryCache = [url: timeline]
+      routeCache = routeCache.filter { $0.key == url }
+      stats.peakCachedTelemetrySources = max(stats.peakCachedTelemetrySources, telemetryCache.count)
       return timeline
     } catch {
       telemetryFailures.insert(url)
@@ -2309,11 +2515,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       return cached
     }
     guard let timeline else {
-      routeCache[url] = []
+      routeCache = [url: []]
       return []
     }
     let points = ExportOverlayDrawing.routePoints(from: timeline)
-    routeCache[url] = points
+    routeCache = [url: points]
     return points
   }
 
@@ -2324,6 +2530,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     let activeURLs = Set(requests.map(\.url))
     for url in exportDecoders.keys where !activeURLs.contains(url) {
       exportDecoders.removeValue(forKey: url)?.tearDown()
+    }
+    // The last-good-frame fallback is only useful for clips still being read.
+    // Without this every visited clip kept a full image until the export ended.
+    for url in lastImages.keys where !activeURLs.contains(url) {
+      lastImages.removeValue(forKey: url)
     }
 
     // Decode each unique clip URL once (cameras in a frame share one time),
@@ -2358,6 +2569,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       }
     }
     group.wait()
+    stats.peakRetainedImages = max(stats.peakRetainedImages, lastImages.count)
 
     var results: [Camera: CGImage] = [:]
     for (url, cameras) in camerasByURL {
@@ -2840,16 +3052,25 @@ private final class NativeMovieWriter {
     writer.startSession(atSourceTime: .zero)
   }
 
+  struct Cancelled: Error {}
+
+  /// Appends one frame, waiting for the encoder to accept it. The wait backs
+  /// off from 0.5 ms to 8 ms so a slow destination does not spin a core, and it
+  /// stays responsive to `shouldCancel` (a stalled disk must not trap a cancel).
+  /// Returns the seconds spent waiting.
   @discardableResult
-  func append(buffer: CVPixelBuffer, at time: CMTime) throws -> TimeInterval {
+  func append(buffer: CVPixelBuffer, at time: CMTime, shouldCancel: () -> Bool = { false }) throws -> TimeInterval {
     let waitStarted = ContinuousClock.now
     var waited = false
+    var interval = 0.0005
     while !input.isReadyForMoreMediaData {
       if writer.status == .failed || writer.status == .cancelled {
         throw NSError(domain: "Tescam", code: 7, userInfo: [NSLocalizedDescriptionKey: writer.error?.localizedDescription ?? "Writer stopped before accepting the next frame."])
       }
+      if shouldCancel() { throw Cancelled() }
       waited = true
-      Thread.sleep(forTimeInterval: 0.001)
+      Thread.sleep(forTimeInterval: interval)
+      interval = min(interval * 2, 0.008)
     }
     let waitSeconds = waited ? ExportRenderMetrics.seconds(waitStarted.duration(to: .now)) : 0
     guard adaptor.append(buffer, withPresentationTime: time) else {
