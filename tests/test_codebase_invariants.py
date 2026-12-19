@@ -357,12 +357,19 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # Justification: exported HUD text must be upright and placed in the
         # requested top-left video corner, not burned upside down at the bottom.
         source = (SWIFT_SHIPPING_ROOT / "NativeExportController.swift").read_text(encoding="utf-8")
+        panel = (SWIFT_SHIPPING_ROOT / "TelemetryPanel.swift").read_text(encoding="utf-8")
         start = source.index("static func drawTelemetryOverlay")
         end = source.index("static func drawPrivacyMask", start)
         overlay_source = source[start:end]
-        self.assertIn("canvasSize.height - 26 - panelHeight", overlay_source)
-        self.assertIn("panel.maxY - 40", overlay_source)
-        self.assertIn('NSGraphicsContext(cgContext: context, flipped: false)', source)
+        # The overlay hands the rows to the shared panel renderer, which places
+        # the panel from the top edge of the y-up pixel-buffer context.
+        self.assertIn("panelRenderer.draw(rows: rows, canvas: canvasSize, in: context)", overlay_source)
+        self.assertIn("canvas.height - margin - height", panel)
+        self.assertIn("panel.maxY - padding", panel)
+        self.assertIn("CTLineDraw", panel)
+        # No AppKit/UIKit drawing on the export queue, and no flipped contexts.
+        self.assertNotIn("NSGraphicsContext", panel)
+        self.assertNotIn("NSImage", panel)
         self.assertNotIn('NSGraphicsContext(cgContext: context, flipped: true)', source)
 
     def test_native_writer_uses_supported_encoder_specification_key(self):
@@ -496,7 +503,7 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # instead of carrying a separate iPad-only 30m row.
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
         start = source.index("private struct MacRangeGrid")
-        end = source.index("extension ExportJobSnapshot", start)
+        end = source.index("extension View {\n  /// The export progress and result", start)
         timeline_source = source[start:end]
         self.assertIn('Label("All", systemImage:', timeline_source)
         self.assertIn('state.setCurrentMinuteRange()', timeline_source)
