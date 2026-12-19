@@ -344,7 +344,9 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # clean; telemetry still belongs in clip/export information.
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
         start = source.index("private struct TimelineSelectionTrack")
-        end = source.index("private struct TimelineGapBand", start)
+        # #16 replaced the blank gap band (always empty on the compressed
+        # timeline) with TimelineJumpMarker, which now follows the track.
+        end = source.index("private struct TimelineJumpMarker", start)
         timeline_source = source[start:end]
         self.assertNotIn("let eventMarkers: [TelemetryEventMarker]", timeline_source)
         self.assertNotIn("let eventMarkerOffsetSeconds: Double", timeline_source)

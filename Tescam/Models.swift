@@ -1846,6 +1846,37 @@ struct TimelineCoverageMap {
     return gaps
   }
 
+  /// Where playback skips unrecorded clock time. Derived from the covered source
+  /// intervals, not from neighbouring clips: a clip that starts inside time an
+  /// earlier (longer) clip already covers, or exactly where it ends, is not a
+  /// jump. Only meaningful on the recorded-clips scale, where the joins are
+  /// compressed away; the wall-clock scale shows those gaps as blank track.
+  func clockJumps(minimumSkip: Double = 1) -> [ClockJump] {
+    guard scale == .recordedClips, startOffsets.count > 1 else { return [] }
+    var jumps: [ClockJump] = []
+    var coveredEnd = sourceEndDates[0]
+    for index in 1..<startOffsets.count {
+      let nextStart = sourceStartDates[index]
+      let skipped = nextStart.timeIntervalSince(coveredEnd)
+      if skipped > minimumSkip {
+        jumps.append(ClockJump(
+          timelineSeconds: startOffsets[index],
+          skippedSeconds: skipped,
+          lastCoveredDate: coveredEnd,
+          nextStartDate: nextStart
+        ))
+      }
+      coveredEnd = max(coveredEnd, sourceEndDates[index])
+    }
+    return jumps
+  }
+
+  /// Earliest recorded start and latest recorded end, in clock time.
+  var clockExtent: (start: Date, end: Date)? {
+    guard let start = sourceStartDates.first, let end = sourceEndDates.max() else { return nil }
+    return (start, end)
+  }
+
   private func upperBound(in values: [Double], for target: Double) -> Int {
     var low = 0
     var high = values.count
@@ -1877,6 +1908,141 @@ struct TimelineGapRange: Equatable, Hashable {
 
   static func ranges(for sets: [ClipSet], minimumDuration: Double = 1) -> [TimelineGapRange] {
     TimelineCoverageMap(sets: sets).gapRanges(minimumDuration: minimumDuration)
+  }
+}
+
+/// One join on the compressed (recorded) timeline where the clock skips
+/// unrecorded time: playback goes straight from `lastCoveredDate` to
+/// `nextStartDate`, `skippedSeconds` of clock later.
+nonisolated struct ClockJump: Equatable, Hashable {
+  /// Position of the join on the compressed timeline.
+  let timelineSeconds: Double
+  let skippedSeconds: Double
+  let lastCoveredDate: Date
+  let nextStartDate: Date
+}
+
+/// Recorded footage versus clock time, for onboarding, coverage and export text.
+/// "Recorded" is footage that exists; "clock span" is first start to last end and
+/// includes every skipped jump.
+nonisolated struct ClockCoverage: Equatable {
+  let recordedSeconds: Double
+  let clockSpanSeconds: Double
+  let start: Date?
+  let end: Date?
+  let jumps: [ClockJump]
+
+  var skippedSeconds: Double { jumps.reduce(0) { $0 + $1.skippedSeconds } }
+
+  static let empty = ClockCoverage(recordedSeconds: 0, clockSpanSeconds: 0, start: nil, end: nil, jumps: [])
+
+  init(recordedSeconds: Double, clockSpanSeconds: Double, start: Date?, end: Date?, jumps: [ClockJump]) {
+    self.recordedSeconds = recordedSeconds
+    self.clockSpanSeconds = clockSpanSeconds
+    self.start = start
+    self.end = end
+    self.jumps = jumps
+  }
+
+  init(sets: [ClipSet], minimumSkip: Double = 1) {
+    let map = TimelineCoverageMap(sets: sets, scale: .recordedClips)
+    guard let extent = map.clockExtent else {
+      self = .empty
+      return
+    }
+    self.init(
+      recordedSeconds: map.totalDuration,
+      clockSpanSeconds: extent.end.timeIntervalSince(extent.start),
+      start: extent.start,
+      end: extent.end,
+      jumps: map.clockJumps(minimumSkip: minimumSkip)
+    )
+  }
+
+  /// Jumps that fall strictly inside a selection of the compressed timeline.
+  func jumps(inSelection startSeconds: Double, _ endSeconds: Double, tolerance: Double = 1e-6) -> [ClockJump] {
+    jumps.filter { $0.timelineSeconds > startSeconds + tolerance && $0.timelineSeconds < endSeconds - tolerance }
+  }
+}
+
+/// Wording for recorded duration, clock span and jumps. Pure; all clock times
+/// are read in the zone the footage was indexed in.
+nonisolated enum ClockText {
+  /// "30 s", "2 min 10 s", "1 h 05 min".
+  static func duration(_ seconds: Double) -> String {
+    let total = max(0, Int(seconds.rounded()))
+    if total < 60 { return "\(total) s" }
+    if total < 3600 {
+      let s = total % 60
+      return s == 0 ? "\(total / 60) min" : "\(total / 60) min \(s) s"
+    }
+    let m = (total % 3600) / 60
+    return m == 0 ? "\(total / 3600) h" : "\(total / 3600) h \(String(format: "%02d", m)) min"
+  }
+
+  static func timeOfDay(_ date: Date, timeZone: TimeZone, withDate: Bool = false) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = withDate ? "yyyy-MM-dd HH:mm:ss" : "HH:mm:ss"
+    return formatter.string(from: date)
+  }
+
+  static func spansDays(_ start: Date, _ end: Date, timeZone: TimeZone) -> Bool {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    return !calendar.isDate(start, inSameDayAs: end)
+  }
+
+  /// "30 s recorded · 2 min 10 s clock span · 2 clock jumps (1 min 40 s skipped)".
+  static func coverageLine(_ coverage: ClockCoverage) -> String {
+    var parts = ["\(duration(coverage.recordedSeconds)) recorded"]
+    if !coverage.jumps.isEmpty || abs(coverage.clockSpanSeconds - coverage.recordedSeconds) > 1 {
+      parts.append("\(duration(coverage.clockSpanSeconds)) clock span")
+    }
+    if !coverage.jumps.isEmpty {
+      let n = coverage.jumps.count
+      parts.append("\(n) clock \(n == 1 ? "jump" : "jumps") (\(duration(coverage.skippedSeconds)) skipped)")
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  /// "Skips 50 s: 10:00:10 → 10:01:00". Dates are included when the join crosses midnight.
+  static func jumpLabel(_ jump: ClockJump, timeZone: TimeZone) -> String {
+    let withDate = spansDays(jump.lastCoveredDate, jump.nextStartDate, timeZone: timeZone)
+    return "Skips \(duration(jump.skippedSeconds)): "
+      + "\(timeOfDay(jump.lastCoveredDate, timeZone: timeZone, withDate: withDate)) → "
+      + "\(timeOfDay(jump.nextStartDate, timeZone: timeZone, withDate: withDate))"
+  }
+
+  /// The selection in unambiguous terms: clock bounds (with dates when it spans
+  /// midnight, and the offset change when the clock changed), footage length, and
+  /// any jumps inside it. `footageSeconds` is what the export will contain.
+  static func selectionLine(
+    start: Date,
+    end: Date,
+    footageSeconds: Double,
+    jumpsInside: [ClockJump],
+    timeZone: TimeZone
+  ) -> String {
+    let crossesDays = spansDays(start, end, timeZone: timeZone)
+    let startOffset = timeZone.secondsFromGMT(for: start)
+    let endOffset = timeZone.secondsFromGMT(for: end)
+    let withDate = crossesDays || startOffset != endOffset
+    var line = "\(timeOfDay(start, timeZone: timeZone, withDate: withDate)) → "
+      + "\(timeOfDay(end, timeZone: timeZone, withDate: withDate))"
+    line += " · \(duration(footageSeconds)) of footage"
+    if startOffset != endOffset {
+      line += " · clock change \(EvidenceFormat.offsetText(for: timeZone, at: start)) → \(EvidenceFormat.offsetText(for: timeZone, at: end))"
+    }
+    let elapsed = end.timeIntervalSince(start)
+    if !jumpsInside.isEmpty {
+      let skipped = jumpsInside.reduce(0) { $0 + $1.skippedSeconds }
+      line += " · \(jumpsInside.count) clock \(jumpsInside.count == 1 ? "jump" : "jumps") (\(duration(skipped)) skipped)"
+    } else if elapsed - footageSeconds > 1 {
+      line += " · \(duration(elapsed)) on the clock"
+    }
+    return line
   }
 }
 
@@ -2253,6 +2419,10 @@ extension ClipIndex {
 
 struct ExportHealthSummary {
   let totalMinutes: Int
+  /// Footage that exists, versus the clock span from first start to last end.
+  var recordedSeconds: Double = 0
+  var clockSpanSeconds: Double = 0
+  /// Clock jumps between covered intervals (not overlaps or adjacent clips).
   let gapCount: Int
   let partialSetCount: Int
   let fourCameraSetCount: Int
@@ -2281,4 +2451,165 @@ private func formatPlaybackDuration(_ seconds: Double) -> String {
     return String(format: "%d:%02d:%02d", hours, minutes, secs)
   }
   return String(format: "%d:%02d", minutes, secs)
+}
+
+// MARK: - Trim track geometry and edit rules (#17)
+
+/// One coordinate system for the selection track. Handles, ticks, the playhead and
+/// taps all convert between seconds and x through this value, with x measured in
+/// the track view's own coordinate space (an inset track inside the view), never
+/// in the local space of a handle that has been offset.
+nonisolated struct TrimTrackGeometry: Equatable {
+  let totalWidth: Double
+  let inset: Double
+  let duration: Double
+
+  var trackWidth: Double { max(totalWidth - inset * 2, 1) }
+  private var safeDuration: Double { max(duration, 1e-9) }
+
+  /// Visible centre of a mark at `seconds`. Not clamped by the control size: the
+  /// inset leaves room for the grab area instead.
+  func x(forSeconds seconds: Double) -> Double {
+    let fraction = max(0, min(1, seconds / safeDuration))
+    return inset + trackWidth * fraction
+  }
+
+  func seconds(forX x: Double) -> Double {
+    let fraction = max(0, min(1, (x - inset) / trackWidth))
+    return duration * fraction
+  }
+
+  /// Time change for a horizontal drag of `points`.
+  func seconds(forTranslation points: Double) -> Double {
+    points / trackWidth * duration
+  }
+
+  /// Evenly spaced interior ticks (`count` of them, e.g. 4 gives 20/40/60/80 %).
+  func interiorTickSeconds(count: Int) -> [Double] {
+    guard count > 0 else { return [] }
+    return (1...count).map { duration * Double($0) / Double(count + 1) }
+  }
+
+  /// Grab-area extents either side of a handle's visible centre. Nearby handles
+  /// share the gap between them, so each stays individually reachable; the
+  /// outer side always keeps the full reach.
+  static func handleReach(
+    startX: Double, endX: Double, fullReach: Double = 12
+  ) -> (start: (left: Double, right: Double), end: (left: Double, right: Double)) {
+    let inner = max(0, min(fullReach, (endX - startX) / 2))
+    return ((fullReach, inner), (inner, fullReach))
+  }
+}
+
+nonisolated enum TrimRejection: Equatable {
+  case notANumber
+  case beforeStart
+  case pastEnd(limit: Double)
+  case crossed
+  case tooShort
+
+  var message: String {
+    switch self {
+    case .notANumber: return "Enter a time as hours:minutes:seconds, for example 0:12 or 1:05:30."
+    case .beforeStart: return "That time is before the start of the timeline."
+    case .pastEnd(let limit): return "That time is past the end of the timeline (\(formatPreciseHMS(limit)))."
+    case .crossed: return "Export start must be before export end. The range was not changed."
+    case .tooShort: return "The range must be at least one frame long. It was not changed."
+    }
+  }
+}
+
+nonisolated enum TrimEdit: Equatable {
+  case accepted(start: Double, end: Double)
+  case rejected(TrimRejection)
+}
+
+/// Mapping and snapping rules for the export range. Exact by default; minute
+/// snapping happens only inside the preset helpers that ask for it.
+nonisolated enum TrimRules {
+  static let minimumDuration = 1.0 / 30.0
+
+  /// An explicit edit (typed time, set at playhead). Valid values are accepted
+  /// exactly as given; anything crossed or out of range is rejected so the
+  /// caller keeps the previous range instead of silently reshaping it.
+  static func validate(start: Double, end: Double, totalDuration: Double) -> TrimEdit {
+    guard start.isFinite, end.isFinite else { return .rejected(.notANumber) }
+    if start < 0 || end < 0 { return .rejected(.beforeStart) }
+    let slack = 1e-6
+    if start > totalDuration + slack || end > totalDuration + slack {
+      return .rejected(.pastEnd(limit: totalDuration))
+    }
+    if end < start || end == start { return .rejected(.crossed) }
+    if end - start < minimumDuration - slack { return .rejected(.tooShort) }
+    return .accepted(start: min(start, totalDuration), end: min(end, totalDuration))
+  }
+
+  enum Handle { case start, end }
+
+  /// A handle dragged to `pointerSeconds`. The grab offset keeps the handle
+  /// under the pointer where it was picked up. A handle stops at the other one
+  /// (leaving one frame) rather than crossing or dragging it along.
+  static func draggedRange(
+    _ handle: Handle,
+    anchorStart: Double,
+    anchorEnd: Double,
+    pointerSeconds: Double,
+    grabOffsetSeconds: Double = 0,
+    totalDuration: Double
+  ) -> (start: Double, end: Double) {
+    let target = pointerSeconds - grabOffsetSeconds
+    switch handle {
+    case .start:
+      let latest = max(0, anchorEnd - minimumDuration)
+      return (max(0, min(target, latest)), anchorEnd)
+    case .end:
+      let earliest = min(totalDuration, anchorStart + minimumDuration)
+      return (anchorStart, min(totalDuration, max(target, earliest)))
+    }
+  }
+
+  /// The whole selection moved by `delta`: length is preserved exactly, and the
+  /// selection stops at either end of the timeline.
+  static func movedRange(
+    anchorStart: Double, anchorEnd: Double, delta: Double, totalDuration: Double
+  ) -> (start: Double, end: Double) {
+    let length = max(0, anchorEnd - anchorStart)
+    let start = max(0, min(anchorStart + delta, max(0, totalDuration - length)))
+    return (start, start + length)
+  }
+
+  /// The last `minutes` of the timeline: exactly that long, or all of it when
+  /// the timeline is shorter.
+  static func recentRange(minutes: Int, totalDuration: Double) -> (start: Double, end: Double) {
+    let window = Double(max(1, minutes) * 60)
+    return (max(0, totalDuration - window), totalDuration)
+  }
+
+  /// The minute containing `currentSeconds` (a deliberate whole-minute choice).
+  static func currentMinuteRange(currentSeconds: Double, totalDuration: Double) -> (start: Double, end: Double) {
+    let start = min(floor(max(0, currentSeconds) / 60) * 60, max(0, totalDuration - minimumDuration))
+    return (start, min(totalDuration, start + 60))
+  }
+
+  /// A `minutes`-long window centred on the playhead, shifted to stay inside the
+  /// timeline, so the length is the one requested whenever the timeline allows.
+  static func centredRange(minutes: Int, currentSeconds: Double, totalDuration: Double) -> (start: Double, end: Double) {
+    let window = min(Double(max(1, minutes) * 60), totalDuration)
+    let start = max(0, min(currentSeconds - window / 2, totalDuration - window))
+    return (start, start + window)
+  }
+}
+
+/// Time for a text field or readout. Whole seconds stay "00:00:12"; a fractional
+/// edit shows up to two decimals ("00:00:12.37") so a precise range is not
+/// displayed as something else.
+nonisolated func formatPreciseHMS(_ seconds: Double) -> String {
+  let clamped = max(0, seconds)
+  let hundredths = Int((clamped * 100).rounded())
+  let whole = hundredths / 100
+  let fraction = hundredths % 100
+  let base = String(format: "%02d:%02d:%02d", whole / 3600, (whole % 3600) / 60, whole % 60)
+  guard fraction != 0 else { return base }
+  let digits = fraction % 10 == 0 ? String(format: "%d", fraction / 10) : String(format: "%02d", fraction)
+  return base + "." + digits
 }

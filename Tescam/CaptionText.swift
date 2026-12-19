@@ -49,6 +49,7 @@ nonisolated struct CoverageReport: Equatable {
 
   static func make(
     gapCount: Int,
+    skippedSeconds: Double = 0,
     incompleteSpanCount: Int,
     excludedCameraCount: Int,
     duplicateFileCount: Int = 0,
@@ -57,7 +58,15 @@ nonisolated struct CoverageReport: Equatable {
   ) -> CoverageReport {
     var items: [Item] = []
     if gapCount > 0 {
-      items.append(Item(severity: .warning, text: "\(gapCount) \(gapCount == 1 ? "gap" : "gaps") with no recording"))
+      if skippedSeconds > 0 {
+        // The clock jumps over this time; no footage exists for it.
+        items.append(Item(
+          severity: .warning,
+          text: "\(gapCount) clock \(gapCount == 1 ? "jump" : "jumps") · \(ClockText.duration(skippedSeconds)) not recorded"
+        ))
+      } else {
+        items.append(Item(severity: .warning, text: "\(gapCount) \(gapCount == 1 ? "gap" : "gaps") with no recording"))
+      }
     }
     if incompleteSpanCount > 0 {
       items.append(Item(

@@ -116,13 +116,12 @@ nonisolated enum TelemetryProcessor {
     from sets: [ClipSet],
     layoutProfile: CameraLayoutProfile
   ) -> ExportHealthSummary {
-    var gapCount = 0
     var partialSetCount = 0
     var four = 0
     var six = 0
     var missingCameraCounts: [Camera: Int] = [:]
 
-    for (index, set) in sets.enumerated() {
+    for set in sets {
       let expected = expectedCoverageCameras(for: set, layoutProfile: layoutProfile)
       let present = Set(set.files.keys)
 
@@ -141,14 +140,12 @@ nonisolated enum TelemetryProcessor {
           }
         }
       }
-
-      if let next = sets[safe: index + 1] {
-        let delta = next.date.timeIntervalSince(set.endDate)
-        if delta > 1 {
-          gapCount += 1
-        }
-      }
     }
+
+    // Jumps come from the covered source intervals, so overlapping or
+    // adjacent clips never count as a gap and unsorted input is fine.
+    let clock = ClockCoverage(sets: sets)
+    let gapCount = clock.jumps.count
 
     let timelineMinutes: Int
     if let minStart = sets.map(\.date).min(), let maxEnd = sets.map(\.endDate).max() {
@@ -159,6 +156,8 @@ nonisolated enum TelemetryProcessor {
 
     return ExportHealthSummary(
       totalMinutes: timelineMinutes,
+      recordedSeconds: clock.recordedSeconds,
+      clockSpanSeconds: clock.clockSpanSeconds,
       gapCount: gapCount,
       partialSetCount: partialSetCount,
       fourCameraSetCount: four,

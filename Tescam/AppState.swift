@@ -18,6 +18,9 @@ struct TimelineStore {
   private(set) var isDraggingTrim: Bool = false
   private(set) var totalDuration: Double = 0
   private(set) var gapRanges: [TimelineGapRange] = []
+  /// Recorded duration, clock span and the clock jumps between covered
+  /// intervals (the joins the compressed timeline hides).
+  private(set) var clockCoverage = ClockCoverage.empty
 
   private var coverage = TimelineCoverageMap(sets: [])
 
@@ -32,6 +35,7 @@ struct TimelineStore {
     isDraggingTrim = false
     totalDuration = 0
     gapRanges = []
+    clockCoverage = .empty
     coverage = TimelineCoverageMap(sets: [])
   }
 
@@ -45,6 +49,7 @@ struct TimelineStore {
     coverage = TimelineCoverageMap(sets: sets, scale: .recordedClips)
     totalDuration = coverage.totalDuration
     gapRanges = coverage.gapRanges(minimumDuration: 5)
+    clockCoverage = ClockCoverage(sets: sets)
     self.minDate = minDate ?? coverage.date(forGlobalSeconds: 0)
     self.maxDate = maxDate ?? coverage.date(forGlobalSeconds: totalDuration)
     setTrimRange(startSeconds: 0, endSeconds: totalDuration)
@@ -55,39 +60,45 @@ struct TimelineStore {
   }
 
   mutating func setFullRange() {
-    setTrimRange(startSeconds: 0, endSeconds: totalDuration, snapToMinute: true)
+    setTrimRange(startSeconds: 0, endSeconds: totalDuration)
   }
 
+  /// The minute under the playhead: a deliberate whole-minute choice.
   mutating func setCurrentMinuteRange(currentSeconds: Double) {
     guard totalDuration > 0 else { return }
-    let start = floor(currentSeconds / 60.0) * 60.0
-    let end = min(totalDuration, start + 60.0)
-    setTrimRange(startSeconds: start, endSeconds: end, snapToMinute: true)
+    let range = TrimRules.currentMinuteRange(currentSeconds: currentSeconds, totalDuration: totalDuration)
+    setTrimRange(startSeconds: range.start, endSeconds: range.end)
   }
 
+  /// The last `minutes` of the timeline, exactly that long (or all of it when
+  /// the timeline is shorter). Presets never widen to whole minutes.
   mutating func setRecentRange(minutes: Int) {
     guard totalDuration > 0 else { return }
-    let window = Double(minutes * 60)
-    let end = totalDuration
-    let start = max(0, end - window)
-    setTrimRange(startSeconds: start, endSeconds: end, snapToMinute: true)
+    let range = TrimRules.recentRange(minutes: minutes, totalDuration: totalDuration)
+    setTrimRange(startSeconds: range.start, endSeconds: range.end)
   }
 
   mutating func setTestExportRange(minutes: Int, currentSeconds: Double) {
     guard totalDuration > 0 else { return }
-    let halfWindow = Double(minutes * 60) / 2
-    var start = max(0, currentSeconds - halfWindow)
-    var end = min(totalDuration, currentSeconds + halfWindow)
-    if end - start < Double(minutes * 60) {
-      if start == 0 {
-        end = min(totalDuration, Double(minutes * 60))
-      } else if end == totalDuration {
-        start = max(0, totalDuration - Double(minutes * 60))
-      }
-    }
-    setTrimRange(startSeconds: start, endSeconds: end, snapToMinute: true)
+    let range = TrimRules.centredRange(minutes: minutes, currentSeconds: currentSeconds, totalDuration: totalDuration)
+    setTrimRange(startSeconds: range.start, endSeconds: range.end)
   }
 
+  /// An explicit edit (typed time, set at playhead): applied exactly when valid,
+  /// otherwise rejected with the selection left as it was.
+  @discardableResult
+  mutating func applyTrimEdit(startSeconds: Double, endSeconds: Double) -> TrimEdit {
+    guard !clipSets.isEmpty else { return .rejected(.notANumber) }
+    let result = TrimRules.validate(start: startSeconds, end: endSeconds, totalDuration: totalDuration)
+    if case .accepted(let start, let end) = result {
+      setTrimRange(startSeconds: start, endSeconds: end)
+    }
+    return result
+  }
+
+  /// `snapToMinute` widens the range outward to whole minutes. It exists for a
+  /// deliberately requested snap; drags, typed times, playhead edits and presets
+  /// all leave it off so the accepted range is exactly what was chosen.
   mutating func setTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
     guard !clipSets.isEmpty else { return }
     let upperBound = max(totalDuration, 1 / 30)
@@ -355,7 +366,7 @@ final class AppState: ObservableObject {
   @Published var isDraggingTrim: Bool = false
   @Published var currentIndex: Int = 0
   @Published var totalDuration: Double = 0
-  @Published var timelineGapRanges: [TimelineGapRange] = []
+  @Published var clockCoverage = ClockCoverage.empty
   @Published var errorMessage: String = ""
   @Published var showError: Bool = false
   @Published var camerasDetected: [Camera] = []
@@ -446,7 +457,7 @@ final class AppState: ObservableObject {
   }
 
   private var timelineStore = TimelineStore()
-  private var indexTimeZone = TimeZone.current {
+  private(set) var indexTimeZone = TimeZone.current {
     didSet { overlayClock = TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: indexTimeZone) }
   }
   /// Clip clock shown over the preview: the footage's own zone, as in evidence.
@@ -733,8 +744,7 @@ final class AppState: ObservableObject {
           self.rebuildTimeline()
           self.setTrimRange(
             startSeconds: 0,
-            endSeconds: self.totalDuration,
-            snapToMinute: true
+            endSeconds: self.totalDuration
           )
           self.currentSeconds = 0
           self.seekToGlobalTime(0, exact: true)
@@ -742,7 +752,7 @@ final class AppState: ObservableObject {
           self.isIndexing = false
           self.indexStatus = "Ready"
           self.debug(
-            "index ready: sets=\(index.sets.count) cameras=\(self.camerasDetected.map { $0.rawValue }.joined(separator: ",")) profile=\(index.layoutProfile.rawValue) gaps=\(self.timelineGapRanges.count)",
+            "index ready: sets=\(index.sets.count) cameras=\(self.camerasDetected.map { $0.rawValue }.joined(separator: ",")) profile=\(index.layoutProfile.rawValue) clock jumps=\(self.clockCoverage.jumps.count)",
             category: "index"
           )
         case .failure(let error):
@@ -891,18 +901,34 @@ final class AppState: ObservableObject {
     applyTimelineStoreSnapshot()
   }
 
-  func setTrimStartAtPlayhead() {
-    guard totalDuration > 0 else { return }
-    let start = max(0, min(currentSeconds, totalDuration))
-    let end = max(trimEndSeconds, start + (1.0 / 30.0))
-    setTrimRange(startSeconds: start, endSeconds: end)
+  /// Why the last explicit trim edit was refused, or nil. The range itself is
+  /// unchanged when this is set.
+  @Published var trimEditMessage: String?
+
+  @discardableResult
+  func applyTrimEdit(startSeconds: Double, endSeconds: Double) -> Bool {
+    let result = timelineStore.applyTrimEdit(startSeconds: startSeconds, endSeconds: endSeconds)
+    switch result {
+    case .accepted:
+      trimEditMessage = nil
+      applyTimelineStoreSnapshot()
+      return true
+    case .rejected(let reason):
+      trimEditMessage = reason.message
+      return false
+    }
   }
 
-  func setTrimEndAtPlayhead() {
-    guard totalDuration > 0 else { return }
-    let end = max(0, min(currentSeconds, totalDuration))
-    let start = min(trimStartSeconds, max(0, end - (1.0 / 30.0)))
-    setTrimRange(startSeconds: start, endSeconds: end)
+  @discardableResult
+  func setTrimStartAtPlayhead() -> Bool {
+    guard totalDuration > 0 else { return false }
+    return applyTrimEdit(startSeconds: currentSeconds, endSeconds: trimEndSeconds)
+  }
+
+  @discardableResult
+  func setTrimEndAtPlayhead() -> Bool {
+    guard totalDuration > 0 else { return false }
+    return applyTrimEdit(startSeconds: trimStartSeconds, endSeconds: currentSeconds)
   }
 
   func setTestExportRange(minutes: Int = 3) {
@@ -1078,7 +1104,9 @@ final class AppState: ObservableObject {
   func endTrimDrag(startSeconds: Double, endSeconds: Double) {
     timelineStore.setDragging(false)
     applyTimelineStoreSnapshot()
-    setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds, snapToMinute: true)
+    // A drag is an exact edit: release keeps what the handles showed.
+    setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds)
+    trimEditMessage = nil
   }
 
   func updateTrimStart(from date: Date) {
@@ -1097,22 +1125,20 @@ final class AppState: ObservableObject {
 
   @discardableResult
   func applyTrimStartInput(_ text: String) -> Bool {
-    guard let seconds = parseHMS(text) else { return false }
-    setTrimRange(
-      startSeconds: seconds,
-      endSeconds: trimEndSeconds
-    )
-    return true
+    guard let seconds = parseHMS(text) else {
+      trimEditMessage = TrimRejection.notANumber.message
+      return false
+    }
+    return applyTrimEdit(startSeconds: seconds, endSeconds: trimEndSeconds)
   }
 
   @discardableResult
   func applyTrimEndInput(_ text: String) -> Bool {
-    guard let seconds = parseHMS(text) else { return false }
-    setTrimRange(
-      startSeconds: trimStartSeconds,
-      endSeconds: seconds
-    )
-    return true
+    guard let seconds = parseHMS(text) else {
+      trimEditMessage = TrimRejection.notANumber.message
+      return false
+    }
+    return applyTrimEdit(startSeconds: trimStartSeconds, endSeconds: seconds)
   }
 
   func beginSeek() {
@@ -1207,7 +1233,31 @@ final class AppState: ObservableObject {
 
   var selectedRangeDescription: String {
     guard !clipSets.isEmpty else { return "No clips selected" }
-    return "\(formatDateTime(trimStartDate))  ->  \(formatDateTime(trimEndDate))"
+    let start = ClockText.timeOfDay(trimStartDate, timeZone: indexTimeZone, withDate: true)
+    let end = ClockText.timeOfDay(trimEndDate, timeZone: indexTimeZone, withDate: true)
+    return "\(start)  ->  \(end)"
+  }
+
+  /// The selection in the indexed time zone: clock bounds (dates when it spans
+  /// midnight or a clock change), footage length and the jumps inside it.
+  var selectionClockLine: String {
+    guard !clipSets.isEmpty else { return "No clips selected" }
+    return ClockText.selectionLine(
+      start: trimStartDate,
+      end: trimEndDate,
+      footageSeconds: selectedTrimDuration,
+      jumpsInside: clockCoverage.jumps(inSelection: trimStartSeconds, trimEndSeconds),
+      timeZone: indexTimeZone
+    )
+  }
+
+  /// Whole-timeline wording: recorded duration versus clock span.
+  var clockCoverageLine: String {
+    ClockText.coverageLine(clockCoverage)
+  }
+
+  func jumpLabel(_ jump: ClockJump) -> String {
+    ClockText.jumpLabel(jump, timeZone: indexTimeZone)
   }
 
   var partialSelectedSetCount: Int { selectionSummary.partialSetCount }
@@ -1392,7 +1442,7 @@ final class AppState: ObservableObject {
 
     timelineStore.load(sets: clipSets, minDate: minDate, maxDate: maxDate)
     applyTimelineStoreSnapshot()
-    debug("timeline rebuilt: duration=\(Int(totalDuration)) gaps=\(timelineGapRanges.count)", category: "timeline")
+    debug("timeline rebuilt: duration=\(Int(totalDuration)) clock jumps=\(clockCoverage.jumps.count)", category: "timeline")
     currentSegmentStartSeconds = 0
     currentSegmentClipIndex = clipSets.isEmpty ? nil : 0
   }
@@ -1411,7 +1461,7 @@ final class AppState: ObservableObject {
     trimEndSeconds = timelineStore.trimEndSeconds
     isDraggingTrim = timelineStore.isDraggingTrim
     totalDuration = timelineStore.totalDuration
-    timelineGapRanges = timelineStore.gapRanges
+    clockCoverage = timelineStore.clockCoverage
   }
 
   private func setTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
@@ -1959,7 +2009,7 @@ final class AppState: ObservableObject {
     currentIndex = 0
     overlayText = formatDateTime(base)
     rebuildTimeline()
-    setTrimRange(startSeconds: 0, endSeconds: totalDuration, snapToMinute: true)
+    setTrimRange(startSeconds: 0, endSeconds: totalDuration)
     currentSeconds = 0
     seekToGlobalTime(0, exact: true)
     applyDemoTelemetry(for: sampleSets)

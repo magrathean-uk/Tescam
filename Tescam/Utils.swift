@@ -46,6 +46,7 @@ func formatHMS(_ seconds: Double) -> String {
   return String(format: "%02d:%02d:%02d", h, m, s)
 }
 
+/// Hours:minutes:seconds, with optional decimals on the seconds ("0:12.5").
 func parseHMS(_ text: String) -> Double? {
   let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
   guard !trimmed.isEmpty else { return nil }
@@ -53,19 +54,22 @@ func parseHMS(_ text: String) -> Double? {
   let rawParts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
   guard (1...3).contains(rawParts.count) else { return nil }
 
-  let parts = rawParts.compactMap { Int($0) }
-  guard parts.count == rawParts.count, parts.allSatisfy({ $0 >= 0 }) else { return nil }
-
-  switch parts.count {
-  case 1:
-    return Double(parts[0])
-  case 2:
-    return Double(parts[0] * 60 + parts[1])
-  case 3:
-    return Double(parts[0] * 3600 + parts[1] * 60 + parts[2])
-  default:
-    return nil
+  var values: [Double] = []
+  for (index, part) in rawParts.enumerated() {
+    let isLast = index == rawParts.count - 1
+    if let whole = Int(part), whole >= 0 {
+      values.append(Double(whole))
+    } else if isLast, part.contains("."), !part.hasPrefix("-"), !part.hasPrefix("+"),
+              let fractional = Double(part), fractional.isFinite, fractional >= 0 {
+      values.append(fractional)
+    } else {
+      return nil
+    }
   }
+
+  var total = 0.0
+  for value in values { total = total * 60 + value }
+  return total
 }
 
 func floorToMinute(_ date: Date) -> Date {

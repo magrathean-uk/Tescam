@@ -316,11 +316,11 @@ private struct IOSWorkspace: View {
     }
     .onChange(of: state.trimStartSeconds) {
       guard focusedTrimField != .start else { return }
-      trimStartInput = formatHMS(state.trimStartSeconds)
+      trimStartInput = formatPreciseHMS(state.trimStartSeconds)
     }
     .onChange(of: state.trimEndSeconds) {
       guard focusedTrimField != .end else { return }
-      trimEndInput = formatHMS(state.trimEndSeconds)
+      trimEndInput = formatPreciseHMS(state.trimEndSeconds)
     }
     .onChange(of: focusedTrimField) {
       let newValue = focusedTrimField
@@ -487,7 +487,7 @@ private struct IOSWorkspace: View {
           currentSeconds: playbackSecondsBinding,
           selectedStartSeconds: $state.trimStartSeconds,
           selectedEndSeconds: $state.trimEndSeconds,
-          gapRanges: state.timelineGapRanges,
+          jumps: state.clockCoverage.jumps,
           totalDuration: max(state.totalDuration, 1),
           onSeekStart: { state.beginSeek() },
           onSeekChange: { state.liveSeek(to: $0) },
@@ -550,7 +550,19 @@ private struct IOSWorkspace: View {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
         Text("Selected \(formatHMS(state.selectedTrimDuration)) · \(state.selectionSummary.selectedSpanCount) \(state.selectionSummary.selectedSpanCount == 1 ? "span" : "spans")")
           .monospacedDigit()
+        Text(state.selectionClockLine)
+          .font(.caption.monospacedDigit())
+          .accessibilityIdentifier("selection-clock")
+        Text(state.clockCoverageLine)
+          .font(.caption.monospacedDigit())
+          .accessibilityIdentifier("timeline-clock-coverage")
         CoverageWarningLabel(report: state.coverageReport)
+        if let message = state.trimEditMessage {
+          Label(message, systemImage: "exclamationmark.triangle.fill")
+            .symbolRenderingMode(.multicolor)
+            .foregroundStyle(TescamTheme.Colors.warning)
+            .accessibilityIdentifier("trim-edit-message")
+        }
       }
     }
   }
@@ -718,18 +730,24 @@ private struct IOSWorkspace: View {
   }
 
   private func syncTrimInputs() {
-    trimStartInput = formatHMS(state.trimStartSeconds)
-    trimEndInput = formatHMS(state.trimEndSeconds)
+    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
+    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
   }
 
+  // Leaving a field untouched must not re-parse its display text: that would
+  // quietly replace an exact range with its rounded form.
   private func commitTrimStartInput() {
-    _ = state.applyTrimStartInput(trimStartInput)
-    trimStartInput = formatHMS(state.trimStartSeconds)
+    if trimStartInput != formatPreciseHMS(state.trimStartSeconds) {
+      _ = state.applyTrimStartInput(trimStartInput)
+    }
+    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
   }
 
   private func commitTrimEndInput() {
-    _ = state.applyTrimEndInput(trimEndInput)
-    trimEndInput = formatHMS(state.trimEndSeconds)
+    if trimEndInput != formatPreciseHMS(state.trimEndSeconds) {
+      _ = state.applyTrimEndInput(trimEndInput)
+    }
+    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
   }
 
   private enum TrimField: Hashable {
@@ -901,7 +919,7 @@ private struct OnboardingScreen: View {
     ContentUnavailableView {
       Label("Drop dashcam folder.\nGet timeline.", systemImage: "archivebox")
     } description: {
-      Text("Tescam scans nested folders, keeps true clock time, shows real gaps, and exports one native timeline.")
+      Text("Tescam scans nested folders, keeps true clock time, marks every clock jump where nothing was recorded, and exports one native timeline.")
     } actions: {
       Button("Choose Folder") { state.chooseFolder() }
         .buttonStyle(.borderedProminent)
@@ -1177,9 +1195,15 @@ private struct CoverageWarningLabel: View {
 }
 
 private extension AppState {
+  /// Clock jumps inside the selection, from the covered source intervals.
+  var selectedClockJumps: [ClockJump] {
+    clockCoverage.jumps(inSelection: trimStartSeconds, trimEndSeconds)
+  }
+
   var coverageReport: CoverageReport {
     CoverageReport.make(
-      gapCount: timelineGapRanges.count,
+      gapCount: selectedClockJumps.count,
+      skippedSeconds: selectedClockJumps.reduce(0) { $0 + $1.skippedSeconds },
       incompleteSpanCount: selectionSummary.partialSetCount,
       excludedCameraCount: selectionSummary.hiddenCameraCount,
       duplicateFileCount: duplicateSummary.duplicateFileCount,
@@ -1228,11 +1252,11 @@ private struct TimelineExportCard: View {
     }
     .onChange(of: state.trimStartSeconds) {
       guard focusedTrimField != .start else { return }
-      trimStartInput = formatHMS(state.trimStartSeconds)
+      trimStartInput = formatPreciseHMS(state.trimStartSeconds)
     }
     .onChange(of: state.trimEndSeconds) {
       guard focusedTrimField != .end else { return }
-      trimEndInput = formatHMS(state.trimEndSeconds)
+      trimEndInput = formatPreciseHMS(state.trimEndSeconds)
     }
     .onChange(of: focusedTrimField) {
       let newValue = focusedTrimField
@@ -1259,7 +1283,7 @@ private struct TimelineExportCard: View {
         currentSeconds: playbackSecondsBinding,
         selectedStartSeconds: $state.trimStartSeconds,
         selectedEndSeconds: $state.trimEndSeconds,
-        gapRanges: state.timelineGapRanges,
+        jumps: state.clockCoverage.jumps,
         totalDuration: max(state.totalDuration, 1),
         onSeekStart: { state.beginSeek() },
         onSeekChange: { state.liveSeek(to: $0) },
@@ -1271,21 +1295,9 @@ private struct TimelineExportCard: View {
       )
       .frame(height: 36)
 
-      HStack(spacing: 0) {
-        Text(formatHMS(0))
-          .frame(width: 72, alignment: .leading)
-        ForEach(recordedTickFractions, id: \.self) { fraction in
-          Text(formatHMS(state.totalDuration * fraction))
-            .frame(maxWidth: .infinity)
-        }
-        Text(formatHMS(state.totalDuration))
-          .frame(width: 72, alignment: .trailing)
-      }
-      .font(.caption.monospacedDigit())
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 20)
-      .padding(.top, 2)
-      .padding(.bottom, TescamTheme.Spacing.xs)
+      TimelineRuler(totalDuration: state.totalDuration, tickFractions: recordedTickFractions)
+        .padding(.top, 2)
+        .padding(.bottom, TescamTheme.Spacing.xs)
     }
   }
 
@@ -1406,6 +1418,27 @@ private struct TimelineExportCard: View {
     }
   }
 
+  /// Clock bounds, footage length and jumps of the selection, then the whole
+  /// timeline's recorded duration against its clock span, then any refused edit.
+  private var clockLines: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(state.selectionClockLine)
+        .accessibilityIdentifier("selection-clock")
+      Text(state.clockCoverageLine)
+        .accessibilityIdentifier("timeline-clock-coverage")
+      if let message = state.trimEditMessage {
+        Label(message, systemImage: "exclamationmark.triangle.fill")
+          .symbolRenderingMode(.multicolor)
+          .foregroundStyle(TescamTheme.Colors.warning)
+          .accessibilityIdentifier("trim-edit-message")
+      }
+    }
+    .font(.caption.monospacedDigit())
+    .foregroundStyle(.secondary)
+    .lineLimit(2)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
   private var cameraRangeAndVehicleDetails: some View {
     HStack(alignment: .top, spacing: TescamTheme.Spacing.s) {
       MacCameraToggleGrid(state: state, showsExportSummary: false)
@@ -1456,6 +1489,7 @@ private struct TimelineExportCard: View {
       }
 
       selectionLine
+      clockLines
 
       if detailsInline {
         cameraRangeAndVehicleDetails
@@ -1571,18 +1605,24 @@ private struct TimelineExportCard: View {
   }
 
   private func syncTrimInputs() {
-    trimStartInput = formatHMS(state.trimStartSeconds)
-    trimEndInput = formatHMS(state.trimEndSeconds)
+    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
+    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
   }
 
+  // Leaving a field untouched must not re-parse its display text: that would
+  // quietly replace an exact range with its rounded form.
   private func commitTrimStartInput() {
-    _ = state.applyTrimStartInput(trimStartInput)
-    trimStartInput = formatHMS(state.trimStartSeconds)
+    if trimStartInput != formatPreciseHMS(state.trimStartSeconds) {
+      _ = state.applyTrimStartInput(trimStartInput)
+    }
+    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
   }
 
   private func commitTrimEndInput() {
-    _ = state.applyTrimEndInput(trimEndInput)
-    trimEndInput = formatHMS(state.trimEndSeconds)
+    if trimEndInput != formatPreciseHMS(state.trimEndSeconds) {
+      _ = state.applyTrimEndInput(trimEndInput)
+    }
+    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
   }
 
   private var playbackSecondsBinding: Binding<Double> {
@@ -1626,8 +1666,9 @@ private struct TimelineExportCard: View {
 
   private func coverageSummary(for summary: ExportHealthSummary) -> String {
     var parts = [
-      "\(summary.totalMinutes)m timeline",
-      "\(summary.gapCount) gap\(summary.gapCount == 1 ? "" : "s")",
+      "\(ClockText.duration(summary.recordedSeconds)) recorded",
+      "\(ClockText.duration(summary.clockSpanSeconds)) clock span",
+      "\(summary.gapCount) clock jump\(summary.gapCount == 1 ? "" : "s")",
       "\(summary.partialSetCount) partial span\(summary.partialSetCount == 1 ? "" : "s")"
     ]
 
@@ -1668,6 +1709,16 @@ private struct ClipInformationPanel: View {
           Label(item.text, systemImage: icon(for: item.severity))
             .font(.caption)
             .foregroundStyle(color(for: item.severity))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        // Each join on the timeline: how much clock time it skips, between which times.
+        Text(state.clockCoverageLine)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        ForEach(Array(state.clockCoverage.jumps.enumerated()), id: \.offset) { _, jump in
+          Text(state.jumpLabel(jump) + " (at \(formatHMS(jump.timelineSeconds)))")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
         Text(exportHUDText)
@@ -2057,10 +2108,14 @@ private struct ExportStatusSheet: View {
 }
 
 private struct TimelineSelectionTrack: View {
+  /// Inset of the track inside the view; the ruler uses the same value so marks line up.
+  static let trackInset: Double = 20
+  private static let coordinateSpaceName = "timeline-track"
+
   @Binding var currentSeconds: Double
   @Binding var selectedStartSeconds: Double
   @Binding var selectedEndSeconds: Double
-  let gapRanges: [TimelineGapRange]
+  let jumps: [ClockJump]
   let totalDuration: Double
   let onSeekStart: () -> Void
   let onSeekChange: (Double) -> Void
@@ -2076,66 +2131,74 @@ private struct TimelineSelectionTrack: View {
 
   var body: some View {
     GeometryReader { proxy in
-      let fullWidth = proxy.size.width
-      let safeDuration = max(totalDuration, 1)
+      let geometry = TrimTrackGeometry(
+        totalWidth: Double(proxy.size.width), inset: Self.trackInset, duration: max(totalDuration, 1)
+      )
       let laneHeight: CGFloat = 36
-      let laneY: CGFloat = 0
-      let trackInset: CGFloat = 20
-      let trackWidth = max(fullWidth - (trackInset * 2), 1)
-      let startX = trackInset + trackWidth * CGFloat(max(0, min(1, selectedStartSeconds / safeDuration)))
-      let endX = trackInset + trackWidth * CGFloat(max(0, min(1, selectedEndSeconds / safeDuration)))
-      let playheadX = trackInset + trackWidth * CGFloat(max(0, min(1, currentSeconds / safeDuration)))
-      let selectionWidth = max(endX - startX, 8)
+      let trackWidth = CGFloat(geometry.trackWidth)
+      let startX = CGFloat(geometry.x(forSeconds: selectedStartSeconds))
+      let endX = CGFloat(geometry.x(forSeconds: selectedEndSeconds))
+      let playheadX = CGFloat(geometry.x(forSeconds: currentSeconds))
+      let reach = TrimTrackGeometry.handleReach(startX: Double(startX), endX: Double(endX))
+      let isFullRange = selectedStartSeconds <= 0.01 && selectedEndSeconds >= totalDuration - 0.01
 
       ZStack(alignment: .topLeading) {
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
           .fill(TescamTheme.Colors.surface)
           .frame(width: trackWidth, height: laneHeight)
-          .offset(x: trackInset, y: laneY)
+          .offset(x: CGFloat(Self.trackInset))
           .contentShape(Rectangle())
-          .gesture(backgroundSeekGesture(originX: trackInset, width: trackWidth))
+          .gesture(backgroundSeekGesture(geometry))
 
-        ForEach(Array(gapRanges.enumerated()), id: \.offset) { _, gap in
-          let gapStartX = trackInset + trackWidth * CGFloat(max(0, min(1, gap.startSeconds / safeDuration)))
-          let gapEndX = trackInset + trackWidth * CGFloat(max(0, min(1, gap.endSeconds / safeDuration)))
-          let gapWidth = max(gapEndX - gapStartX, 2)
-
-          TimelineGapBand(showLabel: gap.duration > max(600, safeDuration * 0.12))
-            .frame(width: gapWidth, height: laneHeight)
-            .offset(x: gapStartX, y: laneY)
+        ForEach(Array(jumps.enumerated()), id: \.offset) { _, jump in
+          TimelineJumpMarker()
+            .frame(width: 7, height: laneHeight)
+            .offset(x: CGFloat(geometry.x(forSeconds: jump.timelineSeconds)) - 3.5)
             .allowsHitTesting(false)
         }
 
-        let isFullRange = selectedStartSeconds <= 0.01 && selectedEndSeconds >= totalDuration - 0.01
-
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
           .fill(TescamTheme.Colors.accentSoft)
-          .frame(width: selectionWidth, height: laneHeight)
+          .frame(width: max(endX - startX, 1), height: laneHeight)
           .overlay(
             RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
               .stroke(TescamTheme.Colors.accent, lineWidth: 1.2)
           )
-          .offset(x: startX, y: laneY)
+          .offset(x: startX)
           .contentShape(Rectangle())
-          .gesture(selectionTapGesture(originX: trackInset, width: trackWidth))
-          .simultaneousGesture(selectionDrag(width: trackWidth))
+          .gesture(selectionTapGesture(geometry))
+          .simultaneousGesture(selectionDrag(geometry))
           .allowsHitTesting(!isFullRange)
 
-        handle(kind: .start)
-          .offset(x: clampedHandleX(centerX: startX, trackInset: trackInset, trackWidth: trackWidth), y: laneY)
-          .contentShape(Rectangle())
-          .gesture(handleDrag(kind: .start, originX: trackInset, width: trackWidth))
-
-        handle(kind: .end)
-          .offset(x: clampedHandleX(centerX: endX, trackInset: trackInset, trackWidth: trackWidth), y: laneY)
-          .contentShape(Rectangle())
-          .gesture(handleDrag(kind: .end, originX: trackInset, width: trackWidth))
-
         playhead
-          .offset(x: clampedPlayheadX(centerX: playheadX, trackInset: trackInset, trackWidth: trackWidth), y: laneY)
+          .offset(x: playheadX - 8)
           .contentShape(Rectangle())
-          .gesture(playheadSeekGesture(originX: trackInset, width: trackWidth))
+          .gesture(playheadSeekGesture(geometry))
+
+        // Handles sit above the playhead so a playhead parked on an edge
+        // never blocks that handle. Grab areas are centred on the visible bar
+        // and share the space between nearby handles.
+        handle(kind: .start, reach: reach.start)
+          .offset(x: startX - CGFloat(reach.start.left))
+          .contentShape(Rectangle())
+          .gesture(handleDrag(kind: .start, geometry))
+
+        handle(kind: .end, reach: reach.end)
+          .offset(x: endX - CGFloat(reach.end.left))
+          .contentShape(Rectangle())
+          .gesture(handleDrag(kind: .end, geometry))
+
+        if let dragAnchor {
+          dragReadout(for: dragAnchor)
+            .position(
+              x: CGFloat(max(Self.trackInset + 90, min(geometry.totalWidth - Self.trackInset - 90, Double((startX + endX) / 2)))),
+              y: -12
+            )
+            .allowsHitTesting(false)
+        }
       }
+      .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+      .coordinateSpace(name: Self.coordinateSpaceName)
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("merged-timeline-track")
@@ -2143,12 +2206,24 @@ private struct TimelineSelectionTrack: View {
     .accessibilityValue(formatHMS(currentSeconds))
   }
 
-  private func handle(kind: HandleKind) -> some View {
-    ZStack {
-      Color.clear.frame(width: 24, height: 36)
+  /// Exact times while a handle or the selection is being dragged.
+  private func dragReadout(for anchor: DragAnchor) -> some View {
+    Text("\(formatPreciseHMS(selectedStartSeconds)) – \(formatPreciseHMS(selectedEndSeconds)) · \(ClockText.duration(selectedEndSeconds - selectedStartSeconds))")
+      .font(.caption.monospacedDigit())
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(.regularMaterial, in: .rect(cornerRadius: 4))
+      .fixedSize()
+  }
+
+  private func handle(kind: HandleKind, reach: (left: Double, right: Double)) -> some View {
+    ZStack(alignment: .leading) {
+      Color.clear.frame(width: CGFloat(reach.left + reach.right), height: 36)
+      // The bar's centre is the handle's time; the grab area may be lopsided.
       RoundedRectangle(cornerRadius: 4, style: .continuous)
         .fill(TescamTheme.Colors.accent.opacity(0.95))
         .frame(width: 4, height: 26)
+        .offset(x: CGFloat(reach.left) - 2)
         .overlay(
           RoundedRectangle(cornerRadius: 4, style: .continuous)
             .stroke(TescamTheme.Colors.accent.opacity(0.45), lineWidth: 1)
@@ -2180,7 +2255,7 @@ private struct TimelineSelectionTrack: View {
 
   private var playhead: some View {
     ZStack(alignment: .center) {
-      Color.clear.frame(width: 24, height: 36)
+      Color.clear.frame(width: 16, height: 36)
       VStack(spacing: 0) {
         Capsule(style: .continuous)
           .fill(TescamTheme.Colors.accent)
@@ -2256,115 +2331,123 @@ private struct TimelineSelectionTrack: View {
     #endif
   }
 
-  private func clampedHandleX(centerX: CGFloat, trackInset: CGFloat, trackWidth: CGFloat) -> CGFloat {
-    max(trackInset, min(trackInset + trackWidth - 24, centerX - 12))
-  }
-
-  private func clampedPlayheadX(centerX: CGFloat, trackInset: CGFloat, trackWidth: CGFloat) -> CGFloat {
-    max(trackInset, min(trackInset + trackWidth - 24, centerX - 12))
-  }
-
-  private func seconds(forX x: CGFloat, originX: CGFloat, width: CGFloat) -> Double {
-    let clamped = max(0, min(width, x - originX))
-    let fraction = Double(max(0, min(1, clamped / max(width, 1))))
-    return totalDuration * fraction
-  }
-
-  private func updateSeek(from x: CGFloat, originX: CGFloat, width: CGFloat) {
-    let seconds = seconds(forX: x, originX: originX, width: width)
+  private func updateSeek(from x: CGFloat, _ geometry: TrimTrackGeometry) {
+    let seconds = geometry.seconds(forX: Double(x))
     currentSeconds = seconds
     onSeekChange(seconds)
   }
 
-  private func backgroundSeekGesture(originX: CGFloat, width: CGFloat) -> some Gesture {
-    DragGesture(minimumDistance: 0)
+  private func backgroundSeekGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
+    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
       .onChanged { value in
         guard dragAnchor == nil else { return }
         if !isSeeking {
           isSeeking = true
           onSeekStart()
         }
-        updateSeek(from: value.location.x, originX: originX, width: width)
+        updateSeek(from: value.location.x, geometry)
       }
       .onEnded { value in
         guard isSeeking else { return }
-        updateSeek(from: value.location.x, originX: originX, width: width)
+        updateSeek(from: value.location.x, geometry)
         onSeekEnd()
         isSeeking = false
       }
   }
 
-  private func playheadSeekGesture(originX: CGFloat, width: CGFloat) -> some Gesture {
-    DragGesture(minimumDistance: 0)
+  private func playheadSeekGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
+    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
       .onChanged { value in
         if !isSeeking {
           isSeeking = true
           onSeekStart()
         }
-        updateSeek(from: value.location.x, originX: originX, width: width)
+        updateSeek(from: value.location.x, geometry)
       }
       .onEnded { value in
-        updateSeek(from: value.location.x, originX: originX, width: width)
+        updateSeek(from: value.location.x, geometry)
         onSeekEnd()
         isSeeking = false
       }
   }
 
-  private func selectionTapGesture(originX: CGFloat, width: CGFloat) -> some Gesture {
-    SpatialTapGesture()
+  private func selectionTapGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
+    SpatialTapGesture(coordinateSpace: .named(Self.coordinateSpaceName))
       .onEnded { value in
         guard dragAnchor == nil else { return }
         onSeekStart()
-        updateSeek(from: value.location.x, originX: originX, width: width)
+        updateSeek(from: value.location.x, geometry)
         onSeekEnd()
       }
   }
 
-  private func handleDrag(kind: HandleKind, originX: CGFloat, width: CGFloat) -> some Gesture {
-    DragGesture(minimumDistance: 0)
+  private func handleDrag(kind: HandleKind, _ geometry: TrimTrackGeometry) -> some Gesture {
+    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
       .onChanged { value in
         guard !isSeeking else { return }
         if dragAnchor == nil {
-          dragAnchor = DragAnchor(kind: kind, startSeconds: selectedStartSeconds, endSeconds: selectedEndSeconds)
+          // Remember where on the handle it was picked up, so it does not
+          // jump to the pointer.
+          let pickedUp = geometry.seconds(forX: Double(value.startLocation.x))
+          let grab = pickedUp - (kind == .start ? selectedStartSeconds : selectedEndSeconds)
+          dragAnchor = DragAnchor(
+            kind: kind, startSeconds: selectedStartSeconds, endSeconds: selectedEndSeconds, grabOffsetSeconds: grab
+          )
           onDragStart()
         }
-        var start = selectedStartSeconds
-        var end = selectedEndSeconds
-        let grabbed = seconds(forX: value.location.x, originX: originX, width: width)
-        switch kind {
-        case .start:
-          start = min(grabbed, selectedEndSeconds)
-        case .end:
-          end = max(grabbed, selectedStartSeconds)
-        case .selection:
-          break
-        }
-        onDragChange(start, end)
+        guard let anchor = dragAnchor else { return }
+        let range = draggedRange(anchor, pointerX: value.location.x, geometry)
+        onDragChange(range.start, range.end)
       }
-      .onEnded { _ in
-        onDragEnd(selectedStartSeconds, selectedEndSeconds)
+      .onEnded { value in
+        if let anchor = dragAnchor {
+          let range = draggedRange(anchor, pointerX: value.location.x, geometry)
+          onDragEnd(range.start, range.end)
+        }
         dragAnchor = nil
       }
   }
 
-  private func selectionDrag(width: CGFloat) -> some Gesture {
-    DragGesture(minimumDistance: 8)
+  private func draggedRange(_ anchor: DragAnchor, pointerX: CGFloat, _ geometry: TrimTrackGeometry) -> (start: Double, end: Double) {
+    TrimRules.draggedRange(
+      anchor.kind == .start ? .start : .end,
+      anchorStart: anchor.startSeconds,
+      anchorEnd: anchor.endSeconds,
+      pointerSeconds: geometry.seconds(forX: Double(pointerX)),
+      grabOffsetSeconds: anchor.grabOffsetSeconds,
+      totalDuration: totalDuration
+    )
+  }
+
+  private func selectionDrag(_ geometry: TrimTrackGeometry) -> some Gesture {
+    DragGesture(minimumDistance: 8, coordinateSpace: .named(Self.coordinateSpaceName))
       .onChanged { value in
         guard !isSeeking else { return }
         if dragAnchor == nil {
-          dragAnchor = DragAnchor(kind: .selection, startSeconds: selectedStartSeconds, endSeconds: selectedEndSeconds)
+          dragAnchor = DragAnchor(
+            kind: .selection, startSeconds: selectedStartSeconds, endSeconds: selectedEndSeconds, grabOffsetSeconds: 0
+          )
           onDragStart()
         }
-        guard let dragAnchor else { return }
-        let delta = Double(value.translation.width / max(width, 1)) * totalDuration
-        let range = dragAnchor.endSeconds - dragAnchor.startSeconds
-        var start = dragAnchor.startSeconds + delta
-        start = max(0, min(start, totalDuration - range))
-        let end = min(totalDuration, start + range)
-        onDragChange(start, end)
+        guard let anchor = dragAnchor else { return }
+        let range = TrimRules.movedRange(
+          anchorStart: anchor.startSeconds,
+          anchorEnd: anchor.endSeconds,
+          delta: geometry.seconds(forTranslation: Double(value.translation.width)),
+          totalDuration: totalDuration
+        )
+        onDragChange(range.start, range.end)
       }
-      .onEnded { _ in
-        onDragEnd(selectedStartSeconds, selectedEndSeconds)
+      .onEnded { value in
+        if let anchor = dragAnchor {
+          let range = TrimRules.movedRange(
+            anchorStart: anchor.startSeconds,
+            anchorEnd: anchor.endSeconds,
+            delta: geometry.seconds(forTranslation: Double(value.translation.width)),
+            totalDuration: totalDuration
+          )
+          onDragEnd(range.start, range.end)
+        }
         dragAnchor = nil
       }
   }
@@ -2383,47 +2466,67 @@ private struct TimelineSelectionTrack: View {
     let kind: HandleKind
     let startSeconds: Double
     let endSeconds: Double
+    let grabOffsetSeconds: Double
   }
 }
 
-private struct TimelineGapBand: View {
-  let showLabel: Bool
+/// A join on the compressed timeline where the clock skips unrecorded time: a
+/// notched line, not blank track, because the skipped time takes no space.
+private struct TimelineJumpMarker: View {
+  var body: some View {
+    Canvas { context, size in
+      let x = size.width / 2
+      var line = Path()
+      line.move(to: CGPoint(x: x, y: 0))
+      line.addLine(to: CGPoint(x: x, y: size.height))
+      context.stroke(line, with: .color(TescamTheme.Colors.gapAccent.opacity(0.9)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
+      var notch = Path()
+      notch.move(to: CGPoint(x: x - 3.5, y: 0))
+      notch.addLine(to: CGPoint(x: x + 3.5, y: 0))
+      notch.addLine(to: CGPoint(x: x, y: 5))
+      notch.closeSubpath()
+      context.fill(notch, with: .color(TescamTheme.Colors.gapAccent))
+    }
+  }
+}
+
+/// Tick labels laid out with the same geometry as the selection track, so each
+/// tick sits under the matching mark. The end labels hang inward from their ticks.
+private struct TimelineRuler: View {
+  let totalDuration: Double
+  let tickFractions: [Double]
+
+  private let labelWidth: CGFloat = 72
 
   var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
-        .fill(TescamTheme.Colors.gapFill)
-
-      Canvas { context, size in
-        var path = Path()
-        var x: CGFloat = -size.height
-        while x < size.width {
-          path.move(to: CGPoint(x: x, y: size.height))
-          path.addLine(to: CGPoint(x: x + size.height, y: 0))
-          x += 12
+    GeometryReader { proxy in
+      let geometry = TrimTrackGeometry(
+        totalWidth: Double(proxy.size.width), inset: TimelineSelectionTrack.trackInset, duration: max(totalDuration, 1)
+      )
+      ZStack(alignment: .topLeading) {
+        mark(geometry, seconds: 0, alignment: .leading)
+        ForEach(tickFractions, id: \.self) { fraction in
+          mark(geometry, seconds: totalDuration * fraction, alignment: .center)
         }
-        context.stroke(path, with: .color(TescamTheme.Colors.gapAccent.opacity(0.22)), lineWidth: 1)
+        mark(geometry, seconds: totalDuration, alignment: .trailing)
       }
-      .clipShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous))
+    }
+    .frame(height: 18)
+  }
 
-      VStack(spacing: 0) {
-        Rectangle()
-          .fill(TescamTheme.Colors.gapAccent.opacity(0.85))
-          .frame(height: 2)
-        Spacer()
-        Rectangle()
-          .fill(TescamTheme.Colors.gapAccent.opacity(0.35))
-          .frame(height: 1)
-      }
-      .clipShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous))
-
-      if showLabel {
-        Text("Gap")
-          .font(.caption)
-          .padding(.horizontal, TescamTheme.Spacing.s)
-          .padding(.vertical, TescamTheme.Spacing.xs)
-          .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
-      }
+  private func mark(_ geometry: TrimTrackGeometry, seconds: Double, alignment: Alignment) -> some View {
+    let x = CGFloat(geometry.x(forSeconds: seconds))
+    let left: CGFloat = alignment == .leading ? x : (alignment == .trailing ? x - labelWidth : x - labelWidth / 2)
+    return ZStack(alignment: .topLeading) {
+      Rectangle()
+        .fill(.secondary.opacity(0.6))
+        .frame(width: 1, height: 4)
+        .offset(x: x - 0.5)
+      Text(formatHMS(seconds))
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .frame(width: labelWidth, alignment: alignment)
+        .offset(x: left, y: 4)
     }
   }
 }
