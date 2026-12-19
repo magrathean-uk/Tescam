@@ -47,8 +47,9 @@ struct OverlappingSelectionTests {
     ])
     #expect(SelectedClipInterval.totalDuration(store.selectedIntervals) == 20)
     #expect(store.selectedSetsForExport.map(\.id) == ["a", "b"])
-    // Clock bounds come from the intervals: earliest start, latest end.
-    #expect(store.trimStartDate == anchor.addingTimeInterval(50))
+    // Clock bounds come from the intervals: the earliest recorded start (B's
+    // first second, 40 s after A began) and the latest recorded end (A's end).
+    #expect(store.trimStartDate == anchor.addingTimeInterval(40))
     #expect(store.trimEndDate == anchor.addingTimeInterval(60))
   }
 
@@ -171,13 +172,17 @@ struct OverlappingSelectionTests {
     let input = plan.evidenceInput
     #expect(input.intervals.map(\.clipID) == ["a", "b"])
     #expect(input.sets.map(\.id) == ["a", "b"])
-    #expect(input.trimStartDate == anchor.addingTimeInterval(50))
+    // Earliest recorded start (B at +40) to latest recorded end (A at +60).
+    #expect(input.trimStartDate == anchor.addingTimeInterval(40))
     #expect(input.trimEndDate == anchor.addingTimeInterval(60))
   }
 
   // MARK: Driven export
 
-  private func centreBrightnessPerFrame(of movie: URL) throws -> [Int] {
+  /// Brightness at the centre of the front camera's tile in every output frame.
+  /// The canvas centre is not the tile centre: the layout can reserve cells for
+  /// cameras this export does not have.
+  private func centreBrightnessPerFrame(of movie: URL, tile: CGRect) throws -> [Int] {
     let asset = AVURLAsset(url: movie)
     let semaphore = DispatchSemaphore(value: 0)
     var loaded: AVAssetTrack?
@@ -200,8 +205,9 @@ struct OverlappingSelectionTests {
       CVPixelBufferLockBaseAddress(pixels, .readOnly)
       defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
       guard let base = CVPixelBufferGetBaseAddress(pixels) else { continue }
-      let x = CVPixelBufferGetWidth(pixels) / 2
-      let y = CVPixelBufferGetHeight(pixels) / 2
+      // Tile bounds use Core Graphics coordinates (origin at the lower left).
+      let x = Int(tile.midX.rounded())
+      let y = CVPixelBufferGetHeight(pixels) - Int(tile.midY.rounded())
       let offset = y * CVPixelBufferGetBytesPerRow(pixels) + x * 4
       let blue = Int(base.load(fromByteOffset: offset, as: UInt8.self))
       let green = Int(base.load(fromByteOffset: offset + 1, as: UInt8.self))
@@ -245,7 +251,9 @@ struct OverlappingSelectionTests {
     controller.export(request: request)
     _ = await waitForTerminalExport(controller)
     #expect(controller.currentJob?.phase == .completed)
-    return (try centreBrightnessPerFrame(of: request.outputURL), controller.log)
+    let plan = try ExportPlan(request: request)
+    let tile = try #require(plan.boundsByCamera[.front])
+    return (try centreBrightnessPerFrame(of: request.outputURL, tile: tile), controller.log)
   }
 
   @Test func exportOfPassageInSecondOverlappingClipShowsOnlyThatPassage() async throws {
