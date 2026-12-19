@@ -2172,27 +2172,6 @@ struct TescamTests {
     #expect(resolved.lastPathComponent == "manual-export-2.mp4")
   }
 
-  @Test func duplicateResolverNeverInterruptsMergePolicy() async throws {
-    let state = AppState()
-    let summary = DuplicateResolutionSummary(
-      duplicateFileCount: 2,
-      duplicateTimestampCount: 1,
-      overlapMinuteCount: 1
-    )
-
-    state.presentDuplicateResolverIfNeededForTesting(summary: summary)
-    #expect(!state.isDuplicateResolverPresented)
-
-    state.chooseDuplicatePolicy(.keepAll)
-    state.presentDuplicateResolverIfNeededForTesting(summary: summary)
-    #expect(!state.isDuplicateResolverPresented)
-    #expect(state.duplicatePolicy == .mergeByTime)
-
-    state.showDuplicateResolverForConflicts = true
-    state.presentDuplicateResolverIfNeededForTesting(summary: summary)
-    #expect(!state.isDuplicateResolverPresented)
-  }
-
   @Test func indexUsesRealClipDurationAndDetectsFourCamProfile() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }

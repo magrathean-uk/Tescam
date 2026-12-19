@@ -451,9 +451,6 @@ final class AppState: ObservableObject {
     didSet { UserDefaults.standard.set(evidenceFilesEnabled, forKey: Self.evidenceFilesDefaultsKey) }
   }
   static let evidenceFilesDefaultsKey = "tescam.exportEvidenceFiles"
-  @Published var isDuplicateResolverPresented: Bool = false
-  @Published var duplicateResolverMessage: String = ""
-  @Published var showDuplicateResolverForConflicts: Bool = false
 
   let playback = MultiCamPlaybackController()
   let exporter: NativeExportController
@@ -788,8 +785,6 @@ final class AppState: ObservableObject {
           self.eventReasonFilter = "all"
           self.cameraTrack = .empty
           self.layoutPresetStatus = ""
-          self.isDuplicateResolverPresented = false
-          self.duplicateResolverMessage = ""
           self.isDemo = false
           self.rootURL = normalizedSources.first
           self.sourceURLs = normalizedSources
@@ -852,22 +847,6 @@ final class AppState: ObservableObject {
   func reloadSources() {
     guard !sourceURLs.isEmpty else { return }
     indexSources(sourceURLs)
-  }
-
-  func chooseDuplicatePolicy(_ policy: DuplicateClipPolicy) {
-    isDuplicateResolverPresented = false
-    duplicateResolverMessage = ""
-    guard duplicatePolicy != .mergeByTime else { return }
-    duplicatePolicy = .mergeByTime
-  }
-
-  func dismissDuplicateResolver() {
-    isDuplicateResolverPresented = false
-    duplicateResolverMessage = ""
-  }
-
-  func updateDuplicatePolicy(_ policy: DuplicateClipPolicy) {
-    chooseDuplicatePolicy(.mergeByTime)
   }
 
   func togglePlay() {
@@ -1980,22 +1959,6 @@ final class AppState: ObservableObject {
     let ordered = plan.renderOrder.filter { detected.contains($0) }
     return ordered.isEmpty ? camerasDetected : ordered
   }
-
-  private func presentDuplicateResolverIfNeeded(for index: ClipIndex) {
-    presentDuplicateResolverIfNeeded(summary: index.duplicateSummary)
-  }
-
-  private func presentDuplicateResolverIfNeeded(summary: DuplicateResolutionSummary) {
-    duplicatePolicy = .mergeByTime
-    duplicateResolverMessage = ""
-    isDuplicateResolverPresented = false
-  }
-
-  #if DEBUG
-  func presentDuplicateResolverIfNeededForTesting(summary: DuplicateResolutionSummary) {
-    presentDuplicateResolverIfNeeded(summary: summary)
-  }
-  #endif
 
   #if DEBUG
   private func applyDebugLaunchModeIfNeeded() -> Bool {

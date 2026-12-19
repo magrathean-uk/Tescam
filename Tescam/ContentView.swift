@@ -16,7 +16,6 @@ struct ContentView: View {
 
   var body: some View {
     platformContent
-      .preferredTescamColorScheme()
       #if os(iOS)
       // Hide the status bar only in landscape (no room / no Dynamic Island reserve
       // needed there). In portrait, keep it visible so the system reserves the
@@ -162,38 +161,10 @@ private struct MacContentView: View {
     MacLoadedWorkspace(
       state: state,
       playback: state.playback,
-      playbackUI: state.playbackUI,
-      timelineMarkers: timelineMarkers,
-      isSingleDayTimeline: isSingleDayTimeline,
-      loadedContentMaxWidth: loadedContentMaxWidth
+      playbackUI: state.playbackUI
     )
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("loaded-screen")
-  }
-
-  private var timelineMarkers: [Date] {
-    guard let min = state.minDate, let max = state.maxDate else { return [] }
-    let interval = max.timeIntervalSince(min)
-    guard interval > 0 else { return [] }
-    return [0.2, 0.4, 0.6, 0.8].map { fraction in
-      min.addingTimeInterval(interval * fraction)
-    }
-  }
-
-  private var isSingleDayTimeline: Bool {
-    guard let min = state.minDate, let max = state.maxDate else { return true }
-    return Calendar.current.isDate(min, inSameDayAs: max)
-  }
-
-  private var loadedContentMaxWidth: CGFloat {
-    switch state.camerasDetected.count {
-    case 0...4:
-      return 860
-    case 5...6:
-      return 1080
-    default:
-      return 1320
-    }
   }
 }
 #endif
@@ -951,8 +922,6 @@ struct MacTimelineWorkspace: View {
   @ObservedObject var state: AppState
   @ObservedObject var playback: MultiCamPlaybackController
   @ObservedObject var playbackUI: PlaybackUIState
-  let timelineMarkers: [Date]
-  let isSingleDayTimeline: Bool
   let loadedContentMaxWidth: CGFloat
 
   var body: some View {
@@ -973,9 +942,7 @@ struct MacTimelineWorkspace: View {
       TimelineExportCard(
         state: state,
         playback: playback,
-        playbackUI: playbackUI,
-        timelineMarkers: timelineMarkers,
-        isSingleDayTimeline: isSingleDayTimeline
+        playbackUI: playbackUI
       )
     }
     .padding(TescamTheme.Spacing.m)
@@ -1293,8 +1260,6 @@ private struct TimelineExportCard: View {
   @ObservedObject var state: AppState
   @ObservedObject var playback: MultiCamPlaybackController
   @ObservedObject var playbackUI: PlaybackUIState
-  let timelineMarkers: [Date]
-  let isSingleDayTimeline: Bool
   @State private var trimStartInput = ""
   @State private var trimEndInput = ""
   @FocusState private var focusedTrimField: TrimField?
@@ -1432,50 +1397,6 @@ private struct TimelineExportCard: View {
         .disabled(state.clipSets.isEmpty)
         .accessibilityLabel("Set export end to playhead")
         .accessibilityIdentifier("set-trim-end-at-playhead")
-    }
-  }
-
-  private var quickRangeCluster: some View {
-    HStack(spacing: TescamTheme.Spacing.tightGap) {
-      Button {
-        state.setFullRange()
-      } label: {
-        Label("All", systemImage: "arrow.left.and.right")
-      }
-        .buttonStyle(.bordered)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Whole Timeline")
-        .accessibilityIdentifier("range-whole-timeline")
-
-      Button {
-        state.setCurrentMinuteRange()
-      } label: {
-        Label("1m", systemImage: "clock")
-      }
-        .buttonStyle(.bordered)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Current Minute")
-        .accessibilityIdentifier("range-current-minute")
-
-      Button {
-        state.setRecentRange(minutes: 5)
-      } label: {
-        Label("5m", systemImage: "clock.arrow.circlepath")
-      }
-        .buttonStyle(.bordered)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Last 5m")
-        .accessibilityIdentifier("range-last-5m")
-
-      Button {
-        state.setRecentRange(minutes: 15)
-      } label: {
-        Label("15m", systemImage: "clock.badge")
-      }
-        .buttonStyle(.bordered)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Last 15m")
-        .accessibilityIdentifier("range-last-15m")
     }
   }
 
@@ -1698,55 +1619,12 @@ private struct TimelineExportCard: View {
     )
   }
 
-  private var playbackSummaryText: String {
-    "\(formatHMS(playbackUI.currentSeconds)) / \(formatHMS(state.totalDuration))"
-  }
-
   private var recordedTickFractions: [Double] {
     [0.2, 0.4, 0.6, 0.8]
   }
 
   private var exportButtonTitle: String {
     "Export"
-  }
-
-  private var trimRangeSummary: String {
-    formattedTimelineDate(state.selectedStart) + " - " + formattedTimelineDate(state.selectedEnd)
-  }
-
-  private func tickLabel(for date: Date?) -> String {
-    guard let date else { return "" }
-    if isSingleDayTimeline {
-      return TescamFormatters.timelineSameDay.string(from: date)
-    }
-    let span = (state.maxDate ?? date).timeIntervalSince(state.minDate ?? date)
-    if span <= 172_800 {
-      return TescamFormatters.timelineTwoDay.string(from: date)
-    }
-    return TescamFormatters.timelineMultiDay.string(from: date)
-  }
-
-  private func formattedTimelineDate(_ date: Date) -> String {
-    TescamFormatters.selectedRange.string(from: date)
-  }
-
-  private func coverageSummary(for summary: ExportHealthSummary) -> String {
-    var parts = [
-      "\(ClockText.duration(summary.recordedSeconds)) recorded",
-      "\(ClockText.duration(summary.clockSpanSeconds)) clock span",
-      "\(summary.gapCount) clock jump\(summary.gapCount == 1 ? "" : "s")",
-      "\(summary.partialSetCount) partial span\(summary.partialSetCount == 1 ? "" : "s")"
-    ]
-
-    if summary.hasMixedCoverage {
-      parts.append("mixed 4- and 6-camera coverage")
-    }
-
-    if !summary.missingCoverageSummary.isEmpty {
-      parts.append(summary.missingCoverageSummary)
-    }
-
-    return parts.joined(separator: " • ")
   }
 
   private enum TrimField: Hashable {

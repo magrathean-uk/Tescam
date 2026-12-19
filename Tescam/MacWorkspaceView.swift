@@ -5,9 +5,6 @@ struct MacLoadedWorkspace: View {
   @ObservedObject var state: AppState
   @ObservedObject var playback: MultiCamPlaybackController
   @ObservedObject var playbackUI: PlaybackUIState
-  let timelineMarkers: [Date]
-  let isSingleDayTimeline: Bool
-  let loadedContentMaxWidth: CGFloat
 
   private var columnVisibility: Binding<NavigationSplitViewVisibility> {
     Binding(
@@ -26,8 +23,6 @@ struct MacLoadedWorkspace: View {
           state: state,
           playback: playback,
           playbackUI: playbackUI,
-          timelineMarkers: timelineMarkers,
-          isSingleDayTimeline: isSingleDayTimeline,
           loadedContentMaxWidth: max(980, proxy.size.width - TescamTheme.Metrics.contentPadding * 2)
         )
       }

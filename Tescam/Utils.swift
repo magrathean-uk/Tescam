@@ -24,9 +24,6 @@ enum TescamFormatters {
   static let fullDateTime = makeFormatter("yyyy-MM-dd HH:mm:ss")
   static let shortDate = makeFormatter("MMM d, yyyy")
   static let timelineSameDay = makeFormatter("HH:mm")
-  static let timelineTwoDay = makeFormatter("d/MM/yy-HH:mm")
-  static let timelineMultiDay = makeFormatter("d/MM/yy")
-  static let selectedRange = makeFormatter("d/MM/yy-HH:mm:ss")
   static let eventTimestamp = makeFormatter("yyyy-MM-dd'T'HH:mm:ss")
 }
 
@@ -227,13 +224,6 @@ struct TescamSceneBackground: View {
   var body: some View {
     TescamTheme.Colors.background
       .ignoresSafeArea()
-  }
-}
-
-extension View {
-  @ViewBuilder
-  func preferredTescamColorScheme() -> some View {
-    self
   }
 }
 #endif

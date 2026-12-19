@@ -433,7 +433,8 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # but owns its native layout instead of reusing the mac dock.
         content = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
         utils = (SWIFT_SHIPPING_ROOT / "Utils.swift").read_text(encoding="utf-8")
-        self.assertIn("preferredTescamColorScheme()", content)
+        # preferredTescamColorScheme() was a no-op returning its input and was removed (#40).
+        self.assertNotIn("preferredTescamColorScheme", content)
         self.assertIn("IOSWorkspace", content)
         self.assertIn("PreviewPanelCard", content)
         self.assertIn("DemoVideoWallPlaceholder", content)
@@ -593,9 +594,24 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
 
     def test_ios_does_not_force_dark_appearance(self):
         # Justification: Both platforms follow the system appearance since the Magra theme.
-        source = (SWIFT_SHIPPING_ROOT / "Utils.swift").read_text(encoding="utf-8")
-        helper = _swift_block(source, "func preferredTescamColorScheme()")
-        self.assertNotIn("colorScheme", helper)
+        # The no-op preferredTescamColorScheme() wrapper was removed (#40), so nothing
+        # in the shipping sources may pin a colour scheme.
+        for path in SWIFT_SHIPPING_ROOT.glob("*.swift"):
+            self.assertNotIn(".preferredColorScheme(", path.read_text(encoding="utf-8"), path.name)
+
+    def test_mac_workspace_has_one_range_control_and_width_rule(self):
+        # Justification (#40): MacRangeGrid is the only range control and
+        # MacLoadedWorkspace owns the content width; the old quickRangeCluster,
+        # forwarded width/marker inputs and per-card tick-label helpers are gone.
+        content = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
+        workspace = (SWIFT_SHIPPING_ROOT / "MacWorkspaceView.swift").read_text(encoding="utf-8")
+        self.assertNotIn("quickRangeCluster", content)
+        self.assertNotIn("timelineMarkers", content + workspace)
+        self.assertNotIn("isSingleDayTimeline", content + workspace)
+        self.assertEqual(content.count("loadedContentMaxWidth"), 2)  # MacTimelineWorkspace property and layout use
+        self.assertIn("loadedContentMaxWidth: max(980", workspace)
+        for ident in ("range-whole-timeline", "range-current-minute", "range-last-5m", "range-last-15m"):
+            self.assertIn(f'"{ident}"', _swift_block(content, "private struct MacRangeGrid"), ident)
 
     def test_app_store_capture_defines_five_stable_scenes(self):
         # Justification: the ASC artwork must be repeatable from real sample-mode
