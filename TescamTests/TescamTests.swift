@@ -141,8 +141,10 @@ struct TescamTests {
     #expect(state.applyTrimEndInput("00:08:45"))
     #expect(abs(state.trimEndSeconds - 525) < 0.001)
 
-    #expect(state.applyTrimEndInput("99:00:00"))
-    #expect(abs(state.trimEndSeconds - 600) < 0.001)
+    // A time past the end is refused with a message, not silently clamped (#17).
+    #expect(!state.applyTrimEndInput("99:00:00"))
+    #expect(abs(state.trimEndSeconds - 525) < 0.001)
+    #expect(state.trimEditMessage != nil)
 
     #expect(!state.applyTrimStartInput("banana"))
   }
