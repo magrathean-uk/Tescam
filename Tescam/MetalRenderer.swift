@@ -76,9 +76,21 @@ final class PreviewFrameCache: PreviewFrameCaching {
   private var failedFrameKeys: [PreviewFrameKey: Date] = [:]
   private let failedFrameRetryInterval: TimeInterval = 1.0
 
-  init(textureLoader: MTKTextureLoader, device: MTLDevice? = nil) {
+  /// A seek generation that changed this recently counts as a scrub in
+  /// progress: the previous frame of the same file may stay up instead of black.
+  static let scrubHoldWindow: TimeInterval = 0.175
+  private let clock: () -> TimeInterval
+  private var lastSeenGeneration: Int?
+  private var generationChangedAt: TimeInterval = -.infinity
+
+  init(
+    textureLoader: MTKTextureLoader,
+    device: MTLDevice? = nil,
+    clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+  ) {
     self.textureLoader = textureLoader
     self.device = device
+    self.clock = clock
     if let device {
       var cache: CVMetalTextureCache?
       CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
@@ -102,6 +114,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
     onReady: @escaping () -> Void
   ) -> PreviewFrame? {
     adoptEpoch(snapshot.loadEpoch)
+    let scrubbing = noteSeekGeneration(snapshot.seekGeneration)
 
     guard let url = snapshot.files[camera] else {
       invalidate(camera: camera)
@@ -176,8 +189,25 @@ final class PreviewFrameCache: PreviewFrameCaching {
     }
 
     queuePreviewDecode(camera: camera, key: key, url: url, interval: interval, onReady: onReady)
-    // Pending: nothing wrong may stand in for the requested sample.
-    return holdable
+    // Pending: nothing wrong may stand in for the requested sample, except
+    // while a scrub is in flight, where the last frame of this same file and
+    // recording (shownFrame checks both) avoids a black flash on every step.
+    // Once seeks stop the window lapses and only the covering sample is shown.
+    if let holdable { return holdable }
+    return scrubbing ? shown?.frame : nil
+  }
+
+  /// Records seek generation changes; true while one happened within the hold window.
+  private func noteSeekGeneration(_ generation: Int) -> Bool {
+    cacheLock.lock()
+    defer { cacheLock.unlock() }
+    let now = clock()
+    if lastSeenGeneration != generation {
+      // The first generation a cache sees is not a scrub; later ones are.
+      if lastSeenGeneration != nil { generationChangedAt = now }
+      lastSeenGeneration = generation
+    }
+    return now - generationChangedAt < Self.scrubHoldWindow
   }
 
   func invalidate(camera: Camera) {
@@ -192,6 +222,8 @@ final class PreviewFrameCache: PreviewFrameCaching {
   func invalidateAll() {
     cacheLock.lock()
     activeEpoch = nil
+    lastSeenGeneration = nil
+    generationChangedAt = -.infinity
     shownByCamera.removeAll()
     queuedFrameKeysByCamera.removeAll()
     pendingFrameKeys.removeAll()

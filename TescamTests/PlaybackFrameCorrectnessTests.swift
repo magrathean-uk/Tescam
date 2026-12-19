@@ -474,4 +474,62 @@ struct PreviewFrameCacheSettlingTests {
     let new = try await settle(cache, snapshot(epoch: 2, generation: 2, seconds: 10, files: files), cameras: [.front])
     #expect(new[.front] == 1300)
   }
+
+  private final class TestClock: @unchecked Sendable {
+    var now: TimeInterval = 100
+  }
+
+  @Test func scrubHoldsTheSameFilesLastFrameAndAtRestShowsOnlyTheCoveringSample() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let clock = TestClock()
+    let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil, clock: { clock.now })
+    let files: [Camera: URL] = [.front: fixture.front]
+
+    let first = try await settle(cache, snapshot(epoch: 1, generation: 1, seconds: 40, files: files), cameras: [.front])
+    #expect(first[.front] == 1200)
+
+    // Backward scrub steps with no cached frame: the previous frame of the same
+    // file stays up (no nil / black) while the generation keeps changing.
+    for (step, seconds) in [30.0, 20.0, 10.0].enumerated() {
+      clock.now += 0.05
+      let held = cache.frame(for: .front, snapshot: snapshot(epoch: 1, generation: 2 + step, seconds: seconds, files: files), onReady: {})
+      #expect(held != nil)
+      if let held, held.sampleIndex != Int(seconds * 30) {
+        #expect(held.sampleIndex == 1200)
+      }
+    }
+
+    // Seeks stop: after the window only the sample covering 10 s may be shown.
+    clock.now += PreviewFrameCache.scrubHoldWindow + 0.05
+    let atRest = snapshot(epoch: 1, generation: 4, seconds: 10, files: files)
+    for _ in 0..<400 {
+      if let frame = cache.frame(for: .front, snapshot: atRest, onReady: {}) {
+        #expect(FrameNumberedClip.number(of: frame.texture) == 300)
+        break
+      }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    // Late completions of the scrub's earlier targets never replace it.
+    try await Task.sleep(nanoseconds: 500_000_000)
+    let late = cache.frame(for: .front, snapshot: atRest, onReady: {})
+    #expect(late.map { FrameNumberedClip.number(of: $0.texture) } == 300)
+  }
+
+  @Test func scrubNeverHoldsAFrameOfAnotherFileOrRecording() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let clock = TestClock()
+    let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil, clock: { clock.now })
+    _ = try await settle(cache, snapshot(epoch: 1, generation: 1, seconds: 40, files: [.front: fixture.front]), cameras: [.front])
+
+    // Other file, same epoch: nothing to hold.
+    let otherFile = cache.frame(for: .front, snapshot: snapshot(epoch: 1, generation: 2, seconds: 5, files: [.front: fixture.back]), onReady: {})
+    #expect(otherFile == nil)
+    // New recording: nothing to hold either.
+    let otherEpoch = cache.frame(for: .front, snapshot: snapshot(epoch: 2, generation: 3, seconds: 5, files: [.front: fixture.front]), onReady: {})
+    #expect(otherEpoch == nil)
+  }
 }
