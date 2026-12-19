@@ -30,4 +30,23 @@ struct ExportCancelPartialTests {
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
   }
+
+  @Test func cancelWhileWaitingForAFrameBufferStopsPromptly() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+    controller.exportFaults.withholdPoolBuffers = true
+    controller.exportFaults.onPoolWait = { DispatchQueue.main.sync { controller.cancelExport() } }
+    let started = ContinuousClock.now
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller))
+    #expect(started.duration(to: .now) < .seconds(20), "must not sit out the 60 s buffer wait")
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .cancelled)
+    #expect(job.failureReason == "Export cancelled. No partial video was saved.")
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
+    #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
+  }
 }

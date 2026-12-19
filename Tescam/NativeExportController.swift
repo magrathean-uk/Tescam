@@ -1180,7 +1180,8 @@ final class NativeExportController: ObservableObject {
               at: context.localSeconds,
               set: context.set,
               cameraOverride: cameraOverride,
-              presentationTime: CMTime(seconds: renderSeconds, preferredTimescale: 600)
+              presentationTime: CMTime(seconds: renderSeconds, preferredTimescale: 600),
+              shouldCancel: shouldCancel
             )
             renderMetrics.recordPrepare(prepareStarted.duration(to: .now))
             if let pendingFrame {
@@ -2957,6 +2958,10 @@ nonisolated struct ExportFaultInjection {
   /// Once this many frames are appended the writer reports not-ready until the
   /// export is cancelled, as a stalled disk would.
   var writerNotReadyAfterFrames: Int?
+  /// The frame buffer pool never returns a buffer, so the render waits for one.
+  var withholdPoolBuffers = false
+  /// Called each time the render starts waiting on the pool (once per buffer).
+  var onPoolWait: (() -> Void)?
 }
 
 nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
@@ -3041,7 +3046,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     at localSeconds: Double,
     set: ClipSet?,
     cameraOverride: Camera? = nil,
-    presentationTime: CMTime
+    presentationTime: CMTime,
+    shouldCancel: () -> Bool = { false }
   ) throws -> PendingFrameBuffer {
     let width = Int(layout.canvasSize.width.rounded(.up))
     let height = Int(layout.canvasSize.height.rounded(.up))
@@ -3060,9 +3066,16 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         kCVPixelBufferPoolAllocationThresholdKey as String: ExportMemoryPolicy.poolAllocationThreshold
       ] as CFDictionary
       let deadline = ContinuousClock.now + .seconds(60)
+      var announcedWait = false
       repeat {
-        status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pixelBufferPool, auxiliary, &buffer)
+        if faults.withholdPoolBuffers {
+          status = kCVReturnWouldExceedAllocationThreshold
+        } else {
+          status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pixelBufferPool, auxiliary, &buffer)
+        }
         if status != kCVReturnWouldExceedAllocationThreshold { break }
+        if shouldCancel() { throw NativeMovieWriter.Cancelled() }
+        if !announcedWait { announcedWait = true; faults.onPoolWait?() }
         stats.poolWaits += 1
         Thread.sleep(forTimeInterval: 0.002)
       } while ContinuousClock.now < deadline
