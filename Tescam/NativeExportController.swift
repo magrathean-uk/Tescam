@@ -723,6 +723,7 @@ final class NativeExportController: ObservableObject {
 
   private let fm = FileManager.default
   private var activeSession: MutableExportSession?
+  private var settleHandlers: [() -> Void] = []
   private var cancelRequested = false
   // Test seam for deterministic collision and cancellation timing.
   var exportTestHook: ((String) throws -> Void)?
@@ -930,9 +931,28 @@ final class NativeExportController: ObservableObject {
   func cancelExport() {
     guard isExporting, !cancelRequested else { return }
     cancelRequested = true
+    // Stopping this export must not hand the Mac straight to the next one in the
+    // queue: the user asked to stop, so the waiting exports are removed, and the
+    // sheet says so.
+    let discarded = queuedRequests.count
+    clearQueue()
     appendLog("\nCancel requested.\n")
-    debug("cancel requested", category: "export")
-    updateSession { $0.cancelRequested = true }
+    if discarded > 0 { appendLog("Removed \(discarded) queued export(s).\n") }
+    debug("cancel requested, dropped \(discarded) queued", category: "export")
+    updateSession {
+      $0.cancelRequested = true
+      $0.discardedQueuedCount = discarded
+    }
+  }
+
+  /// Calls `handler` once the running export has reached a terminal state, or
+  /// at once if none is running. Used to quit only after a stop has settled.
+  func whenSettled(_ handler: @escaping () -> Void) {
+    if isExporting {
+      settleHandlers.append(handler)
+    } else {
+      handler()
+    }
   }
 
   func revealLog() {
@@ -941,10 +961,16 @@ final class NativeExportController: ObservableObject {
     #endif
   }
 
+  /// Shows the requested job's files, or if they are gone the newest export
+  /// whose files still exist.
   func revealOutput(for snapshot: ExportJobSnapshot? = nil) {
-    guard let job = snapshot ?? currentJob else { return }
+    exportHistory = ExportHistoryPolicy.updated(
+      history: exportHistory, adding: Optional<ExportJobSnapshot>.none, savedFiles: { $0.savedOutputURLs }
+    )
+    guard let job = RevealTarget.resolve(
+      requested: snapshot ?? currentJob, history: exportHistory, savedFiles: { $0.savedOutputURLs }
+    ) else { return }
     let urls = job.savedOutputURLs
-    guard !urls.isEmpty else { return }
     #if os(macOS)
     NSWorkspace.shared.activateFileViewerSelecting(urls)
     #else
@@ -1639,8 +1665,12 @@ final class NativeExportController: ObservableObject {
     let snapshot = session.snapshot(fileManager: fm)
     currentJob = snapshot
     if snapshot.isTerminal {
-      exportHistory.removeAll { $0.id == snapshot.id }
-      exportHistory.insert(snapshot, at: 0)
+      exportHistory = ExportHistoryPolicy.updated(
+        history: exportHistory, adding: snapshot, savedFiles: { $0.savedOutputURLs }
+      )
+      let handlers = settleHandlers
+      settleHandlers = []
+      handlers.forEach { $0() }
     }
   }
 

@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private var logWindow: NSWindow?
   private let state = AppState()
   private var didLaunch = false
+  private var isTerminatingAfterExport = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     launchIfNeeded()
@@ -55,16 +56,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    // A second Quit while the first is still waiting for the export to settle.
+    if isTerminatingAfterExport { return .terminateLater }
     if state.exporter.isExporting {
-      state.cancelExport()
-      window?.makeKeyAndOrderFront(nil)
-      return .terminateCancel
+      return terminateAfterStoppingExport(sender)
     }
     state.shutdownForTermination()
     if sender.modalWindow != nil {
       sender.abortModal()
     }
     return .terminateNow
+  }
+
+  /// Quit during an export: ask first, say what a stop keeps, then stop the job,
+  /// show the stopping state and quit only once the writer has settled, so the
+  /// destination holds a partial movie or nothing, never a half-written file.
+  private func terminateAfterStoppingExport(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    let job = state.exporter.currentJob
+    let prompt = ExportQuitPrompt.make(
+      phaseLabel: job?.phaseLabel ?? "exporting",
+      progressPercent: Int(((job?.progress ?? 0) * 100).rounded()),
+      queuedCount: state.exporter.queuedRequests.count
+    )
+    window?.makeKeyAndOrderFront(nil)
+    let alert = NSAlert()
+    alert.messageText = prompt.title
+    alert.informativeText = prompt.message
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: prompt.stopLabel)
+    alert.addButton(withTitle: prompt.keepLabel)
+    guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+
+    // The export may have finished while the alert was up.
+    guard state.exporter.isExporting else {
+      state.shutdownForTermination()
+      return .terminateNow
+    }
+    isTerminatingAfterExport = true
+    state.cancelExport()
+    state.exporter.isStatusPresented = true
+    var replied = false
+    let reply = { [weak self] in
+      guard !replied else { return }
+      replied = true
+      self?.isTerminatingAfterExport = false
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    state.exporter.whenSettled(reply)
+    // A writer that never settles must not leave Quit hanging for good.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { reply() }
+    return .terminateLater
   }
 
   func applicationWillTerminate(_ notification: Notification) {

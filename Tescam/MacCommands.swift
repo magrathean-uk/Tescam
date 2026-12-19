@@ -82,4 +82,28 @@ nonisolated enum RevealTarget {
   static func newest<Job>(in history: [Job], savedFiles: (Job) -> [URL]) -> Job? {
     history.first { !savedFiles($0).isEmpty }
   }
+
+  /// The job whose files to show: `requested` if its files still exist, else the
+  /// newest history entry that has files, else nil.
+  static func resolve<Job>(requested: Job?, history: [Job], savedFiles: (Job) -> [URL]) -> Job? {
+    if let requested, !savedFiles(requested).isEmpty { return requested }
+    return newest(in: history, savedFiles: savedFiles)
+  }
+}
+
+/// Which finished jobs the export history keeps: only those with an output that
+/// still exists. A blocked, failed or cancelled job that left nothing behind is
+/// not history, and an entry whose file was moved or deleted is dropped the next
+/// time the history is touched.
+nonisolated enum ExportHistoryPolicy {
+  /// `history` is newest first; `job` is a job that just reached a terminal state.
+  static func updated<Job: Identifiable>(
+    history: [Job], adding job: Job?, savedFiles: (Job) -> [URL]
+  ) -> [Job] {
+    var result = history.filter { entry in
+      entry.id != job?.id && !savedFiles(entry).isEmpty
+    }
+    if let job, !savedFiles(job).isEmpty { result.insert(job, at: 0) }
+    return result
+  }
 }

@@ -2101,6 +2101,9 @@ struct ExportJobSnapshot: Identifiable {
   var isBlocked: Bool = false
   /// Length of the partial movie that was saved after a stop, read from the file.
   var savedDuration: Double?
+  /// Exports that were waiting in the queue when this one was stopped; stopping
+  /// removes them so the next one does not start by itself.
+  var discardedQueuedCount: Int = 0
 
   var elapsedTime: TimeInterval {
     (finishedAt ?? Date()).timeIntervalSince(startedAt)
@@ -2118,6 +2121,26 @@ struct ExportJobSnapshot: Identifiable {
       return "\(completedParts) / \(totalParts) clips"
     }
     return request.selectedRangeText
+  }
+}
+
+/// The confirmation shown when the Mac is asked to quit during an export.
+nonisolated struct ExportQuitPrompt: Equatable {
+  let title: String
+  let message: String
+  let stopLabel: String
+  let keepLabel: String
+
+  static func make(phaseLabel: String, progressPercent: Int, queuedCount: Int) -> ExportQuitPrompt {
+    var message = "An export is still running (\(phaseLabel.lowercased()), \(progressPercent)%). "
+      + "Stopping keeps the footage rendered so far as a partial movie at the place you chose. "
+      + "If nothing has been rendered yet, nothing is saved. Tescam quits once the export has stopped."
+    if queuedCount > 0 {
+      message += " \(queuedCount) queued \(queuedCount == 1 ? "export" : "exports") will not run."
+    }
+    return ExportQuitPrompt(
+      title: "Stop the export and quit?", message: message, stopLabel: "Stop and Quit", keepLabel: "Keep Exporting"
+    )
   }
 }
 
@@ -2257,6 +2280,9 @@ extension ExportJobSnapshot {
       if temporary, saved, let note = Self.transferNote(transfer) { lines.append(note) }
       return lines.joined(separator: "\n")
     }
+    var queueNote: String {
+      discardedQueuedCount == 0 ? "" : "\n\(discardedQueuedCount) queued \(discardedQueuedCount == 1 ? "export was" : "exports were") removed and will not start; queue \(discardedQueuedCount == 1 ? "it" : "them") again if you still want \(discardedQueuedCount == 1 ? "it" : "them")."
+    }
     let confirmedInFiles: Bool = {
       if case .savedToFiles = transfer { return true }
       return false
@@ -2266,7 +2292,7 @@ extension ExportJobSnapshot {
       if cancelRequested {
         return ExportStatusPresentation(
           title: "Stopping Export",
-          detail: "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.",
+          detail: "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.\(queueNote)",
           bar: .indeterminate, showsCancel: true, cancelEnabled: false
         )
       }
@@ -2324,6 +2350,7 @@ extension ExportJobSnapshot {
           detail += " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
         }
         if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
+        detail += queueNote
         return ExportStatusPresentation(
           title: temporary ? (confirmedInFiles ? "Partial Movie Saved to Files" : "Partial video ready to save") : "Partial Movie Saved",
           detail: withSaved(detail),
@@ -2335,7 +2362,7 @@ extension ExportJobSnapshot {
         detail = "Export stopped. A partial video was saved, but it is no longer where it was saved."
       }
       return ExportStatusPresentation(
-        title: "Export Cancelled", detail: detail, bar: .none, showsCancel: false, cancelEnabled: false
+        title: "Export Cancelled", detail: detail + queueNote, bar: .none, showsCancel: false, cancelEnabled: false
       )
     default:
       return ExportStatusPresentation(
@@ -2390,6 +2417,7 @@ struct MutableExportSession {
   var cancelRequested: Bool = false
   var isBlocked: Bool = false
   var savedDuration: Double?
+  var discardedQueuedCount: Int = 0
 
   func snapshot(fileManager: FileManager) -> ExportJobSnapshot {
     ExportJobSnapshot(
@@ -2418,7 +2446,8 @@ struct MutableExportSession {
       evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) },
       cancelRequested: cancelRequested,
       isBlocked: isBlocked,
-      savedDuration: savedDuration
+      savedDuration: savedDuration,
+      discardedQueuedCount: discardedQueuedCount
     )
   }
 }
