@@ -314,7 +314,8 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         self.assertIn("compactBody", workspace)
         self.assertNotIn("ScrollView(.horizontal", workspace)
         ios_content = _swift_block(source, "private struct IOSContentView")
-        self.assertIn("horizontalSizeClass == .regular || proxy.size.width > proxy.size.height", ios_content)
+        # The arrangement is chosen by usable footage area (#20), not size class.
+        self.assertIn("IOSWorkspaceSizing.decide(", ios_content)
 
     def test_engrave_telemetry_is_opt_in_and_defaults_off(self):
         # Justification: telemetry burn-in should remain explicit even when the
@@ -451,7 +452,10 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
         workspace = _swift_block(source, "private struct IOSWorkspace")
         for title in ("Timeline", "Export range", "Cameras"):
-            self.assertIn(f'Section("{title}")', workspace)
+            self.assertTrue(
+                f'Section("{title}")' in workspace or f'header: {{\n      Text("{title}")' in workspace,
+                f"{title} section header must be one plain title",
+            )
         self.assertNotIn("PanelHeader(", source)
         self.assertNotIn("TescamSectionCard", source)
 
