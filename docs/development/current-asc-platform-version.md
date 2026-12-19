@@ -14,7 +14,7 @@
 | Localization ID (`en-GB`) | `05107c93-2bf6-4f7a-b501-24a44abdc1b2` | `3c0c173a-5a79-4942-aa44-87f682ec9559` |
 | Review submission ID | `5a3b6ff9-a308-4a09-9f44-b7ecdabb5b03` | `3bd8f16e-1667-45df-8a51-9809b6215a33` |
 
-dSYMs for build 15 are not yet in GlitchTip: the 1Password agents service-account token was rejected and the old item reference contains parentheses that `op` refuses. The archives are kept for the upload.
+dSYMs for build 15 were uploaded to GlitchTip project `tescam` on 20 December 2026 (iOS `01fb556d-508c-3538-84a6-4e7f286a42a2`, macOS `cfab6112-184c-3d48-9705-0ec93e846ae3`, each with sources). How: the token is `op://Personal/tn5w2lrzazmaighukhsenz7l2q/upload_token` (item "GlitchTip admin"; the old name-based reference with parentheses is invalid), `SENTRY_URL=https://crash.magrathean.uk` (the script's `crash.data` default does not resolve), and because `/api/0/` and the chunk-upload URL it returns are only open from the VPN exit, the upload runs through an SSH SOCKS proxy on the VPS: `ssh -f -N -D 127.0.0.1:18104 vps`, then `HTTPS_PROXY=socks5h://127.0.0.1:18104 scripts/upload-dsyms.sh tescam <archive>`.
 
 ## Earlier record (1.1)
 
