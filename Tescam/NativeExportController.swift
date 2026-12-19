@@ -53,6 +53,10 @@ struct ExportPlan {
   let trimEndSeconds: Double
   let trimStartDate: Date
   let trimEndDate: Date
+  /// Ordered clip identities with local in/out; never empty after validation
+  /// (derived from the dates when the request carries none).
+  let intervals: [SelectedClipInterval]
+  private let hasExplicitIntervals: Bool
   let selectedRangeText: String
   let partialClipCount: Int
   let cameraTrack: CameraTrack
@@ -63,10 +67,18 @@ struct ExportPlan {
   fileprivate let layout: TimelineFrameLayout
 
   var totalParts: Int { sets.count }
-  var totalDuration: Double { trimEndDate.timeIntervalSince(trimStartDate) }
+  var totalDuration: Double {
+    !hasExplicitIntervals
+      ? trimEndDate.timeIntervalSince(trimStartDate)
+      : SelectedClipInterval.totalDuration(resolvedIntervals.map(\.interval))
+  }
+  var resolvedIntervals: [ResolvedClipInterval] {
+    ResolvedClipInterval.resolve(intervals, sets: sets)
+  }
   var renderDuration: Double {
     TimelineFrameProvider.renderDuration(
       sets: sets,
+      intervals: intervals,
       trimStartDate: trimStartDate,
       trimEndDate: trimEndDate
     )
@@ -80,7 +92,8 @@ struct ExportPlan {
     guard !request.sets.isEmpty else {
       throw ValidationError.noClips
     }
-    guard request.trimEndDate > request.trimStartDate, request.totalDuration > 0 else {
+    guard request.totalDuration > 0,
+          request.trimEndDate > request.trimStartDate || !request.intervals.isEmpty else {
       throw ValidationError.emptyTrimRange
     }
     guard !request.enabledCameras.isEmpty else {
@@ -111,6 +124,12 @@ struct ExportPlan {
     self.trimEndSeconds = request.trimEndSeconds
     self.trimStartDate = request.trimStartDate
     self.trimEndDate = request.trimEndDate
+    self.hasExplicitIntervals = !request.intervals.isEmpty
+    self.intervals = request.intervals.isEmpty
+      ? SelectedClipInterval.derived(
+        from: request.sets, trimStartDate: request.trimStartDate, trimEndDate: request.trimEndDate
+      )
+      : request.intervals
     self.selectedRangeText = request.selectedRangeText
     self.partialClipCount = request.partialClipCount
     self.cameraTrack = request.cameraTrack
@@ -238,7 +257,9 @@ struct ExportPreflight {
     }
 
     if plan.preset != .originalTracksMOV {
-      let provider = TimelineFrameProvider(sets: plan.sets, trimStartDate: plan.trimStartDate, trimEndDate: plan.trimEndDate)
+      let provider = TimelineFrameProvider(
+        sets: plan.sets, intervals: plan.intervals, trimStartDate: plan.trimStartDate, trimEndDate: plan.trimEndDate
+      )
       let gaps = provider.coverageGaps(cameras: plan.cameraOrder.filter { plan.enabledCameras.contains($0) })
       for gap in gaps.prefix(Self.maximumCoverageWarnings) {
         warnings.append(ExportIssue(message: gap.message, isBlocking: false))
@@ -664,6 +685,7 @@ final class NativeExportController: ObservableObject {
 
       let frameProvider = TimelineFrameProvider(
         sets: plan.sets,
+        intervals: plan.intervals,
         trimStartDate: plan.trimStartDate,
         trimEndDate: plan.trimEndDate
       )
@@ -752,7 +774,9 @@ final class NativeExportController: ObservableObject {
 
         let renderSeconds = Double(frameIndex) / fps
         let context = frameProvider.context(for: renderSeconds)
-        let cameraOverride = plan.cameraTrack.camera(at: request.trimStartSeconds + context.sourceSecondsFromTrimStart)
+        let cameraOverride = plan.cameraTrack.camera(
+          at: context.timelineSeconds ?? (request.trimStartSeconds + context.sourceSecondsFromTrimStart)
+        )
 
         if frameIndex == 0 || frameIndex % Int(max(1, fps / 2)) == 0 {
           let completedParts = min(
@@ -1352,6 +1376,8 @@ private struct TimelineFrameContext {
   let set: ClipSet?
   let localSeconds: Double
   let sourceSecondsFromTrimStart: Double
+  /// Position on the timeline the selection was made on, when known.
+  var timelineSeconds: Double? = nil
 }
 
 private struct TimelineFrameSegment {
@@ -1360,6 +1386,8 @@ private struct TimelineFrameSegment {
   let sourceStartSeconds: Double
   let renderStartSeconds: Double
   let duration: Double
+  /// Timeline seconds at `sourceStartSeconds`, when the selection carried them.
+  var timelineStartSeconds: Double? = nil
 
   var renderEndSeconds: Double {
     renderStartSeconds + duration
@@ -1448,7 +1476,9 @@ private struct TimelineFrameProvider {
   private let segmentStartSeconds: [Double]
   private let segmentEndSeconds: [Double]
 
-  init(sets: [ClipSet], trimStartDate: Date, trimEndDate: Date) {
+  /// `intervals` are the selection's ordered clip identities with local in/out.
+  /// Empty derives them from the dates (callers that only have a window).
+  init(sets: [ClipSet], intervals: [SelectedClipInterval] = [], trimStartDate: Date, trimEndDate: Date) {
     self.sets = sets.sorted { lhs, rhs in
       if lhs.date == rhs.date {
         return lhs.timestamp < rhs.timestamp
@@ -1458,7 +1488,8 @@ private struct TimelineFrameProvider {
     self.trimStartDate = trimStartDate
     self.trimEndDate = max(trimEndDate, trimStartDate.addingTimeInterval(1.0 / 30.0))
     self.segments = Self.segments(
-      for: self.sets,
+      sets: self.sets,
+      intervals: intervals,
       trimStartDate: self.trimStartDate,
       trimEndDate: self.trimEndDate
     )
@@ -1467,45 +1498,39 @@ private struct TimelineFrameProvider {
     self.totalDuration = max(1.0 / 30.0, self.segments.last?.renderEndSeconds ?? 0)
   }
 
-  static func renderDuration(sets: [ClipSet], trimStartDate: Date, trimEndDate: Date) -> Double {
-    let orderedSets = sets.sorted { lhs, rhs in
-      if lhs.date == rhs.date {
-        return lhs.timestamp < rhs.timestamp
-      }
-      return lhs.date < rhs.date
-    }
+  static func renderDuration(
+    sets: [ClipSet], intervals: [SelectedClipInterval] = [], trimStartDate: Date, trimEndDate: Date
+  ) -> Double {
     let endDate = max(trimEndDate, trimStartDate.addingTimeInterval(1.0 / 30.0))
-    let segments = Self.segments(for: orderedSets, trimStartDate: trimStartDate, trimEndDate: endDate)
+    let segments = Self.segments(sets: sets, intervals: intervals, trimStartDate: trimStartDate, trimEndDate: endDate)
     return max(1.0 / 30.0, segments.last?.renderEndSeconds ?? 0)
   }
 
   private static func segments(
-    for sets: [ClipSet],
+    sets: [ClipSet],
+    intervals: [SelectedClipInterval],
     trimStartDate: Date,
     trimEndDate: Date
   ) -> [TimelineFrameSegment] {
+    let selected = intervals.isEmpty
+      ? SelectedClipInterval.derived(from: sets, trimStartDate: trimStartDate, trimEndDate: trimEndDate)
+      : intervals
     var renderStartSeconds = 0.0
     var segments: [TimelineFrameSegment] = []
-    segments.reserveCapacity(sets.count)
+    segments.reserveCapacity(selected.count)
 
-    for (index, set) in sets.enumerated() {
-      let clipStartDate = set.date
-      let clipEndDate = set.date.addingTimeInterval(max(1.0 / 30.0, set.duration))
-      let segmentStartDate = max(clipStartDate, trimStartDate)
-      let segmentEndDate = min(clipEndDate, trimEndDate)
-      let duration = segmentEndDate.timeIntervalSince(segmentStartDate)
-      guard duration > 0 else { continue }
-
+    for resolved in ResolvedClipInterval.resolve(selected, sets: sets) {
       segments.append(
         TimelineFrameSegment(
-          clipIndex: index,
-          set: set,
-          sourceStartSeconds: segmentStartDate.timeIntervalSince(clipStartDate),
+          clipIndex: segments.count,
+          set: resolved.set,
+          sourceStartSeconds: resolved.localStart,
           renderStartSeconds: renderStartSeconds,
-          duration: duration
+          duration: resolved.duration,
+          timelineStartSeconds: resolved.interval.timelineStart
         )
       )
-      renderStartSeconds += duration
+      renderStartSeconds += resolved.duration
     }
 
     return segments
@@ -1524,7 +1549,8 @@ private struct TimelineFrameProvider {
         localSeconds: segment.sourceStartSeconds + segment.duration,
         sourceSecondsFromTrimStart: segment.set.date
           .addingTimeInterval(segment.sourceStartSeconds + segment.duration)
-          .timeIntervalSince(trimStartDate)
+          .timeIntervalSince(trimStartDate),
+        timelineSeconds: segment.timelineStartSeconds.map { $0 + segment.duration }
       )
     }
 
@@ -1537,9 +1563,9 @@ private struct TimelineFrameProvider {
       localSeconds: localSeconds,
       sourceSecondsFromTrimStart: segment.set.date
         .addingTimeInterval(localSeconds)
-        .timeIntervalSince(trimStartDate)
+        .timeIntervalSince(trimStartDate),
+      timelineSeconds: segment.timelineStartSeconds.map { $0 + (localSeconds - segment.sourceStartSeconds) }
     )
-
   }
 
   /// Where each rendered camera has no valid picture (absent, unreadable or
@@ -3216,17 +3242,15 @@ nonisolated private enum PassthroughMovieMuxer {
     var renderCursor = CMTime.zero
     var insertedSegmentCount = 0
 
-    for (index, set) in plan.sets.enumerated() {
+    let resolved = plan.resolvedIntervals
+    for (index, item) in resolved.enumerated() {
       if shouldCancel() {
         throw Cancelled()
       }
 
-      let segmentStartDate = max(set.date, plan.trimStartDate)
-      let segmentEndDate = min(set.endDate, plan.trimEndDate)
-      let segmentDurationSeconds = segmentEndDate.timeIntervalSince(segmentStartDate)
-      guard segmentDurationSeconds > 0 else { continue }
-
-      let sourceStartSeconds = max(0, segmentStartDate.timeIntervalSince(set.date))
+      let set = item.set
+      let segmentDurationSeconds = item.duration
+      let sourceStartSeconds = item.localStart
       for camera in orderedCameras {
         guard let url = set.file(for: camera) else { continue }
         let cameraDuration = set.duration(for: camera) ?? set.duration
@@ -3261,7 +3285,7 @@ nonisolated private enum PassthroughMovieMuxer {
       }
 
       renderCursor = renderCursor + CMTime(seconds: segmentDurationSeconds, preferredTimescale: 600)
-      progress(Double(index + 1) / Double(max(1, plan.sets.count)) * 0.35)
+      progress(Double(index + 1) / Double(max(1, resolved.count)) * 0.35)
     }
 
     guard insertedSegmentCount > 0 else {

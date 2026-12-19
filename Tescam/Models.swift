@@ -859,6 +859,9 @@ struct ExportRequest: Identifiable {
   let trimEndSeconds: Double
   let trimStartDate: Date
   let trimEndDate: Date
+  /// Ordered clip identities with local in/out. Empty means "derive from the
+  /// dates" (callers that only know a wall-clock window).
+  let intervals: [SelectedClipInterval]
   let selectedRangeText: String
   let partialClipCount: Int
   let cameraTrack: CameraTrack
@@ -881,6 +884,7 @@ struct ExportRequest: Identifiable {
     trimEndSeconds: Double,
     trimStartDate: Date,
     trimEndDate: Date,
+    intervals: [SelectedClipInterval] = [],
     selectedRangeText: String,
     partialClipCount: Int,
     cameraTrack: CameraTrack = .empty,
@@ -900,6 +904,7 @@ struct ExportRequest: Identifiable {
     self.trimEndSeconds = trimEndSeconds
     self.trimStartDate = trimStartDate
     self.trimEndDate = trimEndDate
+    self.intervals = intervals
     self.selectedRangeText = selectedRangeText
     self.partialClipCount = partialClipCount
     self.cameraTrack = cameraTrack.normalized
@@ -914,6 +919,9 @@ struct ExportRequest: Identifiable {
   }
 
   var totalDuration: Double {
+    if !intervals.isEmpty {
+      return SelectedClipInterval.totalDuration(ResolvedClipInterval.resolve(intervals, sets: sets).map(\.interval))
+    }
     let dateSpan = trimEndDate.timeIntervalSince(trimStartDate)
     if dateSpan > 0 {
       return dateSpan
@@ -1459,6 +1467,100 @@ struct TimelinePlaybackSegment: Equatable {
   }
 }
 
+/// One selected passage of one clip: which clip (by identity, never by
+/// wall-clock date) and the local in/out seconds inside it. Ordered lists of
+/// these carry a selection from the timeline through rendering and evidence, so
+/// two recordings that overlap in wall-clock time stay distinguishable.
+nonisolated struct SelectedClipInterval: Equatable, Hashable {
+  let clipID: String
+  let localStart: Double
+  let localEnd: Double
+  /// Timeline (displayed-order) seconds at `localStart`, when known.
+  let timelineStart: Double?
+
+  init(clipID: String, localStart: Double, localEnd: Double, timelineStart: Double? = nil) {
+    self.clipID = clipID
+    self.localStart = localStart
+    self.localEnd = localEnd
+    self.timelineStart = timelineStart
+  }
+
+  var duration: Double { max(0, localEnd - localStart) }
+
+  static func totalDuration(_ intervals: [SelectedClipInterval]) -> Double {
+    intervals.reduce(0) { $0 + $1.duration }
+  }
+
+  /// Intervals from wall-clock bounds, for callers that only have dates: each
+  /// set, ordered by date then timestamp, contributes its overlap with the
+  /// window.
+  static func derived(from sets: [ClipSet], trimStartDate: Date, trimEndDate: Date) -> [SelectedClipInterval] {
+    let ordered = sets.sorted { lhs, rhs in
+      lhs.date == rhs.date ? lhs.timestamp < rhs.timestamp : lhs.date < rhs.date
+    }
+    var result: [SelectedClipInterval] = []
+    for set in ordered {
+      let clipEnd = set.date.addingTimeInterval(max(1.0 / 30.0, set.duration))
+      let from = max(set.date, trimStartDate)
+      let to = min(clipEnd, trimEndDate)
+      guard to.timeIntervalSince(from) > 0 else { continue }
+      result.append(SelectedClipInterval(
+        clipID: set.id,
+        localStart: from.timeIntervalSince(set.date),
+        localEnd: to.timeIntervalSince(set.date)
+      ))
+    }
+    return result
+  }
+
+  /// Clock bounds of a selection, derived from its intervals: the earliest
+  /// recorded start and the latest recorded end.
+  static func clockBounds(of intervals: [SelectedClipInterval], sets: [ClipSet]) -> (start: Date, end: Date)? {
+    let byID = Dictionary(sets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var start: Date?
+    var end: Date?
+    for interval in intervals {
+      guard let set = byID[interval.clipID] else { continue }
+      let from = set.date.addingTimeInterval(interval.localStart)
+      let to = set.date.addingTimeInterval(interval.localEnd)
+      start = start.map { min($0, from) } ?? from
+      end = end.map { max($0, to) } ?? to
+    }
+    guard let start, let end else { return nil }
+    return (start, end)
+  }
+}
+
+/// A selected interval bound to its clip set, clamped to the set's duration.
+nonisolated struct ResolvedClipInterval {
+  let set: ClipSet
+  let interval: SelectedClipInterval
+
+  var localStart: Double { interval.localStart }
+  var localEnd: Double { interval.localEnd }
+  var duration: Double { interval.duration }
+
+  /// Intervals in their given order. Unknown clips and empty passages are
+  /// dropped; local bounds are clamped to the clip.
+  static func resolve(_ intervals: [SelectedClipInterval], sets: [ClipSet]) -> [ResolvedClipInterval] {
+    let byID = Dictionary(sets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var result: [ResolvedClipInterval] = []
+    for interval in intervals {
+      guard let set = byID[interval.clipID] else { continue }
+      let from = max(0, interval.localStart)
+      let to = min(max(1.0 / 30.0, set.duration), interval.localEnd)
+      guard to > from else { continue }
+      result.append(ResolvedClipInterval(
+        set: set,
+        interval: SelectedClipInterval(
+          clipID: interval.clipID, localStart: from, localEnd: to, timelineStart: interval.timelineStart
+        )
+      ))
+    }
+    return result
+  }
+}
+
 struct TimelineCoverageMap {
   enum Scale: Equatable {
     case wallClock
@@ -1469,6 +1571,7 @@ struct TimelineCoverageMap {
   let totalDuration: Double
 
   private let sortedOriginalIndices: [Int]
+  private let sortedClipIDs: [String]
   private let originalToSortedIndices: [Int]
   private let startOffsets: [Double]
   private let endOffsets: [Double]
@@ -1483,6 +1586,7 @@ struct TimelineCoverageMap {
       anchorDate = nil
       totalDuration = 0
       sortedOriginalIndices = []
+      sortedClipIDs = []
       originalToSortedIndices = []
       startOffsets = []
       endOffsets = []
@@ -1554,6 +1658,7 @@ struct TimelineCoverageMap {
     }
 
     self.sortedOriginalIndices = sortedOriginalIndices
+    self.sortedClipIDs = ordered.map(\.element.id)
     self.originalToSortedIndices = originalToSortedIndices
     self.startOffsets = startOffsets
     self.endOffsets = endOffsets
@@ -1672,6 +1777,37 @@ struct TimelineCoverageMap {
       startSeconds: startSeconds,
       duration: endSeconds - startSeconds
     )
+  }
+
+  /// The clips, in displayed order, that the timeline selection
+  /// `startSeconds..<endSeconds` covers, each with its own local in/out. This is
+  /// the identity of the selection: it stays correct when recordings overlap in
+  /// wall-clock time, where dates cannot tell the clips apart.
+  func selectedIntervals(
+    startSeconds: Double,
+    endSeconds: Double,
+    minimumDuration: Double = 1e-6
+  ) -> [SelectedClipInterval] {
+    guard !startOffsets.isEmpty, endSeconds > startSeconds else { return [] }
+    var result: [SelectedClipInterval] = []
+    // Clip starts are non-decreasing in displayed order, so nothing at or
+    // after the selection end can contribute.
+    let limit = upperBound(in: startOffsets, for: endSeconds)
+    // Recorded-clip offsets are contiguous, so earlier clips end before the selection starts.
+    let first = scale == .recordedClips ? max(0, upperBound(in: startOffsets, for: startSeconds) - 1) : 0
+    for index in first..<max(first, limit) {
+      let clipStart = startOffsets[index]
+      let from = max(startSeconds, clipStart)
+      let to = min(endSeconds, endOffsets[index])
+      guard to - from > minimumDuration else { continue }
+      result.append(SelectedClipInterval(
+        clipID: sortedClipIDs[index],
+        localStart: from - clipStart,
+        localEnd: to - clipStart,
+        timelineStart: from
+      ))
+    }
+    return result
   }
 
   func completedClipCount(at globalSeconds: Double) -> Int {

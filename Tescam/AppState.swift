@@ -113,24 +113,46 @@ struct TimelineStore {
     selectedEnd = trimEndDate
   }
 
+  /// Clock bounds are derived from the selected intervals (earliest recorded
+  /// start, latest recorded end), so a range that ends at a clip boundary or
+  /// starts inside an overlapping recording still reads as what was chosen.
   var trimStartDate: Date {
-    date(forGlobalSeconds: trimStartSeconds)
+    selectionClockBounds?.start ?? date(forGlobalSeconds: trimStartSeconds)
   }
 
   var trimEndDate: Date {
-    date(forGlobalSeconds: trimEndSeconds)
+    selectionClockBounds?.end ?? date(forGlobalSeconds: trimEndSeconds)
+  }
+
+  private var selectionClockBounds: (start: Date, end: Date)? {
+    clockBounds(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
+  }
+
+  func clockBounds(startSeconds: Double, endSeconds: Double) -> (start: Date, end: Date)? {
+    SelectedClipInterval.clockBounds(of: selectedIntervals(startSeconds: startSeconds, endSeconds: endSeconds), sets: clipSets)
   }
 
   var selectedTrimDuration: Double {
     max(0, trimEndSeconds - trimStartSeconds)
   }
 
+  /// The clips the selection passes through, in displayed order, each with its
+  /// local in/out. Identity, not wall-clock date, decides membership.
+  var selectedIntervals: [SelectedClipInterval] {
+    selectedIntervals(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
+  }
+
+  func selectedIntervals(startSeconds: Double, endSeconds: Double) -> [SelectedClipInterval] {
+    coverage.selectedIntervals(startSeconds: startSeconds, endSeconds: endSeconds)
+  }
+
   var selectedSetsForExport: [ClipSet] {
-    let startDate = trimStartDate
-    let endDate = trimEndDate
-    return clipSets.filter { set in
-      set.endDate > startDate && set.date < endDate
-    }
+    sets(for: selectedIntervals)
+  }
+
+  func sets(for intervals: [SelectedClipInterval]) -> [ClipSet] {
+    let byID = Dictionary(clipSets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    return intervals.compactMap { byID[$0.clipID] }
   }
 
   func currentGapRange(at seconds: Double) -> TimelineGapRange? {
@@ -216,6 +238,7 @@ struct ExportStore {
     trimEndSeconds: Double,
     trimStartDate: Date,
     trimEndDate: Date,
+    intervals: [SelectedClipInterval] = [],
     selectedRangeText: String,
     partialClipCount: Int,
     cameraTrack: CameraTrack = .empty,
@@ -258,6 +281,7 @@ struct ExportStore {
       trimEndSeconds: trimEndSeconds,
       trimStartDate: trimStartDate,
       trimEndDate: trimEndDate,
+      intervals: intervals,
       selectedRangeText: selectedRangeText,
       partialClipCount: partialClipCount,
       cameraTrack: cameraTrack,
@@ -1146,6 +1170,10 @@ final class AppState: ObservableObject {
     timelineStore.selectedSetsForExport
   }
 
+  var selectedIntervalsForExport: [SelectedClipInterval] {
+    timelineStore.selectedIntervals
+  }
+
   var totalMergedFileCount: Int {
     clipSets.reduce(0) { $0 + $1.files.count }
   }
@@ -1675,23 +1703,23 @@ final class AppState: ObservableObject {
   }
 
   private func makeExportRequest(for chosenURL: URL, previewOnly: Bool = false, preserveChosenFileURL: Bool = false) -> ExportRequest? {
-    let sets = selectedSetsForExport
-    let startDate = trimStartDate
     let overlayOptions = effectiveExportOverlayOptions
     let preset = effectiveExportPreset
-    let endDate: Date
     let endSeconds: Double
     let rangeText: String
     if previewOnly {
-      let duration = min(10, max(0.1, trimEndDate.timeIntervalSince(trimStartDate)))
-      endDate = trimStartDate.addingTimeInterval(duration)
+      let duration = min(10, max(0.1, selectedTrimDuration))
       endSeconds = min(trimEndSeconds, trimStartSeconds + duration)
       rangeText = "Preview sample \(Int(duration.rounded()))s"
     } else {
-      endDate = trimEndDate
       endSeconds = trimEndSeconds
       rangeText = selectedRangeDescription
     }
+    let intervals = timelineStore.selectedIntervals(startSeconds: trimStartSeconds, endSeconds: endSeconds)
+    let sets = timelineStore.sets(for: intervals)
+    let bounds = SelectedClipInterval.clockBounds(of: intervals, sets: sets)
+    let startDate = bounds?.start ?? trimStartDate
+    let endDate = bounds?.end ?? (previewOnly ? startDate.addingTimeInterval(0.1) : trimEndDate)
     return exportStore.makeRequest(
       sets: sets,
       chosenURL: chosenURL,
@@ -1703,6 +1731,7 @@ final class AppState: ObservableObject {
       trimEndSeconds: endSeconds,
       trimStartDate: startDate,
       trimEndDate: endDate,
+      intervals: intervals,
       selectedRangeText: rangeText,
       partialClipCount: partialSelectedSetCount,
       cameraTrack: cameraTrack,

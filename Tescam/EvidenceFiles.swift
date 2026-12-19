@@ -561,6 +561,10 @@ nonisolated struct EvidenceExportInput {
   var trimEndDate: Date
   var trimStartSeconds: Double
   var trimEndSeconds: Double
+  /// The selected passages in movie order. Telemetry is cut by these local
+  /// in/out times, not by dates, so overlapping recordings stay apart. Empty
+  /// derives them from the trim dates.
+  var intervals: [SelectedClipInterval] = []
   var rangeText: String
   var layout: String
   var useSixCam: Bool
@@ -595,6 +599,7 @@ extension ExportPlan {
       trimEndDate: trimEndDate,
       trimStartSeconds: trimStartSeconds,
       trimEndSeconds: trimEndSeconds,
+      intervals: intervals,
       rangeText: EvidenceFormat.rangeDescription(start: trimStartDate, end: trimEndDate, timeZone: evidenceTimeZone),
       layout: layoutRequest.rawValue,
       useSixCam: useSixCam,
@@ -793,16 +798,19 @@ nonisolated enum EvidenceExporter {
     let gpxTime = EvidenceFormat.formatter(timeZone: EvidenceFormat.utc, fractional: true)
     let gpxName = input.outputURL.deletingPathExtension().lastPathComponent
     do {
-      for set in input.sets.sorted(by: { $0.date < $1.date }) {
+      let selected = input.intervals.isEmpty
+        ? SelectedClipInterval.derived(from: input.sets, trimStartDate: input.trimStartDate, trimEndDate: input.trimEndDate)
+        : input.intervals
+      for item in ResolvedClipInterval.resolve(selected, sets: input.sets) {
         if shouldCancel() { throw EvidenceError.cancelled }
-        guard set.date.addingTimeInterval(set.duration) >= input.trimStartDate,
-              set.date <= input.trimEndDate,
-              let url = telemetrySourceURL(for: set),
+        let set = item.set
+        guard let url = telemetrySourceURL(for: set),
               let timeline = try? TelemetryParser.parseTimeline(url: url) else { continue }
         var contributed = false
         for frame in timeline.frames {
-          let date = set.date.addingTimeInterval(frame.timestampMs / 1000)
-          if date < input.trimStartDate || date > input.trimEndDate { continue }
+          let local = frame.timestampMs / 1000
+          if local < item.localStart || local > item.localEnd { continue }
+          let date = set.date.addingTimeInterval(local)
           let sample = EvidenceTelemetrySample(sei: frame.sei, date: date, timeEstimated: frame.isTimeEstimated)
           if result.csv == nil {
             let file = try EvidenceStreamFile(finalURL: csvURL(for: input.outputURL))
