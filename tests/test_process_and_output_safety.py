@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory as _TemporaryDirectory
 import sys
 import unittest
 
@@ -17,6 +17,18 @@ from tescam_cli.concat_safety import UnsafeConcatPath, ffconcat_path, validate_f
 from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy
 from tescam_cli.process_tools import LimitedProcessTimeout, run_limited_process
 from tescam_cli.safe_output import atomic_output_target
+
+
+class TemporaryDirectory(_TemporaryDirectory):
+    """A temp dir under its resolved path.
+
+    The CLI reports and publishes resolved paths. Where the temp root is a
+    symlink (macOS /tmp -> /private/tmp) the unresolved name would never equal
+    what the code under test returns.
+    """
+
+    def __enter__(self):
+        return str(Path(super().__enter__()).resolve())
 
 
 class ProcessAndOutputSafetyTests(unittest.TestCase):
