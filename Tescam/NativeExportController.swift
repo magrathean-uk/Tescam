@@ -1098,6 +1098,8 @@ final class NativeExportController: ObservableObject {
       let fps = frameRate.fps
       appendLog("Render fps: \(String(format: "%.3f", fps)) (\(frameRate.summary))\n")
       let writer = try NativeMovieWriter(outputURL: staging.movieURL, size: plan.canvasSize, preset: plan.preset, frameRate: fps)
+      writer.testHoldAfterAppends = exportFaults.writerNotReadyAfterFrames
+      writer.onWait = { [weak self] in try? self?.exportTestHook?("writerWaiting") }
       try writer.start()
       do {
         try exportTestHook?("afterWriter")
@@ -1139,18 +1141,10 @@ final class NativeExportController: ObservableObject {
       for frameIndex in 0..<frameCount {
         if cancelRequested {
           if renderedFrames > 0 {
-            // Keep the footage rendered so far as a playable partial rather
-            // than discarding a long export the user cancelled near the end.
-            try writer.finishWriting()
-            try exportTestHook?("beforePublish")
-            try staging.publish()
-            staging.cleanup()
-            try? fm.removeItem(at: tempRoot)
-            // What is on disk now, read from the file; the frame count is the fallback.
-            let savedDuration = Self.movieDuration(at: plan.outputURL) ?? Double(renderedFrames) / fps
-            runOnMain {
-              self.finishCancelled(request: request, outputURL: plan.outputURL, savedDuration: savedDuration)
-            }
+            try keepPartialMovie(
+              writer: writer, staging: staging, tempRoot: tempRoot, plan: plan, request: request,
+              fps: fps, renderedFrames: renderedFrames
+            )
             return
           }
           writer.cancel()
@@ -1208,6 +1202,15 @@ final class NativeExportController: ObservableObject {
         } catch {
           // A compose/encode failure mid-render: tear the writer down cleanly
           // and report it as an encoding failure (not "Unknown Failure").
+          if error is NativeMovieWriter.Cancelled, renderedFrames > 0 {
+            // Cancelled while waiting on the encoder: same route as a cancel at
+            // the top of the loop, keep what was rendered.
+            try keepPartialMovie(
+              writer: writer, staging: staging, tempRoot: tempRoot, plan: plan, request: request,
+              fps: fps, renderedFrames: renderedFrames
+            )
+            return
+          }
           writer.cancel()
           if error is NativeMovieWriter.Cancelled { throw ExportError.cancelled }
           throw ExportError.encoding(error.localizedDescription)
@@ -1225,6 +1228,15 @@ final class NativeExportController: ObservableObject {
           if writerWait > 0 { composer.stats.writerWaits += 1; composer.stats.writerWaitSeconds += writerWait }
           renderedFrames += 1
         } catch {
+          if error is NativeMovieWriter.Cancelled, renderedFrames > 0 {
+            // Cancelled while waiting on the encoder: same route as a cancel at
+            // the top of the loop, keep what was rendered.
+            try keepPartialMovie(
+              writer: writer, staging: staging, tempRoot: tempRoot, plan: plan, request: request,
+              fps: fps, renderedFrames: renderedFrames
+            )
+            return
+          }
           writer.cancel()
           if error is NativeMovieWriter.Cancelled { throw ExportError.cancelled }
           throw ExportError.encoding(error.localizedDescription)
@@ -1265,6 +1277,30 @@ final class NativeExportController: ObservableObject {
       try? fm.removeItem(at: tempRoot)
 
       completeExport(plan: plan, request: request, renderDuration: renderDuration, evidence: evidence)
+    }
+  }
+
+  /// Keeps the footage rendered so far as a playable partial rather than
+  /// discarding a long export the user cancelled near the end, and reports the
+  /// cancellation with the partial's real duration. Runs on the export thread.
+  private func keepPartialMovie(
+    writer: NativeMovieWriter,
+    staging: NativeMovieStaging,
+    tempRoot: URL,
+    plan: ExportPlan,
+    request: ExportRequest,
+    fps: Double,
+    renderedFrames: Int
+  ) throws {
+    try writer.finishWriting()
+    try exportTestHook?("beforePublish")
+    try staging.publish()
+    staging.cleanup()
+    try? fm.removeItem(at: tempRoot)
+    // What is on disk now, read from the file; the frame count is the fallback.
+    let savedDuration = Self.movieDuration(at: plan.outputURL) ?? Double(renderedFrames) / fps
+    runOnMain {
+      self.finishCancelled(request: request, outputURL: plan.outputURL, savedDuration: savedDuration)
     }
   }
 
@@ -2918,6 +2954,9 @@ nonisolated struct ExportFaultInjection {
   var forceCPUComposite = false
   /// Make the CPU redraw after a GPU failure fail too.
   var failCPUFallback = false
+  /// Once this many frames are appended the writer reports not-ready until the
+  /// export is cancelled, as a stalled disk would.
+  var writerNotReadyAfterFrames: Int?
 }
 
 nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
@@ -3735,6 +3774,17 @@ private final class NativeMovieWriter {
 
   struct Cancelled: Error {}
 
+  /// Test seams: report not-ready after this many appends, and say when the
+  /// first wait begins.
+  var testHoldAfterAppends: Int?
+  var onWait: (() -> Void)?
+  private var appendedFrames = 0
+
+  private var isReady: Bool {
+    if let hold = testHoldAfterAppends, appendedFrames >= hold { return false }
+    return input.isReadyForMoreMediaData
+  }
+
   /// Appends one frame, waiting for the encoder to accept it. The wait backs
   /// off from 0.5 ms to 8 ms so a slow destination does not spin a core, and it
   /// stays responsive to `shouldCancel` (a stalled disk must not trap a cancel).
@@ -3744,11 +3794,12 @@ private final class NativeMovieWriter {
     let waitStarted = ContinuousClock.now
     var waited = false
     var interval = 0.0005
-    while !input.isReadyForMoreMediaData {
+    while !isReady {
       if writer.status == .failed || writer.status == .cancelled {
         throw NSError(domain: "Tescam", code: 7, userInfo: [NSLocalizedDescriptionKey: writer.error?.localizedDescription ?? "Writer stopped before accepting the next frame."])
       }
       if shouldCancel() { throw Cancelled() }
+      if !waited { onWait?() }
       waited = true
       Thread.sleep(forTimeInterval: interval)
       interval = min(interval * 2, 0.008)
@@ -3757,6 +3808,7 @@ private final class NativeMovieWriter {
     guard adaptor.append(buffer, withPresentationTime: time) else {
       throw NSError(domain: "Tescam", code: 7, userInfo: [NSLocalizedDescriptionKey: writer.error?.localizedDescription ?? "Failed to append frame."])
     }
+    appendedFrames += 1
     return waitSeconds
   }
 
