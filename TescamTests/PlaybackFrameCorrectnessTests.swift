@@ -390,17 +390,21 @@ struct PreviewFrameCacheSettlingTests {
                      files: files, cameraDurations: files.mapValues { _ in 45 }, cameraFrameRates: files.mapValues { _ in 30 })
   }
 
-  /// Polls like the draw loop until the cache has a frame for every camera.
+  /// Polls like the draw loop until the cache has an at-rest frame for every
+  /// camera. During the scrub-hold window the cache may legitimately answer with
+  /// the previous frame of the same file, so no answer counts before it lapsed.
   private func settle(_ cache: PreviewFrameCache, _ snap: PlaybackSnapshot, cameras: [Camera]) async throws -> [Camera: Int] {
     var numbers: [Camera: Int] = [:]
+    let restAt = Date().addingTimeInterval(PreviewFrameCache.scrubHoldWindow + 0.05)
     for _ in 0..<400 {
+      let atRest = Date() >= restAt
       numbers.removeAll()
       for camera in cameras {
         if let frame = cache.frame(for: camera, snapshot: snap, onReady: {}) {
           numbers[camera] = FrameNumberedClip.number(of: frame.texture)
         }
       }
-      if numbers.count == cameras.count { return numbers }
+      if atRest, numbers.count == cameras.count { return numbers }
       try await Task.sleep(nanoseconds: 25_000_000)
     }
     return numbers
@@ -454,6 +458,26 @@ struct PreviewFrameCacheSettlingTests {
     }
     let final = try await settle(cache, snapshot(epoch: 1, generation: generation, seconds: 12.0, files: files), cameras: [.front])
     #expect(final[.front] == 360)
+  }
+
+  @Test func lastSeekAfterRapidDirectionChangesArrivesOnItsOwnAfterTheHoldWindow() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let cache = try requireCache()
+    let files: [Camera: URL] = [.front: fixture.front]
+    // Establish a shown frame, then scrub without polling again.
+    _ = try await settle(cache, snapshot(epoch: 1, generation: 1, seconds: 10, files: files), cameras: [.front])
+    var generation = 1
+    for seconds in [20.0, 5.0, 25.0, 12.0] {
+      generation += 1
+      _ = cache.frame(for: .front, snapshot: snapshot(epoch: 1, generation: generation, seconds: seconds, files: files), onReady: {})
+    }
+    // No polling: the decode for the last target must run on its own, and the
+    // hold window must lapse, before anything is asked again.
+    try await Task.sleep(nanoseconds: UInt64((PreviewFrameCache.scrubHoldWindow + 0.6) * 1_000_000_000))
+    // Window lapsed: the first answer is the covering sample, never the held one.
+    let frame = cache.frame(for: .front, snapshot: snapshot(epoch: 1, generation: generation, seconds: 12.0, files: files), onReady: {})
+    #expect(frame.map { FrameNumberedClip.number(of: $0.texture) } == 360)
   }
 
   @Test func replacedFileAtTheSamePathNeverReturnsCachedFramesOfTheOldFile() async throws {
