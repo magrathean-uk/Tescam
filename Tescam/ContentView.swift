@@ -995,7 +995,7 @@ private struct OnboardingScreen: View {
       ContentUnavailableView {
         Label("Open dashcam recordings", systemImage: "externaldrive")
       } description: {
-        Text("Choose the folder from your dashcam drive, or drop it on this window. Tescam reads Tesla dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time.")
+        Text("Choose the folder from your dashcam drive, or drop it on this window. Tescam reads dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time.")
       } actions: {
         Button("Open Dashcam Recordings…") { state.chooseFolder() }
           .buttonStyle(.borderedProminent)
