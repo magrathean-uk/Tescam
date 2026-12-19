@@ -206,42 +206,88 @@ private struct IOSContentView: View {
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
   var body: some View {
-    NavigationStack {
-      GeometryReader { proxy in
-        // `proxy` (no ignoresSafeArea) is already the usable size, below the
-        // navigation bar and clear of the Dynamic Island. Hand it straight to the
-        // workspace and let the scene background bleed behind via `.background()`'s
-        // own ignoresSafeArea. `isWide` picks the split-column vs vertical layout;
-        // it's a pure layout decision, not a safe-area hack.
-        let isWide = horizontalSizeClass == .regular || proxy.size.width > proxy.size.height
-        Group {
-          if state.isIndexing {
-            IndexingScreen(state: state)
-          } else if state.clipSets.isEmpty {
-            OnboardingScreen(state: state)
-          } else {
-            IOSWorkspace(
-              state: state,
-              playback: state.playback,
-              playbackUI: state.playbackUI,
-              size: proxy.size,
-              isWide: isWide,
-              horizontalSizeClass: horizontalSizeClass
-            )
-          }
-        }
-        .frame(width: proxy.size.width, height: proxy.size.height)
-        .disabled(state.exporter.isExporting)
-        // The wide workspace gives the footage grid the whole height; the portrait
-        // workspace and the empty states carry the system navigation bar.
-        .toolbarVisibility(isWide && showsWorkspace ? .hidden : .automatic, for: .navigationBar)
+    // The outer reader sits outside the navigation stack, so its size plus insets
+    // is the whole window whether or not the navigation bar is showing. The
+    // arrangement is decided from that, so hiding the bar cannot flip the choice.
+    GeometryReader { window in
+      let arrangement = arrangement(in: window)
+      NavigationStack {
+        loadedContainer(arrangement: arrangement)
       }
-      .background(TescamSceneBackground())
-      .navigationTitle("Tescam")
-      .navigationSubtitle(navigationSubtitle)
-      .navigationBarTitleDisplayMode(.inline)
+      .exportStatusSheet(state: state)
     }
-    .exportStatusSheet(state: state)
+  }
+
+  private var pagePadding: CGFloat {
+    horizontalSizeClass == .regular ? TescamTheme.Spacing.screen : TescamTheme.Spacing.screenCompact
+  }
+
+  /// Stacked or side column, by the fitted picture each leaves; see `IOSWorkspaceSizing`.
+  private func arrangement(in window: GeometryProxy) -> IOSWorkspaceSizing.Arrangement {
+    let insets = window.safeAreaInsets
+    return IOSWorkspaceSizing.decide(
+      window: CGSize(
+        width: window.size.width + insets.leading + insets.trailing,
+        height: window.size.height + insets.top + insets.bottom
+      ),
+      safeInsets: IOSWorkspaceSizing.Insets(
+        top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing
+      ),
+      canvasAspect: canvasAspect,
+      pagePadding: pagePadding
+    ).arrangement
+  }
+
+  /// Width / height of what the player draws, from the real camera plan.
+  private var canvasAspect: CGFloat {
+    let cameras = Set(state.gridPreviewCameras)
+    let plan = CameraLayoutPlan.build(
+      requestedProfile: state.layoutRequest,
+      detectedCameras: cameras,
+      enabledCameras: cameras,
+      naturalSizes: state.currentPreviewNaturalSizes
+    )
+    return IOSWorkspaceSizing.canvasAspect(
+      plan: plan,
+      expanded: state.inspectedCamera,
+      naturalSizes: state.currentPreviewNaturalSizes
+    )
+  }
+
+  private func loadedContainer(arrangement: IOSWorkspaceSizing.Arrangement) -> some View {
+    GeometryReader { proxy in
+      // `proxy` (no ignoresSafeArea) is already the usable size, below the
+      // navigation bar and clear of the Dynamic Island. Hand it straight to the
+      // workspace and let the scene background bleed behind via `.background()`'s
+      // own ignoresSafeArea.
+      let isWide = arrangement.isSideColumn
+      Group {
+        if state.isIndexing {
+          IndexingScreen(state: state)
+        } else if state.clipSets.isEmpty {
+          OnboardingScreen(state: state)
+        } else {
+          IOSWorkspace(
+            state: state,
+            playback: state.playback,
+            playbackUI: state.playbackUI,
+            size: proxy.size,
+            arrangement: arrangement,
+            canvasAspect: canvasAspect,
+            horizontalSizeClass: horizontalSizeClass
+          )
+        }
+      }
+      .frame(width: proxy.size.width, height: proxy.size.height)
+      .disabled(state.exporter.isExporting)
+      // The wide workspace gives the footage grid the whole height; the portrait
+      // workspace and the empty states carry the system navigation bar.
+      .toolbarVisibility(isWide && showsWorkspace ? .hidden : .automatic, for: .navigationBar)
+    }
+    .background(TescamSceneBackground())
+    .navigationTitle("Tescam")
+    .navigationSubtitle(navigationSubtitle)
+    .navigationBarTitleDisplayMode(.inline)
   }
 
   private var showsWorkspace: Bool {
@@ -267,13 +313,16 @@ private struct IOSWorkspace: View {
   @ObservedObject var playbackUI: PlaybackUIState
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let size: CGSize
-  let isWide: Bool
+  let arrangement: IOSWorkspaceSizing.Arrangement
+  let canvasAspect: CGFloat
   let horizontalSizeClass: UserInterfaceSizeClass?
   @State private var trimStartInput = ""
   @State private var trimEndInput = ""
   @FocusState private var focusedTrimField: TrimField?
   @State private var lastFocusedTrimField: TrimField?
   @AccessibilityFocusState private var exportActionFocused: Bool
+
+  private var isWide: Bool { arrangement.isSideColumn }
 
   var body: some View {
     Group {
@@ -318,11 +367,12 @@ private struct IOSWorkspace: View {
             PreviewPanelCard(
               state: state,
               playbackUI: playbackUI,
-              maxAvailableHeight: playerHeight,
+              maxAvailableHeight: stackedCanvas.height,
               usesCompactPhonePreview: true,
-              fixedHeight: playerHeight
+              fixedHeight: stackedCanvas.height
             )
-            .padding(.top, TescamTheme.Spacing.s)
+            .frame(width: stackedCanvas.width)
+            .padding(.top, IOSWorkspaceSizing.pictureInset)
           }
 
           transportSection
@@ -348,10 +398,10 @@ private struct IOSWorkspace: View {
         maxAvailableHeight: 0,
         fillsContainer: true
       )
-      .aspectRatio(playerAspect, contentMode: .fit)
+      .aspectRatio(canvasAspect, contentMode: .fit)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .padding(.leading, pagePadding)
-      .padding(.vertical, TescamTheme.Spacing.s)
+      .padding(.vertical, IOSWorkspaceSizing.pictureInset)
 
       // Right: transport pinned at the top (always reachable), the grouped controls
       // scrolling below it and the export button in the bottom bar.
@@ -380,7 +430,6 @@ private struct IOSWorkspace: View {
       // The top bar holds the pinned player and transport, so content scrolling
       // under it takes the hard edge that HIG gives pinned content.
       .scrollEdgeEffectStyle(.hard, for: .top)
-      .contentMargins(.bottom, isWide ? 0 : 96, for: .scrollContent)
       .scrollDismissesKeyboard(.interactively)
       .onAppear {
         #if DEBUG
@@ -640,30 +689,14 @@ private struct IOSWorkspace: View {
   /// Width of the control column in the wide (landscape / iPad) layout. The player
   /// takes all the rest, so keep this as narrow as the controls allow.
   private var controlColumnWidth: CGFloat {
-    min(max(340, size.width * 0.34), 440)
+    if case .sideColumn(let width) = arrangement { return width }
+    return IOSWorkspaceSizing.controlColumnWidth(usableWidth: size.width)
   }
 
-  private var contentWidth: CGFloat {
-    let column = isPad ? min(size.width, TescamTheme.Layout.contentMaxWidth) : size.width
-    return max(0, column - pagePadding * 2)
-  }
-
-  /// Width over height of the whole camera grid: the tile shape from the loaded
-  /// footage, or the demo wall's shape before any footage is open.
-  private var playerAspect: CGFloat {
-    let count = max(state.camerasDetected.count, 1)
-    let columns: CGFloat = count > 4 ? 3 : 2
-    let rows = CGFloat(Int((Double(count) / Double(columns)).rounded(.up)))
-    let sizes = state.currentPreviewNaturalSizes.values.filter { $0.width > 0 && $0.height > 0 }
-    guard !sizes.isEmpty else { return count > 4 ? 1.85 : 1.5 }
-    let tile = sizes.map { $0.width / $0.height }.reduce(0, +) / CGFloat(sizes.count)
-    return min(max(columns * tile / rows, 1.2), 3.0)
-  }
-
-  private var playerHeight: CGFloat {
-    let aspect = playerAspect
-    let ideal = contentWidth / aspect
-    return min(max(150, ideal), size.height * 0.5)
+  /// The stacked picture: the camera plan's canvas fitted into what the window
+  /// leaves after transport, a first stretch of form and the Export bar.
+  private var stackedCanvas: CGSize {
+    IOSWorkspaceSizing.stackedCanvas(aspect: canvasAspect, usable: size, pagePadding: pagePadding)
   }
 
   private var rateText: String {

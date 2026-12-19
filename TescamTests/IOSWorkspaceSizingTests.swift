@@ -1,0 +1,142 @@
+import CoreGraphics
+import Testing
+@testable import Tescam
+
+/// The iPhone/iPad arrangement is chosen by comparing the fitted picture each
+/// arrangement leaves. Aspect ratios are the real plan canvases for 16:9 cameras:
+/// four-up 16:9, six-up 8:3 (three across, two down).
+struct IOSWorkspaceSizingTests {
+  private let four: CGFloat = 16.0 / 9.0
+  private let six: CGFloat = 3 * 16.0 / 9.0 / 2
+  private let phoneInsets = IOSWorkspaceSizing.Insets(top: 59, leading: 0, bottom: 34, trailing: 0)
+  private let landscapeInsets = IOSWorkspaceSizing.Insets(top: 0, leading: 59, bottom: 21, trailing: 59)
+  private let padInsets = IOSWorkspaceSizing.Insets(top: 24, leading: 0, bottom: 20, trailing: 0)
+
+  private func decide(_ w: CGFloat, _ h: CGFloat, aspect: CGFloat, insets: IOSWorkspaceSizing.Insets, padding: CGFloat = 16) -> IOSWorkspaceSizing.Decision {
+    IOSWorkspaceSizing.decide(window: CGSize(width: w, height: h), safeInsets: insets, canvasAspect: aspect, pagePadding: padding)
+  }
+
+  @Test func fitsWithoutCroppingInBothDirections() {
+    let wide = IOSWorkspaceSizing.fitted(aspect: 2, in: CGSize(width: 400, height: 400))
+    #expect(wide == CGSize(width: 400, height: 200))
+    let tall = IOSWorkspaceSizing.fitted(aspect: 2, in: CGSize(width: 400, height: 100))
+    #expect(tall == CGSize(width: 200, height: 100))
+    #expect(IOSWorkspaceSizing.fitted(aspect: 2, in: CGSize(width: -5, height: 100)) == .zero)
+    #expect(IOSWorkspaceSizing.fitted(aspect: 0, in: CGSize(width: 100, height: 100)) == .zero)
+  }
+
+  @Test func compactPortraitStacksFourAndSixCameras() {
+    #expect(decide(393, 852, aspect: four, insets: phoneInsets).arrangement == .stacked)
+    #expect(decide(393, 852, aspect: six, insets: phoneInsets).arrangement == .stacked)
+  }
+
+  @Test func shortLandscapePhoneUsesASideColumn() {
+    for aspect in [four, six] {
+      let decision = decide(852, 393, aspect: aspect, insets: landscapeInsets)
+      #expect(decision.arrangement.isSideColumn)
+      #expect(decision.sideCanvas.width > 0 && decision.sideCanvas.height > 0)
+      // Stacked has no room left once transport, a form peek and Export are kept.
+      #expect(decision.stackedCanvas == .zero)
+    }
+  }
+
+  @Test func portraitIPadStacksSoSixCamerasKeepTheFullWidth() {
+    let decision = decide(834, 1194, aspect: six, insets: padInsets, padding: 24)
+    #expect(decision.arrangement == .stacked)
+    // About 786 pt wide, not the ~470 pt a 340 pt column would leave.
+    #expect(abs(decision.stackedCanvas.width - 786) < 0.5)
+    #expect(decision.sideCanvas.width < 480)
+    #expect(decision.stackedCanvas.width * decision.stackedCanvas.height > decision.sideCanvas.width * decision.sideCanvas.height * 2)
+  }
+
+  @Test func landscapeIPadKeepsTheColumnForFourCameras() {
+    // 1194 x 834: stacked leaves a 360 pt tall picture, the column a 416 pt one.
+    let decision = decide(1194, 834, aspect: four, insets: padInsets, padding: 24)
+    #expect(decision.arrangement.isSideColumn)
+    #expect(decision.sideCanvas.width * decision.sideCanvas.height > decision.stackedCanvas.width * decision.stackedCanvas.height)
+  }
+
+  @Test func theLargerFittedCanvasWinsAcrossIntermediateWidths() {
+    for width in stride(from: CGFloat(520), through: 1100, by: 60) {
+      for height in [CGFloat(600), 800, 1000, 1200] {
+        for aspect in [four, six, 4.0 / 3.0] {
+          let d = decide(width, height, aspect: aspect, insets: IOSWorkspaceSizing.Insets(), padding: 24)
+          let stacked = d.stackedCanvas.width * d.stackedCanvas.height
+          let side = d.sideCanvas.width * d.sideCanvas.height
+          if d.arrangement == .stacked {
+            #expect(stacked > side)
+          } else {
+            #expect(side * IOSWorkspaceSizing.stackedAdvantage >= stacked)
+          }
+        }
+      }
+    }
+  }
+
+  @Test func tallWindowsStackAndWideShortOnesDoNot() {
+    #expect(decide(700, 1100, aspect: six, insets: IOSWorkspaceSizing.Insets(), padding: 24).arrangement == .stacked)
+    #expect(decide(1100, 620, aspect: four, insets: IOSWorkspaceSizing.Insets(), padding: 24).arrangement.isSideColumn)
+  }
+
+  @Test func columnWidthStaysWithinItsBounds() {
+    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 500) == 340)
+    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 1000) == 340)
+    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 1194) > 400)
+    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 2000) == 440)
+  }
+
+  @Test func neverReturnsACanvasLargerThanTheSpaceItWasGiven() {
+    for (w, h) in [(CGFloat(320), CGFloat(568)), (393, 852), (852, 393), (834, 1194), (1366, 1024)] {
+      for aspect in [four, six] {
+        let d = decide(w, h, aspect: aspect, insets: IOSWorkspaceSizing.Insets(), padding: 16)
+        #expect(d.stackedCanvas.width <= w && d.stackedCanvas.height <= h)
+        #expect(d.sideCanvas.width <= w && d.sideCanvas.height <= h)
+      }
+    }
+  }
+
+  @Test func windowSizeNotTheNavigationBarDecidesTheArrangement() {
+    // The same window and insets give the same answer; nothing in the inputs
+    // depends on whether the navigation bar is currently showing.
+    let a = decide(834, 1194, aspect: six, insets: padInsets, padding: 24)
+    let b = decide(834, 1194, aspect: six, insets: padInsets, padding: 24)
+    #expect(a == b)
+  }
+
+  // MARK: Aspect from the real camera plan
+
+  private func plan(_ detected: Set<Camera>, sizes: [Camera: CGSize] = [:]) -> CameraLayoutPlan {
+    CameraLayoutPlan.build(requestedProfile: .auto, detectedCameras: detected, enabledCameras: detected, naturalSizes: sizes)
+  }
+
+  @Test func fourAndSixCameraPlansGiveTheirOwnAspect() {
+    let size = CGSize(width: 1280, height: 720)
+    let fourSizes = Dictionary(uniqueKeysWithValues: Camera.hw3ClassicOrder.map { ($0, size) })
+    let sixSizes = Dictionary(uniqueKeysWithValues: Camera.hw4SixCamOrder.map { ($0, size) })
+    let fourAspect = IOSWorkspaceSizing.canvasAspect(plan: plan(Set(Camera.hw3ClassicOrder), sizes: fourSizes), expanded: nil, naturalSizes: fourSizes)
+    let sixAspect = IOSWorkspaceSizing.canvasAspect(plan: plan(Set(Camera.hw4SixCamOrder), sizes: sixSizes), expanded: nil, naturalSizes: sixSizes)
+    #expect(abs(fourAspect - 16.0 / 9.0) < 0.001)
+    #expect(abs(sixAspect - 8.0 / 3.0) < 0.001)
+  }
+
+  @Test func aPartialPlanKeepsTheFullCanvasShape() {
+    // Only front and back recorded: the layout still has its four (or six) cells,
+    // so the picture keeps the same shape and missing cells stay black.
+    let size = CGSize(width: 1280, height: 720)
+    let sizes = [Camera.front: size, .back: size]
+    let partial = IOSWorkspaceSizing.canvasAspect(plan: plan([.front, .back], sizes: sizes), expanded: nil, naturalSizes: sizes)
+    #expect(abs(partial - 16.0 / 9.0) < 0.001)
+    // One HW4 side camera tips the plan into six-up even when the rest are missing.
+    let mixed = IOSWorkspaceSizing.canvasAspect(plan: plan([.front, .left], sizes: sizes), expanded: nil, naturalSizes: sizes)
+    #expect(abs(mixed - 8.0 / 3.0) < 0.001)
+  }
+
+  @Test func anExpandedCameraUsesItsOwnFrame() {
+    let sizes = [Camera.front: CGSize(width: 1280, height: 960), .back: CGSize(width: 1280, height: 960)]
+    let aspect = IOSWorkspaceSizing.canvasAspect(plan: plan([.front, .back], sizes: sizes), expanded: .front, naturalSizes: sizes)
+    #expect(abs(aspect - 4.0 / 3.0) < 0.001)
+    // A camera with no known size falls back to the plan.
+    let fallback = IOSWorkspaceSizing.canvasAspect(plan: plan([.front, .back], sizes: sizes), expanded: .back, naturalSizes: [:])
+    #expect(fallback > 0)
+  }
+}
