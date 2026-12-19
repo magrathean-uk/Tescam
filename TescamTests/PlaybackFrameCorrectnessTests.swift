@@ -533,6 +533,81 @@ struct PreviewFrameCacheSettlingTests {
     #expect(otherEpoch == nil)
   }
 
+  // MARK: Scrub decoding (#34)
+
+  @Test func scrubDecodesAtTileSizeAndRestResolvesTheSameSampleAtFullQuality() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let clock = TestClock()
+    let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil, clock: { clock.now })
+    let files: [Camera: URL] = [.front: fixture.front]
+    cache.setDisplaySize(CGSize(width: 128, height: 72), for: .front)
+
+    _ = try await settle(cache, snapshot(epoch: 1, generation: 1, seconds: 40, files: files), cameras: [.front])
+    clock.now += 0.05
+    let scrub = snapshot(epoch: 1, generation: 2, seconds: 10, files: files)
+    var scrubFrame: PreviewFrame?
+    for _ in 0..<400 {
+      if let frame = cache.frame(for: .front, snapshot: scrub, onReady: {}), frame.sampleIndex == 300 { scrubFrame = frame; break }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    let reduced = try #require(scrubFrame)
+    #expect(!reduced.isFullQuality)
+    #expect(reduced.texture.width <= 128)
+
+    // Seeks stop: same sample, native size, same camera and orientation.
+    clock.now += PreviewFrameCache.scrubHoldWindow + 0.05
+    var final: PreviewFrame?
+    for _ in 0..<400 {
+      if let frame = cache.frame(for: .front, snapshot: scrub, onReady: {}) {
+        #expect(frame.sampleIndex == 300)
+        if frame.isFullQuality { final = frame; break }
+      }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    let full = try #require(final)
+    #expect(full.texture.width == 256 && full.texture.height == 144)
+    #expect(FrameNumberedClip.number(of: full.texture) == 300)
+    try await Task.sleep(nanoseconds: 300_000_000)
+    #expect(cache.stats().pendingJobs == 0)
+  }
+
+  @Test func aScrubKeepsAtMostOneRunningAndOneWaitingDecodePerCameraAndSettlesOnTheLastSeek() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let clock = TestClock()
+    let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil, clock: { clock.now })
+    let files: [Camera: URL] = [.front: fixture.front]
+    _ = try await settle(cache, snapshot(epoch: 1, generation: 1, seconds: 40, files: files), cameras: [.front])
+
+    for step in 0..<80 {
+      clock.now += 0.01
+      let seconds = Double((step * 7) % 44)
+      _ = cache.frame(for: .front, snapshot: snapshot(epoch: 1, generation: 2 + step, seconds: seconds, files: files), onReady: {})
+      #expect(cache.stats().pendingJobs <= 2)
+    }
+    #expect(cache.stats().peakPendingJobs <= 2)
+
+    clock.now += PreviewFrameCache.scrubHoldWindow + 0.05
+    let last = snapshot(epoch: 1, generation: 200, seconds: 12, files: files)
+    var final: PreviewFrame?
+    for _ in 0..<400 {
+      if let frame = cache.frame(for: .front, snapshot: last, onReady: {}), frame.isFullQuality, frame.sampleIndex == 360 { final = frame; break }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    let frame = try #require(final)
+    #expect(FrameNumberedClip.number(of: frame.texture) == 360)
+    try await Task.sleep(nanoseconds: 300_000_000)
+    let stats = cache.stats()
+    #expect(stats.pendingJobs == 0)
+    // Nothing decoded for an earlier target took the place of the selected image.
+    #expect(cache.frame(for: .front, snapshot: last, onReady: {}).map { FrameNumberedClip.number(of: $0.texture) } == 360)
+    // Decoded images waiting for upload are gone; what is left is cached textures.
+    #expect(stats.retainedBytes <= 90 * 256 * 144 * 4)
+  }
+
   // MARK: Camera states (#13)
 
   @Test func absentEndedAndUnreadableCamerasShowNoFrameWhileHealthyOnesKeepTheirs() async throws {
@@ -618,5 +693,25 @@ struct CameraPreviewStateTests {
     #expect(big.x == 250 && big.y == 190 && big.width == 100 && big.height == 20)
     let tiny = PreviewStateLabelLayout.rect(tileX: 0, tileY: 0, tileWidth: 50, tileHeight: 50, labelWidth: 100, labelHeight: 20)
     #expect(tiny.width <= 45 && tiny.x >= 0 && tiny.x + tiny.width <= 50)
+  }
+}
+
+struct PreviewDecodeSizeTests {
+  @Test func interactiveBoundFollowsTheTileInCoarseSteps() {
+    #expect(PreviewDecodeSize.interactiveBound(tilePixels: CGSize(width: 640, height: 540)) == CGSize(width: 640, height: 576))
+    #expect(PreviewDecodeSize.interactiveBound(tilePixels: CGSize(width: 641, height: 361)) == CGSize(width: 704, height: 384))
+    #expect(PreviewDecodeSize.interactiveBound(tilePixels: CGSize(width: 20, height: 10)) == CGSize(width: 128, height: 128))
+    #expect(PreviewDecodeSize.interactiveBound(tilePixels: nil) == PreviewDecodeSize.fallbackInteractiveBound)
+    #expect(PreviewDecodeSize.interactiveBound(tilePixels: CGSize(width: 0, height: 100)) == PreviewDecodeSize.fallbackInteractiveBound)
+  }
+
+  @Test func restAlwaysMeansNativeSizeAndNeverScalesUp() {
+    let tile = CGSize(width: 640, height: 540)
+    #expect(PreviewDecodeSize.bound(scrubbing: false, tilePixels: tile) == .zero)
+    #expect(PreviewDecodeSize.bound(scrubbing: true, tilePixels: tile) != .zero)
+    let native = CGSize(width: 1920, height: 1080)
+    #expect(PreviewDecodeSize.effective(bound: CGSize(width: 640, height: 576), native: native) == CGSize(width: 640, height: 576))
+    #expect(PreviewDecodeSize.effective(bound: CGSize(width: 2048, height: 1152), native: native) == .zero)
+    #expect(PreviewDecodeSize.effective(bound: CGSize(width: 640, height: 576), native: nil) == CGSize(width: 640, height: 576))
   }
 }
