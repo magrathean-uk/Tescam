@@ -2,7 +2,7 @@
 
 Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month.patch) from 2026.12.0.
 
-## 2027.1.0 (build 14)
+## 2027.1.1 (build 15)
 
 ### Fixed
 
