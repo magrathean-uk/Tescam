@@ -2223,12 +2223,14 @@ private struct TimelineSelectionTrack: View {
       RoundedRectangle(cornerRadius: 4, style: .continuous)
         .fill(TescamTheme.Colors.accent.opacity(0.95))
         .frame(width: 4, height: 26)
-        .offset(x: CGFloat(reach.left) - 2)
         .overlay(
           RoundedRectangle(cornerRadius: 4, style: .continuous)
             .stroke(TescamTheme.Colors.accent.opacity(0.45), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.16), radius: 2, x: 0, y: 1)
+        // Offset last: an overlay added after `offset` stays at the unmoved
+        // layout frame and draws a second, hollow handle beside the bar.
+        .offset(x: CGFloat(reach.left) - 2)
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(kind == .start ? "Export start" : "Export end")
