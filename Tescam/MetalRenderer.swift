@@ -1198,7 +1198,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     mtkView.colorPixelFormat = .bgra8Unorm
     mtkView.framebufferOnly = false
 
-    guard let lib = MetalRenderer.loadLibrary(device: device),
+    guard let lib = MetalShaderLibrary.load(device: device),
           let vertexFunc = lib.makeFunction(name: "vertex_main"),
           let fragFunc = lib.makeFunction(name: "fragment_main") else { return nil }
 
@@ -1239,23 +1239,6 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     blackTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &blackPixel, bytesPerRow: 4)
 
     super.init()
-  }
-
-  private static func loadLibrary(device: MTLDevice) -> MTLLibrary? {
-    #if SWIFT_PACKAGE
-    let bundle = Bundle.module
-    #else
-    let bundle = Bundle.main
-    #endif
-    guard let url = bundle.url(forResource: "MetalShaders", withExtension: "metal") else {
-      return device.makeDefaultLibrary()
-    }
-    do {
-      let source = try String(contentsOf: url, encoding: .utf8)
-      return try device.makeLibrary(source: source, options: nil)
-    } catch {
-      return device.makeDefaultLibrary()
-    }
   }
 
   func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -1502,36 +1485,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   }
 
   private func aspectFitViewport(tile: MTLViewport, textureWidth: Int, textureHeight: Int) -> MTLViewport {
-    guard textureWidth > 0, textureHeight > 0, tile.width > 0, tile.height > 0 else {
-      return tile
-    }
-
-    let sourceAspect = Double(textureWidth) / Double(textureHeight)
-    let tileAspect = tile.width / tile.height
-
-    if sourceAspect > tileAspect {
-      let fittedHeight = tile.width / sourceAspect
-      let yInset = (tile.height - fittedHeight) / 2
-      return MTLViewport(
-        originX: tile.originX,
-        originY: tile.originY + yInset,
-        width: tile.width,
-        height: fittedHeight,
-        znear: tile.znear,
-        zfar: tile.zfar
-      )
-    } else {
-      let fittedWidth = tile.height * sourceAspect
-      let xInset = (tile.width - fittedWidth) / 2
-      return MTLViewport(
-        originX: tile.originX + xInset,
-        originY: tile.originY,
-        width: fittedWidth,
-        height: tile.height,
-        znear: tile.znear,
-        zfar: tile.zfar
-      )
-    }
+    CameraFitting.aspectFit(tile: tile, textureWidth: textureWidth, textureHeight: textureHeight)
   }
 }
 

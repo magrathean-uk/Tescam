@@ -1659,12 +1659,7 @@ private struct TimelineFrameLayout {
     for camera in plan.renderOrder {
       guard let cell = plan.cellByCamera[camera] else { continue }
       metalBounds[camera] = cell
-      bounds[camera] = CGRect(
-        x: cell.minX,
-        y: plan.canvasSize.height - cell.maxY,
-        width: cell.width,
-        height: cell.height
-      )
+      bounds[camera] = CameraFitting.coreGraphicsRect(fromTopLeft: cell, canvasHeight: plan.canvasSize.height)
     }
 
     return TimelineFrameLayout(
@@ -2302,7 +2297,7 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
   init?() {
     guard let device = MTLCreateSystemDefaultDevice(),
           let queue = device.makeCommandQueue(),
-          let library = Self.loadLibrary(device: device),
+          let library = MetalShaderLibrary.load(device: device),
           let vertexFunc = library.makeFunction(name: "vertex_main"),
           let fragFunc = library.makeFunction(name: "fragment_main") else { return nil }
 
@@ -2448,30 +2443,11 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
   /// Aspect-fit a source texture into a canvas cell, returning the Metal
   /// viewport (top-left origin, matching the canvas cell coordinates).
   private func aspectFitViewport(cell: CGRect, textureWidth: Int, textureHeight: Int) -> MTLViewport {
-    guard textureWidth > 0, textureHeight > 0, cell.width > 0, cell.height > 0 else {
-      return MTLViewport(originX: Double(cell.minX), originY: Double(cell.minY), width: Double(cell.width), height: Double(cell.height), znear: 0, zfar: 1)
-    }
-    let sourceAspect = Double(textureWidth) / Double(textureHeight)
-    let cellAspect = Double(cell.width) / Double(cell.height)
-    if sourceAspect > cellAspect {
-      let fittedHeight = Double(cell.width) / sourceAspect
-      let yInset = (Double(cell.height) - fittedHeight) / 2
-      return MTLViewport(originX: Double(cell.minX), originY: Double(cell.minY) + yInset, width: Double(cell.width), height: fittedHeight, znear: 0, zfar: 1)
-    } else {
-      let fittedWidth = Double(cell.height) * sourceAspect
-      let xInset = (Double(cell.width) - fittedWidth) / 2
-      return MTLViewport(originX: Double(cell.minX) + xInset, originY: Double(cell.minY), width: fittedWidth, height: Double(cell.height), znear: 0, zfar: 1)
-    }
-  }
-
-  private static func loadLibrary(device: MTLDevice) -> MTLLibrary? {
-    let bundle = Bundle.main
-    guard let url = bundle.url(forResource: "MetalShaders", withExtension: "metal"),
-          let source = try? String(contentsOf: url, encoding: .utf8),
-          let library = try? device.makeLibrary(source: source, options: nil) else {
-      return device.makeDefaultLibrary()
-    }
-    return library
+    let fitted = CameraFitting.aspectFit(cell: cell, textureWidth: textureWidth, textureHeight: textureHeight)
+    return MTLViewport(
+      originX: Double(fitted.minX), originY: Double(fitted.minY),
+      width: Double(fitted.width), height: Double(fitted.height), znear: 0, zfar: 1
+    )
   }
 }
 
@@ -3023,28 +2999,7 @@ nonisolated private enum ExportOverlayDrawing {
   }
 
   static func routePoints(from timeline: TelemetryTimeline) -> [TelemetryRoutePoint] {
-    var points: [TelemetryRoutePoint] = []
-    points.reserveCapacity(min(240, timeline.frames.count))
-    var lastWholeSecond = -1
-    var lastCoordinate: TelemetryCoordinate?
-    for frame in timeline.frames {
-      let seconds = Int((frame.timestampMs / 1000.0).rounded(.down))
-      guard seconds != lastWholeSecond else { continue }
-      lastWholeSecond = seconds
-      let coordinate = TelemetryCoordinate(latitude: frame.sei.latitudeDeg, longitude: frame.sei.longitudeDeg)
-      guard coordinate.isUsable, coordinate != lastCoordinate else { continue }
-      lastCoordinate = coordinate
-      points.append(
-        TelemetryRoutePoint(
-          id: points.count,
-          seconds: frame.timestampMs / 1000.0,
-          coordinate: coordinate,
-          speedKmh: Double(frame.sei.vehicleSpeedMps) * 3.6,
-          headingDeg: frame.sei.headingDeg
-        )
-      )
-    }
-    return points
+    CameraFitting.routePoints(from: timeline)
   }
 
   private static func drawRouteMap(

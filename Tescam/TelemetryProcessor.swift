@@ -7,31 +7,7 @@ nonisolated enum TelemetryProcessor {
   /// Builds a deduplicated route from a parsed telemetry timeline. Skips frames
   /// inside the same whole second and frames whose coordinate did not move.
   static func routePoints(from timeline: TelemetryTimeline) -> [TelemetryRoutePoint] {
-    var points: [TelemetryRoutePoint] = []
-    points.reserveCapacity(min(240, timeline.frames.count))
-    var lastWholeSecond = -1
-    var lastCoordinate: TelemetryCoordinate?
-    for frame in timeline.frames {
-      let seconds = Int((frame.timestampMs / 1000.0).rounded(.down))
-      guard seconds != lastWholeSecond else { continue }
-      lastWholeSecond = seconds
-      let coordinate = TelemetryCoordinate(
-        latitude: frame.sei.latitudeDeg,
-        longitude: frame.sei.longitudeDeg
-      )
-      guard coordinate.isUsable, coordinate != lastCoordinate else { continue }
-      lastCoordinate = coordinate
-      points.append(
-        TelemetryRoutePoint(
-          id: points.count,
-          seconds: frame.timestampMs / 1000.0,
-          coordinate: coordinate,
-          speedKmh: Double(frame.sei.vehicleSpeedMps) * 3.6,
-          headingDeg: frame.sei.headingDeg
-        )
-      )
-    }
-    return points
+    CameraFitting.routePoints(from: timeline)
   }
 
   /// Compact one-line telemetry overlay text. Returns empty when no SEI frame is available.

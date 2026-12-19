@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C41F00012F8A000000000002 /* CameraFitting.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41F00012F8A000000000001 /* CameraFitting.swift */; };
+		C41F00012F8A000000000003 /* CameraFitting.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41F00012F8A000000000001 /* CameraFitting.swift */; };
 		ACBBF3DE7BB8D04E0772F114 /* MagratheanTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 0B02B13249EC4F6C5DEA0431 /* MagratheanTelemetry */; };
 		66DCA4C8D1BE482FEBC0738D /* MagratheanTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 65CF5C53818DE3026DBCD375 /* MagratheanTelemetry */; };
 		0D99B7AF17EAC3FC2DE17FE4 /* MetalRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685432F3526330073314B /* MetalRenderer.swift */; };
@@ -111,6 +113,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		C41F00012F8A000000000001 /* CameraFitting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraFitting.swift; sourceTree = "<group>"; };
 		3027438A524246CA2FBF0C46 /* Tescam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tescam.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3615C866A634FF23B9D53ACE /* Tescam_iPad.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Tescam_iPad.entitlements; sourceTree = "<group>"; };
 		508F32862F35259D005B7A80 /* Tescam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tescam.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -296,6 +299,7 @@
 				53FEA6CD4150968355138666 /* IPadMain.swift */,
 				3615C866A634FF23B9D53ACE /* Tescam_iPad.entitlements */,
 				5B832DA43FCA85C989EFF678 /* TelemetryProcessor.swift */,
+				C41F00012F8A000000000001 /* CameraFitting.swift */,
 				7A1C0DE5B30F4A6E9D2C4F10 /* TelemetryReading.swift */,
 				BFC3905691B5A214C7F12DC6 /* SourceStore.swift */,
 				8CE32C56909B9153D7E4AD3E /* DomainContract.swift */,
@@ -522,6 +526,7 @@
 				B37D01012F7C000000000004 /* MagraTypeAndMotion.swift in Sources */,
 				8878B92A5590887F535BD892 /* IPadMain.swift in Sources */,
 				31E19FA2404A5A723BC406D1 /* TelemetryProcessor.swift in Sources */,
+				C41F00012F8A000000000002 /* CameraFitting.swift in Sources */,
 				7A1C0DE5B30F4A6E9D2C4F11 /* TelemetryReading.swift in Sources */,
 				B3749F963B09DDA60FA98763 /* SourceStore.swift in Sources */,
 				3511B676858F49141F09DA72 /* DomainContract.swift in Sources */,
@@ -566,6 +571,7 @@
 				CDDBB87778F9005CECFA36F5 /* PlatformFileAccess.swift in Sources */,
 				945262A252D4EA95FA645B73 /* TescamTelemetry.swift in Sources */,
 				B4FFA09213F66C171AF20512 /* TelemetryProcessor.swift in Sources */,
+				C41F00012F8A000000000003 /* CameraFitting.swift in Sources */,
 				7A1C0DE5B30F4A6E9D2C4F12 /* TelemetryReading.swift in Sources */,
 				5471D882A47D8B38EC261269 /* SourceStore.swift in Sources */,
 				E4DBEAA7CC625E472AC80EEC /* DomainContract.swift in Sources */,
