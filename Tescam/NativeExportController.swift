@@ -1907,6 +1907,12 @@ nonisolated struct ExportSampleHold {
   /// the slowest accepted export rate (12 fps).
   static let fallbackInterval = 1.0 / 12.0
 
+  /// Normal end grace (fixtures/domain/end_grace.json): once a clip ends or
+  /// fails, its last sample is held this much longer as an ordinary hold, so
+  /// per-camera duration differences of tens of milliseconds never show a
+  /// black frame. Past it the cell is black and the interval is reported.
+  static let normalEndGrace = 0.25
+
   private(set) var lastPTS: Double?
   private(set) var interval: Double?
   private(set) var ending: Ending = .none
@@ -1927,7 +1933,7 @@ nonisolated struct ExportSampleHold {
   /// Seconds up to which the held sample is valid; nil while still reading.
   var coverageEnd: Double? {
     guard ending != .none, let lastPTS else { return nil }
-    return lastPTS + (interval ?? Self.fallbackInterval)
+    return lastPTS + (interval ?? Self.fallbackInterval) + Self.normalEndGrace
   }
 
   func covers(_ target: Double) -> Bool {
@@ -1982,7 +1988,7 @@ nonisolated struct ExportCoverageGap: Equatable {
     localStart: Double,
     localEnd: Double,
     renderStart: Double,
-    tolerance: Double = 0.25
+    tolerance: Double = ExportSampleHold.normalEndGrace
   ) -> [ExportCoverageGap] {
     var result: [ExportCoverageGap] = []
     for camera in cameras {
@@ -1994,7 +2000,7 @@ nonisolated struct ExportCoverageGap: Equatable {
         reason = .unreadable
       } else if let duration = set.cameraDurations[camera], duration < set.duration - tolerance {
         reason = .ended
-        coveredUntil = max(0, duration)
+        coveredUntil = max(0, duration) + tolerance
       } else {
         continue
       }
@@ -2680,7 +2686,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     let expectedEnd = set.map { $0.duration(for: request.camera) ?? $0.duration } ?? 0
     if loss == .unreadable {
       stats.unreadableSources.insert(request.url)
-    } else if case .ended(let at) = loss, at >= expectedEnd - 0.25 {
+    } else if case .ended(let at) = loss, at >= expectedEnd - 0.001 {
       return
     }
     guard stats.sourceLosses[request.url] == nil else { return }
@@ -2753,7 +2759,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       enabledCameras.contains(camera) && set.file(for: camera) != nil ? camera : nil
     }
     if let camera = drawFocusCamera, let url = set.file(for: camera) {
-      if let duration = set.duration(for: camera), localSeconds >= duration {
+      if let duration = set.duration(for: camera), localSeconds >= duration + ExportSampleHold.normalEndGrace {
         return ([], drawFocusCamera, focusRect)
       }
       return ([FrameImageRequest(camera: camera, url: url, seconds: localSeconds, rect: focusRect)], drawFocusCamera, focusRect)
@@ -2764,7 +2770,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       guard enabledCameras.contains(camera),
             let rect = layout.boundsByCamera[camera],
             let url = set.file(for: camera) else { continue }
-      if let duration = set.duration(for: camera), localSeconds >= duration { continue }
+      if let duration = set.duration(for: camera), localSeconds >= duration + ExportSampleHold.normalEndGrace { continue }
       requests.append(FrameImageRequest(camera: camera, url: url, seconds: localSeconds, rect: rect))
     }
     return (requests, nil, focusRect)

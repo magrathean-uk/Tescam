@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -94,9 +95,17 @@ SHORT_STREAM_TAIL_POLICY = "black-after-eof"
 # container rounding, not an early end.
 COVERAGE_TOLERANCE_SECONDS = 0.25
 
+# Normal end grace (#13, shared with the app's ``ExportSampleHold`` and
+# fixtures/domain/end_grace.json): a camera whose stream ends early holds its
+# last picture for this many seconds past its own end as an ordinary sample
+# hold (clip sets routinely differ by tens of milliseconds per camera). Beyond
+# it the cell is black and the interval is reported. Truncated streams follow
+# the same rule from where decoding stopped.
+NORMAL_END_GRACE_SECONDS = 0.25
+
 
 def _clock(seconds: float) -> str:
-    tenths = int(round(max(0.0, seconds) * 10))
+    tenths = int(math.floor(max(0.0, seconds) * 10 + 0.5))
     whole = tenths // 10
     return f"{whole // 60}:{whole % 60:02d}.{tenths % 10}"
 
@@ -106,7 +115,7 @@ def coverage_gaps(
     cameras: Sequence[Camera],
     clip_readability: Dict[Path, bool],
     clip_durations: Dict[Path, float],
-    tolerance: float = COVERAGE_TOLERANCE_SECONDS,
+    tolerance: float = NORMAL_END_GRACE_SECONDS,
 ) -> List[CoverageGap]:
     """Where each camera has no valid picture, on the output movie's clock.
 
@@ -130,7 +139,7 @@ def coverage_gaps(
                 if duration is None or duration >= selected.duration - tolerance:
                     continue
                 reason = "ended"
-                covered_until = max(0.0, duration)
+                covered_until = max(0.0, duration) + tolerance
             black_from = max(selected.trim_start, covered_until)
             if selected.trim_end - black_from <= 0.001:
                 continue
@@ -553,7 +562,8 @@ def build_part_command(
             # camera runs at the part rate whatever its own rate.
             filter_parts.append(
                 "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p[bg{i}];"
-                "[{i}:v]trim=start={ts}:end={te},setpts=PTS-STARTPTS,fps={fps},{fit},format=yuv420p[raw{i}];"
+                "[{i}:v]trim=start={ts}:end={te},setpts=PTS-STARTPTS,fps={fps},"
+                "tpad=stop_mode=clone:stop_duration={grace},{fit},format=yuv420p[raw{i}];"
                 "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0,setsar=1[{label}]".format(
                     w=cell.width,
                     h=cell.height,
@@ -563,6 +573,7 @@ def build_part_command(
                     ts=trim_start,
                     te=trim_end,
                     fit=fit,
+                    grace=_fmt_float(NORMAL_END_GRACE_SECONDS),
                     label=label,
                 )
             )

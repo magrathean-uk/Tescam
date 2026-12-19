@@ -26,14 +26,15 @@ struct ExportCoverageTests {
     hold.recordSample(pts: 0.8, duration: 0.1)
     hold.recordSample(pts: 0.9, duration: 0.1)
     hold.markEnded(failed: false)
-    #expect(hold.coverageEnd == 1.0)
-    #expect(hold.covers(0.99))
-    #expect(!hold.covers(1.0))
+    // Last sample ends at 1.0, plus the 0.25 s normal end grace.
+    #expect(abs((hold.coverageEnd ?? 0) - 1.25) < 1e-9)
+    #expect(hold.covers(1.2))
+    #expect(!hold.covers(1.25))
     guard case .ended(let at)? = hold.loss(at: 1.5) else {
       Issue.record("expected an ended loss")
       return
     }
-    #expect(abs(at - 1.0) < 1e-9)
+    #expect(abs(at - 1.25) < 1e-9)
   }
 
   @Test func failedClipReportsFailureNotEnd() {
@@ -42,19 +43,19 @@ struct ExportCoverageTests {
     hold.recordSample(pts: 2.04, duration: nil)
     hold.markEnded(failed: true)
     // Duration falls back to the spacing of the last two samples.
-    #expect(abs((hold.coverageEnd ?? 0) - 2.08) < 1e-9)
+    #expect(abs((hold.coverageEnd ?? 0) - 2.33) < 1e-9)
     guard case .failed(let at)? = hold.loss(at: 3) else {
       Issue.record("expected a failed loss")
       return
     }
-    #expect(abs(at - 2.08) < 1e-9)
+    #expect(abs(at - 2.33) < 1e-9)
   }
 
   @Test func singleSampleWithoutDurationUsesSlowestAcceptedRate() {
     var hold = ExportSampleHold()
     hold.recordSample(pts: 0, duration: nil)
     hold.markEnded(failed: false)
-    #expect(abs((hold.coverageEnd ?? 0) - 1.0 / 12.0) < 1e-9)
+    #expect(abs((hold.coverageEnd ?? 0) - (1.0 / 12.0 + 0.25)) < 1e-9)
   }
 
   @Test func endedClipWithNoSamplesCoversNothing() {
@@ -97,8 +98,67 @@ struct ExportCoverageTests {
   @Test func shortCameraGapRunsFromItsEndToTheClipEnd() {
     let clip = set("a", duration: 10, cameras: [.front: 10, .back: 6])
     let gaps = ExportCoverageGap.gaps(in: clip, cameras: [.front, .back], localStart: 0, localEnd: 10, renderStart: 100)
-    #expect(gaps == [ExportCoverageGap(camera: .back, start: 106, end: 110, reason: .ended)])
-    #expect(gaps[0].message == "Back camera ended early: black from 1:46.0 to 1:50.0.")
+    #expect(gaps == [ExportCoverageGap(camera: .back, start: 106.25, end: 110, reason: .ended)])
+    #expect(gaps[0].message == "Back camera ended early: black from 1:46.3 to 1:50.0.")
+  }
+
+  @Test func sharedEndGraceFixtureMatchesTheCLI() throws {
+    struct Case: Decodable {
+      let name: String
+      let setDuration: Double
+      let cameraDuration: Double
+      let trimStart: Double
+      let trimEnd: Double
+      let blackFrom: Double?
+      enum CodingKeys: String, CodingKey {
+        case name
+        case setDuration = "set_duration"
+        case cameraDuration = "camera_duration"
+        case trimStart = "trim_start"
+        case trimEnd = "trim_end"
+        case blackFrom = "black_from"
+      }
+    }
+    struct Fixture: Decodable {
+      let graceSeconds: Double
+      let cases: [Case]
+      enum CodingKeys: String, CodingKey {
+        case graceSeconds = "grace_seconds"
+        case cases
+      }
+    }
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("fixtures/domain/end_grace.json")
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    #expect(fixture.graceSeconds == ExportSampleHold.normalEndGrace)
+    for item in fixture.cases {
+      let clip = set("a", duration: item.setDuration, cameras: [.back: item.cameraDuration])
+      let gaps = ExportCoverageGap.gaps(
+        in: clip, cameras: [.back], localStart: item.trimStart, localEnd: item.trimEnd, renderStart: 0
+      )
+      if let blackFrom = item.blackFrom {
+        #expect(gaps.count == 1, "\(item.name)")
+        #expect(abs((gaps.first?.start ?? -1) - (blackFrom - item.trimStart)) < 1e-9, "\(item.name): start")
+        #expect(abs((gaps.first?.end ?? -1) - (item.trimEnd - item.trimStart)) < 1e-9, "\(item.name): end")
+      } else {
+        #expect(gaps.isEmpty, "\(item.name)")
+      }
+    }
+  }
+
+  @Test func cameraSlightlyShortIsHeldAndOneSecondShortIsBlackAfterTheGrace() {
+    var hold = ExportSampleHold()
+    // 0.05 s short of a 10 s clip: last sample ends at 9.95.
+    hold.recordSample(pts: 9.9, duration: 0.05)
+    hold.markEnded(failed: false)
+    #expect(hold.loss(at: 9.99) == nil)
+    var short = ExportSampleHold()
+    // 1.0 s short: last sample ends at 9.0, black from 9.25.
+    short.recordSample(pts: 8.95, duration: 0.05)
+    short.markEnded(failed: false)
+    #expect(short.loss(at: 9.2) == nil)
+    #expect(short.loss(at: 9.25) != nil)
   }
 
   @Test func gapIsClippedToTheTrimmedWindow() {
@@ -111,7 +171,7 @@ struct ExportCoverageTests {
     #expect(before.isEmpty)
     // Local 4..<9 straddles the end at 6.
     let straddle = ExportCoverageGap.gaps(in: clip, cameras: [.back], localStart: 4, localEnd: 9, renderStart: 10)
-    #expect(straddle == [ExportCoverageGap(camera: .back, start: 12, end: 15, reason: .ended)])
+    #expect(straddle == [ExportCoverageGap(camera: .back, start: 12.25, end: 15, reason: .ended)])
   }
 
   @Test func absentAndUnreadableCamerasAreBlackForTheWholeSegment() {
@@ -154,7 +214,7 @@ struct ExportCoverageTests {
     )
     let plan = try ExportPlan(request: request)
     let summary = ExportPreflight().summary(for: plan)
-    #expect(summary.warnings.contains { $0.message == "Back camera ended early: black from 0:06.0 to 0:10.0." })
+    #expect(summary.warnings.contains { $0.message == "Back camera ended early: black from 0:06.3 to 0:10.0." })
   }
 
   // MARK: Driven exports
@@ -264,19 +324,19 @@ struct ExportCoverageTests {
       for camera in healthy {
         #expect((frame.tiles[camera] ?? 0) > 60, "\(camera) at \(frame.time)")
       }
-      // Both short cameras end at 1.0 s; leave one sample of margin.
+      // Both short cameras end at 1.0 s and are held for the 0.25 s end grace.
       if frame.time < 0.85 {
         #expect((frame.tiles[.front] ?? 0) > 60, "front at \(frame.time)")
         #expect((frame.tiles[.back] ?? 0) > 60, "back at \(frame.time)")
       }
-      if frame.time > 1.15 {
+      if frame.time > 1.4 {
         #expect((frame.tiles[.front] ?? 255) < 30, "front must be black at \(frame.time)")
         #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
       }
     }
     // The log names the cameras whose coverage was lost.
     let log = controller.log
-    #expect(log.contains("Back camera ended early: black from 0:01.0 to 0:02.0."))
+    #expect(log.contains("Back camera ended early: black from 0:01.3 to 0:02.0."))
     #expect(log.contains("Front camera in clip synthetic_0"))
   }
 

@@ -6,6 +6,7 @@ playing, and the output keeps the full part duration.
 """
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ import unittest
 from tescam_cli.composer import (
     CoverageGap,
     RenderCoverageGaps,
+    NORMAL_END_GRACE_SECONDS,
     coverage_gaps,
     compose,
 )
@@ -120,7 +122,8 @@ class ShortStreamTailTests(unittest.TestCase):
             cells = layout.cell_by_camera
             for at in (0.5, 1.5):
                 self.assertGreater(tile_brightness(output, at, cells[Camera.BACK]), 40, f"back at {at}")
-            for at in (2.2, 3.0, 3.9):
+            self.assertGreater(tile_brightness(output, 2.15, cells[Camera.BACK]), 40, "held inside the grace")
+            for at in (2.5, 3.0, 3.9):
                 self.assertLess(tile_brightness(output, at, cells[Camera.BACK]), 25, f"back stale at {at}")
             for at in (0.5, 2.5, 3.9):
                 self.assertGreater(tile_brightness(output, at, cells[Camera.FRONT]), 40, f"front at {at}")
@@ -129,8 +132,31 @@ class ShortStreamTailTests(unittest.TestCase):
             gaps = [event for event in collector.events if isinstance(event, RenderCoverageGaps)]
             self.assertEqual(len(gaps), 1)
             described = [gap.describe() for gap in gaps[0].gaps]
-            self.assertIn("back camera ended early (clip 2026-01-01_00-00-00): black from 0:02.0 to 0:04.0.", described)
+            self.assertIn("back camera ended early (clip 2026-01-01_00-00-00): black from 0:02.3 to 0:04.0.", described)
             self.assertTrue(any(text.startswith("left_repeater camera has no clip") for text in described))
+
+    def test_camera_slightly_short_is_held_and_one_second_short_is_black_after_the_grace(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back, right = root / "front.mp4", root / "back.mp4", root / "right.mp4"
+            make_clip(front, 4, "25")
+            make_clip(back, 3.95, "25")   # 0.05 s short: held to the end
+            make_clip(right, 3, "25")     # 1.0 s short: black after 3.25 s
+            output, layout, collector = self.render(
+                root, {Camera.FRONT: front, Camera.BACK: back, Camera.RIGHT_REPEATER: right},
+                fps=25.0, trim_start=0.0, trim_end=4.0, set_duration=4.0,
+            )
+            cells = layout.cell_by_camera
+            self.assertAlmostEqual(probe_stream(output)["duration"], 4.0, delta=0.05)
+            for at in (3.5, 3.9):
+                self.assertGreater(tile_brightness(output, at, cells[Camera.BACK]), 40, f"back held at {at}")
+            self.assertGreater(tile_brightness(output, 3.15, cells[Camera.RIGHT_REPEATER]), 40, "right held inside grace")
+            for at in (3.5, 3.9):
+                self.assertLess(tile_brightness(output, at, cells[Camera.RIGHT_REPEATER]), 25, f"right at {at}")
+            gaps = [event for event in collector.events if isinstance(event, RenderCoverageGaps)]
+            described = [gap.describe() for gap in gaps[0].gaps]
+            self.assertFalse(any(text.startswith("back camera") for text in described))
+            self.assertIn("right_repeater camera ended early (clip 2026-01-01_00-00-00): black from 0:03.3 to 0:04.0.", described)
 
     def test_camera_that_ended_before_the_trim_start_is_black_for_the_whole_part(self):
         with TemporaryDirectory() as temp:
@@ -167,7 +193,7 @@ class CoverageGapTests(unittest.TestCase):
             self.assertEqual(
                 gaps,
                 [
-                    CoverageGap(Camera.BACK, "a", 6.0, 10.0, "ended"),
+                    CoverageGap(Camera.BACK, "a", 6.25, 10.0, "ended"),
                     CoverageGap(Camera.BACK, "b", 10.0, 20.0, "absent"),
                 ],
             )
@@ -181,7 +207,28 @@ class CoverageGapTests(unittest.TestCase):
             selected = self.selected(root, {Camera.FRONT: front, Camera.BACK: back}, trim_start=4.0, trim_end=9.0)
             readable = {back: True, front: True}
             gaps = coverage_gaps([selected], [Camera.FRONT, Camera.BACK], readable, {front: 9.9, back: 6.0})
-            self.assertEqual(gaps, [CoverageGap(Camera.BACK, "a", 2.0, 5.0, "ended")])
+            self.assertEqual(gaps, [CoverageGap(Camera.BACK, "a", 2.25, 5.0, "ended")])
+
+    def test_shared_end_grace_fixture(self):
+        fixture = json.loads((Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "end_grace.json").read_text())
+        self.assertEqual(fixture["grace_seconds"], NORMAL_END_GRACE_SECONDS)
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            back = root / "back.mp4"
+            back.write_bytes(b"x")
+            for case in fixture["cases"]:
+                with self.subTest(case["name"]):
+                    selected = self.selected(
+                        root, {Camera.BACK: back}, duration=case["set_duration"],
+                        trim_start=case["trim_start"], trim_end=case["trim_end"],
+                    )
+                    gaps = coverage_gaps([selected], [Camera.BACK], {back: True}, {back: case["camera_duration"]})
+                    if case["black_from"] is None:
+                        self.assertEqual(gaps, [])
+                    else:
+                        self.assertEqual(len(gaps), 1)
+                        self.assertAlmostEqual(gaps[0].start, case["black_from"] - case["trim_start"], places=6)
+                        self.assertAlmostEqual(gaps[0].end, case["trim_end"] - case["trim_start"], places=6)
 
     def test_unreadable_clip_is_black_for_the_whole_part(self):
         with TemporaryDirectory() as temp:

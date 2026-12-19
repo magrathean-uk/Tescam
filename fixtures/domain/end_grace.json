@@ -1,0 +1,15 @@
+{
+  "description": "Normal end grace shared by the native app (ExportSampleHold.normalEndGrace, ExportCoverageGap) and the CLI (NORMAL_END_GRACE_SECONDS, coverage_gaps, tpad before the black overlay). A camera whose stream ends early holds its last sample for grace_seconds past its own end as a normal hold; beyond that the cell is black from camera_end + grace_seconds to the end of the exported window and that interval is reported. black_from is in clip-set local seconds, null when nothing is black. Hand-authored; verified by tests.test_export_endpoints and ExportCoverageTests.",
+  "schema_version": 1,
+  "grace_seconds": 0.25,
+  "cases": [
+    {"name": "full_length", "set_duration": 60.0, "camera_duration": 60.0, "trim_start": 0.0, "trim_end": 60.0, "black_from": null},
+    {"name": "tens_of_ms_short_is_held", "set_duration": 60.03, "camera_duration": 59.98, "trim_start": 0.0, "trim_end": 60.03, "black_from": null},
+    {"name": "0.05_short_is_held", "set_duration": 10.0, "camera_duration": 9.95, "trim_start": 0.0, "trim_end": 10.0, "black_from": null},
+    {"name": "exactly_grace_short_is_held", "set_duration": 10.0, "camera_duration": 9.75, "trim_start": 0.0, "trim_end": 10.0, "black_from": null},
+    {"name": "1.0_short_is_black_after_grace", "set_duration": 10.0, "camera_duration": 9.0, "trim_start": 0.0, "trim_end": 10.0, "black_from": 9.25},
+    {"name": "trim_inside_camera_coverage", "set_duration": 10.0, "camera_duration": 6.0, "trim_start": 2.0, "trim_end": 5.0, "black_from": null},
+    {"name": "trim_straddles_grace_end", "set_duration": 10.0, "camera_duration": 6.0, "trim_start": 4.0, "trim_end": 9.0, "black_from": 6.25},
+    {"name": "trim_after_camera_end", "set_duration": 10.0, "camera_duration": 6.0, "trim_start": 7.0, "trim_end": 9.0, "black_from": 7.0}
+  ]
+}
