@@ -727,8 +727,7 @@ private actor PreviewImageGeneratorBox {
     var size: CGSize?
     if let track = try? await asset.loadTracks(withMediaType: .video).first,
        let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
-      let rect = CGRect(origin: .zero, size: natural).applying(transform)
-      size = CGSize(width: abs(rect.width), height: abs(rect.height))
+      size = PreviewOrientation.presentationSize(natural: natural, transform: transform)
     }
     native = .some(size)
     return size
@@ -763,7 +762,7 @@ private actor PreviewImageGeneratorBox {
 ///
 /// Every `reposition`/`tearDown` starts a new generation. Frames decoded under
 /// an older generation are discarded, never published.
-private final class SequentialCameraDecoder {
+final class SequentialCameraDecoder {
   /// Where the reader's stream stopped before the caller's target: it ran out
   /// of samples (`ended`) or the reader failed (`failed`). Times are the end of
   /// the last sample that was decoded.
@@ -787,7 +786,7 @@ private final class SequentialCameraDecoder {
 
   // Decode-thread-only state.
   private var reader: AVAssetReader?
-  private var output: AVAssetReaderTrackOutput?
+  private var output: AVAssetReaderOutput?
   private var readerURL: URL?
   private var pending: CMSampleBuffer?
   private var lastPTS: Double?
@@ -959,7 +958,29 @@ private final class SequentialCameraDecoder {
       kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
       kCVPixelBufferMetalCompatibilityKey as String: true
     ]
-    let newOutput = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+    let newOutput: AVAssetReaderOutput
+    if let geometry = loadGeometry(track), !PreviewOrientation.isUpright(geometry.transform) {
+      // Stored pixels are not upright: apply the track transform once here, so
+      // continuous playback matches the seek image (which AVAssetImageGenerator
+      // already turns upright) in orientation, mirroring and size.
+      let composition = AVMutableVideoComposition()
+      composition.renderSize = PreviewOrientation.presentationSize(natural: geometry.natural, transform: geometry.transform)
+      let frameDuration = geometry.minFrameDuration.isValid && geometry.minFrameDuration.seconds > 0
+        ? geometry.minFrameDuration
+        : CMTime(value: 1, timescale: 30)
+      composition.frameDuration = frameDuration
+      let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+      layer.setTransform(PreviewOrientation.normalizedTransform(natural: geometry.natural, transform: geometry.transform), at: .zero)
+      let instruction = AVMutableVideoCompositionInstruction()
+      instruction.timeRange = geometry.timeRange
+      instruction.layerInstructions = [layer]
+      composition.instructions = [instruction]
+      let compositionOutput = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: settings)
+      compositionOutput.videoComposition = composition
+      newOutput = compositionOutput
+    } else {
+      newOutput = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+    }
     newOutput.alwaysCopiesSampleData = false
     guard newReader.canAdd(newOutput) else { return }
     newReader.add(newOutput)
@@ -973,6 +994,19 @@ private final class SequentialCameraDecoder {
     reader = newReader
     output = newOutput
     readerURL = url
+  }
+
+  private func loadGeometry(_ track: AVAssetTrack) -> (natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)? {
+    let semaphore = DispatchSemaphore(value: 0)
+    var result: (natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)?
+    Task.detached(priority: .userInitiated) {
+      if let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange) {
+        result = (loaded.0, loaded.1, loaded.2, loaded.3)
+      }
+      semaphore.signal()
+    }
+    semaphore.wait()
+    return result
   }
 
   private func loadFirstVideoTrack(_ asset: AVURLAsset) -> AVAssetTrack? {
