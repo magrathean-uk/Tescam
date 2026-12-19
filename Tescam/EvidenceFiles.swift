@@ -1037,3 +1037,34 @@ nonisolated enum EvidenceExporter {
     }
   }
 }
+
+// MARK: - Sidecar files (poster, report)
+
+/// Writes one file through a hidden temp name next to its final name and moves
+/// it into place without replacing anything, like the movie and the evidence
+/// files: an earlier run's file is never overwritten and a failed write never
+/// leaves a truncated file under the final name.
+nonisolated enum ExportSidecarFile {
+  struct Conflict: LocalizedError {
+    let name: String
+    var errorDescription: String? { "\(name) already exists and was not replaced." }
+  }
+
+  static func write(to finalURL: URL, _ body: (URL) throws -> Void) throws {
+    let tempURL = finalURL.deletingLastPathComponent()
+      .appendingPathComponent(".\(finalURL.lastPathComponent).\(UUID().uuidString).tmp")
+    // Refuse early so a slow render is not wasted on a name that is taken.
+    if FileManager.default.fileExists(atPath: finalURL.path) { throw Conflict(name: finalURL.lastPathComponent) }
+    do {
+      try body(tempURL)
+      guard renamex_np(tempURL.path, finalURL.path, UInt32(RENAME_EXCL)) == 0 else {
+        let code = errno
+        if code == EEXIST { throw Conflict(name: finalURL.lastPathComponent) }
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: tempURL)
+      throw error
+    }
+  }
+}

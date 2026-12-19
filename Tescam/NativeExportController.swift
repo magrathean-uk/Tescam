@@ -1410,7 +1410,7 @@ final class NativeExportController: ObservableObject {
           set: context.set,
           cameraOverride: plan.cameraTrack.camera(at: plan.trimStartSeconds)
         )
-        try writePNG(from: buffer, to: screenshotURL)
+        try ExportSidecarFile.write(to: screenshotURL) { try writePNG(from: buffer, to: $0) }
         appendStructuredLogEvent("export_screenshot_written", fields: ["path": screenshotURL.path])
       } catch {
         appendStructuredLogEvent("export_screenshot_failed", fields: ["message": error.localizedDescription])
@@ -1420,7 +1420,7 @@ final class NativeExportController: ObservableObject {
     if plan.overlayOptions.includeReport {
       let reportURL = outputBase.appendingPathExtension("report.pdf")
       do {
-        try writeReport(plan: plan, to: reportURL)
+        try ExportSidecarFile.write(to: reportURL) { try writeReport(plan: plan, to: $0) }
         appendStructuredLogEvent("export_report_written", fields: ["path": reportURL.path])
       } catch {
         appendStructuredLogEvent("export_report_failed", fields: ["message": error.localizedDescription])
