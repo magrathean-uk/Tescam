@@ -1,5 +1,23 @@
 # Tescam — Current App Store Connect Release
 
+## 2027.1.1 (build 15), submitted 19 December 2026
+
+- 2027.1.0 build 13 (approved, `PENDING_DEVELOPER_RELEASE`, manual release) was released on both platforms on 19 December 2026 at about 22:45 GMT on G's "ship". Read back `READY_FOR_SALE`.
+- Build 14 (2027.1.0, iOS `fbc77b57-8595-4589-8373-f933a4c482d1`, macOS `a6cff2e2-2f7f-4a83-ae82-0f2a86d454cd`) was uploaded first but could not be attached: the API does not change the build of a version pending developer release. It is unused.
+- 2027.1.1 carries the fixes for issues #11 to #41, archived from `6f43f6c` and uploaded with `asc builds upload`. Release type `AFTER_APPROVAL`. Metadata copied from 2027.1.0; What's New (en-GB) set on both platforms.
+- Read back 19 December 2026 22:54 GMT: both versions `WAITING_FOR_REVIEW`.
+
+| | iOS and iPadOS | macOS |
+| --- | --- | --- |
+| Version ID | `11d277d0-4dbb-4456-8718-8cba8285c572` | `dd8c0732-11e9-41a7-8c1e-17373e9070a5` |
+| Build ID (15, `VALID`) | `251830e5-283e-4434-8b3a-c38cd06bffe5` | `86890621-bc5b-4b60-8214-6c42e2d00773` |
+| Localization ID (`en-GB`) | `05107c93-2bf6-4f7a-b501-24a44abdc1b2` | `3c0c173a-5a79-4942-aa44-87f682ec9559` |
+| Review submission ID | `5a3b6ff9-a308-4a09-9f44-b7ecdabb5b03` | `3bd8f16e-1667-45df-8a51-9809b6215a33` |
+
+dSYMs for build 15 are not yet in GlitchTip: the 1Password agents service-account token was rejected and the old item reference contains parentheses that `op` refuses. The archives are kept for the upload.
+
+## Earlier record (1.1)
+
 App Store Connect readback on 1 December 2026 confirmed Tescam 1.1, build 9, was available on iOS, iPadOS and macOS. Read the identifiers back from ASC before any
 future mutation because version, build, localization, screenshot-set, and review-submission IDs are
 environment-specific.
