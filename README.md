@@ -46,6 +46,7 @@ For the app, install it from the App Store, or open `Tescam.xcodeproj` in Xcode 
 - Native export with optional timestamp, speed, Autopilot, pedal, steering, heading and route overlays when telemetry is present.
 - Optional evidence files with each export: a manifest with SHA-256 hashes, a telemetry CSV and a GPX track ([details](docs/architecture/evidence-files.md)).
 - CLI modes for evidence HEVC, lossless HEVC, review and share output, with event listing, event-centred export, dry runs and JSON manifests.
+- The app sends anonymous usage counts and crash reports to Magrathean's own servers, never footage; see [Privacy](https://magrathean.uk/solutions/tescam/privacy/).
 
 ## Screenshots
 
