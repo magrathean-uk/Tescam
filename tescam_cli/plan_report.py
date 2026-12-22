@@ -19,11 +19,11 @@ from .models import Camera, EncoderPlan, LayoutSpec, SelectedSet
 # a second, so anything shorter is rounding, not missing footage.
 GAP_TOLERANCE_SECONDS = 1.0
 
-# What the CLI does not do. The native app burns telemetry overlays and can
-# keep the original streams; the CLI never reads SEI telemetry.
+# What the CLI does not do. The native app burns telemetry overlays; the CLI
+# never reads SEI telemetry.
 OVERLAY_NOTE = (
-    "none. Speed/GPS/autopilot HUD, privacy masking, camera-track cuts and "
-    "original-stream passthrough are native-app features."
+    "none. Speed/GPS/autopilot HUD, privacy masking and camera-track cuts "
+    "are native-app features."
 )
 
 
@@ -81,6 +81,15 @@ def clock_gaps(selected_sets: Iterable[SelectedSet], tolerance: float = GAP_TOLE
     return gaps
 
 
+def footage_span(selected_sets: Iterable[SelectedSet]) -> Tuple[datetime, datetime]:
+    """The first and the last recorded moment of the selection."""
+    items = list(selected_sets)
+    return (
+        min(item.clip_set.start_time + timedelta(seconds=item.trim_start) for item in items),
+        max(item.clip_set.start_time + timedelta(seconds=item.trim_end) for item in items),
+    )
+
+
 def camera_coverage(selected_sets: Sequence[SelectedSet], layout: LayoutSpec) -> CameraCoverage:
     counts = {camera: 0 for camera in layout.cameras}
     for item in selected_sets:
@@ -124,7 +133,7 @@ def encoding_notes(encoder: EncoderPlan) -> List[str]:
             "tiled and converted to 8-bit 4:2:0, so the movie is exact to that grid, not to the "
             "original streams.",
             "Original video tracks, audio and SEI telemetry are not preserved; "
-            "use the app's Original export to keep the source streams.",
+            "the original clips themselves are the unaltered copy.",
         ]
     return [
         f"{encoder.label}: the cameras are scaled and tiled into one grid and re-encoded; "
@@ -150,26 +159,36 @@ def plan_lines(
     recorded = recorded_seconds(selected_sets)
     clock = (end_time - start_time).total_seconds()
     gaps = clock_gaps(selected_sets)
+    first, last = footage_span(selected_sets)
+    before = max(0.0, (first - start_time).total_seconds())
+    after = max(0.0, (end_time - last).total_seconds())
+    unexplained = clock - recorded - before - after
     lines = [f"  Length: {clock_text(recorded)} of footage will play (clock range {clock_text(clock)})"]
     if gaps:
         gap_total = sum(gap.seconds for gap in gaps)
         lines.append(
             f"  Gaps:   {len(gaps)} gap(s), {clock_text(gap_total)} of the clock range has no footage "
-            "and is skipped, not shown as black"
+            "between clips and is skipped, not shown as black"
         )
         for gap in gaps[:5]:
             lines.append(f"          - {gap.start:%Y-%m-%d %H:%M:%S} -> {gap.end:%H:%M:%S} ({clock_text(gap.seconds)})")
         if len(gaps) > 5:
             lines.append(f"          ... {len(gaps) - 5} more")
-    elif clock - recorded > GAP_TOLERANCE_SECONDS:
+    elif unexplained > GAP_TOLERANCE_SECONDS:
         lines.append(
-            f"  Gaps:   none between clips; the rest of the clock range ({clock_text(clock - recorded)}) "
-            "lies outside the recordings"
+            f"  Gaps:   none longer than {GAP_TOLERANCE_SECONDS:g} s between clips; "
+            f"shorter ones add up to {clock_text(unexplained)}"
         )
     elif recorded - clock > GAP_TOLERANCE_SECONDS:
         lines.append(
             f"  Gaps:   none; {clock_text(recorded - clock)} more footage than clock time (clips overlap)"
         )
+    if before > GAP_TOLERANCE_SECONDS or after > GAP_TOLERANCE_SECONDS:
+        lines.append(
+            f"  Outside: {clock_text(before + after)} of the clock range lies outside the recordings: "
+            f"{clock_text(before)} before the first footage and {clock_text(after)} after the last"
+        )
+        lines.append(f"           footage runs from {first:%Y-%m-%d %H:%M:%S} to {last:%Y-%m-%d %H:%M:%S}")
     lines.append(f"  Canvas: {layout.canvas_width}x{layout.canvas_height} ({layout.kind.value})")
     lines.append(f"  Rate:   {frame_rate_text(fps, frame_rate)}")
     coverage = camera_coverage(selected_sets, layout)
