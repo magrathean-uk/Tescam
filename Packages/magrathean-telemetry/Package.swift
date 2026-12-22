@@ -11,7 +11,8 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../magrathean-stats"),
-        .package(url: "https://github.com/getsentry/sentry-cocoa.git", "9.37.0"..<"10.0.0"),
+        // Exact, so each commit records the version it ships; an update is a reviewed change to this line.
+        .package(url: "https://github.com/getsentry/sentry-cocoa.git", exact: "9.37.1"),
     ],
     targets: [
         .target(
