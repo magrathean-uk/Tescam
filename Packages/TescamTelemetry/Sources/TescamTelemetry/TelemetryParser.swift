@@ -199,6 +199,9 @@ nonisolated extension SafeBinaryReader {
     guard boxSize >= UInt64(headerSize), boxSize <= UInt64(Int.max) else {
       throw SafeBinaryReaderError.invalidLength(Int(min(boxSize, UInt64(Int.max))))
     }
+    guard boxSize <= UInt64(parentEnd - boxStart) else {
+      throw SafeBinaryReaderError.nonAdvancingBox(offset: boxStart)
+    }
     let boxEnd = boxStart + Int(boxSize)
     guard boxEnd > boxStart, boxEnd <= parentEnd else {
       throw SafeBinaryReaderError.nonAdvancingBox(offset: boxStart)
@@ -216,6 +219,10 @@ nonisolated extension SafeBinaryReader {
 
 nonisolated private final class DashcamMP4 {
   private static let maxDurationSamples = 1_000_000
+  /// H.264 unit type that carries the telemetry (SEI).
+  private static let telemetryUnitType: UInt8 = 6
+  /// A telemetry unit is a few hundred bytes. A larger one is refused before it is copied.
+  private static let maxTelemetryUnitBytes = 64 * 1024
   private let data: Data
 
   init(data: Data) {
@@ -243,13 +250,12 @@ nonisolated private final class DashcamMP4 {
       if len < 1 || cursor + len > end { break }
 
       let type = try readUInt8(at: cursor) & 0x1F
-      let nal = data.subdata(in: cursor..<(cursor + len))
 
-      if type == 6 {
-        pendingSei = decodeSei(nal: nal)
+      if type == Self.telemetryUnitType {
+        pendingSei = decodeSei(at: cursor, length: len)
       } else if type == 5 || type == 1 {
         let duration = (frameIndex < config.durations.count) ? config.durations[frameIndex] : 33.333
-        if let sei = pendingSei {
+        if let sei = pendingSei, currentTime.isFinite {
           frames.append(TelemetryFrame(timestampMs: currentTime, sei: sei))
         }
         currentTime += duration
@@ -274,8 +280,8 @@ nonisolated private final class DashcamMP4 {
       cursor += 4
       if len < 2 || cursor + len > end { break }
 
-      let nal = data.subdata(in: cursor..<(cursor + len))
-      if let sei = decodeSei(nal: nal) {
+      guard let header = try? readUInt8(at: cursor) else { break }
+      if header & 0x1F == Self.telemetryUnitType, let sei = decodeSei(at: cursor, length: len) {
         let timestampMs = Double(frames.count) * 33.333
         frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
       }
@@ -311,6 +317,11 @@ nonisolated private final class DashcamMP4 {
       timescale = try readUInt32BE(at: mdhd.start + 20)
     } else {
       timescale = try readUInt32BE(at: mdhd.start + 12)
+    }
+
+    // Without a time scale the durations mean nothing, so the clip counts as one without timing.
+    guard timescale > 0 else {
+      throw NSError(domain: "DashcamMP4", code: 2, userInfo: [NSLocalizedDescriptionKey: "Media time scale is zero"])
     }
 
     let stts = try findBox(start: stbl.start, end: stbl.end, name: "stts")
@@ -356,6 +367,11 @@ nonisolated private final class DashcamMP4 {
       reader = try SafeBinaryReader(data: data, offset: header.boxEnd, end: end)
     }
     throw NSError(domain: "DashcamMP4", code: 1, userInfo: [NSLocalizedDescriptionKey: "Box not found: \(name)"])
+  }
+
+  private func decodeSei(at start: Int, length: Int) -> SeiMetadata? {
+    guard length <= Self.maxTelemetryUnitBytes else { return nil }
+    return decodeSei(nal: data.subdata(in: start..<(start + length)))
   }
 
   private func decodeSei(nal: Data) -> SeiMetadata? {
@@ -421,7 +437,7 @@ nonisolated private enum ProtoSeiDecoder {
       case 1:
         if let v = reader.readVarint() { msg.version = UInt32(truncatingIfNeeded: v) } else { return nil }
       case 2:
-        if let v = reader.readVarint() { msg.gearState = SeiMetadata.Gear(rawValue: Int(v)) ?? .park } else { return nil }
+        if let v = reader.readVarint() { msg.gearState = Int(exactly: v).flatMap(SeiMetadata.Gear.init(rawValue:)) ?? .park } else { return nil }
       case 3:
         if let v = reader.readVarint() { msg.frameSeqNo = v } else { return nil }
       case 4:
@@ -437,7 +453,7 @@ nonisolated private enum ProtoSeiDecoder {
       case 9:
         if let v = reader.readVarint() { msg.brakeApplied = v != 0 } else { return nil }
       case 10:
-        if let v = reader.readVarint() { msg.autopilotState = SeiMetadata.AutopilotState(rawValue: Int(v)) ?? .none } else { return nil }
+        if let v = reader.readVarint() { msg.autopilotState = Int(exactly: v).flatMap(SeiMetadata.AutopilotState.init(rawValue:)) ?? .none } else { return nil }
       case 11:
         if let v = reader.readFixed64() { msg.latitudeDeg = Double(bitPattern: v) } else { return nil }
       case 12:
@@ -513,8 +529,7 @@ nonisolated private struct ProtoReader {
       return true
     case 2:
       guard let len = readVarint() else { return false }
-      let l = Int(len)
-      guard offset + l <= data.count else { return false }
+      guard let l = Int(exactly: len), l <= data.count - offset else { return false }
       offset += l
       return true
     case 5:
