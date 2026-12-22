@@ -849,7 +849,8 @@ enum ExportFailureCategory: String {
 struct ExportRequest: Identifiable {
   let id = UUID()
   let sets: [ClipSet]
-  let outputURL: URL
+  /// Set again once the save panel has returned; everything else is fixed.
+  var outputURL: URL
   let useSixCam: Bool
   let preset: ExportPreset
   let enabledCameras: Set<Camera>
@@ -871,6 +872,11 @@ struct ExportRequest: Identifiable {
   /// Folders the user chose; source clip paths in the manifest are relative to them.
   let evidenceSourceRoots: [URL]
   let evidenceTimeZone: TimeZone
+  /// The user agreed, in the system's save panel, to replace the file at `outputURL`.
+  var replacesExistingFile = false
+  /// Recordings the export must not replace, besides the clips in `sets`:
+  /// the loaded source also holds clips outside the selected range.
+  var protectedRecordings: [URL] = []
 
   init(
     sets: [ClipSet],
@@ -2298,7 +2304,7 @@ extension ExportJobSnapshot {
       }
       return ExportStatusPresentation(
         title: "Exporting Video",
-        detail: "\(detailText)\nStopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved.",
+        detail: "\(detailText)\nStopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved.\(temporary ? "\nKeep Tescam open and on screen until the export has finished." : "")",
         bar: .determinate(max(0, min(progress, 1))), showsCancel: true, cancelEnabled: true
       )
     }

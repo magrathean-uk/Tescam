@@ -196,11 +196,21 @@ final class NativeMovieStaging {
   let directory: URL
   let movieURL: URL
   let destination: URL
+  private let replacesExistingFile: Bool
+  private let exclusiveRename: ExclusiveMove.Rename
+  private var movieFinished = false
   private var movieConsumed = false
   private var cleaned = false
 
-  init(destination: URL, useReplacementDirectory: Bool = false) throws {
+  init(
+    destination: URL,
+    useReplacementDirectory: Bool = false,
+    replacesExistingFile: Bool = false,
+    exclusiveRename: @escaping ExclusiveMove.Rename = ExclusiveMove.kernelRename
+  ) throws {
     self.destination = destination
+    self.replacesExistingFile = replacesExistingFile
+    self.exclusiveRename = exclusiveRename
     let sibling = destination.deletingLastPathComponent()
       .appendingPathComponent(".tescam-export-\(UUID().uuidString)", isDirectory: true)
     if !useReplacementDirectory && mkdir(sibling.path, 0o700) == 0 {
@@ -217,26 +227,101 @@ final class NativeMovieStaging {
     movieURL = directory.appendingPathComponent("movie.\(destination.pathExtension)")
   }
 
+  /// Call only once the whole movie has been written: from here on `cleanup()`
+  /// keeps it, published or not.
   func publish() throws {
-    // The kernel acquires the destination atomically without replacing it.
-    guard renamex_np(movieURL.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
-      let code = errno
-      if code == EEXIST {
-        throw NSError(domain: "Tescam", code: Int(code), userInfo: [
-          NSLocalizedDescriptionKey: "The export destination already exists. Choose another name and try again."
-        ])
-      }
-      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    movieFinished = true
+    if replacesExistingFile {
+      // The user agreed to it. The rename swaps the old file for the new one in one step.
+      guard rename(movieURL.path, destination.path) == 0 else { throw Self.moveError(errno) }
+      movieConsumed = true
+    } else {
+      try moveWithoutReplacing(to: destination)
     }
+  }
+
+  /// Publishes the movie of a stopped export. It never replaces a file, whatever
+  /// the user agreed to for the whole movie. Returns where the movie is.
+  func publishPartial() throws -> URL {
+    movieFinished = true
+    do {
+      try moveWithoutReplacing(to: destination)
+      return destination
+    } catch {
+      return try publishUnderFreeName()
+    }
+  }
+
+  /// Publishes under the next free name beside the destination ("name-2.mov").
+  func publishUnderFreeName() throws -> URL {
+    let folder = destination.deletingLastPathComponent()
+    let base = destination.deletingPathExtension().lastPathComponent
+    for suffix in 2...999 {
+      let candidate = folder.appendingPathComponent("\(base)-\(suffix).\(destination.pathExtension)")
+      do {
+        try moveWithoutReplacing(to: candidate)
+        return candidate
+      } catch let error as NSError where error.code == Int(EEXIST) {
+        continue
+      }
+    }
+    throw Self.moveError(EEXIST)
+  }
+
+  private func moveWithoutReplacing(to url: URL) throws {
+    let code = ExclusiveMove.move(from: movieURL, to: url, rename: exclusiveRename)
+    guard code == 0 else { throw Self.moveError(code) }
     movieConsumed = true
+  }
+
+  private static func moveError(_ code: Int32) -> Error {
+    guard code == EEXIST else { return POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+    return NSError(domain: "Tescam", code: Int(code), userInfo: [
+      NSLocalizedDescriptionKey: "The export destination already exists."
+    ])
   }
 
   func cleanup() {
     // Do not revisit names after publication or an earlier cleanup.
     guard !cleaned else { return }
     cleaned = true
+    // A finished movie that could not be published stays for the user.
+    if movieFinished, !movieConsumed { return }
     if !movieConsumed { _ = unlink(movieURL.path) }
     _ = rmdir(directory.path)
+  }
+}
+
+/// Whether an export may take its destination.
+enum ExportDestinationCheck {
+  /// Why the destination can never be used, or nil. Recordings are recognised by
+  /// file identity, so another spelling of the path or a link is caught as well.
+  static func recordingConflict(for request: ExportRequest) -> String? {
+    guard let destination = identity(of: request.outputURL) else { return nil }
+    let recordings = Set(request.sets.flatMap { $0.files.values } + request.protectedRecordings)
+    guard recordings.contains(where: { identity(of: $0) == destination }) else { return nil }
+    return "The export destination is one of the source recordings. Choose another name."
+  }
+
+  /// Stops an export before rendering when its destination is taken and the user
+  /// has not agreed to replace it. A folder is never replaced.
+  static func occupiedMessage(for request: ExportRequest) -> String? {
+    var info = stat()
+    guard lstat(request.outputURL.path, &info) == 0 else { return nil }
+    let isFolder = (info.st_mode & S_IFMT) == S_IFDIR
+    guard isFolder || !request.replacesExistingFile else { return nil }
+    return "The export destination already exists. Choose another name and try again."
+  }
+
+  private struct FileIdentity: Equatable {
+    let device: dev_t
+    let inode: ino_t
+  }
+
+  private static func identity(of url: URL) -> FileIdentity? {
+    var info = stat()
+    guard stat(url.path, &info) == 0 else { return nil }
+    return FileIdentity(device: info.st_dev, inode: info.st_ino)
   }
 }
 
@@ -736,6 +821,16 @@ final class NativeExportController: ObservableObject {
   var exportFaults = ExportFaultInjection()
   private(set) var lastRenderStats: ExportRenderStats?
   private var activeOutputScopeURL: URL?
+  private let beginSourceAccess: ([URL]) -> [URL]
+  private let endSourceAccess: ([URL]) -> Void
+  /// The access each waiting or running export took, by request.
+  private var heldSourceAccess: [UUID: [URL]] = [:]
+  #if os(iOS)
+  /// The idle timer setting from before the export; nil while none is held.
+  private var idleTimerDisabledBefore: Bool?
+  #endif
+  /// The log file is written from the main and the export thread, one line at a time.
+  private static let logFileQueue = DispatchQueue(label: "com.magrathean.Tescam.export-log")
   private lazy var logFileURL: URL = {
     let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
       ?? URL(fileURLWithPath: NSTemporaryDirectory())
@@ -750,9 +845,13 @@ final class NativeExportController: ObservableObject {
     case cancelled
     /// Cancelled, but finishing or publishing the partial movie failed.
     case partialNotSaved(String)
+    /// The whole movie is finished and kept at `url`, not at the chosen destination.
+    case keptElsewhere(url: URL, detail: String)
 
     var errorDescription: String? {
       switch self {
+      case .keptElsewhere(_, let detail):
+        return detail
       case .preparation(let detail), .encoding(let detail):
         return detail
       case .cancelled:
@@ -763,9 +862,29 @@ final class NativeExportController: ObservableObject {
     }
   }
 
+  /// `beginSourceAccess` returns the URLs whose security-scoped access it
+  /// started; exactly those are given to `endSourceAccess` later.
+  init(
+    beginSourceAccess: @escaping ([URL]) -> [URL] = { $0.filter { $0.startAccessingSecurityScopedResource() } },
+    endSourceAccess: @escaping ([URL]) -> Void = { $0.forEach { $0.stopAccessingSecurityScopedResource() } }
+  ) {
+    self.beginSourceAccess = beginSourceAccess
+    self.endSourceAccess = endSourceAccess
+  }
+
   func preflightSummary(request: ExportRequest) -> ExportPreflightSummary {
     do {
-      return ExportPreflight().summary(for: try ExportPlan(request: request))
+      let plan = try ExportPlan(request: request)
+      if let conflict = ExportDestinationCheck.recordingConflict(for: request) {
+        return ExportPreflightSummary(
+          blockingIssues: [ExportIssue(message: conflict, isBlocking: true)],
+          warnings: [],
+          hasWriteAccess: false,
+          resolvedOutputURL: request.outputURL,
+          requiresUserSavePanel: false
+        )
+      }
+      return ExportPreflight().summary(for: plan)
     } catch {
       return ExportPreflightSummary(
         blockingIssues: [
@@ -784,6 +903,7 @@ final class NativeExportController: ObservableObject {
       enqueue(request: request)
       return
     }
+    holdSourceAccess(for: request)
     cleanupStaleTempDirectories()
     beginOutputScope(for: request.outputURL)
     debug("start \(request.outputURL.lastPathComponent) preset=\(request.preset.rawValue)", category: "export")
@@ -792,6 +912,7 @@ final class NativeExportController: ObservableObject {
     guard preflight.canExport else {
       publishBlockedPreflight(request: request, preflight: preflight)
       endOutputScope()
+      releaseSourceAccess(for: request)
       startNextQueuedExportIfIdle()
       return
     }
@@ -858,19 +979,21 @@ final class NativeExportController: ObservableObject {
           if case ExportError.cancelled = error {} else {
             MainActor.assumeIsolated { TescamTelemetry.recordExport(request, ok: false) }
           }
-          self.finishFailure(error: error)
+          self.finishFailure(request: request, error: error)
         }
       }
     }
   }
 
   func enqueue(request: ExportRequest) {
+    holdSourceAccess(for: request)
     queuedRequests.append(request)
     appendStructuredLogEvent("export_queued", fields: ["output": request.outputURL.path])
     startNextQueuedExportIfIdle()
   }
 
   func clearQueue() {
+    queuedRequests.forEach { releaseSourceAccess(for: $0) }
     queuedRequests.removeAll()
   }
 
@@ -999,13 +1122,20 @@ final class NativeExportController: ObservableObject {
       let plan = try ExportPlan(request: request)
       try exportTestHook?("beforeWriter")
       if cancelRequested { throw ExportError.cancelled }
+      if let occupied = ExportDestinationCheck.occupiedMessage(for: request) {
+        throw ExportError.preparation(occupied)
+      }
       if plan.evidenceFiles, !plan.isPreviewSample {
         try EvidenceExporter.checkAvailable(for: plan.outputURL, includeTelemetry: !plan.overlayOptions.privacyMask)
       }
-      let staging = try NativeMovieStaging(destination: plan.outputURL)
+      let staging = try NativeMovieStaging(
+        destination: plan.outputURL, replacesExistingFile: request.replacesExistingFile
+      )
       defer { staging.cleanup() }
+      runOnMain { self.keepScreenAwake() }
       // Keep the machine awake and out of App Nap for the whole render. Long
-      // exports otherwise stall when the Mac idle-sleeps. No-op on iOS.
+      // exports otherwise stall when the Mac idle-sleeps. No-op on iOS, where
+      // `keepScreenAwake` does the job.
       let activityToken = ProcessInfo.processInfo.beginActivity(
         options: [.userInitiated, .idleSystemSleepDisabled],
         reason: "Tescam export"
@@ -1062,7 +1192,7 @@ final class NativeExportController: ObservableObject {
         }
         try exportTestHook?("beforePublish")
         if cancelRequested { throw ExportError.cancelled }
-        try staging.publish()
+        try publishFinishedMovie(staging)
         staging.cleanup()
         try? fm.removeItem(at: tempRoot)
         completeExport(plan: plan, request: request, renderDuration: plan.renderDuration, evidence: evidence)
@@ -1274,7 +1404,7 @@ final class NativeExportController: ObservableObject {
 
       try writer.finishWriting()
       try exportTestHook?("beforePublish")
-      try staging.publish()
+      try publishFinishedMovie(staging)
       staging.cleanup()
       if plan.overlayOptions.needsSidecars {
         generateSidecarArtifacts(plan: plan, composer: composer, frameProvider: frameProvider)
@@ -1282,6 +1412,25 @@ final class NativeExportController: ObservableObject {
       try? fm.removeItem(at: tempRoot)
 
       completeExport(plan: plan, request: request, renderDuration: renderDuration, evidence: evidence)
+    }
+  }
+
+  /// Publishes the whole movie. If its destination cannot be used, the movie is
+  /// kept under the next free name, or else where it was rendered, and the error
+  /// says where it is.
+  private func publishFinishedMovie(_ staging: NativeMovieStaging) throws {
+    do {
+      try staging.publish()
+    } catch {
+      let reason = error.localizedDescription
+      if let kept = try? staging.publishUnderFreeName() {
+        throw ExportError.keptElsewhere(
+          url: kept, detail: "The finished movie was kept in the same folder as \(kept.lastPathComponent). \(reason)"
+        )
+      }
+      throw ExportError.keptElsewhere(
+        url: staging.movieURL, detail: "The finished movie was kept at \(staging.movieURL.path). \(reason)"
+      )
     }
   }
 
@@ -1300,17 +1449,24 @@ final class NativeExportController: ObservableObject {
     do {
       try writer.finishWriting()
       try exportTestHook?("beforePublish")
-      try staging.publish()
     } catch {
       writer.cancel()
       throw ExportError.partialNotSaved(error.localizedDescription)
     }
+    let partialURL: URL
+    do {
+      partialURL = try staging.publishPartial()
+    } catch {
+      throw ExportError.partialNotSaved(
+        "\(error.localizedDescription)\nThe partial movie was kept at \(staging.movieURL.path)."
+      )
+    }
     staging.cleanup()
     try? fm.removeItem(at: tempRoot)
     // What is on disk now, read from the file; the frame count is the fallback.
-    let savedDuration = Self.movieDuration(at: plan.outputURL) ?? Double(renderedFrames) / fps
+    let savedDuration = Self.movieDuration(at: partialURL) ?? Double(renderedFrames) / fps
     runOnMain {
-      self.finishCancelled(request: request, outputURL: plan.outputURL, savedDuration: savedDuration)
+      self.finishCancelled(request: request, outputURL: partialURL, savedDuration: savedDuration)
     }
   }
 
@@ -1416,6 +1572,9 @@ final class NativeExportController: ObservableObject {
     evidenceError: String? = nil
   ) {
     TescamTelemetry.recordExport(request, ok: true)
+    // Before the session settles: quitting may follow at once.
+    appendLog("\nDone: \(outputURL.path)\n")
+    appendStructuredLogEvent("export_completed", fields: ["output": outputURL.path])
     updateSession {
       // A cancellation request can arrive after the movie or manifest is committed.
       $0.failureCategory = evidenceError == nil ? nil : .outputWrite
@@ -1436,13 +1595,13 @@ final class NativeExportController: ObservableObject {
       $0.isIndeterminate = false
     }
     lastError = evidenceError ?? ""
-    appendLog("\nDone: \(outputURL.path)\n")
-    appendStructuredLogEvent("export_completed", fields: ["output": outputURL.path])
     debug("completed \(outputURL.lastPathComponent)", category: "export")
     endOutputScope()
+    releaseSourceAccess(for: request)
     publishCurrentSession()
     isStatusPresented = true
     startNextQueuedExportIfIdle()
+    letScreenSleepIfIdle()
   }
 
   private func generateSidecarArtifacts(
@@ -1548,7 +1707,7 @@ final class NativeExportController: ObservableObject {
     return try work()
   }
 
-  private func finishFailure(error: Error) {
+  private func finishFailure(request: ExportRequest, error: Error) {
     let category: ExportFailureCategory
     if let exportError = error as? ExportError {
       switch exportError {
@@ -1558,6 +1717,8 @@ final class NativeExportController: ObservableObject {
         category = .partRender
       case .cancelled, .partialNotSaved:
         category = .cancelled
+      case .keptElsewhere:
+        category = .outputWrite
       }
     } else {
       category = .unknown
@@ -1566,6 +1727,8 @@ final class NativeExportController: ObservableObject {
     let message = error.localizedDescription
     var partialLost = false
     if case .partialNotSaved = error as? ExportError { partialLost = true }
+    var keptMovieURL: URL?
+    if case .keptElsewhere(let url, _) = error as? ExportError { keptMovieURL = url }
     if category == .cancelled {
       appendLog("Export cancelled: \(message)\n")
     } else {
@@ -1592,12 +1755,18 @@ final class NativeExportController: ObservableObject {
       $0.canRevealWorkingFiles = true
       $0.isIndeterminate = false
       $0.isCancelled = category == .cancelled
+      if let keptMovieURL {
+        $0.outputURL = keptMovieURL
+        $0.canRevealOutput = true
+      }
     }
     lastError = category == .cancelled ? "" : message
     endOutputScope()
+    releaseSourceAccess(for: request)
     publishCurrentSession()
     isStatusPresented = true
     startNextQueuedExportIfIdle()
+    letScreenSleepIfIdle()
   }
 
   private func finishCancelled(request: ExportRequest, outputURL: URL, savedDuration: Double?) {
@@ -1621,6 +1790,7 @@ final class NativeExportController: ObservableObject {
         : "Export cancelled. No partial video was saved."
       $0.isTerminal = true
       $0.canRetry = true
+      $0.outputURL = outputURL
       $0.canRevealOutput = keptPartial
       $0.savedDuration = savedDuration
       if let savedDuration { $0.completedDuration = savedDuration }
@@ -1631,9 +1801,11 @@ final class NativeExportController: ObservableObject {
     }
     lastError = ""
     endOutputScope()
+    releaseSourceAccess(for: request)
     publishCurrentSession()
     isStatusPresented = true
     startNextQueuedExportIfIdle()
+    letScreenSleepIfIdle()
   }
 
   /// The export frame rate (#39): the highest accepted source rate across the
@@ -1745,6 +1917,38 @@ final class NativeExportController: ObservableObject {
     activeOutputScopeURL = nil
   }
 
+  /// Takes the export's own access to its recordings, once per request. A scan
+  /// that finishes meanwhile ends only the access of the session.
+  func holdSourceAccess(for request: ExportRequest) {
+    guard heldSourceAccess[request.id] == nil else { return }
+    heldSourceAccess[request.id] = beginSourceAccess(request.evidenceSourceRoots)
+  }
+
+  /// Gives back exactly what `holdSourceAccess` took; without that it does nothing.
+  func releaseSourceAccess(for request: ExportRequest) {
+    guard let held = heldSourceAccess.removeValue(forKey: request.id) else { return }
+    endSourceAccess(held)
+  }
+
+  /// iPhone and iPad lock after their idle time, which suspends the app and with
+  /// it the export. Main thread only; does nothing on the Mac.
+  private func keepScreenAwake() {
+    #if os(iOS)
+    guard idleTimerDisabledBefore == nil else { return }
+    idleTimerDisabledBefore = UIApplication.shared.isIdleTimerDisabled
+    UIApplication.shared.isIdleTimerDisabled = true
+    #endif
+  }
+
+  /// Restores the earlier setting unless another export has already started.
+  private func letScreenSleepIfIdle() {
+    #if os(iOS)
+    guard !isExporting, let before = idleTimerDisabledBefore else { return }
+    UIApplication.shared.isIdleTimerDisabled = before
+    idleTimerDisabledBefore = nil
+    #endif
+  }
+
   private func cleanupStaleTempDirectories(now: Date = Date()) {
     let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory())
     guard let entries = try? fm.contentsOfDirectory(
@@ -1792,20 +1996,25 @@ final class NativeExportController: ObservableObject {
   }
 
   private func resetLogFile() {
-    if fm.fileExists(atPath: logFileURL.path) {
-      try? fm.removeItem(at: logFileURL)
+    Self.logFileQueue.sync {
+      if fm.fileExists(atPath: logFileURL.path) {
+        try? fm.removeItem(at: logFileURL)
+      }
+      fm.createFile(atPath: logFileURL.path, contents: nil)
     }
-    fm.createFile(atPath: logFileURL.path, contents: nil)
   }
 
   private func appendLogToFile(_ text: String) {
     guard let data = text.data(using: .utf8) else { return }
-    if let handle = try? FileHandle(forWritingTo: logFileURL) {
-      defer { try? handle.close() }
-      _ = try? handle.seekToEnd()
-      try? handle.write(contentsOf: data)
-    } else {
-      fm.createFile(atPath: logFileURL.path, contents: data)
+    // Waits for the write, so every line is on disk before the job can settle.
+    Self.logFileQueue.sync {
+      if let handle = try? FileHandle(forWritingTo: logFileURL) {
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
+      } else {
+        fm.createFile(atPath: logFileURL.path, contents: data)
+      }
     }
   }
 
@@ -1826,7 +2035,7 @@ final class NativeExportController: ObservableObject {
   }
 
   private func debug(_ message: String, category: String) {
-    debugLog?.record(message, category: category)
+    runOnMain { self.debugLog?.record(message, category: category) }
   }
 }
 

@@ -142,6 +142,7 @@ final class SourceStore {
   }
 
   /// A scan owns its own access until it finishes, independent of the session.
+  /// Each export takes and returns its own access through the same two calls.
   func beginScanAccess(for urls: [URL]) -> [URL] {
     urls.filter { startSecurityScopedAccess($0) }
   }
