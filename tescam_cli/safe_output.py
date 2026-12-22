@@ -31,6 +31,11 @@ def protect_sources(path: Path, sources: Sequence[Path]) -> None:
 
 
 
+class _ExclusiveRenameUnsupported(RuntimeError):
+    def __init__(self, destination: Path) -> None:
+        super().__init__(f"Destination does not support safe non-overwriting publication: {destination}")
+
+
 def _rename_without_replacing(source: Path, destination: Path) -> None:
     """Atomically move a staged file without replacing any directory entry."""
     if os.name == "nt":
@@ -47,12 +52,29 @@ def _rename_without_replacing(source: Path, destination: Path) -> None:
     else:
         rename = None
     if rename is None:
-        raise RuntimeError(f"Destination does not support safe non-overwriting publication: {destination}")
+        raise _ExclusiveRenameUnsupported(destination)
     if rename(*args) != 0:
         error = ctypes.get_errno()
         if error in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}:
-            raise RuntimeError(f"Destination does not support safe non-overwriting publication: {destination}")
+            raise _ExclusiveRenameUnsupported(destination)
         raise OSError(error, os.strerror(error), str(destination))
+
+
+def _publish_by_reservation(source: Path, destination: Path) -> None:
+    """Publish on file systems without hard links and exclusive rename (exFAT, FAT32).
+
+    The exclusive create fails when the name is taken, so only the empty file made
+    here is ever replaced.
+    """
+    os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    try:
+        os.replace(source, destination)
+    except BaseException:
+        # An interrupt can arrive just after the replacement: then the staged file
+        # is gone and the destination is the finished movie, which stays.
+        if os.path.lexists(source) and os.lstat(destination).st_size == 0:
+            os.unlink(destination)
+        raise
 
 
 def _publish_without_replacing(source: Path, destination: Path) -> None:
@@ -64,7 +86,10 @@ def _publish_without_replacing(source: Path, destination: Path) -> None:
     except OSError as exc:
         if exc.errno not in {errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}:
             raise
-        _rename_without_replacing(source, destination)
+        try:
+            _rename_without_replacing(source, destination)
+        except _ExclusiveRenameUnsupported:
+            _publish_by_reservation(source, destination)
     else:
         source.unlink()
 

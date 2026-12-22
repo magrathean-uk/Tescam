@@ -144,6 +144,23 @@ class RunCommandFailureSurfacesAttributesTests(unittest.TestCase):
         # The very first line should NOT be in the truncated tail.
         self.assertNotIn("header\n", exc.stderr_tail or "")
 
+    def test_error_after_more_progress_than_the_limit_is_reported(self):
+        script = (
+            "import sys; "
+            "sys.stderr.write('header\\n'); "
+            "sys.stderr.write(('frame=1 ' * 12 + '\\r') * 4000); "
+            "sys.stderr.write('No space left on device\\n'); "
+            "sys.exit(1)"
+        )
+        with self.assertRaises(FfmpegRuntimeError) as ctx:
+            run_command([sys.executable, "-c", script])
+        exc = ctx.exception
+        self.assertTrue((exc.stderr_full or "").startswith("header\n"))
+        self.assertTrue((exc.stderr_tail or "").endswith("No space left on device"))
+        self.assertIn("output also exceeded byte limit", str(exc))
+        # Progress records are lines of their own, so the summary stays short.
+        self.assertLess(len(exc.stderr_tail or ""), 8000)
+
 
 if __name__ == "__main__":
     unittest.main()

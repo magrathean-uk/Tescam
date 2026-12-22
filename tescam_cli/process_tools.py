@@ -22,6 +22,12 @@ class LimitedProcessTimeout(RuntimeError):
     pass
 
 
+# How long a child may take to end after a polite request before it is killed.
+TERMINATE_WAIT_SECONDS = 3.0
+# Bytes kept from the beginning of an error output that exceeds its limit.
+STDERR_HEAD_BYTES = 4096
+
+
 def run_limited_process(
     args: Sequence[str],
     *,
@@ -43,12 +49,14 @@ def run_limited_process(
         try:
             returncode = process.wait(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
-            process.kill()
-            process.wait()
+            _end_process(process)
             raise LimitedProcessTimeout(f"Timed out after {timeout_seconds:.1f}s: {_safe_command(argv)}") from exc
+        except BaseException:
+            _end_process(process)
+            raise
 
         stdout, stdout_truncated = _read_limited_text(stdout_file, stdout_limit_bytes)
-        stderr, stderr_truncated = _read_limited_text(stderr_file, stderr_limit_bytes)
+        stderr, stderr_truncated = _read_limited_error_text(stderr_file, stderr_limit_bytes)
         return LimitedProcessResult(
             args=argv,
             returncode=returncode,
@@ -59,14 +67,50 @@ def run_limited_process(
         )
 
 
+def _end_process(process: subprocess.Popen) -> None:
+    """Stop the child and wait for it, also when a second interrupt arrives."""
+    try:
+        process.terminate()
+        process.wait(timeout=TERMINATE_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
 def _read_limited_text(handle, limit: int) -> tuple[str, bool]:
     handle.seek(0, os.SEEK_END)
     size = handle.tell()
     handle.seek(0)
     raw = handle.read(max(0, limit))
+    return _printable_text(raw), size > limit
+
+
+def _read_limited_error_text(handle, limit: int) -> tuple[str, bool]:
+    """Like ``_read_limited_text``, but keeps a short beginning and the end.
+
+    The reason of a failure comes last. FFmpeg separates its progress records by
+    carriage returns, which count as line ends here.
+    """
+    limit = max(0, limit)
+    handle.seek(0, os.SEEK_END)
+    size = handle.tell()
+    handle.seek(0)
+    if size <= limit:
+        raw = handle.read()
+    else:
+        head = handle.read(min(STDERR_HEAD_BYTES, limit // 4))
+        tail_size = limit - len(head)
+        handle.seek(size - tail_size)
+        raw = head + f"\n[{size - limit} bytes left out]\n".encode("ascii") + handle.read(tail_size)
+    return _printable_text(raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")), size > limit
+
+
+def _printable_text(raw: bytes) -> str:
     text = raw.decode("utf-8", errors="replace")
-    text = "".join(ch if ch >= " " or ch in "\n\t" else "?" for ch in text)
-    return text, size > limit
+    return "".join(ch if ch >= " " or ch in "\n\t" else "?" for ch in text)
 
 
 def _safe_command(argv: Sequence[str], max_chars: int = 300) -> str:

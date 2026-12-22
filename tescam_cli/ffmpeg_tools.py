@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import platform
-import shutil
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -165,30 +164,82 @@ def _probe_json(
     entries: str,
     timeout_seconds: Optional[float],
 ) -> Dict[str, object]:
-    try:
-        result = run_limited_process(
-            [
-                ffprobe_path,
-                "-v",
-                "error",
-                "-of",
-                "json",
-                "-show_entries",
-                entries,
-                media_path,
-            ],
+    """ffprobe's answer about one file; empty when ffprobe rejects the file.
+
+    Raises ``FfmpegRuntimeError`` when ffprobe gave no answer (two timeouts, a
+    crash, or it could not start properly). That says nothing about the file, so
+    it must not count as "no video". Exceptions are not cached.
+    """
+    argv = [
+        ffprobe_path,
+        "-v",
+        "error",
+        "-of",
+        "json",
+        "-show_entries",
+        entries,
+        media_path,
+    ]
+
+    def query():
+        return run_limited_process(
+            argv,
             timeout_seconds=timeout_seconds,
             stdout_limit_bytes=1_048_576,
             stderr_limit_bytes=65_536,
         )
-    except LimitedProcessTimeout:
-        return {}
+
+    try:
+        try:
+            result = query()
+        except LimitedProcessTimeout:
+            result = query()  # a sleeping disk or a slow share often answers the second time
+    except LimitedProcessTimeout as exc:
+        raise FfmpegRuntimeError(
+            f"ffprobe gave no answer in two attempts for {media_path}: {exc}", command_args=argv
+        ) from exc
+    # ffprobe itself exits with 0 or 1, and 1 means that it could not read the file.
+    if result.returncode not in (0, 1):
+        stderr_tail = _tail_lines(result.stderr, FFMPEG_ERROR_STDERR_TAIL_LINES)[0]
+        raise FfmpegRuntimeError(
+            f"ffprobe failed with code {result.returncode} for {media_path}: {stderr_tail or 'no message'}",
+            exit_code=result.returncode,
+            command_args=argv,
+            stderr_full=result.stderr,
+            stderr_tail=stderr_tail,
+        )
     if result.returncode != 0 or result.stdout_truncated:
         return {}
     try:
         return json.loads(result.stdout or "{}")
     except json.JSONDecodeError:
         return {}
+
+
+def _find_on_path(name: str) -> Optional[Path]:
+    """Find a program in the absolute ``PATH`` entries, never in the current folder.
+
+    ``shutil.which`` looks in the current folder first on Windows, so a program
+    that lies next to the footage would be run.
+    """
+    names = [name]
+    if platform.system() == "Windows":
+        extensions = [ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+        if not any(name.lower().endswith(ext.lower()) for ext in extensions):
+            names = [name + ext for ext in extensions]
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        folder = Path(entry)
+        if not folder.is_absolute():
+            continue
+        try:
+            if os.path.samefile(folder, os.curdir):
+                continue
+        except OSError:
+            pass  # one of the two does not exist
+        for candidate in (folder / item for item in names):
+            if executable_regular_file(candidate):
+                return candidate
+    return None
 
 
 def _candidate_tools(explicit: Optional[str], env_var: str, default_name: str) -> Sequence[Path]:
@@ -199,15 +250,15 @@ def _candidate_tools(explicit: Optional[str], env_var: str, default_name: str) -
     if env_value:
         candidates.append(Path(env_value).expanduser())
 
-    which_path = shutil.which(default_name)
-    if which_path:
-        candidates.append(Path(which_path))
+    found = _find_on_path(default_name)
+    if found:
+        candidates.append(found)
 
     if platform.system() == "Windows":
         exe_name = f"{default_name}.exe"
-        which_path_exe = shutil.which(exe_name)
-        if which_path_exe:
-            candidates.append(Path(which_path_exe))
+        found_exe = _find_on_path(exe_name)
+        if found_exe:
+            candidates.append(found_exe)
 
     unique: list[Path] = []
     seen = set()

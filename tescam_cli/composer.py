@@ -11,7 +11,7 @@ from typing import Callable, Dict, Hashable, Iterable, List, Optional, Protocol,
 
 from .concat_safety import ffconcat_path
 from .ffmpeg_tools import FfmpegRunner, MediaProbe
-from .frame_rate import ResolvedFrameRate, resolve_export_fps
+from .frame_rate import MIN_EXPORT_FPS, ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
 from .safe_output import atomic_output_target
 
@@ -102,6 +102,12 @@ COVERAGE_TOLERANCE_SECONDS = 0.25
 # it the cell is black and the interval is reported. Truncated streams follow
 # the same rule from where decoding stopped.
 NORMAL_END_GRACE_SECONDS = 0.25
+
+# A trim rarely starts exactly on a frame. The first frame after the trim start is
+# shown from the start when it comes within one frame interval of the slowest
+# accepted rate; otherwise the cell would flash black. A later first frame means a
+# hole in the recording and stays at its own time.
+TRIM_START_SNAP_SECONDS = 1.0 / MIN_EXPORT_FPS
 
 
 def _clock(seconds: float) -> str:
@@ -211,11 +217,17 @@ def _concurrent_probe(
     if workers == 1:
         return {key: fn() for key, fn in jobs}
     results: Dict[_K, _V] = {}
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tescam-probe") as pool:
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tescam-probe")
+    try:
         futures = {pool.submit(fn): key for key, fn in jobs}
         for future in futures:
             key = futures[future]
             results[key] = future.result()
+    except BaseException:
+        # Ctrl-C or a failed probe: do not work through the queue first.
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown()
     return results
 
 
@@ -330,31 +342,29 @@ def probe_dimensions_for_selection(
 ) -> Dict[Camera, Dimensions]:
     """Probe per-camera dimensions across the selection in parallel.
 
-    The first-encountered path wins per camera (matches the previous
-    sequential behavior). All candidate paths are probed concurrently;
-    serial reduction picks the first non-``None`` per camera.
+    The first clip that gives a size wins per camera. The cameras are probed
+    concurrently, one clip each; a camera whose clip gives no size goes on to
+    its next clip.
     """
     probe = media_probe or MediaProbe()
-    seen_per_camera: Dict[Camera, Path] = {}
-    candidates: List[Tuple[Camera, Path]] = []
+    pending: Dict[Camera, List[Path]] = {}
     for selected in selected_sets:
         for camera, clip_path in selected.clip_set.files.items():
-            if camera in seen_per_camera:
-                continue
-            seen_per_camera[camera] = clip_path
-            candidates.append((camera, clip_path))
-    if not candidates:
-        return {}
-    jobs: List[Tuple[Camera, Callable[[], Optional[Dimensions]]]] = [
-        (camera, (lambda p=path: probe.dimensions(ffprobe, p)))
-        for camera, path in candidates
-    ]
-    probed = _concurrent_probe(jobs)
+            pending.setdefault(camera, []).append(clip_path)
     dimensions: Dict[Camera, Dimensions] = {}
-    for camera, _path in candidates:
-        result = probed.get(camera)
-        if result is not None:
-            dimensions[camera] = result
+    while pending:
+        jobs: List[Tuple[Camera, Callable[[], Optional[Dimensions]]]] = []
+        for camera in list(pending):
+            path = next((item for item in pending[camera] if item.exists()), None)
+            if path is None:
+                del pending[camera]
+                continue
+            pending[camera] = pending[camera][pending[camera].index(path) + 1:]
+            jobs.append((camera, (lambda p=path: probe.dimensions(ffprobe, p))))
+        for camera, result in _concurrent_probe(jobs).items():
+            if result is not None:
+                dimensions[camera] = result
+                del pending[camera]
     return dimensions
 
 
@@ -424,9 +434,12 @@ def compose(
     media_probe = plan.media_probe or MediaProbe()
     runner = plan.ffmpeg_runner or FfmpegRunner()
     reporter = plan.render_reporter
-    parts_dir = plan.workdir / "parts"
-    parts_dir.mkdir(parents=True, exist_ok=True)
-    concat_file = plan.workdir / "concat.txt"
+    # A folder of its own per run: two runs may share one named work directory.
+    plan.workdir.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(mkdtemp(prefix="run_", dir=plan.workdir))
+    parts_dir = run_dir / "parts"
+    parts_dir.mkdir()
+    concat_file = run_dir / "concat.txt"
     part_paths: List[Path] = []
     clip_readability = collect_clip_readability(plan.ffprobe, plan.selected_sets, media_probe=media_probe)
     unreadable_paths = sorted(path for path, readable in clip_readability.items() if not readable)
@@ -446,6 +459,8 @@ def compose(
     )
     if unreadable_paths:
         emit_render_event(reporter, RenderUnreadableClips(paths=unreadable_paths))
+    if not any(_clips_in_use(plan, selected, clip_readability) for selected in plan.selected_sets):
+        raise RuntimeError("None of the selected clips can be read, so there is nothing to render.")
     clip_durations = collect_clip_durations(plan.ffprobe, plan.selected_sets, clip_readability, media_probe=media_probe)
     gaps = coverage_gaps(plan.selected_sets, plan.layout.cameras, clip_readability, clip_durations)
     if gaps:
@@ -465,7 +480,11 @@ def compose(
             ),
         )
         command = build_part_command(plan, selected, part_path, clip_readability, frame_count=frame_counts[index - 1])
+        clips_in_use = _clips_in_use(plan, selected, clip_readability)
+        _require_clips(clips_in_use)
         runner.run(command)
+        # FFmpeg can end normally although an input went away while it was reading.
+        _require_clips(clips_in_use)
         part_paths.append(part_path)
 
     with concat_file.open("w", encoding="utf-8", newline="\n") as handle:
@@ -501,6 +520,27 @@ def compose(
         emit_render_event(reporter, RenderConcatStarted())
         runner.run(concat_command)
     return published[0]
+
+
+def _clips_in_use(plan: ComposePlan, selected: SelectedSet, clip_readability: Dict[Path, bool]) -> List[Path]:
+    """The clips of one part that are rendered as pictures, not as black."""
+    paths = [selected.clip_set.files.get(camera) for camera in plan.layout.cameras]
+    return [path for path in paths if path is not None and clip_readability.get(path, False)]
+
+
+def _require_clips(paths: Iterable[Path]) -> None:
+    """Stop when a clip that was readable at the start of the run no longer is."""
+    for path in paths:
+        try:
+            if not path.is_file():
+                raise FileNotFoundError("the file is no longer there")
+            with path.open("rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            raise RuntimeError(
+                f"A source clip can no longer be read: {path} ({exc.strerror or exc}). "
+                "The render was stopped because its footage would be missing from the movie."
+            ) from exc
 
 
 def part_frame_counts(durations: Sequence[float], fps: float) -> List[int]:
@@ -539,6 +579,12 @@ def build_part_command(
     clip_readability: Optional[Dict[Path, bool]] = None,
     frame_count: Optional[int] = None,
 ) -> List[str]:
+    """FFmpeg command for one part.
+
+    A camera is black only when it has no clip or ``clip_readability`` says that
+    the clip was unreadable. A clip that disappeared later stays an input, so
+    that its loss is an error and not a black cell.
+    """
     input_args: List[str] = []
     filter_parts: List[str] = []
     labels: List[str] = []
@@ -551,7 +597,6 @@ def build_part_command(
         cell = plan.layout.cell_by_camera[camera]
         clip_is_usable = bool(
             clip_path
-            and clip_path.exists()
             and (clip_readability.get(clip_path, True) if clip_readability is not None else True)
         )
         if clip_is_usable and clip_path is not None:
@@ -584,10 +629,13 @@ def build_part_command(
             # Short-stream tail policy: see SHORT_STREAM_TAIL_POLICY. The clip is
             # laid over a black source of exactly the part duration and is
             # dropped (not repeated) when it ends. ``fps`` first, so every
-            # camera runs at the part rate whatever its own rate.
+            # camera runs at the part rate whatever its own rate. Times count from
+            # the trim start, not from the first frame found, so a camera with a
+            # hole there stays in step (see TRIM_START_SNAP_SECONDS).
             filter_parts.append(
                 "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p,{colour}[bg{i}];"
-                "[{i}:v]trim=start={ts}:end={te},setpts=PTS-STARTPTS,fps={fps},"
+                "[{i}:v]trim=start={ts}:end={te},"
+                "setpts='if(eq(N,0)*lt(T-{ts},{snap}),0,PTS-{ts}/TB)',fps={fps},"
                 "tpad=stop_mode=clone:stop_duration={grace},{fit}[raw{i}];"
                 "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0,setsar=1[{label}]".format(
                     w=cell.width,
@@ -597,6 +645,7 @@ def build_part_command(
                     i=input_index,
                     ts=trim_start,
                     te=trim_end,
+                    snap=_fmt_float(TRIM_START_SNAP_SECONDS),
                     fit=fit,
                     colour=OUTPUT_COLOUR_LABEL,
                     grace=_fmt_float(NORMAL_END_GRACE_SECONDS),
