@@ -12,7 +12,7 @@ python3 -m pip install -e .
 
 The repository entry point is `./tescam-cli`; `python3 tescam.py` and `./tescam.sh` call the same module. The installed command is `tescam-cli`.
 
-Rendering needs `ffmpeg` and `ffprobe` on `PATH`, or explicit `--ffmpeg` and `--ffprobe` paths. HEVC modes need an FFmpeg build with `libx265`.
+Planning and rendering need `ffmpeg` and `ffprobe` on `PATH`, or explicit `--ffmpeg` and `--ffprobe` paths. The `evidence-hevc`, `quality` and `lossless` modes need an FFmpeg build with `libx265`; `review` and `share` also accept VideoToolbox.
 
 ```sh
 ./tescam-cli /path/to/Tescam --dry-run-json manifest.json
@@ -26,11 +26,11 @@ Choose the smallest existing check for the changed boundary. If a batch needs an
 
 | Change | Check |
 | --- | --- |
-| Shared scan, layout, selection or output rules | `python3 -m unittest tests.test_domain_contract` |
+| Shared scan, layout, selection or output rules | `python3 -m unittest tests.test_domain_contract tests.test_frame_rate tests.test_export_endpoints tests.test_orientation_colour` |
 | Python CLI or rendering | Affected `unittest` module for a small fix. `python3 -m unittest discover tests` for the integrated change, including FFmpeg integration when relevant. |
-| Native app | `script/test_native.sh TEST_SELECTOR` for a small fix. `script/test_native.sh` for the integrated macOS unit suite. |
+| Native app | `script/test_native.sh TEST_SELECTOR` for a small fix. `script/test_native.sh` for the integrated macOS unit suite. Also `python3 -m unittest tests.test_codebase_invariants`, which compares Swift source text and needs neither Xcode nor FFmpeg. |
 | Changed app interaction | One direct check on the affected platform or one named UI test. |
-| Documentation or whitespace | `git diff --check` |
+| Documentation or whitespace | `git diff --cached --check` for staged work, `git diff --check origin/main...HEAD` for commits. |
 
 Integration tests require FFmpeg and FFprobe; tests with missing tools can be skipped. Real-footage tests have additional source and render opt-ins described in `tests/test_integration.py`. Check the test output before claiming that a lane passed.
 
@@ -39,7 +39,7 @@ There is no dedicated lint, formatter or Python typecheck configuration. Use the
 Shared changes must update [the domain contract](../architecture/domain-contract.md), fixtures in `fixtures/domain/cases/`, and Python and Swift coverage. Regenerate fixture expectations with:
 
 ```sh
-python3 script/regen_fixtures.py
+PYTHONPATH=. python3 script/regen_fixtures.py
 python3 -m unittest tests.test_domain_contract
 ```
 
@@ -47,14 +47,14 @@ Inspect the resulting fixture changes. Fixture parity, native tests and a succes
 
 ## Native app
 
-Use Xcode on macOS. Both native scripts source `TESCAM_BUILD_ENV` when set. Otherwise they check for `build-env.sh` in `BOLYKI_SOURCE_ROOT` (default `~/dev/source`), then `~/dev/machine/bin`. Set `XCODE_DERIVED_DATA_PATH` or `TESCAM_DERIVED_DATA` to a routed build location. On the managed Mac, use the existing Xcode gate for builds and tests.
+Use Xcode on macOS. Both native scripts need `TESCAM_BUILD_ENV` to point at an environment file, and a derived data path in `XCODE_DERIVED_DATA_PATH` or `TESCAM_DERIVED_DATA`, which that file can set. Without them, the plain `xcodebuild` command from [AGENTS.md](../../AGENTS.md) builds and tests the app.
 
 ```sh
-hostload run --pool xcode --label tescam-tests --strict -- env TESCAM_XCODE_JOBS=4 script/test_native.sh
-hostload run --pool xcode --label tescam-build --strict -- script/build_and_run.sh
+script/test_native.sh
+script/build_and_run.sh
 ```
 
-The test script invokes Xcode once and defaults to `TescamTests`. Supply a selector to run only a test or target. For example, `script/test_native.sh TescamUITests/TescamUITests/testSampleMacEventBrowserNavigates` runs the named Mac interaction test. The run script stops an existing Tescam process, builds the macOS app and launches it. `.codex/environments/environment.toml` uses that run script.
+The test script invokes Xcode once and defaults to `TescamTests`. Supply a selector to run only a test or target. For example, `script/test_native.sh TescamUITests/TescamUITests/testSampleMacEventBrowserNavigates` runs the named Mac interaction test. The run script stops an existing Tescam process, builds the macOS app and launches it.
 
 The project contains `Tescam` and `Tescam iPad` schemes. The local scripts above target macOS. For mobile UI boundaries and source registration, see [the iOS/iPadOS guide](../architecture/ios-ipados-app.md).
 
