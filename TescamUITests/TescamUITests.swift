@@ -1,4 +1,8 @@
 import XCTest
+// This target builds against the macOS SDK with the Mac app as its host, and no
+// iOS UI test target exists (#45). The `#if os(iOS)` code and the `#else` side of
+// every `#if os(macOS)` below are therefore never compiled or run: a pass here
+// says nothing about the iPhone and iPad app.
 #if os(iOS)
 import UIKit
 #endif
