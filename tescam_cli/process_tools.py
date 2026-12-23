@@ -56,6 +56,8 @@ def run_limited_process(
             stdout=stdout_file,
             stderr=stderr_file,
             close_fds=os.name != "nt",
+            # Coloured lines would hide the errors in FFmpeg's log.
+            env={key: value for key, value in os.environ.items() if key != "AV_LOG_FORCE_COLOR"},
         )
         try:
             returncode = process.wait(timeout=timeout_seconds)

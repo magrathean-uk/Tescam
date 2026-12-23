@@ -66,13 +66,15 @@ def _publish_by_reservation(source: Path, destination: Path) -> None:
     The exclusive create fails when the name is taken, so only the empty file made
     here is ever replaced.
     """
-    os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
     try:
+        os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
         os.replace(source, destination)
+    except FileExistsError:
+        raise
     except BaseException:
         # An interrupt can arrive just after the replacement: then the staged file
         # is gone and the destination is the finished movie, which stays.
-        if os.path.lexists(source) and os.lstat(destination).st_size == 0:
+        if os.path.lexists(source) and os.path.lexists(destination) and os.lstat(destination).st_size == 0:
             os.unlink(destination)
         raise
 

@@ -1130,6 +1130,14 @@ struct TescamTests {
     #expect(TelemetryProcessor.expectedCoverageCameras(for: hw3Set, layoutProfile: .hw4SixCam) == Set(Camera.hw3ClassicOrder))
   }
 
+  @Test func aClipWithoutALengthDoesNotLengthenItsSet() {
+    let durations: [Camera: Double] = [.front: 20, .back: 60]
+    #expect(ClipIndexer.setDuration(durations, unreadable: [.back]) == 20)
+    #expect(ClipIndexer.setDuration(durations, unreadable: []) == 60)
+    #expect(ClipIndexer.setDuration([.front: 60], unreadable: [.front]) == 60)
+    #expect(ClipIndexer.setDuration([:], unreadable: []) == 60)
+  }
+
   @Test func latestSourceSelectionOwnsCompletionAndBookmark() async throws {
     for newerFinishesFirst in [false, true] {
       let root = try TemporaryDirectory.make()
@@ -1221,6 +1229,14 @@ struct TescamTests {
     state.ingestDroppedURLs([], selection: empty)
     #expect(state.showError)
     #expect(state.sourceURLs == [b.standardizedFileURL])
+    // An expanded camera belongs to the footage it was expanded in.
+    state.inspectCamera(.front)
+    #expect(state.inspectedCamera == .front)
+    state.indexSources([a])
+    completions[1](.success(selectionIndex(a, date: 300)))
+    await drainSelectionCallbacks()
+    #expect(state.sourceURLs == [a.standardizedFileURL])
+    #expect(state.inspectedCamera == nil)
     state.shutdownForTermination()
   }
 

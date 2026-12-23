@@ -330,6 +330,12 @@ class _DecodeCheckProbe(_StubMediaProbe):
     def decoded_end(self, ffprobe, media_path):
         return self.decoded_ends[media_path]
 
+    def lost_pictures(self, ffprobe, media_path):
+        return False
+
+    def frame_count(self, ffprobe, media_path):
+        return 100 if media_path.parent.name == "parts" else 200
+
 
 class _LoggingRunner:
     """Succeeds at every step and hands back the error lines scripted for it."""

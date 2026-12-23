@@ -11,7 +11,7 @@ from tempfile import mkdtemp
 from typing import Callable, Dict, Hashable, Iterable, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 from .concat_safety import ffconcat_path
-from .ffmpeg_tools import FfmpegRunner, MediaProbe, render_log_args
+from .ffmpeg_tools import DEFAULT_DURATION_SECONDS, FfmpegRunner, FfmpegRuntimeError, MediaProbe, render_log_args
 from .frame_rate import MIN_EXPORT_FPS, ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
 from .safe_output import atomic_output_target
@@ -121,7 +121,7 @@ def coverage_gaps(
     selected_sets: Iterable[SelectedSet],
     cameras: Sequence[Camera],
     clip_readability: Dict[Path, bool],
-    clip_durations: Dict[Path, float],
+    clip_durations: Dict[Path, Optional[float]],
     tolerance: float = NORMAL_END_GRACE_SECONDS,
 ) -> List[CoverageGap]:
     """Where each camera has no valid picture, on the output movie's clock.
@@ -247,7 +247,13 @@ def clip_set_duration(
     ffprobe: Path,
     duration_cache: Optional[Dict[Path, float]] = None,
     media_probe: Optional[MediaProbe] = None,
+    unanswered: Optional[List[FfmpegRuntimeError]] = None,
 ) -> float:
+    """Length of the longest camera whose length is known, else 60 s.
+
+    ``unanswered`` collects the clips that ffprobe gave no answer for; without it
+    the first one is raised.
+    """
     probe = media_probe or MediaProbe()
     max_duration = 0.0
     for clip_path in clip_set.files.values():
@@ -255,11 +261,19 @@ def clip_set_duration(
             continue
         duration = duration_cache.get(clip_path) if duration_cache is not None else None
         if duration is None:
-            duration = probe.duration(ffprobe, clip_path)
+            try:
+                duration = probe.duration(ffprobe, clip_path)
+            except FfmpegRuntimeError as exc:
+                if unanswered is None:
+                    raise
+                unanswered.append(exc)
+                continue
+            if duration is None:
+                continue
             if duration_cache is not None:
                 duration_cache[clip_path] = duration
         max_duration = max(max_duration, duration)
-    return max_duration or 60.0
+    return max_duration or DEFAULT_DURATION_SECONDS
 
 
 def select_clip_sets(
@@ -276,16 +290,20 @@ def select_clip_sets(
     otherwise serialize per-path probes; the cache is still populated as
     each ``clip_set_duration`` call resolves, so subsequent same-path lookups
     inside the per-set walk hit the cache.
+
+    A clip that ffprobe gives no answer for stops the run only when its clip-set
+    is part of the range.
     """
-    materialized = list(clip_sets)
+    materialized = [clip_set for clip_set in clip_sets if clip_set.start_time < end_time]
     if not materialized:
         return []
 
     duration_cache: Dict[Path, float] = {}
+    unanswered: List[List[FfmpegRuntimeError]] = [[] for _ in materialized]
     duration_jobs: List[Tuple[int, Callable[[], float]]] = [
         (
             index,
-            (lambda cs=clip_set: clip_set_duration(cs, ffprobe, duration_cache, media_probe)),
+            (lambda cs=clip_set, i=index: clip_set_duration(cs, ffprobe, duration_cache, media_probe, unanswered[i])),
         )
         for index, clip_set in enumerate(materialized)
     ]
@@ -295,12 +313,14 @@ def select_clip_sets(
     for index, clip_set in enumerate(materialized):
         duration = durations[index]
         clip_end = clip_set.start_time + timedelta(seconds=duration)
-        if clip_set.start_time >= end_time or clip_end <= start_time:
+        if clip_end <= start_time:
             continue
         trim_start = max(0.0, (start_time - clip_set.start_time).total_seconds())
         trim_end = min(duration, (end_time - clip_set.start_time).total_seconds())
         if trim_end - trim_start <= 0.001:
             continue
+        if unanswered[index]:
+            raise unanswered[index][0]
         selected.append(
             SelectedSet(
                 clip_set=clip_set,
@@ -478,6 +498,7 @@ def compose(
         emit_render_event(reporter, RenderCoverageGaps(gaps=gaps))
 
     frame_counts = part_frame_counts([item.trim_end - item.trim_start for item in plan.selected_sets], plan.fps)
+    rendered_frames: List[Optional[int]] = []
     decoded_ends: Dict[Path, float] = {}
     for index, selected in enumerate(plan.selected_sets, start=1):
         part_path = parts_dir / f"{index:06d}_{selected.clip_set.timestamp}.{plan.encoder.output_extension}"
@@ -494,16 +515,34 @@ def compose(
         command = build_part_command(plan, selected, part_path, clip_readability, frame_count=frame_counts[index - 1])
         clips_in_use = _clips_in_use(plan, selected, clip_readability)
         _require_clips(clips_in_use)
-        logged_errors = runner.run(command)
+        try:
+            logged_errors = runner.run(command)
+        except FfmpegRuntimeError:
+            _require_clips(clips_in_use)
+            # One clip without a single picture that decodes stops FFmpeg, whatever
+            # its index says. It is unreadable; the other cameras keep playing.
+            ends = collect_decoded_ends(plan.ffprobe, clips_in_use, media_probe)
+            dead = sorted(path for path, end in ends.items() if end <= 0.0)
+            clip_readability.update({path: False for path in dead})
+            if not dead or not any(_clips_in_use(plan, item, clip_readability) for item in plan.selected_sets):
+                raise
+            decoded_ends.update(ends)
+            emit_render_event(reporter, RenderUnreadableClips(paths=dead))
+            clips_in_use = _clips_in_use(plan, selected, clip_readability)
+            logged_errors = runner.run(
+                build_part_command(plan, selected, part_path, clip_readability, frame_count=frame_counts[index - 1])
+            )
         # FFmpeg can end normally although an input went away while it was reading.
         _require_clips(clips_in_use)
         if logged_errors:
             warn_logged_errors(
                 f"part {index}/{len(plan.selected_sets)} (clip {selected.clip_set.timestamp})", logged_errors
             )
-            decoded_ends.update(
-                collect_decoded_ends(plan.ffprobe, selected, plan.layout.cameras, clip_readability, media_probe)
-            )
+            suspects = clips_in_use
+        else:
+            suspects = _clips_with_lost_pictures(plan.ffprobe, clips_in_use, clip_durations, media_probe)
+        decoded_ends.update(collect_decoded_ends(plan.ffprobe, suspects, media_probe))
+        rendered_frames.append(media_probe.frame_count(plan.ffprobe, part_path))
         part_paths.append(part_path)
 
     if decoded_ends:
@@ -552,6 +591,10 @@ def compose(
         logged_errors = runner.run(concat_command)
         if logged_errors:
             warn_logged_errors("joining the parts", logged_errors)
+        # FFmpeg leaves out a part that it cannot read and still ends normally.
+        _require_complete_join(
+            media_probe.frame_count(plan.ffprobe, temp_output_file), rendered_frames, bool(logged_errors)
+        )
     return published[0]
 
 
@@ -559,6 +602,20 @@ def _clips_in_use(plan: ComposePlan, selected: SelectedSet, clip_readability: Di
     """The clips of one part that are rendered as pictures, not as black."""
     paths = [selected.clip_set.files.get(camera) for camera in plan.layout.cameras]
     return [path for path in paths if path is not None and clip_readability.get(path, False)]
+
+
+def _require_complete_join(joined: Optional[int], parts: Sequence[Optional[int]], errors_logged: bool) -> None:
+    """Stop before publication when the joined movie holds less than its parts."""
+    if joined is None or None in parts:
+        if not errors_logged:
+            return
+        problem = "FFmpeg logged errors and the result could not be checked"
+    else:
+        expected = sum(count or 0 for count in parts)
+        if joined >= expected:
+            return
+        problem = f"it has {joined} of {expected} frames"
+    raise RuntimeError(f"The parts could not be joined into a complete movie: {problem}. Nothing was published.")
 
 
 def _require_clips(paths: Iterable[Path]) -> None:
@@ -783,8 +840,8 @@ def collect_clip_durations(
     selected_sets: Iterable[SelectedSet],
     clip_readability: Dict[Path, bool],
     media_probe: Optional[MediaProbe] = None,
-) -> Dict[Path, float]:
-    """Container duration of every readable clip in the selection."""
+) -> Dict[Path, Optional[float]]:
+    """Container duration of every readable clip in the selection; ``None`` when unknown."""
     probe = media_probe or MediaProbe()
     paths: List[Path] = []
     seen = set()
@@ -798,19 +855,19 @@ def collect_clip_durations(
     return _concurrent_probe(jobs)
 
 
-def collect_decoded_ends(
-    ffprobe: Path,
-    selected: SelectedSet,
-    cameras: Iterable[Camera],
-    clip_readability: Dict[Path, bool],
-    media_probe: MediaProbe,
-) -> Dict[Path, float]:
-    """Where decoding really ends in each rendered clip of one part.
+def _clips_with_lost_pictures(
+    ffprobe: Path, paths: Iterable[Path], clip_durations: Dict[Path, Optional[float]], media_probe: MediaProbe
+) -> List[Path]:
+    """Clips that may end before their index says, although FFmpeg logged nothing."""
+    lost = _concurrent_probe([(path, (lambda p=path: media_probe.lost_pictures(ffprobe, p))) for path in paths])
+    return [path for path, value in lost.items() if value or clip_durations.get(path) is None]
+
+
+def collect_decoded_ends(ffprobe: Path, paths: Iterable[Path], media_probe: MediaProbe) -> Dict[Path, float]:
+    """Where decoding really ends in each clip.
 
     Clips whose check failed are left out: their end stays unknown.
     """
-    files = selected.clip_set.files
-    paths = [files[camera] for camera in cameras if camera in files and clip_readability.get(files[camera], False)]
     jobs = [(path, (lambda p=path: media_probe.decoded_end(ffprobe, p))) for path in paths]
     return {path: end for path, end in _concurrent_probe(jobs).items() if end is not None}
 

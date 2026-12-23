@@ -86,7 +86,7 @@ class MediaProbe:
         self.probe_cache = probe_cache
         self.ffprobe_timeout_seconds = ffprobe_timeout_seconds
 
-    def duration(self, ffprobe: Path, media_path: Path) -> float:
+    def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:
         return self._with_cache(
             ffprobe,
             media_path,
@@ -128,6 +128,12 @@ class MediaProbe:
 
     def decoded_end(self, ffprobe: Path, media_path: Path) -> Optional[float]:
         return probe_decoded_end(ffprobe, media_path)
+
+    def lost_pictures(self, ffprobe: Path, media_path: Path) -> bool:
+        return probe_lost_pictures(ffprobe, media_path)
+
+    def frame_count(self, ffprobe: Path, media_path: Path) -> Optional[int]:
+        return probe_frame_count(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds)
 
     def choose_encoder(self, ffmpeg: Path, mode: str, x265_preset: str) -> EncoderPlan:
         return choose_encoder(ffmpeg, mode, x265_preset)
@@ -224,13 +230,15 @@ def _probe_json(
 
 
 def _find_on_path(name: str) -> Optional[Path]:
-    """Find a program in the absolute ``PATH`` entries, never in the current folder.
+    """Find a program in the absolute ``PATH`` entries.
 
     ``shutil.which`` looks in the current folder first on Windows, so a program
-    that lies next to the footage would be run.
+    that lies next to the footage would be run. There the current folder is left
+    out even when ``PATH`` names it.
     """
     names = [name]
-    if platform.system() == "Windows":
+    windows = platform.system() == "Windows"
+    if windows:
         extensions = [ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if ext]
         if not any(name.lower().endswith(ext.lower()) for ext in extensions):
             names = [name + ext for ext in extensions]
@@ -239,7 +247,7 @@ def _find_on_path(name: str) -> Optional[Path]:
         if not folder.is_absolute():
             continue
         try:
-            if os.path.samefile(folder, os.curdir):
+            if windows and os.path.samefile(folder, os.curdir):
                 continue
         except OSError:
             pass  # one of the two does not exist
@@ -285,6 +293,8 @@ def _resolve_one_tool(explicit: Optional[str], env_var: str, default_name: str) 
         if executable_regular_file(candidate):
             return candidate.resolve()
     searched = ", ".join(str(item) for item in candidates) or "none (not on PATH)"
+    if platform.system() == "Windows":
+        searched += "; the current folder is never searched"
     raise ToolResolutionError(
         f"Could not resolve {default_name}. Searched: {searched}. "
         f"Install ffmpeg and ffprobe (for example `brew install ffmpeg` on macOS, "
@@ -401,17 +411,53 @@ def probe_duration(
     ffprobe: Path,
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
-) -> float:
+) -> Optional[float]:
+    """Length the clip's index declares; ``None`` when it does not say."""
     payload = _probe_json(str(ffprobe), str(media_path), "format=duration", timeout_seconds)
     fmt = payload.get("format") if isinstance(payload, dict) else None
-    if not isinstance(fmt, dict):
-        return DEFAULT_DURATION_SECONDS
-    value = fmt.get("duration")
+    duration = _parse_seconds(fmt.get("duration")) if isinstance(fmt, dict) else None
+    return duration if duration is not None and 0.0 < duration < float("inf") else None
+
+
+def _count_pictures(
+    ffprobe: Path, media_path: Path, options: Sequence[str], timeout_seconds: Optional[float]
+) -> tuple[Optional[int], Optional[int]]:
+    """Pictures the index of a file declares, and packets read with ``-count_packets``."""
     try:
-        duration = float(value)
-    except (TypeError, ValueError):
-        return DEFAULT_DURATION_SECONDS
-    return duration if duration > 0.0 else DEFAULT_DURATION_SECONDS
+        result = run_limited_process(
+            [str(ffprobe), "-v", "error", "-select_streams", "v:0", *options,
+             "-show_entries", "stream=nb_frames,nb_read_packets", "-of", "json", str(media_path)],
+            timeout_seconds=timeout_seconds,
+        )
+        streams = json.loads(result.stdout).get("streams")
+    except (LimitedProcessTimeout, OSError, ValueError, AttributeError):
+        return None, None
+    stream = streams[0] if isinstance(streams, list) and streams else {}
+    declared, read = (_parse_seconds(stream.get(key)) for key in ("nb_frames", "nb_read_packets"))
+    return (int(declared) if declared else None), (int(read) if read is not None else None)
+
+
+def probe_frame_count(
+    ffprobe: Path,
+    media_path: Path,
+    timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
+) -> Optional[int]:
+    """Pictures the index of a movie declares; ``None`` when it cannot be told. Not cached."""
+    return _count_pictures(ffprobe, media_path, (), timeout_seconds)[0]
+
+
+def probe_lost_pictures(
+    ffprobe: Path,
+    media_path: Path,
+    timeout_seconds: Optional[float] = DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS,
+) -> bool:
+    """True when the file holds fewer pictures than its index declares.
+
+    A clip that is cut off exactly between two pictures ends without an error in
+    FFmpeg's log. This reads the file but decodes nothing.
+    """
+    declared, read = _count_pictures(ffprobe, media_path, ("-count_packets",), timeout_seconds)
+    return declared is not None and read is not None and read < declared
 
 
 def probe_decoded_end(

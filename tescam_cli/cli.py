@@ -149,9 +149,13 @@ class RunPlanBuilder:
         all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
                      else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
         protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
-        start_default, end_default = dataset_range(scan_result.clip_sets, options.ffprobe, self.media_probe)
-        start_time = resolve_time_arg(options.start_arg) if options.start_arg else start_default
-        end_time = resolve_time_arg(options.end_arg) if options.end_arg else end_default
+        # The end of the recordings needs every clip's length, so ask only when no end was given.
+        start_time = resolve_time_arg(options.start_arg) if options.start_arg else scan_result.clip_sets[0].start_time
+        end_time = (
+            resolve_time_arg(options.end_arg)
+            if options.end_arg
+            else dataset_range(scan_result.clip_sets, options.ffprobe, self.media_probe)[1]
+        )
         if end_time <= start_time:
             raise RuntimeError("End time must be after start time.")
 
@@ -507,7 +511,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("Interrupted.", file=sys.stderr)
         report_unfinished("interrupted", run_state, presenter)
         return 130
-    except (RuntimeError, OSError, ToolResolutionError) as exc:
+    except (RuntimeError, OSError, ToolResolutionError, OverflowError) as exc:
+        if isinstance(exc, OverflowError):
+            exc = RuntimeError(f"A time lies outside the years 1 to 9999 ({exc}).")
         # An ffmpeg failure is a report of several lines; every other message is one.
         text = printable(exc, keep_line_breaks=isinstance(exc, FfmpegRuntimeError))
         print(f"ERROR: {text}", file=sys.stderr)
@@ -643,9 +649,10 @@ def dataset_range(
     media_probe: Optional[MediaProbe] = None,
 ) -> tuple[datetime, datetime]:
     # Sets can overlap, so the last one to start is not always the last to end.
-    # The selection needs every duration anyway and the run cache keeps them.
+    # The run cache keeps the durations for the selection, which also stops the run
+    # when a clip in the range got no answer from ffprobe.
     durations = _concurrent_probe([
-        (index, lambda cs=clip_set: clip_set_duration(cs, ffprobe, media_probe=media_probe))
+        (index, lambda cs=clip_set: clip_set_duration(cs, ffprobe, media_probe=media_probe, unanswered=[]))
         for index, clip_set in enumerate(clip_sets)
     ])
     end = max(clip_set.start_time + timedelta(seconds=durations[index]) for index, clip_set in enumerate(clip_sets))
@@ -789,21 +796,30 @@ def prompt_run_options(
     )
     mode = {"1": "evidence-hevc", "2": "lossless", "3": "review", "4": "share"}.get(mode, mode)
 
-    default_output = resolve_output_path(
-        source_dir,
-        None,
-        mode,
-        start_time,
-        end_time,
-        output_conflict=(
-            OutputConflictPolicy.OVERWRITE
-            if output_conflict == OutputConflictPolicy.OVERWRITE
-            else OutputConflictPolicy.UNIQUE
-        ),
-    )
-    replaces = output_conflict == OutputConflictPolicy.OVERWRITE and default_output.exists()
-    replace_note = " (exists and will be replaced)" if replaces else ""
-    raw_output = input(f"Output MP4 [{printable(default_output)}]{replace_note}: ").strip()
+    default_output: Optional[Path] = None
+    try:
+        default_output = resolve_output_path(
+            source_dir,
+            None,
+            mode,
+            start_time,
+            end_time,
+            output_conflict=(
+                OutputConflictPolicy.OVERWRITE
+                if output_conflict == OutputConflictPolicy.OVERWRITE
+                else OutputConflictPolicy.UNIQUE
+            ),
+        )
+    except RuntimeError as exc:
+        print(printable(exc))  # there is no safe default, so a destination has to be named
+    if default_output is None:
+        raw_output = ""
+        while not raw_output:
+            raw_output = input("Output MP4: ").strip()
+    else:
+        replaces = output_conflict == OutputConflictPolicy.OVERWRITE and default_output.exists()
+        replace_note = " (exists and will be replaced)" if replaces else ""
+        raw_output = input(f"Output MP4 [{printable(default_output)}]{replace_note}: ").strip()
     if not raw_output and output_conflict == OutputConflictPolicy.ERROR:
         # The plan would go back to the taken name and stop; use the free one shown.
         raw_output = str(default_output)
