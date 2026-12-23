@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
@@ -17,6 +18,8 @@ DEFAULT_DURATION_SECONDS = 60.0
 DEFAULT_FPS = 36.027
 DEFAULT_FFPROBE_TIMEOUT_SECONDS = 20.0
 DEFAULT_TOOL_QUERY_TIMEOUT_SECONDS = 15.0
+# Decoding a whole clip takes far longer than reading its header.
+DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS = 600.0
 
 
 class ToolResolutionError(RuntimeError):
@@ -124,6 +127,9 @@ class MediaProbe:
             lambda: probe_has_video_stream(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
         )
 
+    def decoded_end(self, ffprobe: Path, media_path: Path) -> Optional[float]:
+        return probe_decoded_end(ffprobe, media_path)
+
     def choose_encoder(self, ffmpeg: Path, mode: str, x265_preset: str) -> EncoderPlan:
         return choose_encoder(ffmpeg, mode, x265_preset)
 
@@ -137,8 +143,9 @@ class FfmpegRunner:
     def __init__(self, timeout_seconds: Optional[float] = None) -> None:
         self.timeout_seconds = timeout_seconds
 
-    def run(self, args: Sequence[str], cwd: Optional[Path] = None) -> None:
-        run_command(args, cwd=cwd, timeout_seconds=self.timeout_seconds)
+    def run(self, args: Sequence[str], cwd: Optional[Path] = None) -> List[str]:
+        """Run to completion; returns the error lines of a run that still exited with 0."""
+        return run_command(args, cwd=cwd, timeout_seconds=self.timeout_seconds)
 
 
 @lru_cache(maxsize=8)
@@ -354,6 +361,66 @@ def probe_duration(
     except (TypeError, ValueError):
         return DEFAULT_DURATION_SECONDS
     return duration if duration > 0.0 else DEFAULT_DURATION_SECONDS
+
+
+def probe_decoded_end(
+    ffprobe: Path,
+    media_path: Path,
+    timeout_seconds: Optional[float] = DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS,
+) -> Optional[float]:
+    """Seconds from the clip's start to the end of its last picture that decodes.
+
+    ``probe_duration`` reports what the index declares, which stays the full
+    length when the picture data is cut off or damaged. This decodes the whole
+    clip instead, so it is only worth running on a clip under suspicion.
+    ``0.0`` means that no picture decodes, ``None`` that the check itself failed.
+    """
+    try:
+        result = run_limited_process(
+            [
+                str(ffprobe),
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-of",
+                "json",
+                "-show_entries",
+                # The frame duration was called pkt_duration_time in older builds.
+                "frame=best_effort_timestamp_time,duration_time,pkt_duration_time:format=start_time",
+                str(media_path),
+            ],
+            timeout_seconds=timeout_seconds,
+            stdout_limit_bytes=64 * 1024 * 1024,
+        )
+    except LimitedProcessTimeout:
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    frames = payload.get("frames") if isinstance(payload, dict) else None
+    if not isinstance(frames, list):
+        return None
+    if not frames:
+        return 0.0 if result.returncode == 0 else None
+    fmt = payload.get("format")
+    clip_start = (_parse_seconds(fmt.get("start_time")) if isinstance(fmt, dict) else None) or 0.0
+    ends: List[float] = []
+    for frame in frames:
+        shown_at = _parse_seconds(frame.get("best_effort_timestamp_time"))
+        if shown_at is None:
+            continue
+        length = _parse_seconds(frame.get("duration_time")) or _parse_seconds(frame.get("pkt_duration_time")) or 0.0
+        ends.append(shown_at - clip_start + length)
+    return max(ends) if ends else None
+
+
+def _parse_seconds(value: object) -> Optional[float]:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def probe_fps_metadata(
@@ -635,7 +702,38 @@ def format_ffmpeg_failure(
     }
 
 
-def run_command(args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds: Optional[float] = None) -> None:
+def render_log_args(loglevel: str) -> List[str]:
+    """Log options of a render step, for ``logged_error_lines`` to work with.
+
+    FFmpeg can lose an input part-way, log an error and still exit with 0, so
+    the error lines must be there whatever level was asked for: quieter levels
+    are raised to ``error``, and ``+level`` tags each line with its severity.
+    ``-nostats`` keeps the progress lines, which are never shown, from filling
+    the captured log.
+    """
+    flags, plus, level = loglevel.rpartition("+")
+    try:
+        hides_errors = int(level) < 16  # AV_LOG_ERROR
+    except ValueError:
+        hides_errors = level in {"quiet", "panic", "fatal"}
+    if hides_errors:
+        loglevel = f"{flags}{plus}error"
+    return ["-loglevel", loglevel, "-loglevel", "+level", "-nostats"]
+
+
+# "[mov,mp4 @ 0x55d0] [error] stream 0, offset 0x30: partial file"
+_LOGGED_ERROR = re.compile(r"(?:\[[^\]]* @ [^\]]*\] )*\[(?:error|fatal|panic)\] ")
+
+
+def logged_error_lines(stderr: str) -> List[str]:
+    """The error lines of a log written with ``render_log_args``."""
+    return [line for line in stderr.splitlines() if _LOGGED_ERROR.match(line)]
+
+
+def run_command(
+    args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds: Optional[float] = None
+) -> List[str]:
+    """Run ffmpeg; raise when it fails, else return the error lines it logged."""
     try:
         result = run_limited_process(
             list(args),
@@ -662,6 +760,10 @@ def run_command(args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds
             stderr_full=payload["stderr_full"],
             stderr_tail=payload["stderr_tail"],
         )
+    errors = logged_error_lines(result.stderr or "")
+    if result.stderr_truncated:
+        errors.append("(the FFmpeg log was too long to keep; its later lines were not checked)")
+    return errors
 
 
 def ffconcat_path(path: Path) -> str:

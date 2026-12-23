@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -10,7 +11,7 @@ from tempfile import mkdtemp
 from typing import Callable, Dict, Hashable, Iterable, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 from .concat_safety import ffconcat_path
-from .ffmpeg_tools import FfmpegRunner, MediaProbe
+from .ffmpeg_tools import FfmpegRunner, MediaProbe, render_log_args
 from .frame_rate import ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
 from .safe_output import atomic_output_target
@@ -452,6 +453,7 @@ def compose(
         emit_render_event(reporter, RenderCoverageGaps(gaps=gaps))
 
     frame_counts = part_frame_counts([item.trim_end - item.trim_start for item in plan.selected_sets], plan.fps)
+    decoded_ends: Dict[Path, float] = {}
     for index, selected in enumerate(plan.selected_sets, start=1):
         part_path = parts_dir / f"{index:06d}_{selected.clip_set.timestamp}.{plan.encoder.output_extension}"
         emit_render_event(
@@ -465,8 +467,28 @@ def compose(
             ),
         )
         command = build_part_command(plan, selected, part_path, clip_readability, frame_count=frame_counts[index - 1])
-        runner.run(command)
+        logged_errors = runner.run(command)
+        if logged_errors:
+            warn_logged_errors(
+                f"part {index}/{len(plan.selected_sets)} (clip {selected.clip_set.timestamp})", logged_errors
+            )
+            decoded_ends.update(
+                collect_decoded_ends(plan.ffprobe, selected, plan.layout.cameras, clip_readability, media_probe)
+            )
         part_paths.append(part_path)
+
+    if decoded_ends:
+        # The gaps above trusted each clip's index. Report what changes with the
+        # point where decoding really stopped.
+        decoded_gaps = coverage_gaps(
+            plan.selected_sets,
+            plan.layout.cameras,
+            {**clip_readability, **{path: end > 0.0 for path, end in decoded_ends.items()}},
+            {**clip_durations, **decoded_ends},
+        )
+        new_gaps = [gap for gap in decoded_gaps if gap not in gaps]
+        if new_gaps:
+            emit_render_event(reporter, RenderCoverageGaps(gaps=new_gaps))
 
     with concat_file.open("w", encoding="utf-8", newline="\n") as handle:
         for part_path in part_paths:
@@ -483,8 +505,7 @@ def compose(
             str(plan.ffmpeg),
             "-y",
             "-hide_banner",
-            "-loglevel",
-            plan.loglevel,
+            *render_log_args(plan.loglevel),
             "-nostdin",
             "-f",
             "concat",
@@ -499,7 +520,9 @@ def compose(
             str(temp_output_file),
         ]
         emit_render_event(reporter, RenderConcatStarted())
-        runner.run(concat_command)
+        logged_errors = runner.run(concat_command)
+        if logged_errors:
+            warn_logged_errors("joining the parts", logged_errors)
     return published[0]
 
 
@@ -529,6 +552,19 @@ def part_frame_counts(durations: Sequence[float], fps: float) -> List[int]:
 def emit_render_event(reporter: Optional[RenderReporter], event: RenderEvent) -> None:
     if reporter is not None:
         reporter.handle_render_event(event)
+
+
+# A damaged clip can log an error per frame; the first ones say where it began.
+LOGGED_ERROR_LINES_SHOWN = 5
+
+
+def warn_logged_errors(step: str, lines: Sequence[str]) -> None:
+    """Say on stderr that FFmpeg finished ``step`` with exit code 0 but logged errors."""
+    print(f"Warning: FFmpeg finished {step} but logged errors; picture may be missing or damaged:", file=sys.stderr)
+    for line in lines[:LOGGED_ERROR_LINES_SHOWN]:
+        print(f"  {line}", file=sys.stderr)
+    if len(lines) > LOGGED_ERROR_LINES_SHOWN:
+        print(f"  ... {len(lines) - LOGGED_ERROR_LINES_SHOWN} more", file=sys.stderr)
 
 
 
@@ -627,8 +663,7 @@ def build_part_command(
         str(plan.ffmpeg),
         "-y",
         "-hide_banner",
-        "-loglevel",
-        plan.loglevel,
+        *render_log_args(plan.loglevel),
         "-nostdin",
         *input_args,
         "-filter_complex",
@@ -702,6 +737,23 @@ def collect_clip_durations(
             paths.append(clip_path)
     jobs = [(path, (lambda p=path: probe.duration(ffprobe, p))) for path in paths]
     return _concurrent_probe(jobs)
+
+
+def collect_decoded_ends(
+    ffprobe: Path,
+    selected: SelectedSet,
+    cameras: Iterable[Camera],
+    clip_readability: Dict[Path, bool],
+    media_probe: MediaProbe,
+) -> Dict[Path, float]:
+    """Where decoding really ends in each rendered clip of one part.
+
+    Clips whose check failed are left out: their end stays unknown.
+    """
+    files = selected.clip_set.files
+    paths = [files[camera] for camera in cameras if camera in files and clip_readability.get(files[camera], False)]
+    jobs = [(path, (lambda p=path: media_probe.decoded_end(ffprobe, p))) for path in paths]
+    return {path: end for path, end in _concurrent_probe(jobs).items() if end is not None}
 
 
 def _fmt_float(value: float) -> str:
