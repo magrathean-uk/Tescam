@@ -13,7 +13,7 @@
       },
       "iphone/03-cameras.png": {
         "title": "Choose every angle",
-        "subtitle": "Focus one camera or keep the full grid."
+        "subtitle": "Choose which cameras to export."
       },
       "iphone/04-timeline.png": {
         "title": "Trim the moment",
@@ -21,7 +21,7 @@
       },
       "iphone/05-export.png": {
         "title": "Export your way",
-        "subtitle": "Choose H.264 or H.265, with telemetry."
+        "subtitle": "Choose H.264 or H.265."
       },
       "ipad/01-overview.png": {
         "title": "Every angle, at a glance",
@@ -33,7 +33,7 @@
       },
       "ipad/03-cameras.png": {
         "title": "Choose every angle",
-        "subtitle": "Focus one camera or keep the full grid."
+        "subtitle": "Choose which cameras to export."
       },
       "ipad/04-timeline.png": {
         "title": "Trim the moment",
@@ -41,7 +41,7 @@
       },
       "ipad/05-export.png": {
         "title": "Export your way",
-        "subtitle": "Choose H.264 or H.265, with telemetry."
+        "subtitle": "Choose H.264 or H.265."
       },
       "mac/01-overview.png": {
         "title": "Every angle, at a glance",
@@ -53,7 +53,7 @@
       },
       "mac/03-cameras.png": {
         "title": "Choose every angle",
-        "subtitle": "Focus one camera or keep the full grid."
+        "subtitle": "Choose which cameras to export."
       },
       "mac/04-timeline.png": {
         "title": "Trim the moment",
@@ -61,7 +61,7 @@
       },
       "mac/05-export.png": {
         "title": "Export your way",
-        "subtitle": "Choose H.264 or H.265, with telemetry."
+        "subtitle": "Choose H.264 or H.265."
       }
     }
   }

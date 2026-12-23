@@ -97,7 +97,6 @@ struct ContentView: View {
       // Loaded footage needs a moment before the player takes the first frame.
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { state.togglePlay() }
     case "03-cameras":
-      state.setFocusedCamera(.front)
       // Show the camera choice: the front angle left out of the export.
       state.toggleExportCamera(.front, isEnabled: false)
     case "04-timeline":
@@ -106,7 +105,7 @@ struct ContentView: View {
     case "05-export":
       // Demo cannot export (#24): the scene shows the export controls and the Demo
       // explanation. With TESCAM_DEBUG_SOURCE footage the same scene is source-backed.
-      state.exportOverlayOptions.telemetryHUD = true
+      state.setExportPreset(.maxQualityH264)
     case "06-export-status":
       // Source-backed only: exports into TESCAM_DEBUG_EXPORT_DIR (or the temporary
       // folder) without a save panel. In Demo it is a no-op.

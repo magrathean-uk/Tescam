@@ -102,7 +102,7 @@ Keep release records in [docs/development/](.). Compare the Xcode project's vers
 
 Signing, uploads, publication and production access require their existing authority. Keep platform bundle identifiers, screenshots and App Store Connect operations separate. Do not replace owner holds with historical instructions.
 
-Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs still use Xcode 26.6, so run `script/test_native.sh` once with the release Xcode for each version and note the result in the release record. Move `DEVELOPER_DIR` in the native workflow to the release Xcode once the hosted image has it.
+Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs still use Xcode 26.6, so run `script/test_native.sh` and `script/test_native.sh TescamUITests` once with the release Xcode for each version and note the results in the release record. No hosted run covers the UI tests. Move `DEVELOPER_DIR` in the native workflow to the release Xcode once the hosted image has it.
 
 The version of sentry-cocoa that the apps contain is recorded in `Tescam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. To raise it, choose File > Packages > Update to Latest Package Versions in Xcode, read the changes of the new version, and commit the file on its own.
 
