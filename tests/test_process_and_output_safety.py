@@ -3,6 +3,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import errno
 import os
+import subprocess
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
@@ -38,6 +39,25 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
                 [sys.executable, "-c", "import time; time.sleep(3)"],
                 timeout_seconds=0.25,
             )
+
+    def test_limited_process_ends_its_child_on_an_interrupt(self):
+        children = []
+
+        class InterruptedPopen(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                children.append(self)
+
+            def wait(self, timeout=None):
+                if timeout is None and self.poll() is None:
+                    raise KeyboardInterrupt
+                return super().wait(timeout=timeout)
+
+        with patch("tescam_cli.process_tools.subprocess.Popen", InterruptedPopen):
+            with self.assertRaises(KeyboardInterrupt):
+                run_limited_process([sys.executable, "-c", "import time; time.sleep(60)"], timeout_seconds=None)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
 
     def test_limited_process_truncates_stdout_in_memory(self):
         result = run_limited_process(
@@ -124,6 +144,37 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
             self.assertEqual(published[0].name, "out-2.mp4")
             self.assertEqual(published[0].read_bytes(), b"new")
             self.assertEqual(set(Path(temp_dir).iterdir()), {final, published[0]})
+
+    @unittest.skipIf(os.name == "nt", "Windows renames without replacing on every file system")
+    def test_publication_without_hard_links_and_exclusive_rename(self):
+        class RefusingLibrary:
+            @staticmethod
+            def renamex_np(*_args):
+                return -1
+
+            renameat2 = renamex_np
+
+        def publish(final, policy, published):
+            with patch("tescam_cli.safe_output.os.link", side_effect=OSError(errno.ENOTSUP, "unsupported")), \
+                 patch("tescam_cli.safe_output.ctypes.CDLL", return_value=RefusingLibrary), \
+                 patch("tescam_cli.safe_output.ctypes.get_errno", return_value=errno.ENOTSUP):
+                with atomic_output_target(final, policy=policy, published=published) as temp:
+                    temp.write_bytes(b"new")
+
+        with TemporaryDirectory() as temp_dir:
+            final = Path(temp_dir) / "out.mp4"
+            final.write_bytes(b"existing")
+            published = []
+            publish(final, OutputConflictPolicy.UNIQUE, published)
+            self.assertEqual([path.name for path in published], ["out-2.mp4"])
+            self.assertEqual(published[0].read_bytes(), b"new")
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                publish(final, OutputConflictPolicy.ERROR, [])
+            self.assertEqual(final.read_bytes(), b"existing")
+            with patch("tescam_cli.safe_output.os.replace", side_effect=OSError(errno.EIO, "failed")):
+                with self.assertRaises(OSError):
+                    publish(final, OutputConflictPolicy.UNIQUE, [])
+            self.assertEqual({path.name for path in Path(temp_dir).iterdir()}, {"out.mp4", "out-2.mp4"})
 
     def test_dangling_link_is_a_collision(self):
         with TemporaryDirectory() as temp_dir:
