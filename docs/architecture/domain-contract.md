@@ -35,7 +35,7 @@ A clip name holds a wall-clock time without an offset. It is read in the time zo
 - **A time that was skipped** when the clocks went forward is kept. Such a name shows that the camera did not follow the zone. Every name in the scan is then read with one fixed offset, the one in force just before the earliest skipped time found, so all times are shown exactly as in the names. The clip sets with such a name are counted (`skipped_time_count`) and the app and the command line say so.
 - **A time that came twice** when the clocks went back can mean two instants. A file last changed between the first instant and the second was written in the first pass, and one changed within the same length of time after the second instant in the second pass. A file whose date proves neither, for example after a copy, joins the pass that the other files with its timestamp prove; if they prove none or both, it counts as the second. The first pass is placed before the second, and the same timestamp in both passes makes two clip sets, not a duplicate. File dates can be wrong, so every clip set from such an hour is counted (`repeated_time_count`) and shown with the warning that its time can be an hour off.
 
-A range given to the command line covers all footage recorded while the clock showed those times. Inside a repeated hour that is both passes, the first before the second.
+Command line only, because the app selects on its timeline: a range covers all footage recorded while the clock showed those times, and nothing else. Where one of its times lies in a repeated hour, the range is cut at the clock change into two stretches, the first pass before the second. A time in a skipped hour counts as the clock change itself. Without `--start` or `--end` the range runs from the first recording or to the last one in real time. A window around an event (`--event`) is measured in real time from the trigger; a trigger in a repeated hour gives one window for each of its two instants.
 
 ## Duplicate policy
 
@@ -45,7 +45,7 @@ A duplicate file is a file with the same timestamp and normalized camera as anot
 
 `prefer-newest` / `preferNewest` produces one clip set per timestamp. It also keeps a readable copy before one that cannot be read, then the one with the greatest modification time, then the earliest path.
 
-A copy is readable when it has a video track and a length. The app reads every clip during the scan; the command line asks FFprobe only about clips that exist more than once. The files left out because another copy can be read are counted (`damaged_copy_count`).
+A copy is readable when it has a video track and a length. The app reads every clip during the scan; the command line asks FFprobe only about clips that exist more than once. The command line goes one step further: when copies differ in size, it also counts the pictures, and a copy that holds fewer than it declares counts as unreadable as long as another copy is complete. The files left out because another copy can be read are counted (`damaged_copy_count`).
 
 `keep-all` / `keepAll` keeps the first timestamp set as the primary set. If a later file has a camera that is missing from the primary set, it is added to the primary set. If a later file duplicates an existing timestamp-camera pair, it creates an additional one-camera clip set for that duplicate file.
 
@@ -53,7 +53,7 @@ Duplicate timestamp count is the number of timestamps with at least one duplicat
 
 ## Clip grouping and sort order
 
-Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. When no camera has a length, both the app and the CLI assume 60 s. The CLI names such sets in its plan and marks them with `duration_assumed` in the dry-run manifest.
+Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. The command line takes the length of the video track, and that of the file only when the track has none; the app takes the length of the file, which sound can make longer. When no camera has a length, both the app and the CLI assume 60 s. The CLI names such sets in its plan and marks them with `duration_assumed` in the dry-run manifest.
 
 Clips are about one minute long. The CLI treats a declared length of more than 10 minutes (`MAX_CLIP_SECONDS`) as unreadable and says so, because one damaged clip would otherwise decide the length of the movie. It therefore reads no lengths of clip sets that start 10 minutes or more before the requested range.
 
@@ -119,11 +119,12 @@ Start of a clip (app): when the first sample comes up to 0.25 s after the first 
 
 Normal end grace: real clip sets routinely differ per camera by tens of milliseconds (for example 60.03 s front, 59.98 s repeater), and a black frame at every clip boundary would be a visible regression. A stream that ends early therefore holds its last valid sample for 0.25 s past its own end as an ordinary sample hold, which is not reported as a gap. Past the grace the cell is black and the interval (starting at end + 0.25 s) is reported. Truncated or unreadable streams follow the same rule from the point where decoding actually stopped. A camera 0.05 s short is held to the end; one 1.0 s short is black from 0.25 s after its end.
 
-- App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`). The planner stops requesting a camera 0.25 s after its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than the 0.25 s grace) are reported in preflight and the export log; losses found while decoding (truncated or damaged media, a late start, a picture that cannot be used) are reported in the log after the render, in the result of the export and, with the planned gaps, in the evidence manifest. The log gives the end of the last sample, without the grace.
+- App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`), and never longer than a picture normally lasts in that clip. The planner stops requesting a camera 0.25 s after its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than the 0.25 s grace) are reported in preflight and the export log; losses found while decoding (truncated or damaged media, a late start, a picture that cannot be used) are reported in the log after the render, in the result of the export and, with the planned gaps, in the evidence manifest. The log gives the end of the last sample, without the grace.
+- Start of a clip (CLI): the pictures come at the time the file gives them, also when the whole file starts late. The first picture fills up to 0.25 s before it. A later start is black until the first picture and is reported, in the plan too when the index states it.
 - App, redraw after a GPU failure: the frame is drawn again on the CPU with every camera that had a picture. If one of them cannot be drawn again, the export stops and keeps what was rendered before, instead of showing a black cell for a good recording.
 - App, pictures in another file: a QuickTime movie can refer to samples in a second file. The app never follows such a reference; the clip counts as unreadable.
 - App, source gone: a clip that fails and is no longer on disk stops the export instead of rendering black to the end. The footage rendered before is kept as a partial movie and the result says that the recording can no longer be found. A clip that is present but damaged stays a black cell.
-- CLI holes: when the pictures of a clip stop and go on later, the camera holds the last picture for its usual length plus the grace, is black until the next picture and is reported like the other gaps. The CLI finds holes by the times of the stored pictures and, in a clip that logs errors, by the pictures that decode.
+- CLI holes: when the pictures of a clip stop and go on later, the camera holds the last picture for its usual length plus the grace, is black until the next picture and is reported like the other gaps. The same holds after the last picture, whatever length the file states for that picture or for the track. The CLI finds holes by the times of the stored pictures and, in a clip that logs errors, by the pictures that decode.
 - CLI tail policy (`SHORT_STREAM_TAIL_POLICY = "black-after-eof"`): each readable camera is overlaid on a black source of exactly the part duration with `overlay eof_action=pass`, after resampling to the part rate and padding the clip with `tpad=stop_mode=clone:stop_duration=0.25` (the grace). Missing or unreadable cameras are black inputs. The run prints the same warnings.
 
 ## Orientation, pixel aspect and colour
@@ -169,7 +170,7 @@ Output conflicts are handled by policy:
 
 ## Dry-run manifest
 
-Dry-run manifests are JSON objects with `schema_version: 1`. They are intended for fixture parity checks and user-visible preflight output. They include scan summary, duplicate counts, selected range, selected clip sets, layout, dimensions, output path, duplicate policy, output conflict policy, and telemetry capability notes. The additive `coverage` object lists unreadable clips and black camera intervals on the movie's clock, and `tools` names the CLI and FFmpeg versions.
+Dry-run manifests are JSON objects with `schema_version: 1`. They are intended for fixture parity checks and user-visible preflight output. They include scan summary, duplicate counts, selected range, selected clip sets, layout, dimensions, output path, duplicate policy, output conflict policy, and telemetry capability notes. The additive `coverage` object lists the unreadable clips of the rendered cameras and black camera intervals on the movie's clock, and `tools` names the CLI and FFmpeg versions.
 
 Telemetry notes are explicit because the app and CLI intentionally differ here: the native app can burn timestamp, speed, AP, pedal/brake, steering, heading, and route overlays into exports, while the dependency-light CLI does not inspect SEI metadata or render telemetry overlays.
 
@@ -186,7 +187,7 @@ Each fixture carries these expected blocks:
 - `expected_layout`; keyed by every profile (`auto`, `legacy4`,
   `sixcam`); locks `layout_manifest` output for that profile
 - `expected_selection`; keyed by every duplicate policy; locks
-  `selected_sets_manifest` after running `select_clip_sets` over the
+  `selected_sets_manifest` after running `select_in_windows` over the
   scanned clip-sets
 - `expected_time`; for cases with a `time_zone`: the instant at which each
   clip set starts

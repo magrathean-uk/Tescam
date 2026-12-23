@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import re
@@ -110,7 +111,7 @@ class PictureHole:
 
     last_picture: float  # when the last picture before the hole is shown; below 0 without one
     black_from: float  # that picture's own time plus the grace
-    resumes: float  # the next picture
+    resumes: float  # the next picture; infinite when there is none
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,12 @@ class MediaProbe:
 
     def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:
         return _duration_of(self._metadata(ffprobe, media_path))
+
+    def file_start(self, ffprobe: Path, media_path: Path) -> float:
+        return _late_start_of(self._metadata(ffprobe, media_path))
+
+    def first_picture(self, ffprobe: Path, media_path: Path) -> float:
+        return _picture_start_of(self._metadata(ffprobe, media_path))
 
     def dimensions(self, ffprobe: Path, media_path: Path) -> Optional[Dimensions]:
         return _dimensions_of(self._metadata(ffprobe, media_path))
@@ -251,8 +258,8 @@ def _probe_json(ffprobe: Path, media_path: Path, timeout_seconds: Optional[float
     argv = _probe_args(
         ffprobe,
         media_path,
-        "format=duration"
-        ":stream=codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,color_space"
+        "format=start_time,duration"
+        ":stream=start_time,duration,codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,color_space"
         ":stream_side_data=rotation",
     )
 
@@ -297,7 +304,9 @@ def _clip_metadata(ffprobe: Path, media_path: Path, timeout_seconds: Optional[fl
     payload = _probe_json(ffprobe, media_path, timeout_seconds)
     duration = _duration_of(payload)
     if duration is not None and duration > MAX_CLIP_SECONDS:
-        del payload["format"]["duration"]
+        for part in (payload.get("format"), _video_stream(payload)):
+            if isinstance(part, dict):
+                part.pop("duration", None)
         _warn_implausible(media_path, f"a length of {duration:.0f} s", "its length")
     size = _dimensions_of(payload)
     if size is not None and max(size.width, size.height) > MAX_CLIP_SIDE_PIXELS:
@@ -495,14 +504,43 @@ def probe_duration(
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
 ) -> Optional[float]:
-    """Length the clip's index declares; ``None`` when it does not say."""
+    """When the pictures end by the clip's index; ``None`` when it does not say."""
     return _duration_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
 
 
 def _duration_of(payload: Dict[str, Any]) -> Optional[float]:
+    """The end of the pictures. Sound can last longer; it counts only when the video names no length."""
+    for part, start in (
+        (_video_stream(payload), _picture_start_of(payload)), (payload.get("format"), _late_start_of(payload))
+    ):
+        duration = _parse_seconds(part.get("duration")) if isinstance(part, dict) else None
+        if duration is not None and 0.0 < duration < float("inf"):
+            return start + duration
+    return None
+
+
+def _file_start_of(payload: Dict[str, Any]) -> float:
     fmt = payload.get("format")
-    duration = _parse_seconds(fmt.get("duration")) if isinstance(fmt, dict) else None
-    return duration if duration is not None and 0.0 < duration < float("inf") else None
+    start = _parse_seconds(fmt.get("start_time")) if isinstance(fmt, dict) else None
+    return start if start is not None and math.isfinite(start) else 0.0
+
+
+def _late_start_of(payload: Dict[str, Any]) -> float:
+    """Seconds without anything at the beginning of the file. FFmpeg leaves them out unless told otherwise."""
+    return max(0.0, _file_start_of(payload))
+
+
+def _clip_zero_of(payload: Dict[str, Any]) -> float:
+    """The time in the file at which the clip starts. Below 0 when something, often sound, comes before it."""
+    return min(0.0, _file_start_of(payload))
+
+
+def _picture_start_of(payload: Dict[str, Any]) -> float:
+    """Seconds from the clip's start to the first picture its index declares."""
+    start = _parse_seconds(_video_stream(payload).get("start_time"))
+    if start is None or not math.isfinite(start):
+        return _late_start_of(payload)
+    return max(0.0, start - _clip_zero_of(payload))
 
 
 def _read_file(
@@ -532,11 +570,6 @@ def _declared_pictures(payload: Dict[str, Any]) -> Optional[int]:
     return int(declared) if declared else None
 
 
-def _clip_start(payload: Dict[str, Any]) -> float:
-    fmt = payload.get("format")
-    return (_parse_seconds(fmt.get("start_time")) if isinstance(fmt, dict) else None) or 0.0
-
-
 def probe_frame_count(
     ffprobe: Path,
     media_path: Path,
@@ -546,10 +579,12 @@ def probe_frame_count(
     return _declared_pictures(_read_file(ffprobe, media_path, "stream=nb_frames", timeout_seconds)[0])
 
 
-def find_holes(shown: Sequence[float]) -> Tuple[PictureHole, ...]:
-    """Where the pictures of a clip stop for longer than the grace and then go on.
+def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, ...]:
+    """Where a clip has no picture for longer than the grace.
 
-    ``shown`` holds the time of every picture, in seconds from the clip's start.
+    ``shown`` holds the time of every picture and ``end`` when the last one ends as
+    the file says, both in seconds from the clip's start. The last picture can claim
+    any length, and FFmpeg would show it that long.
     """
     times = sorted(shown)
     if not times:
@@ -558,11 +593,13 @@ def find_holes(shown: Sequence[float]) -> Tuple[PictureHole, ...]:
     # The declared length of the picture in front of a hole often covers the hole.
     held = (statistics.median(steps) if steps else 0.0) + NORMAL_END_GRACE_SECONDS
     holes: List[PictureHole] = []
-    if times[0] > held:
+    if times[0] > NORMAL_END_GRACE_SECONDS + 0.001:
         holes.append(PictureHole(-1.0, 0.0, times[0]))
     for earlier, later in zip(times, times[1:]):
         if later - earlier > held + 0.001:
             holes.append(PictureHole(earlier, earlier + held, later))
+    if end - times[-1] > held + 0.001:
+        holes.append(PictureHole(times[-1], times[-1] + held, math.inf))
     if len(holes) > MAX_HOLES_PER_CLIP:
         kept = holes[: MAX_HOLES_PER_CLIP - 1]
         rest = holes[MAX_HOLES_PER_CLIP - 1]
@@ -582,18 +619,31 @@ def probe_stored_pictures(
     decodes nothing.
     """
     payload, _complete = _read_file(
-        ffprobe, media_path, "packet=pts_time:stream=nb_frames:format=start_time", timeout_seconds
+        ffprobe,
+        media_path,
+        "packet=pts_time,duration_time:stream=codec_type,nb_frames,start_time,duration:format=start_time",
+        timeout_seconds,
     )
     if "packets" not in payload:
         return None
     packets = _entries(payload, "packets")
     declared = _declared_pictures(payload)
-    clip_start = _clip_start(payload)
-    shown = [time - clip_start for time in (_parse_seconds(item.get("pts_time")) for item in packets) if time is not None]
+    lost = declared is not None and len(packets) < declared
+    clip_zero = _clip_zero_of(payload)
+    shown: List[float] = []
+    ends: List[float] = []
+    for packet in packets:
+        shown_at = _parse_seconds(packet.get("pts_time"))
+        if shown_at is not None:
+            shown.append(shown_at - clip_zero)
+            ends.append(shown[-1] + (_parse_seconds(packet.get("duration_time")) or 0.0))
+    if ends and not lost:
+        # After a loss only decoding tells where the pictures stop.
+        ends.append(_picture_start_of(payload) + (_parse_seconds(_video_stream(payload).get("duration")) or 0.0))
     return PictureTimes(
         end=max(shown) if shown else None,
-        holes=find_holes(shown),
-        lost=declared is not None and len(packets) < declared,
+        holes=find_holes(shown, max(ends)) if ends else (),
+        lost=lost,
     )
 
 
@@ -622,7 +672,7 @@ def probe_decoded_pictures(
     frames = _entries(payload, "frames")
     if not frames:
         return PictureTimes(end=0.0) if complete else None
-    clip_start = _clip_start(payload)
+    clip_zero = _clip_zero_of(payload)
     shown: List[float] = []
     ends: List[float] = []
     for frame in frames:
@@ -630,9 +680,9 @@ def probe_decoded_pictures(
         if shown_at is None:
             continue
         length = _parse_seconds(frame.get("duration_time")) or _parse_seconds(frame.get("pkt_duration_time")) or 0.0
-        shown.append(shown_at - clip_start)
-        ends.append(shown_at - clip_start + length)
-    return PictureTimes(end=max(ends), holes=find_holes(shown)) if ends else None
+        shown.append(shown_at - clip_zero)
+        ends.append(shown_at - clip_zero + length)
+    return PictureTimes(end=max(ends), holes=find_holes(shown, max(ends))) if ends else None
 
 
 def _parse_seconds(value: object) -> Optional[float]:

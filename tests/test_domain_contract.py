@@ -67,6 +67,12 @@ class _StubMediaProbe:
     def has_video_stream(self, ffprobe, media_path):
         return True
 
+    def file_start(self, ffprobe, media_path):
+        return 0.0
+
+    def first_picture(self, ffprobe, media_path):
+        return 0.0
+
     def dimensions(self, ffprobe, media_path):
         return None
 

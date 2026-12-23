@@ -2942,6 +2942,8 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
   private var lastTime: Double = -1
   private var lastImage: CGImage?
   private var hold = ExportSampleHold()
+  /// Seconds from the start of the clip to its first picture.
+  private var firstPictureStart = 0.0
   /// Set when the source cannot be opened. Reopening the asset every frame
   /// for a damaged clip costs far more than the frame is worth.
   private(set) var isUnreadable = false
@@ -2982,8 +2984,8 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         guard pts.isFinite else { continue }
-        // A late start is announced by an empty sample, which is no picture.
-        if hold.lastPTS == nil, CMSampleBufferGetNumSamples(sample) == 0 { continue }
+        // For a late start the reader hands out a black picture, or an empty sample.
+        if hold.lastPTS == nil, pts < firstPictureStart - 0.001 || CMSampleBufferGetNumSamples(sample) == 0 { continue }
         if hold.mayShow(pts: pts, at: target) {
           lastTime = min(pts, target)
           let duration = CMSampleBufferGetDuration(sample).seconds
@@ -3015,8 +3017,9 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
     hold = ExportSampleHold()
     hold.openedAt = seconds
     let asset = SourceAsset.open(url)
-    guard let track = Self.loadFirstVideoTrack(asset),
+    guard let (track, pictureStart) = ExportVideoTrack.load(from: asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
+    firstPictureStart = pictureStart
     let settings: [String: Any] = [
       kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
     ]
@@ -3054,17 +3057,6 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
             bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
           ) else { return nil }
     return context.makeImage()
-  }
-
-  private static func loadFirstVideoTrack(_ asset: AVURLAsset) -> AVAssetTrack? {
-    let semaphore = DispatchSemaphore(value: 0)
-    var result: AVAssetTrack?
-    Task.detached(priority: .userInitiated) {
-      result = try? await asset.loadTracks(withMediaType: .video).first
-      semaphore.signal()
-    }
-    semaphore.wait()
-    return result
   }
 }
 
@@ -3147,6 +3139,26 @@ nonisolated enum ExportSourceLoss: Equatable {
   }
 }
 
+/// The picture track of a clip, for a reader on the export thread.
+nonisolated enum ExportVideoTrack {
+  /// The track and the seconds that pass before its first picture: a track that
+  /// starts late begins with empty segments.
+  static func load(from asset: AVURLAsset) -> (track: AVAssetTrack, firstPictureStart: Double)? {
+    let semaphore = DispatchSemaphore(value: 0)
+    var result: (track: AVAssetTrack, firstPictureStart: Double)?
+    Task.detached(priority: .userInitiated) {
+      if let track = try? await asset.loadTracks(withMediaType: .video).first {
+        let segments = (try? await track.load(.segments)) ?? []
+        let leading = segments.prefix { $0.isEmpty }.last?.timeMapping.target.end.seconds ?? 0
+        result = (track, leading.isFinite ? leading : 0)
+      }
+      semaphore.signal()
+    }
+    semaphore.wait()
+    return result
+  }
+}
+
 /// When a decoded sample may stay on screen. While a clip is being read, the
 /// newest sample is held until the next one arrives (normal playback of any
 /// frame rate). Once the reader reports the end of the clip or a failure, the
@@ -3167,6 +3179,8 @@ nonisolated struct ExportSampleHold {
 
   private(set) var lastPTS: Double?
   private(set) var interval: Double?
+  /// Time between the last two samples.
+  private var spacing: Double?
   private(set) var ending: Ending = .none
   /// Where reading began, in clip seconds.
   var openedAt = 0.0
@@ -3184,6 +3198,7 @@ nonisolated struct ExportSampleHold {
     } else if let lastPTS, pts > lastPTS {
       interval = pts - lastPTS
     }
+    if let lastPTS, pts > lastPTS { spacing = pts - lastPTS }
     lastPTS = pts
   }
 
@@ -3194,7 +3209,10 @@ nonisolated struct ExportSampleHold {
   /// Where the last sample ended; nil while still reading or without a sample.
   var streamEnd: Double? {
     guard ending != .none, let lastPTS else { return nil }
-    return lastPTS + (interval ?? Self.fallbackInterval)
+    // A damaged file can state any length for its last sample. It lasts no longer
+    // than a picture normally does in this clip.
+    let longest = spacing.map { max($0, Self.fallbackInterval) } ?? .infinity
+    return lastPTS + min(interval ?? Self.fallbackInterval, longest)
   }
 
   /// Seconds up to which the held sample is valid; nil while still reading.
@@ -3422,6 +3440,8 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   private var lastTime: Double = -1
   private var current: DecodedMetalFrame?
   private var hold = ExportSampleHold()
+  /// Seconds from the start of the clip to its first picture.
+  private var firstPictureStart = 0.0
   /// Set when the source cannot be opened; see `SequentialExportDecoder`.
   private(set) var isUnreadable = false
   /// Why the last `frame(at:)` call had no valid picture, if it was a loss of
@@ -3460,8 +3480,8 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         guard pts.isFinite else { continue }
-        // A late start is announced by an empty sample, which is no picture.
-        if hold.lastPTS == nil, CMSampleBufferGetNumSamples(sample) == 0 { continue }
+        // For a late start the reader hands out a black picture, or an empty sample.
+        if hold.lastPTS == nil, pts < firstPictureStart - 0.001 || CMSampleBufferGetNumSamples(sample) == 0 { continue }
         if hold.mayShow(pts: pts, at: target) {
           lastTime = min(pts, target)
           let duration = CMSampleBufferGetDuration(sample).seconds
@@ -3493,8 +3513,9 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
     hold = ExportSampleHold()
     hold.openedAt = seconds
     let asset = SourceAsset.open(url)
-    guard let track = Self.loadFirstVideoTrack(asset),
+    guard let (track, pictureStart) = ExportVideoTrack.load(from: asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
+    firstPictureStart = pictureStart
     let settings: [String: Any] = [
       kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
       kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -3531,17 +3552,6 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
     guard status == kCVReturnSuccess, let cvTexture,
           let texture = CVMetalTextureGetTexture(cvTexture) else { return nil }
     return DecodedMetalFrame(texture: texture, retainedTexture: cvTexture)
-  }
-
-  private static func loadFirstVideoTrack(_ asset: AVURLAsset) -> AVAssetTrack? {
-    let semaphore = DispatchSemaphore(value: 0)
-    var result: AVAssetTrack?
-    Task.detached(priority: .userInitiated) {
-      result = try? await asset.loadTracks(withMediaType: .video).first
-      semaphore.signal()
-    }
-    semaphore.wait()
-    return result
   }
 }
 

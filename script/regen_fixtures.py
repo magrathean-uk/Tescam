@@ -9,7 +9,7 @@ Python code does, right or wrong.
 - ``expected_scan`` (per duplicate policy) from ``scan_manifest``
 - ``expected_layout`` (per profile) from ``layout_manifest``
 - ``expected_selection`` (per duplicate policy) from
-  ``select_clip_sets`` + ``selected_sets_manifest``
+  ``select_in_windows`` + ``selected_sets_manifest``
 - ``expected_output`` from ``apply_output_conflict_policy`` exercised
   against the fixture's natural default filename, and the app's own default name
 - ``expected_time`` (cases with a ``time_zone``) from the start of each clip set
@@ -49,8 +49,9 @@ from tescam_cli.cli import (
     dataset_range,
     default_output_filename,
     probe_copy_lengths,
+    recorded_stretch,
 )
-from tescam_cli.composer import select_clip_sets
+from tescam_cli.composer import select_in_windows
 from tescam_cli.domain_contract import (
     datetime_for_manifest,
     layout_manifest,
@@ -151,8 +152,8 @@ def _selection_block(case: Dict[str, Any]) -> Dict[str, Any]:
             materialize_case(case, source)
             scan = scan_case(case, source, policy)
             probe = CaseMediaProbe(case, source)
-            start, end = dataset_range(scan.clip_sets, STUB_FFPROBE, media_probe=probe)
-            selected = select_clip_sets(scan.clip_sets, start, end, STUB_FFPROBE, media_probe=probe)
+            whole = recorded_stretch(scan.clip_sets, STUB_FFPROBE, media_probe=probe)
+            selected = select_in_windows(scan.clip_sets, [whole], STUB_FFPROBE, media_probe=probe)
             blocks[policy.value] = selected_sets_manifest(selected, source)
     return blocks
 

@@ -253,6 +253,7 @@ class EventListTests(unittest.TestCase):
 
     def test_an_event_window_outside_the_calendar_is_an_error_message(self):
         with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
             write_event(Path(root) / "SavedClips" / "e", timestamp="9999-12-31T23:59:50")
             code, _, err = run_cli([root, "--event", "1"])
         self.assertEqual(code, 1)

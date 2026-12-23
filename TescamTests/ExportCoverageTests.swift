@@ -381,6 +381,16 @@ struct ExportCoverageTests {
     try await assertEndpoints(forceCPU: true)
   }
 
+  @Test func aLastSampleIsNotHeldForTheLongTimeItStates() {
+    var hold = ExportSampleHold()
+    hold.recordSample(pts: 0, duration: 0.1)
+    hold.recordSample(pts: 0.1, duration: 5)
+    hold.markEnded(failed: false)
+    #expect(hold.covers(0.4))
+    #expect(!hold.covers(0.6))
+    #expect(hold.loss(at: 0.6) == .ended(at: 0.2))
+  }
+
   /// A clip whose first picture comes `offset` seconds after its start.
   private func makeLateVideo(at url: URL, offset: Double, end: Double, size: CGSize) throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
