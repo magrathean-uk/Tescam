@@ -164,10 +164,9 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         )
 
     def test_sentry_is_never_referenced_in_shipping_swift(self):
-        # Justification: sacred rule 7 — no Sentry, no analytics, no
-        # external crash telemetry. The repo CLAUDE.md overrides the
-        # global Sentry MCP guidance for this project; diagnostics
-        # stay local via the in-app Show Log surface.
+        # Justification: crash reports go through the MagratheanTelemetry
+        # package only, which carries the redaction and the remote switch.
+        # App source never talks to the crash library itself.
         pattern = re.compile(r"\bSentry\b")
         hits = _grep_lines(pattern, _shipping_swift_files())
         self.assertEqual(

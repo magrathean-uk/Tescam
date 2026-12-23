@@ -30,7 +30,7 @@ Choose the smallest existing check for the changed boundary. If a batch needs an
 | Python CLI or rendering | Affected `unittest` module for a small fix. `python3 -m unittest discover tests` for the integrated change, including FFmpeg integration when relevant. |
 | Native app | `script/test_native.sh TEST_SELECTOR` for a small fix. `script/test_native.sh` for the integrated macOS unit suite. Also `python3 -m unittest tests.test_codebase_invariants`, which compares Swift source text and needs neither Xcode nor FFmpeg. |
 | Changed app interaction | One direct check on the affected platform or one named UI test. |
-| Documentation or whitespace | `git diff --cached --check` for staged work, `git diff --check origin/main...HEAD` for commits. |
+| Documentation or whitespace | `git diff --check` for unstaged edits, `git diff --cached --check` for staged work, `git diff --check origin/main...HEAD` for commits. |
 
 Integration tests require FFmpeg and FFprobe; tests with missing tools can be skipped. Real-footage tests have additional source and render opt-ins described in `tests/test_integration.py`. Check the test output before claiming that a lane passed.
 

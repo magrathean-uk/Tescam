@@ -21,14 +21,14 @@ there, not in the README.
 
 ## Native app development
 
-Use the repository scripts to load the configured build environment and derived-data destination:
+A clean checkout needs no other setup:
 
 ```sh
-script/test_native.sh
-script/build_and_run.sh
+TESCAM_NO_SIGNING=1 script/test_native.sh
+TESCAM_NO_SIGNING=1 script/build_and_run.sh
 ```
 
-The native test script uses `TESCAM_BUILD_ENV` when set; otherwise it looks for a `build-env.sh` you provide (see `script/test_native.sh`). It needs a compatible environment and a routed DerivedData path. It runs `TescamTests` by default. Pass a single Xcode test selector to run a focused unit or UI test.
+The test script runs `TescamTests` by default. Pass a single Xcode test selector to run a focused unit or UI test. The run script stops a running Tescam first. For signing, a build environment file and the build location, see the [runbook](development/runbook.md#native-app).
 
 The `Tescam` and `Tescam iPad` schemes are the maintained app schemes. Keep new Swift files registered for both app targets when they are shared. The iOS/iPadOS UI must continue to bind through the existing `AppState` surface.
 
@@ -40,16 +40,19 @@ For an integrated Python change, use the suite from the repository root:
 python3 -m unittest discover tests
 ```
 
-For an integrated macOS change, use the native unit lane:
+For an integrated macOS change, use the native unit lane and the source checks. The source checks compare Swift source text, take seconds and need neither Xcode nor FFmpeg; hosted runs apply them to every change:
 
 ```sh
-script/test_native.sh
+TESCAM_NO_SIGNING=1 script/test_native.sh
+python3 -m unittest tests.test_codebase_invariants
 ```
 
 For whitespace-only hygiene:
 
 ```sh
-git diff --check
+git diff --check                      # unstaged edits
+git diff --cached --check             # staged work
+git diff --check origin/main...HEAD   # commits
 ```
 
 Use an existing targeted check for a small fix and reuse passing CI or local checks that cover the same code and platform. Shared domain changes must keep the [domain contract](architecture/domain-contract.md), `fixtures/domain/cases/`, the Python tests, and native parity tests aligned. [Verification runbook](development/runbook.md#validation)
