@@ -24,6 +24,8 @@ struct TescamIPadApp: App {
       }
       if phase != .inactive { state.sceneMoved(toBackground: phase == .background) }
       if phase == .background { state.exporter.stopForBackground() }
+      // Before the pause below: the end of a seek can start playback again.
+      if phase != .active { state.leaveForeground() }
       // Stop the playback tick + Metal redraw when leaving the foreground so a
       // backgrounded app isn't burning CPU/battery on a hidden video.
       if phase != .active, state.playback.isPlaying {

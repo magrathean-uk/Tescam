@@ -23,6 +23,8 @@ nonisolated struct SelectionSummary: Equatable {
   var recordedCameras = Set<Camera>()
   /// Joins of the selection where the clock goes back because recordings overlap.
   var clockRewinds: [ClockRewind] = []
+  /// Joins of the selection where the clock skips time that the movie does not show.
+  var clockJumps: [ClockJump] = []
 }
 
 /// Inputs of the selection summary; the summary is recomputed only when one changes.

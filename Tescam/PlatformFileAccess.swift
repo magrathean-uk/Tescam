@@ -1,4 +1,6 @@
+import AVFoundation
 import Foundation
+import ImageIO
 import SwiftUI
 import ObjectiveC
 
@@ -63,6 +65,32 @@ enum PlatformFileAccess {
     }
   }
   #endif
+
+  // MARK: Destination folder
+
+  /// Asks for a folder to put copies in; `completion` gets nil when nothing was chosen.
+  static func chooseDestinationFolder(completion: @escaping (URL?) -> Void) {
+    #if os(macOS)
+    let panel = NSOpenPanel()
+    panel.title = "Copy Original Clips"
+    panel.message = "Choose where to put the folder with the copies."
+    panel.prompt = "Copy Here"
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.canCreateDirectories = true
+    if let window = NSApp.keyWindow {
+      panel.beginSheetModal(for: window) { completion($0 == .OK ? panel.url : nil) }
+    } else {
+      completion(panel.runModal() == .OK ? panel.url : nil)
+    }
+    #else
+    guard let presenter = presentingController(from: nil) else {
+      completion(nil)
+      return
+    }
+    present(UIDocumentPickerViewController(forOpeningContentTypes: [.folder]), from: presenter) { completion($0?.first) }
+    #endif
+  }
 
   // MARK: Save panel (macOS)
 
@@ -159,7 +187,16 @@ enum PlatformFileAccess {
       completion(.failed("There is no window to present from."))
       return
     }
-    let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
+    present(UIDocumentPickerViewController(forExporting: urls, asCopy: true), from: presenter) { copies in
+      guard let copies else { return completion(.cancelled) }
+      completion(.savedToFiles(count: copies.count, folder: copies.first?.deletingLastPathComponent().lastPathComponent))
+    }
+  }
+
+  /// `completion` gets the chosen URLs, or nil when the picker was dismissed.
+  private static func present(
+    _ picker: UIDocumentPickerViewController, from presenter: UIViewController, completion: @escaping ([URL]?) -> Void
+  ) {
     let delegate = DocumentPickerResult(completion: completion)
     picker.delegate = delegate
     // The picker keeps its delegate weakly.
@@ -169,15 +206,15 @@ enum PlatformFileAccess {
 
   private final class DocumentPickerResult: NSObject, UIDocumentPickerDelegate {
     nonisolated(unsafe) static var associationKey: UInt8 = 0
-    private let completion: (ExportTransferOutcome) -> Void
-    init(completion: @escaping (ExportTransferOutcome) -> Void) { self.completion = completion }
+    private let completion: ([URL]?) -> Void
+    init(completion: @escaping ([URL]?) -> Void) { self.completion = completion }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-      completion(.savedToFiles(count: urls.count, folder: urls.first?.deletingLastPathComponent().lastPathComponent))
+      completion(urls)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-      completion(.cancelled)
+      completion(nil)
     }
   }
 
@@ -221,6 +258,54 @@ enum PlatformFileAccess {
     // No-op on iPad; app is always active when in foreground.
   }
   #endif
+}
+
+// MARK: - Camera picture
+
+/// One frame of a recording as a picture file, at the size the camera recorded.
+nonisolated enum CameraPicture {
+  nonisolated enum Problem: LocalizedError {
+    case unreadable, notWritten
+
+    var errorDescription: String? {
+      switch self {
+      case .unreadable: return "The picture at this time could not be read from the recording."
+      case .notWritten: return "The picture could not be written."
+      }
+    }
+  }
+
+  /// The frame the preview shows at `seconds`, and where in the clip it starts.
+  static func read(
+    from clip: URL, at seconds: Double, frameRate: Double?, duration: Double?
+  ) async throws -> (image: CGImage, seconds: Double) {
+    let interval = PreviewFrameTiming.frameInterval(frameRate: frameRate)
+    var index = PreviewFrameTiming.sampleIndex(at: seconds, interval: interval)
+    if let duration { index = min(index, PreviewFrameTiming.lastSampleIndex(duration: duration, interval: interval)) }
+    let wanted = PreviewFrameTiming.requestTime(forSample: index, interval: interval)
+
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: clip))
+    generator.appliesPreferredTrackTransform = true
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    let result = try await generator.image(at: CMTime(seconds: wanted, preferredTimescale: 60_000))
+    let actual = result.actualTime.seconds
+    // The name gives the recording time, so a picture of another moment will not do.
+    guard actual.isFinite, PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: actual, target: wanted) else {
+      throw Problem.unreadable
+    }
+    return (result.image, actual)
+  }
+
+  static func writePNG(_ image: CGImage, to url: URL) throws {
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+      throw Problem.notWritten
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { throw Problem.notWritten }
+    try (data as Data).write(to: url, options: .atomic)
+  }
 }
 
 // MARK: - UTType helpers

@@ -56,6 +56,12 @@ edited survive a change of window size.
 - **Notices** about a partial restore or a running scan are the first section of the form, and are
   repeated between the bars in full screen.
 
+When the app leaves the foreground, `AppState.leaveForeground()` ends a drag that is under way and
+saves the range, the playhead, the cameras that are off, the codec and the telemetry switch. iOS may
+end the app in the background; the next launch brings them back once the same folders have opened.
+Positions are stored as a clip and a time inside it. A position whose clip is gone is dropped, and
+the whole recording is selected. A folder that the user chooses always starts afresh.
+
 The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorkspaceMetrics` /
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
 screen were **deleted**. Do not reintroduce a horizontally-scrolling control row: it pushed the
@@ -119,7 +125,11 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
 
 Every tile carries its camera's name. On a tile under 200 points wide it is the name alone, small,
 with a crossed-out camera when the export leaves that camera out. The names fade out during playback
-and return on pause.
+and return on pause. The camera switches use the same full names; only the dense Mac dock shortens
+them.
+
+An opened camera has **Save picture…**. It writes the frame that is on screen as a PNG at its full
+recorded size, with the recorded time and the camera in the name, to a place the user chooses.
 
 The Demo has no footage: its tiles are placeholders, in the same grid, with the same names, and they
 open in the same way.
@@ -134,6 +144,15 @@ open in the same way.
   `ExportOverlayDrawing.drawText` had an iOS-only branch that flipped the CoreText coordinate system
   (`translateBy(y: canvasHeight)` + `scaleBy(1,-1)`). The pixel-buffer context is already y-up: the
   same space as the panel fill and the macOS AppKit path: so the flip was removed.
+
+- **Results:** a finished movie stays in temporary storage, and every one of this launch has a row in
+  the Export section with its recorded time, its size and whether Files has confirmed a copy. A tap
+  opens it again to save or share it, a swipe deletes it. A later cancelled share does not undo a
+  confirmed copy.
+- **Copy Original Clips…** (on both platforms) copies the unchanged files of the selected range, from
+  every camera, with the `event.json` beside them, into a new folder at a place the user chooses.
+  Every copy is compared with the SHA-256 hash of its recording before it gets its name, no existing
+  file is replaced, and files that could not be copied are named.
 
 ## Orientation
 

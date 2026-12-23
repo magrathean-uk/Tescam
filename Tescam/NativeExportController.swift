@@ -792,7 +792,6 @@ nonisolated struct ExportPlanSummary: Equatable {
 
   static func make(
     plan: ExportPlan,
-    coverage: ClockCoverage,
     timeZone: TimeZone,
     codecLabel: String,
     environment: ExportPlanEnvironment
@@ -809,7 +808,7 @@ nonisolated struct ExportPlanSummary: Equatable {
       start: plan.trimStartDate,
       end: plan.trimEndDate,
       footageSeconds: seconds,
-      jumpsInside: coverage.jumps(inSelection: plan.trimStartSeconds, plan.trimEndSeconds),
+      jumpsInside: ClockJump.all(in: plan.resolvedIntervals),
       timeZone: timeZone
     )))
     rows.append(Row(
@@ -1419,18 +1418,21 @@ final class NativeExportController: ObservableObject {
   }
 
   /// Deletes a result that is still in temporary storage, with its companion files.
-  /// A file at a place the user has chosen is never touched.
+  /// A file at a place the user has chosen is never touched. False when a file
+  /// could not be deleted.
+  @discardableResult
   func deleteTemporaryResult(
     _ job: ExportJobSnapshot, in folder: URL = NativeExportController.temporaryResultsFolder
-  ) {
-    guard job.isTerminal else { return }
-    for file in job.savedOutputURLs where SourceStore.isSamePlace(file.deletingLastPathComponent(), folder) {
-      try? fm.removeItem(at: file)
-    }
+  ) -> Bool {
+    guard job.isTerminal else { return false }
+    let files = job.savedOutputURLs.filter { SourceStore.isSamePlace($0.deletingLastPathComponent(), folder) }
+    for file in files { try? fm.removeItem(at: file) }
     exportHistory = ExportHistoryPolicy.updated(
       history: exportHistory, adding: Optional<ExportJobSnapshot>.none, savedFiles: { $0.savedOutputURLs }
     )
-    if currentJob?.id == job.id { dismissStatus() }
+    let isDeleted = !files.contains { fm.fileExists(atPath: $0.path) }
+    if isDeleted, currentJob?.id == job.id { dismissStatus() }
+    return isDeleted
   }
 
   /// Calls `handler` once the running export has reached a terminal state, or

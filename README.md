@@ -44,6 +44,7 @@ For the app, install it from the App Store, or open `Tescam.xcodeproj` in Xcode 
 - Tesla legacy four-camera and HW4 six-camera layouts; missing cameras show as black placeholders.
 - Timeline playback, trim range selection, duplicate resolution and codec selection.
 - Native export with optional timestamp, speed, Autopilot, pedal, steering, heading and route overlays when telemetry is present.
+- Copies of the original clips of a range, each checked against its SHA-256 hash, and full-size pictures of a single camera.
 - Optional evidence files with each export: a manifest with SHA-256 hashes and, if you choose, a telemetry CSV and a GPX track ([details](docs/architecture/evidence-files.md)).
 - CLI modes for evidence HEVC, lossless HEVC, review and share output, with event listing, event-centred export, dry runs and JSON manifests.
 - The app sends anonymous usage counts and crash reports to Magrathean's own servers, never footage; see [Privacy](https://magrathean.uk/solutions/tescam/privacy/).
