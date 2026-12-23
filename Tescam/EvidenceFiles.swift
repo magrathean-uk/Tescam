@@ -12,6 +12,7 @@ nonisolated enum EvidenceError: LocalizedError, Equatable {
   case unreadable(file: String, detail: String)
   case writeFailed(file: String, detail: String)
   case sourceChanged(file: String)
+  case movieChanged(file: String)
 
   var errorDescription: String? {
     switch self {
@@ -23,6 +24,8 @@ nonisolated enum EvidenceError: LocalizedError, Equatable {
       return "Could not write evidence file \(file): \(detail)"
     case .sourceChanged(let file):
       return "Source clip \(file) changed while the export was running, so evidence files would not match the video."
+    case .movieChanged(let file):
+      return "\(file) was moved, replaced or changed while its evidence files were being written, so no manifest was saved."
     }
   }
 }
@@ -104,6 +107,15 @@ nonisolated struct EvidenceTelemetrySample: Equatable {
   var headingDeg: Double?
   var latitude: Double?
   var longitude: Double?
+  var gear: String
+  var leftIndicator: Bool
+  var rightIndicator: Bool
+  /// The clip the reading comes from, as in the manifest, and where the reading
+  /// is in that clip and in the exported movie.
+  var sourceClip = ""
+  var camera = ""
+  var clipSeconds: Double?
+  var movieSeconds: Double?
 
   var hasPosition: Bool { latitude != nil && longitude != nil }
 
@@ -122,6 +134,15 @@ nonisolated struct EvidenceTelemetrySample: Equatable {
     brakeApplied = sei.brakeApplied
     steeringAngleDeg = finite(Double(sei.steeringWheelAngle))
     headingDeg = finite(sei.headingDeg)
+    switch sei.gearState {
+    case .park: gear = "park"
+    case .drive: gear = "drive"
+    case .reverse: gear = "reverse"
+    case .neutral: gear = "neutral"
+    default: gear = "unknown"
+    }
+    leftIndicator = sei.blinkerLeft
+    rightIndicator = sei.blinkerRight
     let coordinate = TelemetryCoordinate(latitude: sei.latitudeDeg, longitude: sei.longitudeDeg)
     if coordinate.isUsable {
       latitude = coordinate.latitude
@@ -178,6 +199,11 @@ nonisolated enum EvidenceFormat {
     let minutes = abs(seconds) / 60
     return (seconds < 0 ? "-" : "+") + String(format: "%02d:%02d", minutes / 60, minutes % 60)
   }
+
+  /// "Europe/London (UTC+01:00)".
+  static func zoneText(_ timeZone: TimeZone, at date: Date) -> String {
+    "\(timeZone.identifier) (UTC\(offsetText(for: timeZone, at: date)))"
+  }
 }
 
 // MARK: - Streamed output files
@@ -233,14 +259,32 @@ nonisolated final class EvidenceStreamFile {
     buffer.removeAll(keepingCapacity: true)
   }
 
-  /// Flushes and closes; returns the name, size and SHA-256 of what was written.
+  /// Writes everything to the drive and closes; returns the name, size and
+  /// SHA-256 of what was written. Some file systems report a failed write only here.
   func finish(beforeFlush: () throws -> Void = {}) throws -> EvidenceFileRecord {
     try beforeFlush()
     try flush()
-    try? handle?.close()
-    handle = nil
+    if let open = handle {
+      handle = nil
+      do {
+        try Self.synchronize(open)
+        try open.close()
+      } catch {
+        try? open.close()
+        throw EvidenceError.writeFailed(file: finalURL.lastPathComponent, detail: error.localizedDescription)
+      }
+    }
     sha256 = FileHasher.hex(hasher.finalize())
     return EvidenceFileRecord(name: finalURL.lastPathComponent, byteCount: byteCount, sha256: sha256)
+  }
+
+  private static func synchronize(_ handle: FileHandle) throws {
+    let descriptor = handle.fileDescriptor
+    if fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0 { return }
+    let code = errno
+    // Not every file system can do this; closing the file still reports a failed write.
+    guard code != ENOTSUP, code != EINVAL else { return }
+    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
   }
 
   func promote() throws {
@@ -272,9 +316,9 @@ nonisolated enum EvidenceCSV {
 
 nonisolated enum TelemetryCSVWriter {
   /// `timestamp_utc` is derived from the clip file name (local wall-clock time in
-  /// the assumed zone recorded in the manifest); `timestamp_local` shows the same
+  /// the assumed zone, named in `time_zone`); `timestamp_local` shows the same
   /// instant with that zone's offset. `time_estimated` is 1 when the parser had
-  /// no real per-sample time.
+  /// no real per-sample time. New columns go at the end.
   static let header = [
     "timestamp_utc",
     "speed_kmh",
@@ -286,7 +330,15 @@ nonisolated enum TelemetryCSVWriter {
     "latitude",
     "longitude",
     "timestamp_local",
-    "time_estimated"
+    "time_estimated",
+    "time_zone",
+    "source_clip",
+    "camera",
+    "clip_seconds",
+    "movie_seconds",
+    "gear",
+    "indicator_left",
+    "indicator_right"
   ]
 
   static var headerLine: String { header.map(EvidenceCSV.escape).joined(separator: ",") + "\r\n" }
@@ -294,8 +346,10 @@ nonisolated enum TelemetryCSVWriter {
   struct RowFormatter {
     private let utc = EvidenceFormat.formatter(timeZone: EvidenceFormat.utc, fractional: true)
     private let local: ISO8601DateFormatter
+    private let zoneName: String
 
     init(timeZone: TimeZone) {
+      zoneName = timeZone.identifier
       local = EvidenceFormat.formatter(timeZone: timeZone, fractional: true)
     }
 
@@ -311,7 +365,15 @@ nonisolated enum TelemetryCSVWriter {
         EvidenceFormat.fixed(sample.latitude, decimals: 7),
         EvidenceFormat.fixed(sample.longitude, decimals: 7),
         local.string(from: sample.date),
-        sample.timeEstimated ? "1" : "0"
+        sample.timeEstimated ? "1" : "0",
+        zoneName,
+        sample.sourceClip,
+        sample.camera,
+        EvidenceFormat.fixed(sample.clipSeconds, decimals: 3),
+        EvidenceFormat.fixed(sample.movieSeconds, decimals: 3),
+        sample.gear,
+        sample.leftIndicator ? "1" : "0",
+        sample.rightIndicator ? "1" : "0"
       ]
       return cells.map(EvidenceCSV.escape).joined(separator: ",") + "\r\n"
     }
@@ -330,7 +392,25 @@ nonisolated enum TelemetryCSVWriter {
 nonisolated enum GPXWriter {
   static let garminNamespace = "http://www.garmin.com/xmlschemas/TrackPointExtension/v2"
   static let garminSchema = "http://www.garmin.com/xmlschemas/TrackPointExtensionv2.xsd"
-  static let footer = "    </trkseg>\n  </trk>\n</gpx>\n"
+  static let segmentStart = "    <trkseg>\n"
+  static let segmentEnd = "    </trkseg>\n"
+  static let footer = segmentEnd + "  </trk>\n</gpx>\n"
+
+  /// A track segment is an unbroken run of points, so a new one starts where the
+  /// recording or the position has a hole and where the clock goes back.
+  struct Segments {
+    private var lastDate: Date?
+
+    /// What goes in front of the point at `date`.
+    mutating func opening(at date: Date) -> String {
+      let previous = lastDate
+      lastDate = date
+      guard let previous else { return segmentStart }
+      let step = date.timeIntervalSince(previous)
+      let isUnbroken = step >= 0 && step <= TelemetryReading.staleThresholdSeconds + 0.001
+      return isUnbroken ? "" : segmentEnd + segmentStart
+    }
+  }
 
   static func escape(_ text: String) -> String {
     var out = ""
@@ -360,7 +440,9 @@ nonisolated enum GPXWriter {
   /// GPX 1.1 has no speed element, so speed (m/s) and heading go in the Garmin
   /// TrackPointExtension v2 (`gpxtpx:speed`, `gpxtpx:course`); those elements
   /// first appear in v2.
-  static func header(name: String, firstDate: Date) -> String {
+  static func header(name: String, firstDate: Date, timeZone: TimeZone) -> String {
+    let caveat = "Clip file names hold local time without a time zone. The times in this file assume "
+      + "\(EvidenceFormat.zoneText(timeZone, at: firstDate)); the camera did not record a zone."
     var out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     out += "<gpx version=\"1.1\" creator=\"Tescam\""
     out += " xmlns=\"http://www.topografix.com/GPX/1/1\""
@@ -369,8 +451,9 @@ nonisolated enum GPXWriter {
     out += " xsi:schemaLocation=\"http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd"
     out += " \(garminNamespace) \(garminSchema)\">\n"
     out += "  <metadata>\n    <name>\(escape(name))</name>\n"
+    out += "    <desc>\(escape(caveat))</desc>\n"
     out += "    <time>\(EvidenceFormat.iso8601(firstDate, fractional: true))</time>\n  </metadata>\n"
-    out += "  <trk>\n    <name>\(escape(name))</name>\n    <trkseg>\n"
+    out += "  <trk>\n    <name>\(escape(name))</name>\n"
     return out
   }
 
@@ -397,11 +480,59 @@ nonisolated enum GPXWriter {
 
   /// Whole-file convenience for small inputs; the export streams `header`,
   /// `point` and `footer` instead. Nil when no sample has a position.
-  static func data(samples: [EvidenceTelemetrySample], name: String) -> Data? {
+  static func data(samples: [EvidenceTelemetrySample], name: String, timeZone: TimeZone = .current) -> Data? {
     guard let first = samples.first(where: \.hasPosition) else { return nil }
-    var out = header(name: name, firstDate: first.date)
-    for sample in samples { if let point = point(sample) { out += point } }
+    var out = header(name: name, firstDate: first.date, timeZone: timeZone)
+    var segments = Segments()
+    for sample in samples {
+      if let point = point(sample) { out += segments.opening(at: sample.date) + point }
+    }
     return Data((out + footer).utf8)
+  }
+}
+
+// MARK: - Passages
+
+/// One passage of the movie: which clip it shows, from where to where, and
+/// where it starts in the movie. Time between two passages is not in the movie.
+nonisolated struct EvidencePassage: Equatable {
+  var clipID: String
+  var clipStart: Date
+  var inSeconds: Double
+  var outSeconds: Double
+  var movieStart: Double
+
+  var start: Date { clipStart.addingTimeInterval(inSeconds) }
+  var end: Date { clipStart.addingTimeInterval(outSeconds) }
+  var duration: Double { outSeconds - inSeconds }
+
+  static func list(_ intervals: [ResolvedClipInterval]) -> [EvidencePassage] {
+    var movieStart = 0.0
+    return intervals.map { item in
+      defer { movieStart += item.duration }
+      return EvidencePassage(
+        clipID: item.set.id, clipStart: item.set.date,
+        inSeconds: item.localStart, outSeconds: item.localEnd, movieStart: movieStart
+      )
+    }
+  }
+
+  /// Where the movie skips unrecorded time, with positions in the movie. The
+  /// same rule as the timeline's clock jumps, applied to the exported passages.
+  static func clockJumps(_ passages: [EvidencePassage], minimumSkip: Double = 1) -> [ClockJump] {
+    guard var coveredEnd = passages.first?.end else { return [] }
+    var jumps: [ClockJump] = []
+    for passage in passages.dropFirst() {
+      let skipped = passage.start.timeIntervalSince(coveredEnd)
+      if skipped > minimumSkip {
+        jumps.append(ClockJump(
+          timelineSeconds: passage.movieStart, skippedSeconds: skipped,
+          lastCoveredDate: coveredEnd, nextStartDate: passage.start
+        ))
+      }
+      coveredEnd = max(coveredEnd, passage.end)
+    }
+    return jumps
   }
 }
 
@@ -419,6 +550,14 @@ nonisolated struct EvidenceSourceRecord: Equatable {
   var clipStart: Date
   var byteCount: Int64
   var sha256: String
+}
+
+/// A clip the export used that could not be read to the end before it, so it has no hash.
+nonisolated struct EvidenceUnreadableRecord: Equatable {
+  var path: String
+  var camera: String
+  var clipStart: Date
+  var reason: String
 }
 
 nonisolated struct EvidenceManifestInput {
@@ -451,10 +590,18 @@ nonisolated struct EvidenceManifestInput {
   /// Dashcam file names carry local wall-clock time; this is the zone assumed to
   /// turn them into UTC.
   var timeZone = TimeZone.current
+  /// What became of the recorded cameras; `cameras` is only what was enabled.
+  var camerasInMovie: [String] = []
+  var camerasLeftOutByLayout: [String] = []
+  var camerasSwitchedOff: [String] = []
+  var passages: [EvidencePassage] = []
+  var unreadableClips: [EvidenceUnreadableRecord] = []
+  /// `written`, `none_in_range`, `left_out_by_choice` or `left_out_by_privacy_mode`.
+  var telemetryFiles = "none_in_range"
 }
 
 nonisolated enum EvidenceManifest {
-  static let formatVersion = 1
+  static let formatVersion = 2
 
   /// Stable bytes: sorted keys, fixed number rounding, sources sorted by path.
   /// Only `exported_at` changes between two exports of the same inputs.
@@ -477,6 +624,43 @@ nonisolated enum EvidenceManifest {
           ]
         }
     }
+    func utc(_ date: Date) -> String { EvidenceFormat.iso8601(date, fractional: true) }
+    func local(_ date: Date) -> String { EvidenceFormat.iso8601(date, fractional: true, timeZone: input.timeZone) }
+    let unreadable = input.unreadableClips
+      .sorted { ($0.path, $0.camera) < ($1.path, $1.camera) }
+      .map { clip -> [String: Any] in
+        [
+          "path": clip.path,
+          "camera": clip.camera,
+          "clip_start_utc": utc(clip.clipStart),
+          "clip_start_local": local(clip.clipStart),
+          "reason": clip.reason
+        ]
+      }
+    let passages = input.passages.map { passage -> [String: Any] in
+      [
+        "clip": passage.clipID,
+        "clip_start_utc": utc(passage.clipStart),
+        "clip_start_local": local(passage.clipStart),
+        "in_seconds": ms(passage.inSeconds),
+        "out_seconds": ms(passage.outSeconds),
+        "start_local": local(passage.start),
+        "end_local": local(passage.end),
+        "movie_start_seconds": ms(passage.movieStart)
+      ]
+    }
+    let jumps = EvidencePassage.clockJumps(input.passages).map { jump -> [String: Any] in
+      [
+        "movie_seconds": ms(jump.timelineSeconds),
+        "skipped_seconds": ms(jump.skippedSeconds),
+        "last_covered_utc": utc(jump.lastCoveredDate),
+        "last_covered_local": local(jump.lastCoveredDate),
+        "next_start_utc": utc(jump.nextStartDate),
+        "next_start_local": local(jump.nextStartDate)
+      ]
+    }
+    let clockSpan = ms(input.rangeEnd.timeIntervalSince(input.rangeStart))
+    let footage = ms(input.passages.reduce(0.0) { $0 + $1.duration })
     let companions = input.companions
       .sorted { $0.file.name < $1.file.name }
       .map { entry -> [String: Any] in
@@ -509,12 +693,19 @@ nonisolated enum EvidenceManifest {
         "end_utc": EvidenceFormat.iso8601(input.rangeEnd, fractional: true),
         "start_local": EvidenceFormat.iso8601(input.rangeStart, fractional: true, timeZone: input.timeZone),
         "end_local": EvidenceFormat.iso8601(input.rangeEnd, fractional: true, timeZone: input.timeZone),
-        "duration_seconds": ms(input.rangeEnd.timeIntervalSince(input.rangeStart)),
+        "duration_seconds": clockSpan,
+        "clock_span_seconds": clockSpan,
+        "footage_seconds": footage,
         "trim_start_seconds": ms(input.trimStartSeconds),
         "trim_end_seconds": ms(input.trimEndSeconds),
         "description": input.rangeText
       ] as [String: Any],
+      "passages": passages,
+      "clock_jumps": jumps,
       "cameras": input.cameras,
+      "cameras_in_movie": input.camerasInMovie,
+      "cameras_left_out_by_layout": input.camerasLeftOutByLayout,
+      "cameras_switched_off": input.camerasSwitchedOff,
       "export": [
         "preset": input.preset,
         "preset_name": input.presetName,
@@ -532,7 +723,9 @@ nonisolated enum EvidenceManifest {
         ]
       ] as [String: Any],
       "source_clips": clips(input.sources),
+      "unreadable_clips": unreadable,
       "telemetry": [
+        "files": input.telemetryFiles,
         "samples": input.telemetrySampleCount,
         "estimated_time_samples": input.telemetryEstimatedCount,
         "timing": timing,
@@ -555,7 +748,7 @@ nonisolated enum EvidenceManifest {
 nonisolated struct EvidenceExportInput {
   var outputURL: URL
   var sets: [ClipSet]
-  /// Cameras enabled for the export; their clips are the candidates for hashing.
+  /// Cameras enabled for the export.
   var cameras: [Camera]
   var sourceRoots: [URL]
   var trimStartDate: Date
@@ -576,13 +769,35 @@ nonisolated struct EvidenceExportInput {
   var codec: String
   var cameraCutCount: Int
   var overlays: ExportOverlayOptions
-  /// False when privacy masking is on: the manifest is still written, but no
+  /// False unless the user asked for the route and driving data, and always
+  /// false when privacy masking is on: the manifest is still written, but no
   /// telemetry or GPS leaves the app.
   var includeTelemetryFiles: Bool
   var timeZone = TimeZone.current
+  /// Cameras the layout has a cell for; nil when the export has no layout and
+  /// keeps every enabled camera (original tracks).
+  var layoutCameras: [Camera]?
+  /// Cameras that camera cuts show full frame, also without a cell of their own.
+  var cutCameras: [Camera] = []
+
+  /// Enabled cameras that can appear in the movie; their clips are hashed.
+  var renderedCameras: [Camera] {
+    guard let layoutCameras else { return cameras }
+    return cameras.filter { layoutCameras.contains($0) || cutCameras.contains($0) }
+  }
+
+  var resolvedIntervals: [ResolvedClipInterval] {
+    let selected = intervals.isEmpty
+      ? SelectedClipInterval.derived(from: sets, trimStartDate: trimStartDate, trimEndDate: trimEndDate)
+      : intervals
+    return ResolvedClipInterval.resolve(selected, sets: sets)
+  }
 }
 
 extension ExportPlan {
+  /// Whether the telemetry CSV and GPX track are written with the manifest.
+  var writesEvidenceTelemetry: Bool { evidenceTelemetry && !overlayOptions.privacyMask }
+
   var evidenceInput: EvidenceExportInput {
     let codec: String
     switch preset {
@@ -611,8 +826,10 @@ extension ExportPlan {
       codec: codec,
       cameraCutCount: cameraTrack.keyframes.count,
       overlays: overlayOptions,
-      includeTelemetryFiles: !overlayOptions.privacyMask,
-      timeZone: evidenceTimeZone
+      includeTelemetryFiles: writesEvidenceTelemetry,
+      timeZone: evidenceTimeZone,
+      layoutCameras: preset == .originalTracksMOV ? nil : cameraOrder,
+      cutCameras: cameraTrack.keyframes.map(\.camera)
     )
   }
 }
@@ -628,6 +845,35 @@ nonisolated struct EvidenceHashedSource {
 
 nonisolated struct EvidencePreparedSources {
   var sources: [String: EvidenceHashedSource] = [:]
+  /// Clips that could not be read to the end, by path, with the reason.
+  var unreadable: [String: String] = [:]
+
+  var unreadableNames: [String] {
+    unreadable.keys.map { ($0 as NSString).lastPathComponent }.sorted()
+  }
+}
+
+/// Which file is at a path: enough to notice that it was moved or replaced.
+nonisolated private struct EvidenceFileIdentity: Equatable {
+  let device: dev_t
+  let inode: ino_t
+  let size: Int64
+  let modifiedSeconds: Int
+  let modifiedNanoseconds: Int
+
+  init?(_ url: URL) {
+    var info = stat()
+    guard lstat(url.path, &info) == 0 else { return nil }
+    device = info.st_dev
+    inode = info.st_ino
+    size = Int64(info.st_size)
+    modifiedSeconds = info.st_mtimespec.tv_sec
+    modifiedNanoseconds = info.st_mtimespec.tv_nsec
+  }
+
+  func isSameFile(as other: EvidenceFileIdentity) -> Bool {
+    device == other.device && inode == other.inode && size == other.size
+  }
 }
 
 /// Records the clips and tracks the export really read or inserted (renderer
@@ -752,9 +998,10 @@ nonisolated enum EvidenceExporter {
     return EvidenceHashedSource(url: url, fingerprint: fingerprint, size: before.size, modified: before.modified)
   }
 
-  /// Run before rendering starts: hashes every candidate source clip once (enabled
-  /// cameras, plus the clips telemetry is read from) and records its size and
-  /// modification date. `progress` receives 0...1.
+  /// Run before rendering starts: hashes every candidate source clip once (cameras
+  /// that can appear in the movie, plus the clips telemetry is read from) and
+  /// records its size and modification date. A clip that cannot be read is noted
+  /// and does not stop the others. `progress` receives 0...1.
   static func prepare(
     _ input: EvidenceExportInput,
     shouldCancel: () -> Bool = { false },
@@ -763,7 +1010,7 @@ nonisolated enum EvidenceExporter {
     var urls: [URL] = []
     var seen = Set<String>()
     for set in input.sets {
-      var candidates = input.cameras.compactMap { set.file(for: $0) }
+      var candidates = input.renderedCameras.compactMap { set.file(for: $0) }
       if (input.includeTelemetryFiles || input.overlays.needsTelemetry), let url = telemetrySourceURL(for: set) { candidates.append(url) }
       for url in candidates where seen.insert(url.path).inserted { urls.append(url) }
     }
@@ -771,13 +1018,40 @@ nonisolated enum EvidenceExporter {
     var doneBytes: Int64 = 0
     var prepared = EvidencePreparedSources()
     for url in urls {
-      prepared.sources[url.path] = try hashSource(url, onBytes: { count in
-        doneBytes += Int64(count)
-        progress(min(1, Double(doneBytes) / Double(totalBytes)))
-      }, shouldCancel: shouldCancel)
+      do {
+        prepared.sources[url.path] = try hashSource(url, onBytes: { count in
+          doneBytes += Int64(count)
+          progress(min(1, Double(doneBytes) / Double(totalBytes)))
+        }, shouldCancel: shouldCancel)
+      } catch EvidenceError.unreadable(_, let detail) {
+        prepared.unreadable[url.path] = detail
+      }
     }
     progress(1)
     return prepared
+  }
+
+  /// The clips that the movie or its telemetry came from and that have no hash.
+  static func unreadableClips(
+    _ input: EvidenceExportInput, prepared: EvidencePreparedSources, usage: EvidenceSourceUsage
+  ) -> [EvidenceUnreadableRecord] {
+    guard !prepared.unreadable.isEmpty else { return [] }
+    var records: [EvidenceUnreadableRecord] = []
+    func add(_ url: URL, _ camera: Camera, _ clipStart: Date) {
+      guard let reason = prepared.unreadable[url.path] else { return }
+      let record = EvidenceUnreadableRecord(
+        path: relativePath(of: url, roots: input.sourceRoots), camera: camera.rawValue, clipStart: clipStart, reason: reason
+      )
+      if !records.contains(record) { records.append(record) }
+    }
+    for entry in usage.entries { add(entry.url, entry.camera, entry.clipStart) }
+    let overlayPaths = Set(usage.overlayURLs.map(\.path))
+    for item in input.resolvedIntervals {
+      guard let choice = TelemetrySource.choose(for: item.set),
+            input.includeTelemetryFiles || overlayPaths.contains(choice.url.path) else { continue }
+      add(choice.url, choice.camera, item.set.date)
+    }
+    return records
   }
 
   private struct TelemetryStream {
@@ -793,6 +1067,7 @@ nonisolated enum EvidenceExporter {
   /// GPX temp files, so no more than one clip's samples are in memory.
   private static func streamTelemetry(
     _ input: EvidenceExportInput,
+    prepared: EvidencePreparedSources,
     shouldCancel: () -> Bool
   ) throws -> TelemetryStream {
     var result = TelemetryStream()
@@ -800,21 +1075,27 @@ nonisolated enum EvidenceExporter {
     let rows = TelemetryCSVWriter.RowFormatter(timeZone: input.timeZone)
     let gpxTime = EvidenceFormat.formatter(timeZone: EvidenceFormat.utc, fractional: true)
     let gpxName = input.outputURL.deletingPathExtension().lastPathComponent
+    var segments = GPXWriter.Segments()
+    var movieStart = 0.0
     do {
-      let selected = input.intervals.isEmpty
-        ? SelectedClipInterval.derived(from: input.sets, trimStartDate: input.trimStartDate, trimEndDate: input.trimEndDate)
-        : input.intervals
-      for item in ResolvedClipInterval.resolve(selected, sets: input.sets) {
+      for item in input.resolvedIntervals {
         if shouldCancel() { throw EvidenceError.cancelled }
+        defer { movieStart += item.duration }
         let set = item.set
-        guard let choice = TelemetrySource.choose(for: set),
+        // Nothing is quoted from a clip that the manifest cannot name with a hash.
+        guard let choice = TelemetrySource.choose(for: set), prepared.unreadable[choice.url.path] == nil,
               let timeline = try? TelemetryParser.parseTimeline(url: choice.url) else { continue }
+        let clipPath = relativePath(of: choice.url, roots: input.sourceRoots)
         var contributed = false
         for frame in timeline.frames {
           let local = frame.timestampMs / 1000
           if local < item.localStart || local > item.localEnd { continue }
           let date = set.date.addingTimeInterval(local)
-          let sample = EvidenceTelemetrySample(sei: frame.sei, date: date, timeEstimated: frame.isTimeEstimated)
+          var sample = EvidenceTelemetrySample(sei: frame.sei, date: date, timeEstimated: frame.isTimeEstimated)
+          sample.sourceClip = clipPath
+          sample.camera = choice.camera.rawValue
+          sample.clipSeconds = local
+          sample.movieSeconds = movieStart + local - item.localStart
           if result.csv == nil {
             let file = try EvidenceStreamFile(finalURL: csvURL(for: input.outputURL))
             result.csv = file
@@ -825,9 +1106,9 @@ nonisolated enum EvidenceExporter {
             if result.gpx == nil {
               let file = try EvidenceStreamFile(finalURL: gpxURL(for: input.outputURL))
               result.gpx = file
-              try file.append(GPXWriter.header(name: gpxName, firstDate: sample.date))
+              try file.append(GPXWriter.header(name: gpxName, firstDate: sample.date, timeZone: input.timeZone))
             }
-            try result.gpx?.append(point)
+            try result.gpx?.append(segments.opening(at: sample.date) + point)
           }
           result.sampleCount += 1
           if sample.timeEstimated { result.estimatedCount += 1 }
@@ -853,7 +1134,8 @@ nonisolated enum EvidenceExporter {
   /// cancelled run leaves earlier files alone. Published companions remain on a
   /// late failure; without a new manifest they are an incomplete set. The video
   /// is never touched; the
-  /// error names the file at fault. `progress` receives 0...1.
+  /// error names the file at fault. `progress` receives 0...1 by the bytes read;
+  /// `onCheckingSources` is called when the second read of the clips starts.
   static func write(
     _ input: EvidenceExportInput,
     prepared: EvidencePreparedSources,
@@ -862,6 +1144,7 @@ nonisolated enum EvidenceExporter {
     appInfo: AppInfo = .current,
     shouldCancel: () -> Bool = { false },
     progress: (Double) -> Void = { _ in },
+    onCheckingSources: () -> Void = {},
     beforeCSVFlush: () throws -> Void = {},
     onSourceCheckBytes: (Int) -> Void = { _ in },
     afterPromotion: (URL) throws -> Void = { _ in },
@@ -886,7 +1169,7 @@ nonisolated enum EvidenceExporter {
 
       // What the export actually read, not what was requested.
       var sources: [EvidenceSourceRecord] = []
-      for entry in usage.entries {
+      for entry in usage.entries where prepared.unreadable[entry.url.path] == nil {
         let source = try hashed(entry.url)
         sources.append(EvidenceSourceRecord(
           path: relativePath(of: entry.url, roots: input.sourceRoots),
@@ -898,20 +1181,36 @@ nonisolated enum EvidenceExporter {
       }
 
       // Overlay inputs are verified without adding camera tracks to the manifest.
-      for url in usage.overlayURLs { _ = try hashed(url) }
+      for url in usage.overlayURLs where prepared.unreadable[url.path] == nil { _ = try hashed(url) }
 
-      let outputSize = max(1, stamp(input.outputURL).size)
+      // The movie is read once and every used clip a second time.
+      var pathsToCheck = Set(sourceChecks.keys)
+      if input.includeTelemetryFiles {
+        pathsToCheck.formUnion(input.sets.compactMap { telemetrySourceURL(for: $0)?.path })
+      }
+      let sourceBytes = pathsToCheck.reduce(Int64(0)) { $0 + (prepared.sources[$1]?.fingerprint.byteCount ?? 0) }
+      let totalBytes = max(1, max(0, stamp(input.outputURL).size) + sourceBytes)
       var doneBytes: Int64 = 0
+      let movie = EvidenceFileIdentity(input.outputURL)
       let outputFingerprint = try FileHasher.fingerprint(
         of: input.outputURL,
         onBytes: { count in
           doneBytes += Int64(count)
-          progress(min(0.9, Double(doneBytes) / Double(outputSize) * 0.9))
+          progress(min(0.99, Double(doneBytes) / Double(totalBytes)))
         },
         shouldCancel: shouldCancel
       )
+      func checkMovie() throws {
+        let current = EvidenceFileIdentity(input.outputURL)
+        if let current, current == movie { return }
+        // A share can report another date for the same bytes, so those decide.
+        guard let current, let movie, current.isSameFile(as: movie),
+              try FileHasher.fingerprint(of: input.outputURL, shouldCancel: shouldCancel) == outputFingerprint else {
+          throw EvidenceError.movieChanged(file: input.outputURL.lastPathComponent)
+        }
+      }
 
-      let telemetry = try streamTelemetry(input, shouldCancel: shouldCancel)
+      let telemetry = try streamTelemetry(input, prepared: prepared, shouldCancel: shouldCancel)
       // Register both before either flush can fail.
       if let csv = telemetry.csv { temps.append(csv) }
       if let gpx = telemetry.gpx { temps.append(gpx) }
@@ -933,6 +1232,18 @@ nonisolated enum EvidenceExporter {
           byteCount: source.fingerprint.byteCount,
           sha256: source.fingerprint.sha256
         ))
+      }
+
+      let recorded = Set(input.sets.flatMap { $0.files.keys })
+      let enabled = Set(input.cameras)
+      let shown = Set(usage.entries.map(\.camera))
+      let leftOut = input.layoutCameras.map { recorded.intersection(enabled).subtracting($0).subtracting(shown) } ?? []
+      func names(_ cameras: Set<Camera>) -> [String] { cameras.map(\.rawValue).sorted() }
+      let telemetryFiles: String
+      if input.includeTelemetryFiles {
+        telemetryFiles = telemetry.sampleCount > 0 ? "written" : "none_in_range"
+      } else {
+        telemetryFiles = input.overlays.privacyMask ? "left_out_by_privacy_mode" : "left_out_by_choice"
       }
 
       let manifest = try EvidenceManifest.data(EvidenceManifestInput(
@@ -965,22 +1276,35 @@ nonisolated enum EvidenceExporter {
         telemetrySources: telemetrySources,
         telemetrySampleCount: telemetry.sampleCount,
         telemetryEstimatedCount: telemetry.estimatedCount,
-        timeZone: input.timeZone
+        timeZone: input.timeZone,
+        camerasInMovie: names(shown),
+        camerasLeftOutByLayout: names(leftOut),
+        camerasSwitchedOff: names(recorded.subtracting(enabled)),
+        passages: EvidencePassage.list(input.resolvedIntervals),
+        unreadableClips: unreadableClips(input, prepared: prepared, usage: usage),
+        telemetryFiles: telemetryFiles
       ))
       let manifestFile = try EvidenceStreamFile(finalURL: manifestURL(for: input.outputURL))
       temps.append(manifestFile)
       try manifestFile.append(manifest)
-      _ = try manifestFile.finish()
+      let manifestRecord = try manifestFile.finish()
 
       // Compare each used source with its pre-render fingerprint, including
       // sources that contributed telemetry but were not rendered as video.
+      onCheckingSources()
       for source in sourceChecks.values.sorted(by: { $0.url.path < $1.url.path }) {
         let before = stamp(source.url)
         guard before.size == source.size, before.modified == source.modified else {
           throw EvidenceError.sourceChanged(file: source.url.lastPathComponent)
         }
         let fingerprint = try FileHasher.fingerprint(
-          of: source.url, onBytes: onSourceCheckBytes, shouldCancel: shouldCancel
+          of: source.url,
+          onBytes: { count in
+            doneBytes += Int64(count)
+            progress(min(0.99, Double(doneBytes) / Double(totalBytes)))
+            onSourceCheckBytes(count)
+          },
+          shouldCancel: shouldCancel
         )
         let after = stamp(source.url)
         guard fingerprint == source.fingerprint, after.size == source.size,
@@ -989,6 +1313,7 @@ nonisolated enum EvidenceExporter {
         }
       }
       if shouldCancel() { throw EvidenceError.cancelled }
+      try checkMovie()
 
       var publishedChecks: [(url: URL, device: dev_t, inode: ino_t, fingerprint: FileFingerprint)] = []
       // The manifest is the commit point. Never roll back public names: they
@@ -1020,6 +1345,11 @@ nonisolated enum EvidenceExporter {
           throw EvidenceError.writeFailed(file: item.url.lastPathComponent, detail: "Published companion changed before the manifest was saved.")
         }
       }
+      let staged = try FileHasher.fingerprint(of: manifestFile.tempURL, shouldCancel: shouldCancel)
+      guard staged.sha256 == manifestRecord.sha256, staged.byteCount == manifestRecord.byteCount else {
+        throw EvidenceError.writeFailed(file: manifestRecord.name, detail: "What reached the drive is not what was written.")
+      }
+      try checkMovie()
       if shouldCancel() { throw EvidenceError.cancelled }
       try manifestFile.promote()
       promoted.append(manifestFile.finalURL)

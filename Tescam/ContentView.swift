@@ -665,7 +665,18 @@ private struct IOSWorkspace: View {
 
       Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
         .accessibilityIdentifier("evidence-files-toggle")
-        .accessibilityHint("Also saves a manifest with SHA-256 hashes, a telemetry CSV and a GPX track next to the video.")
+        .accessibilityHint("Also saves a manifest with SHA-256 hashes next to the video.")
+
+      if state.evidenceFilesEnabled {
+        VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+          Toggle("Include route and driving data", isOn: $state.evidenceTelemetryEnabled)
+            .accessibilityIdentifier("evidence-telemetry-toggle")
+          Text("Adds a telemetry CSV and a GPX track: where the car was, its speed, pedals and steering. \(state.evidenceTimeZoneNote)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
 
       // A finished movie waits in temporary storage until it is saved or shared;
       // closing its sheet must not lose it.
@@ -1521,11 +1532,28 @@ private struct TimelineExportCard: View {
           .toggleStyle(.switch)
           .fixedSize()
           .accessibilityIdentifier("evidence-files-toggle")
-          .accessibilityHint("Also saves a manifest with SHA-256 hashes, a telemetry CSV and a GPX track next to the video.")
+          .accessibilityHint("Also saves a manifest with SHA-256 hashes next to the video.")
 
         Spacer(minLength: 0)
 
         planButton
+      }
+
+      if state.evidenceFilesEnabled {
+        HStack(spacing: TescamTheme.Spacing.s) {
+          Toggle("Include route and driving data", isOn: $state.evidenceTelemetryEnabled)
+            .toggleStyle(.switch)
+            .fixedSize()
+            .accessibilityIdentifier("evidence-telemetry-toggle")
+            .accessibilityHint("Adds a telemetry CSV and a GPX track: where the car was, its speed, pedals and steering.")
+            .help("Adds a telemetry CSV and a GPX track: where the car was, its speed, pedals and steering.")
+          Text(state.evidenceTimeZoneNote)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .help(state.evidenceTimeZoneNote)
+        }
       }
 
       selectionLine

@@ -62,6 +62,7 @@ struct ExportPlan {
   let cameraTrack: CameraTrack
   let isPreviewSample: Bool
   let evidenceFiles: Bool
+  let evidenceTelemetry: Bool
   let evidenceSourceRoots: [URL]
   let evidenceTimeZone: TimeZone
   fileprivate let layout: TimelineFrameLayout
@@ -135,6 +136,7 @@ struct ExportPlan {
     self.cameraTrack = request.cameraTrack
     self.isPreviewSample = request.isPreviewSample
     self.evidenceFiles = request.evidenceFiles
+    self.evidenceTelemetry = request.evidenceTelemetry
     self.evidenceSourceRoots = request.evidenceSourceRoots
     self.evidenceTimeZone = request.evidenceTimeZone
     self.layout = layout
@@ -661,9 +663,12 @@ nonisolated struct ExportPlanSummary: Equatable {
       var value = "Manifest with SHA-256 hashes"
       if overlay.privacyMask {
         value += "; no telemetry CSV or GPX (privacy mode is on)."
+      } else if plan.evidenceTelemetry {
+        value += ", plus a telemetry CSV and GPX track where the clips carry telemetry and GPS. These show the route, speed and controls."
       } else {
-        value += ", plus a telemetry CSV and GPX track where the clips carry telemetry and GPS."
+        value += ", without route or driving data."
       }
+      value += " Times assume \(EvidenceFormat.zoneText(timeZone, at: plan.trimStartDate))."
       if environment.destination == .chosenInSavePanel { value += " Saved in a folder you name." }
       rows.append(Row(title: "Evidence files", value: value))
     } else {
@@ -1148,7 +1153,7 @@ final class NativeExportController: ObservableObject {
         throw ExportError.preparation(occupied)
       }
       if plan.evidenceFiles, !plan.isPreviewSample {
-        try EvidenceExporter.checkAvailable(for: plan.outputURL, includeTelemetry: !plan.overlayOptions.privacyMask)
+        try EvidenceExporter.checkAvailable(for: plan.outputURL, includeTelemetry: plan.writesEvidenceTelemetry)
       }
       let staging = try NativeMovieStaging(
         destination: plan.outputURL, replacesExistingFile: request.replacesExistingFile
@@ -1180,9 +1185,22 @@ final class NativeExportController: ObservableObject {
         }
       }
 
+      for jump in EvidencePassage.clockJumps(EvidencePassage.list(plan.resolvedIntervals)) {
+        appendLog("Clock jump at \(formatHMS(jump.timelineSeconds)) in the movie. \(ClockText.jumpLabel(jump, timeZone: plan.evidenceTimeZone))\n")
+        appendStructuredLogEvent(
+          "clock_jump",
+          fields: [
+            "movie_seconds": String(format: "%.3f", jump.timelineSeconds),
+            "skipped_seconds": String(format: "%.3f", jump.skippedSeconds),
+            "last_covered": EvidenceFormat.iso8601(jump.lastCoveredDate, fractional: true),
+            "next_start": EvidenceFormat.iso8601(jump.nextStartDate, fractional: true)
+          ]
+        )
+      }
+
       // Evidence files: fingerprint the source clips before anything is read for
       // the video, so the manifest describes the clips the export started from.
-      // A failure here is reported after the video is done; cancel stops now.
+      // A clip that cannot be read is named in the sheet at once; cancel stops now.
       let usage = EvidenceSourceUsage()
       var evidence: EvidenceRun?
       if plan.evidenceFiles, !plan.isPreviewSample {
@@ -1204,7 +1222,7 @@ final class NativeExportController: ObservableObject {
                   $0.phase = .concatenating
                   $0.phaseLabel = "Muxing original tracks"
                   $0.completedDuration = plan.renderDuration * progress
-                  $0.progress = min(0.98, 0.10 + progress * 0.88)
+                  $0.progress = self.movieProgress(min(0.98, 0.10 + progress * 0.88), plan: plan)
                 }
               }
             }
@@ -1324,7 +1342,7 @@ final class NativeExportController: ObservableObject {
               $0.completedDuration = min(renderSeconds, renderDuration)
               $0.phase = .renderingParts
               $0.phaseLabel = "Rendering timeline"
-              $0.progress = self.renderProgress(completed: renderSeconds, total: renderDuration)
+              $0.progress = self.movieProgress(self.renderProgress(completed: renderSeconds, total: renderDuration), plan: plan)
             }
           }
         }
@@ -1420,7 +1438,7 @@ final class NativeExportController: ObservableObject {
           $0.phaseLabel = "Finalizing movie"
           $0.completedParts = request.totalParts
           $0.completedDuration = renderDuration
-          $0.progress = 0.98
+          $0.progress = self.movieProgress(0.98, plan: plan)
         }
       }
 
@@ -1503,7 +1521,7 @@ final class NativeExportController: ObservableObject {
     }
     var lastReported = 0.0
     do {
-      return .success(try EvidenceExporter.prepare(
+      let prepared = try EvidenceExporter.prepare(
         plan.evidenceInput,
         shouldCancel: { self.cancelRequested },
         progress: { fraction in
@@ -1513,7 +1531,14 @@ final class NativeExportController: ObservableObject {
             self.updateSession { $0.progress = 0.05 + 0.05 * min(1, fraction) }
           }
         }
-      ))
+      )
+      let unreadable = prepared.unreadableNames
+      if !unreadable.isEmpty {
+        for name in unreadable { appendLog("Warning: \(name) could not be read to the end, so it has no hash.\n") }
+        appendStructuredLogEvent("evidence_clips_unreadable", fields: ["files": unreadable.joined(separator: ", ")])
+        runOnMain { self.updateSession { $0.evidenceUnreadableClips = unreadable } }
+      }
+      return .success(prepared)
     } catch {
       if error as? EvidenceError != .cancelled {
         appendStructuredLogEvent("evidence_prepare_failed", fields: ["message": error.localizedDescription])
@@ -1536,29 +1561,39 @@ final class NativeExportController: ObservableObject {
       self.updateSession {
         $0.phase = .finishing
         $0.phaseLabel = "Writing evidence files"
-        $0.progress = 0.98
+        $0.movieIsComplete = true
+        $0.progress = Self.evidenceProgressStart
       }
     }
     var lastReported = 0.0
     var publishedEvidence: [URL] = []
     do {
       try exportTestHook?("beforeEvidenceWrite")
+      let input = plan.evidenceInput
+      let prepared = try evidence.prepared.get()
       let urls = try EvidenceExporter.write(
-        plan.evidenceInput,
-        prepared: try evidence.prepared.get(),
+        input,
+        prepared: prepared,
         usage: evidence.usage,
         shouldCancel: { self.cancelRequested },
         progress: { fraction in
           guard fraction - lastReported >= 0.01 || fraction >= 1 else { return }
           lastReported = fraction
           self.runOnMain {
-            self.updateSession { $0.progress = 0.98 + 0.019 * min(1, fraction) }
+            self.updateSession { $0.progress = Self.evidenceProgressStart + (0.99 - Self.evidenceProgressStart) * min(1, fraction) }
           }
+        },
+        onCheckingSources: {
+          self.runOnMain { self.updateSession { $0.phaseLabel = "Checking source clips" } }
         },
         onPublished: { publishedEvidence.append($0) }
       )
       appendLog("Evidence files: \(urls.map(\.lastPathComponent).joined(separator: ", "))\n")
+      // Only the clips that the manifest lists without a hash, not every candidate.
+      let unreadable = EvidenceExporter.unreadableClips(input, prepared: prepared, usage: evidence.usage)
+        .map { ($0.path as NSString).lastPathComponent }
       runOnMain {
+        self.updateSession { $0.evidenceUnreadableClips = unreadable }
         self.finishCompleted(
           request: request,
           outputURL: plan.outputURL,
@@ -2038,6 +2073,16 @@ final class NativeExportController: ObservableObject {
         fm.createFile(atPath: logFileURL.path, contents: data)
       }
     }
+  }
+
+  /// Where the bar stands when only the evidence files are left. That step reads
+  /// the movie and every used clip in full, so it needs a visible share.
+  private static let evidenceProgressStart = 0.85
+
+  /// Fits the movie's progress (0.10 to 0.98) before that share, if there is one.
+  private func movieProgress(_ progress: Double, plan: ExportPlan) -> Double {
+    guard plan.evidenceFiles, !plan.isPreviewSample else { return progress }
+    return 0.10 + (progress - 0.10) * (Self.evidenceProgressStart - 0.10) / 0.88
   }
 
   private func renderProgress(completed: Double, total: Double) -> Double {
