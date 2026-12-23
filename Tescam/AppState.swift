@@ -364,6 +364,11 @@ final class AppState: ObservableObject {
   @Published var clockCoverage = ClockCoverage.empty
   /// The planned export beside the Export button; recalculated by `refreshExportPlan()`.
   @Published private(set) var exportPlan: ExportPlanResult?
+  /// Raised when free space can have changed although no setting has.
+  @Published private var exportPlanRevision = 0
+  /// Which exports an earlier launch left unfinished, for one message at launch.
+  @Published var unfinishedExportNotice: String?
+  private var hasCheckedEarlierExports = false
   @Published var errorMessage: String = ""
   @Published var showError: Bool = false
   @Published var camerasDetected: [Camera] = []
@@ -528,7 +533,27 @@ final class AppState: ObservableObject {
     exporter.onPartialNeedsName = { [weak self] job in
       DispatchQueue.main.async { self?.offerPartialName(for: job) }
     }
-    exporter.objectWillChange
+    // Of the exporter only the start and end of a job, its sheet and the finished
+    // results reach the whole UI. The export sheet observes the progress itself.
+    exporter.$currentJob
+      .map { ExportActivity($0) }
+      .removeDuplicates()
+      .dropFirst()
+      .sink { [weak self] activity in
+        self?.objectWillChange.send()
+        // The movie took up space, so the plan for the next one is worked out again.
+        if activity.hasEnded { self?.recheckExportPlan() }
+      }
+      .store(in: &observers)
+    exporter.$isStatusPresented
+      .removeDuplicates()
+      .dropFirst()
+      .sink { [weak self] _ in
+        self?.objectWillChange.send()
+      }
+      .store(in: &observers)
+    exporter.$exportHistory
+      .dropFirst()
       .sink { [weak self] _ in
         self?.objectWillChange.send()
       }
@@ -598,6 +623,7 @@ final class AppState: ObservableObject {
   func onAppear() {
     configurePlaybackCallbacks()
     debug("launch")
+    checkEarlierExports()
     guard clipSets.isEmpty, sourceURLs.isEmpty, !isIndexing else { return }
 #if DEBUG
     if applyDebugLaunchModeIfNeeded() {
@@ -608,6 +634,19 @@ final class AppState: ObservableObject {
     // re-pick on every launch. No-op (falls through to onboarding) when no
     // bookmarks are persisted or none currently resolve.
     restoreLastSourcesAtLaunch()
+  }
+
+  /// Once for each launch: tidies up after exports that the app did not live to
+  /// finish, and offers finished movies again that were never saved.
+  private func checkEarlierExports() {
+    guard !hasCheckedEarlierExports else { return }
+    hasCheckedEarlierExports = true
+    #if os(iOS)
+    exporter.restoreTemporaryResults()
+    #endif
+    exporter.removeLeftovers { [weak self] interrupted in
+      self?.unfinishedExportNotice = ExportLeftovers.message(for: interrupted)
+    }
   }
 
   private func configurePlaybackCallbacks() {
@@ -1256,7 +1295,9 @@ final class AppState: ObservableObject {
       onCancel: { [weak self] in self?.exporter.releaseSourceAccess(for: prepared) }
     ) { [weak self] url in
       guard let self else { return }
+      var prepared = prepared
       if exportsFolder {
+        prepared.createdOutputFolder = !FileManager.default.fileExists(atPath: url.path)
         do {
           try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         } catch {
@@ -1270,8 +1311,7 @@ final class AppState: ObservableObject {
     }
     #else
     // On iPad, export to app scratch space, then offer share.
-    let scratchDir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("tescam_export", isDirectory: true)
+    let scratchDir = NativeExportController.temporaryResultsFolder
     try? FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
     let filename = previewOnly ? "preview_\(defaultExportFilename())" : defaultExportFilename()
     let outputURL = scratchDir.appendingPathComponent(filename)
@@ -1349,7 +1389,19 @@ final class AppState: ObservableObject {
   }
 
   func dismissExportStatus() {
+    let job = exporter.currentJob
     exporter.dismissStatus()
+    // Files has confirmed its copies, so those in temporary storage only take up space.
+    if let job, case .savedToFiles(let count, _)? = exportTransfers[job.id], count >= job.savedOutputURLs.count {
+      deleteExportResult(job)
+    }
+  }
+
+  /// Deletes a movie that waits in temporary storage on iPhone and iPad.
+  func deleteExportResult(_ job: ExportJobSnapshot) {
+    exporter.deleteTemporaryResult(job)
+    exportTransfers[job.id] = nil
+    recheckExportPlan()
   }
 
   func beginTrimDrag() {
@@ -1595,8 +1647,15 @@ final class AppState: ObservableObject {
       evidence: evidenceFilesEnabled,
       evidenceTelemetry: evidenceTelemetryEnabled,
       layout: layoutRequest,
-      hasCameraTrack: !cameraTrack.isEmpty
+      hasCameraTrack: !cameraTrack.isEmpty,
+      revision: exportPlanRevision
     )
+  }
+
+  /// Works the plan out again with unchanged settings: after an export, and when
+  /// the app is back on screen, because space can have been freed in between.
+  func recheckExportPlan() {
+    exportPlanRevision += 1
   }
 
   /// The plan for the current settings, or nil while it is being worked out.

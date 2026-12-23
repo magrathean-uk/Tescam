@@ -1,0 +1,179 @@
+import Foundation
+import Testing
+@testable import Tescam
+
+/// What an export leaves behind when the app ends before it, and what happens to a
+/// folder or a movie that nobody needs any more.
+@MainActor
+struct ExportLeftoverTests {
+  private let movie = Data("movie".utf8)
+
+  private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+  private func names(in folder: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+  }
+
+  private func folder(_ name: String, in root: TemporaryDirectory) throws -> URL {
+    let url = root.url.appendingPathComponent(name, isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+  }
+
+  // MARK: After a crash
+
+  @Test func theNextLaunchRemovesWhatAnInterruptedExportLeftAndNothingElse() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let notes = try folder("notes", in: root)
+    let exports = try folder("exports", in: root)
+    try movie.write(to: exports.appendingPathComponent("earlier.mov"))
+    // Looks like one of ours, but nobody noted it.
+    let stranger = try folder("exports/\(ExportLeftovers.folderPrefix)\(UUID().uuidString)", in: root)
+
+    var staging: NativeMovieStaging? = try NativeMovieStaging(
+      destination: exports.appendingPathComponent("drive.mov"), noteDirectory: notes
+    )
+    let unfinished = try #require(staging?.movieURL)
+    try movie.write(to: unfinished)
+    var evidence: EvidenceWorkFolder? = try EvidenceWorkFolder(
+      beside: exports.appendingPathComponent("earlier.mov"), noteDirectory: notes
+    )
+    let route = try #require(evidence?.url.appendingPathComponent("earlier.mov.gpx"))
+    try Data("route".utf8).write(to: route)
+
+    // As long as the exports run, no other launch touches their files.
+    #expect(ExportLeftovers.remove(in: notes).isEmpty)
+    #expect(exists(unfinished) && exists(route))
+
+    // Letting go without a cleanup is what the end of the process does.
+    staging = nil
+    evidence = nil
+    let interrupted = ExportLeftovers.remove(in: notes)
+    #expect(Set(interrupted.map(\.movieName)) == ["drive.mov", "earlier.mov"])
+    #expect(interrupted.first { $0.isEvidence }?.movieName == "earlier.mov")
+    #expect(try names(in: exports) == [stranger.lastPathComponent, "earlier.mov"].sorted())
+    #expect(try names(in: notes).isEmpty)
+    #expect(ExportLeftovers.message(for: interrupted)?.contains("drive.mov") == true)
+    #expect(ExportLeftovers.message(for: []) == nil)
+  }
+
+  @Test func aFinishedMovieThatCouldNotBePublishedIsNoLeftover() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let notes = try folder("notes", in: root)
+    var staging: NativeMovieStaging? = try NativeMovieStaging(
+      destination: root.url.appendingPathComponent("movie.mov"), noteDirectory: notes, exclusiveRename: { _, _ in EPERM }
+    )
+    let kept = try #require(staging?.movieURL)
+    try movie.write(to: kept)
+    #expect(throws: (any Error).self) { try staging?.publish() }
+    staging?.cleanup()
+    staging = nil
+
+    #expect(ExportLeftovers.remove(in: notes).isEmpty)
+    #expect(try Data(contentsOf: kept) == movie)
+  }
+
+  @Test func aNotedFolderThatNoLongerLooksLikeOursIsLeftAlone() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let notes = try folder("notes", in: root)
+    let holiday = try folder("Holiday", in: root)
+    let photo = holiday.appendingPathComponent("photo.jpg")
+    try Data("photo".utf8).write(to: photo)
+    var note = ExportFolderNote(folder: holiday, movieName: "a.mov", isEvidence: false, in: notes)
+    #expect(note != nil)
+    note = nil
+
+    _ = ExportLeftovers.remove(in: notes)
+    #expect(exists(photo))
+  }
+
+  @Test func aDriveThatIsAwayIsTriedAgainButNotForever() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let notes = try folder("notes", in: root)
+    let away = root.url.appendingPathComponent("drive/\(ExportLeftovers.folderPrefix)\(UUID().uuidString)", isDirectory: true)
+    var note = ExportFolderNote(folder: away, movieName: "a.mov", isEvidence: false, in: notes)
+    #expect(note != nil)
+    note = nil
+
+    #expect(ExportLeftovers.remove(in: notes).isEmpty)
+    #expect(try names(in: notes).count == 1)
+    #expect(ExportLeftovers.remove(in: notes, now: Date().addingTimeInterval(91 * 24 * 60 * 60)).isEmpty)
+    #expect(try names(in: notes).isEmpty)
+  }
+
+  // MARK: The export folder
+
+  @Test func aFolderMadeForAnExportGoesWhenNothingWasSavedInIt() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+
+    func request(in name: String, made: Bool) throws -> ExportRequest {
+      let place = try folder(name, in: fixture.root)
+      var request = fixture.request
+      request.outputURL = place.appendingPathComponent("movie.mov")
+      request.createdOutputFolder = made
+      return request
+    }
+
+    let stopped = try request(in: "stopped", made: true)
+    let queued = try request(in: "queued", made: true)
+    controller.exportTestHook = { stage in
+      if stage == "afterWriter" { DispatchQueue.main.sync { controller.cancelExport() } }
+    }
+    controller.export(request: stopped)
+    controller.enqueue(request: queued)
+    #expect(await waitForTerminalExport(controller))
+    #expect(!exists(stopped.outputURL.deletingLastPathComponent()))
+    #expect(!exists(queued.outputURL.deletingLastPathComponent()))
+
+    // The user's own folder stays, empty or not.
+    let chosen = try request(in: "chosen", made: false)
+    controller.export(request: chosen)
+    #expect(await waitForTerminalExport(controller))
+    #expect(exists(chosen.outputURL.deletingLastPathComponent()))
+
+    controller.exportTestHook = nil
+    let finished = try request(in: "finished", made: true)
+    controller.export(request: finished)
+    #expect(await waitForTerminalExport(controller))
+    #expect(exists(finished.outputURL))
+  }
+
+  // MARK: Movies in temporary storage
+
+  @Test func moviesOfAnEarlierLaunchAreOfferedAgainAndCanBeDeleted() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let results = try folder("results", in: root)
+    let whole = results.appendingPathComponent("tescam_a.mp4")
+    let manifest = results.appendingPathComponent("tescam_a.mp4.manifest.json")
+    let partial = results.appendingPathComponent("tescam_b_partial.mp4")
+    let hidden = try folder("results/\(ExportLeftovers.folderPrefix)\(UUID().uuidString)", in: root)
+    for file in [whole, manifest, partial, hidden.appendingPathComponent("movie.mp4")] { try movie.write(to: file) }
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: whole.path
+    )
+
+    let controller = NativeExportController()
+    controller.restoreTemporaryResults(in: results)
+    controller.restoreTemporaryResults(in: results)
+    #expect(controller.exportHistory.map(\.outputURL.lastPathComponent) == ["tescam_b_partial.mp4", "tescam_a.mp4"])
+    let newest = try #require(controller.exportHistory.first)
+    #expect(newest.presentation(placement: .temporaryStorage, transfer: nil).title == "Partial video ready to save")
+    let older = try #require(controller.exportHistory.last)
+    #expect(older.presentation(placement: .temporaryStorage, transfer: nil).title == "Video ready to save")
+    #expect(older.savedOutputURLs.map(\.lastPathComponent) == ["tescam_a.mp4", "tescam_a.mp4.manifest.json"])
+
+    // Only what is in temporary storage can be deleted.
+    controller.deleteTemporaryResult(older, in: root.url)
+    #expect(exists(whole) && exists(manifest))
+    controller.deleteTemporaryResult(older, in: results)
+    #expect(!exists(whole) && !exists(manifest) && exists(partial))
+    #expect(controller.exportHistory.map(\.id) == [newest.id])
+  }
+}

@@ -93,6 +93,13 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
 - Export progress and its result are one system sheet (`exportStatusSheet`) on both platforms. It
   cannot be swiped away; its own buttons close it. On iPhone and iPad **Stop Export** stands below
   the progress and asks once before it stops.
+- An export needs the app on screen: iOS allows no GPU work in the background. When the app leaves
+  the screen, `stopForBackground` asks for background time and ends the export through the same path
+  as a stop, so the footage rendered so far is kept as a partial movie. The sheet says this while the
+  export runs, and the result gives the reason. Evidence files of a finished movie go on in that time.
+- A movie waits in `tmp/tescam_export` until Files has confirmed its copy and the result is closed,
+  or until **Delete Video**. Finished movies of an earlier launch are offered again.
+- The plan is worked out again when the app comes back on screen, so space freed in Settings counts.
 - The line under **Export video** says in words what blocks the export or what it warns about, and
   otherwise sums up the movie. It opens the whole plan in a sheet, and it stays, dimmed, while a new
   plan is worked out, so the button does not move.

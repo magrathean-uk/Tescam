@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
   private let state = AppState()
   private var didLaunch = false
   private var isTerminatingAfterExport = false
+  private var isAskingToWait = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     launchIfNeeded()
@@ -108,17 +109,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       sender.reply(toApplicationShouldTerminate: true)
     }
     state.exporter.whenSettled { [weak self] in
+      // The question whether to wait any longer has answered itself.
+      if self?.isAskingToWait == true { NSApp.abortModal() }
       // A partial movie under the name of the whole one is offered its own name first.
       DispatchQueue.main.async {
         guard let state = self?.state else { return reply() }
         state.offerPartialName(for: state.exporter.currentJob, then: reply)
       }
     }
-    // A writer that never settles must not leave Quit hanging for good.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
-      if self?.state.exporter.isExporting != false { reply() }
-    }
+    askAgainWhenOverdue(quit: reply)
     return .terminateLater
+  }
+
+  /// A writer that never settles must not leave Quit hanging for good, and the
+  /// promised partial movie must not be given up without a word.
+  private func askAgainWhenOverdue(quit: @escaping () -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+      guard let self, self.state.exporter.isExporting else { return }
+      let prompt = ExportQuitPrompt.overdue(movieIsComplete: self.state.exporter.currentJob?.movieIsComplete ?? false)
+      let alert = NSAlert()
+      alert.messageText = prompt.title
+      alert.informativeText = prompt.message
+      alert.alertStyle = .warning
+      alert.addButton(withTitle: prompt.keepLabel)
+      alert.addButton(withTitle: prompt.stopLabel)
+      self.isAskingToWait = true
+      let answer = alert.runModal()
+      self.isAskingToWait = false
+      switch answer {
+      case .alertSecondButtonReturn: quit()
+      case .alertFirstButtonReturn: self.askAgainWhenOverdue(quit: quit)
+      default: break // The export has settled, which quits by itself.
+      }
+    }
   }
 
   func applicationWillTerminate(_ notification: Notification) {

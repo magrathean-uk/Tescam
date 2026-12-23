@@ -919,6 +919,8 @@ struct ExportRequest: Identifiable {
   /// Recordings the export must not replace, besides the clips in `sets`:
   /// the loaded source also holds clips outside the selected range.
   var protectedRecordings: [URL] = []
+  /// The app made the folder of `outputURL` for this export alone.
+  var createdOutputFolder = false
 
   init(
     sets: [ClipSet],
@@ -1010,6 +1012,19 @@ nonisolated struct ExportPlanKey: Equatable {
   var evidenceTelemetry = false
   var layout: CameraLayoutRequest
   var hasCameraTrack: Bool
+  /// Counts the moments at which free space can have changed without a setting.
+  var revision = 0
+}
+
+/// What the app outside the export sheet needs to know of a job. Progress is not part of it.
+struct ExportActivity: Equatable {
+  let id: UUID?
+  let hasEnded: Bool
+
+  init(_ job: ExportJobSnapshot?) {
+    id = job?.id
+    hasEnded = job?.isTerminal ?? false
+  }
 }
 
 /// A computed summary and the settings it was computed for; nil summary means
@@ -2146,6 +2161,10 @@ struct ExportJobSnapshot: Identifiable {
   var suggestedPartialName: String?
   /// Black stretches found while rendering, one line for each camera and stretch.
   var missingFootage: [String] = []
+  /// Names of clips whose telemetry was wanted and could not be read in full.
+  var incompleteTelemetry: [String] = []
+  /// The export was stopped because the app left the screen (iPhone and iPad).
+  var leftScreen = false
 
   var elapsedTime: TimeInterval {
     (finishedAt ?? Date()).timeIntervalSince(startedAt)
@@ -2191,6 +2210,17 @@ nonisolated struct ExportQuitPrompt: Equatable {
     }
     return ExportQuitPrompt(
       title: "Stop the export and quit?", message: message, stopLabel: "Stop and Quit", keepLabel: "Keep Exporting"
+    )
+  }
+
+  /// Asked when a stopped export has not settled for a long time.
+  static func overdue(movieIsComplete: Bool) -> ExportQuitPrompt {
+    ExportQuitPrompt(
+      title: "The export has not stopped yet",
+      message: "The drive may be slow or not responding. " + (movieIsComplete
+        ? "The movie is complete. If you quit now, it has no evidence files."
+        : "If you quit now, the partial movie is not saved."),
+      stopLabel: "Quit Now", keepLabel: "Keep Waiting"
     )
   }
 }
@@ -2268,7 +2298,9 @@ nonisolated enum ExportEvidenceNotes {
   /// is written from the first telemetry sample in range and the GPX track from
   /// the first sample with a GPS position, so a clip without them yields no file.
   /// Empty unless evidence files were requested and the manifest was written.
-  static func omissions(requested: Bool, privacyMask: Bool, files: [URL]) -> [String] {
+  static func omissions(
+    requested: Bool, privacyMask: Bool, files: [URL], telemetryIsIncomplete: Bool = false
+  ) -> [String] {
     guard requested, !files.isEmpty else { return [] }
     let hasCSV = files.contains { $0.pathExtension.lowercased() == "csv" }
     let hasGPX = files.contains { $0.pathExtension.lowercased() == "gpx" }
@@ -2282,6 +2314,8 @@ nonisolated enum ExportEvidenceNotes {
       return ["No GPX track was written: the telemetry in this range has no GPS position."]
     case (false, true):
       return []
+    case (false, false) where telemetryIsIncomplete:
+      return ["No telemetry CSV or GPX track was written, because the telemetry could not be read."]
     case (false, false):
       return ["No telemetry CSV or GPX track was written: none of the selected clips has telemetry samples in this range, so the manifest is the only companion file."]
     }
@@ -2312,7 +2346,8 @@ extension ExportJobSnapshot {
     var notes = ExportEvidenceNotes.omissions(
       requested: request.evidenceFiles && request.evidenceTelemetry,
       privacyMask: request.overlayOptions.privacyMask,
-      files: files
+      files: files,
+      telemetryIsIncomplete: !incompleteTelemetry.isEmpty
     )
     if !files.isEmpty, !evidenceUnreadableClips.isEmpty {
       notes.append("Could not be read to the end, so the manifest lists no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).")
@@ -2331,6 +2366,11 @@ extension ExportJobSnapshot {
     let more = missingFootage.count - shown.count
     let rest = "\(more) more\(request.evidenceFiles && phase == .completed ? ", all listed in the manifest" : "")."
     return ["Missing from this movie:"] + shown + (more > 0 ? [rest] : [])
+  }
+
+  private var incompleteTelemetryLines: [String] {
+    guard !incompleteTelemetry.isEmpty else { return [] }
+    return ["The telemetry could not be read in full from: \(ExportEvidenceNotes.clipList(incompleteTelemetry))."]
   }
 
   /// What a result file is, for the list of files in a result.
@@ -2353,7 +2393,7 @@ extension ExportJobSnapshot {
     func withSaved(_ text: String) -> String {
       var lines = [text]
       if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
-      if saved { lines += missingFootageLines + evidenceOmissionNotes }
+      if saved { lines += missingFootageLines + incompleteTelemetryLines + evidenceOmissionNotes }
       if temporary, saved, let note = Self.transferNote(transfer) { lines.append(note) }
       return lines.joined(separator: "\n")
     }
@@ -2396,7 +2436,10 @@ extension ExportJobSnapshot {
         if request.evidenceFiles { stop += " " + ExportEvidenceNotes.stopWritesNone }
         lines.append(stop)
       }
-      if temporary { lines.append("Keep Tescam open and on screen until the export has finished.") }
+      if temporary {
+        lines.append("Keep Tescam open and on screen until the export has finished."
+          + (movieIsComplete ? "" : " If you leave it, the export stops and keeps the footage rendered so far."))
+      }
       return ExportStatusPresentation(
         title: "Exporting Video",
         detail: lines.joined(separator: "\n"),
@@ -2459,7 +2502,8 @@ extension ExportJobSnapshot {
       )
     case .cancelled:
       if saved {
-        var detail = "Export stopped. A partial video was \(temporary ? "kept in temporary storage" : "saved")."
+        var detail = leftScreen ? "The export stopped because you left Tescam." : "Export stopped."
+        detail += " A partial video was \(temporary ? "kept in temporary storage" : "saved")."
         detail += partialNote
         if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
         detail += queueNote
@@ -2472,6 +2516,8 @@ extension ExportJobSnapshot {
       var detail = failureReason ?? "Export cancelled. No partial video was saved."
       if savedDuration != nil {
         detail = "Export stopped. A partial video was saved, but it is no longer where it was saved."
+      } else if leftScreen {
+        detail = "You left Tescam while the export was running.\n" + detail
       }
       return ExportStatusPresentation(
         title: "Export Cancelled", detail: detail + queueNote, bar: .none, showsCancel: false, cancelEnabled: false
@@ -2491,7 +2537,7 @@ extension ExportJobSnapshot {
       return nil
     case .savedToFiles(let count, let folder)?:
       let place = folder.map { "the folder \"\($0)\"" } ?? "the place you chose"
-      return "Files confirmed \(count) \(count == 1 ? "copy" : "copies") in \(place). The temporary copy stays here until the system removes it."
+      return "Files confirmed \(count) \(count == 1 ? "copy" : "copies") in \(place). The temporary copy is deleted when you close this."
     case .shared(let activity)?:
       return "Shared\(activity.map { " with \($0)" } ?? ""). Sharing does not say where it was kept; use Save to Files to keep a copy you can find."
     case .cancelled?:
@@ -2534,6 +2580,8 @@ struct MutableExportSession {
   var discardedQueuedCount: Int = 0
   var suggestedPartialName: String?
   var missingFootage: [String] = []
+  var incompleteTelemetry: [String] = []
+  var leftScreen = false
 
   func snapshot(fileManager: FileManager) -> ExportJobSnapshot {
     ExportJobSnapshot(
@@ -2567,7 +2615,9 @@ struct MutableExportSession {
       savedDuration: savedDuration,
       discardedQueuedCount: discardedQueuedCount,
       suggestedPartialName: suggestedPartialName,
-      missingFootage: missingFootage
+      missingFootage: missingFootage,
+      incompleteTelemetry: incompleteTelemetry,
+      leftScreen: leftScreen
     )
   }
 }

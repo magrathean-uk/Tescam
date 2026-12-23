@@ -210,8 +210,8 @@ nonisolated enum EvidenceFormat {
 
 // MARK: - Streamed output files
 
-/// A file written in pieces to a hidden temp name next to its final name, hashing
-/// as it goes. Nothing replaces the final name until `promote()`, so a failed or
+/// A file written in pieces in the work folder of its evidence step, hashing as it
+/// goes. Nothing replaces the final name until `promote()`, so a failed or
 /// cancelled run never touches an earlier run's files.
 nonisolated final class EvidenceStreamFile {
   static let flushThreshold = 1 << 16
@@ -224,10 +224,9 @@ nonisolated final class EvidenceStreamFile {
   private(set) var byteCount: Int64 = 0
   private(set) var sha256 = ""
 
-  init(finalURL: URL) throws {
+  init(finalURL: URL, in folder: URL) throws {
     self.finalURL = finalURL
-    tempURL = finalURL.deletingLastPathComponent()
-      .appendingPathComponent(".\(finalURL.lastPathComponent).\(UUID().uuidString).tmp")
+    tempURL = folder.appendingPathComponent(finalURL.lastPathComponent)
     guard FileManager.default.createFile(atPath: tempURL.path, contents: nil) else {
       throw EvidenceError.writeFailed(file: finalURL.lastPathComponent, detail: "could not create a temporary file")
     }
@@ -301,6 +300,54 @@ nonisolated final class EvidenceStreamFile {
     try? handle?.close()
     handle = nil
     try? FileManager.default.removeItem(at: tempURL)
+  }
+}
+
+// MARK: - Telemetry that could not be read
+
+/// A clip whose telemetry is missing or stops early although the clip was used.
+/// Without it a car that recorded nothing and a failed read look the same.
+nonisolated struct TelemetryProblem: Equatable {
+  enum Reason: String {
+    /// H.265 video, whose telemetry this app cannot read.
+    case unsupportedVideo = "unsupported_video"
+    case unreadable
+    /// Damaged part of the way through; the readings before that were used.
+    case endedEarly = "ended_early"
+
+    init(_ error: Error) {
+      self = error as? TelemetryParserError == .unsupportedVideoFormat ? .unsupportedVideo : .unreadable
+    }
+  }
+
+  let url: URL
+  let camera: Camera
+  let clipStart: Date
+  let reason: Reason
+
+  init(_ source: TelemetrySource.Choice, clipStart: Date, reason: Reason) {
+    url = source.url
+    camera = source.camera
+    self.clipStart = clipStart
+    self.reason = reason
+  }
+
+  /// For the export log.
+  var message: String {
+    let name = url.lastPathComponent
+    switch reason {
+    case .unsupportedVideo: return "The telemetry of \(name) cannot be read, because its video is H.265."
+    case .unreadable: return "The telemetry of \(name) could not be read."
+    case .endedEarly: return "The telemetry of \(name) stops early, because the clip is damaged."
+    }
+  }
+}
+
+nonisolated extension TelemetryTimeline {
+  /// Whether reading stopped so early that nothing is known about this moment of the clip.
+  func stopped(before seconds: Double) -> Bool {
+    guard !isComplete else { return false }
+    return (frames.last?.timestampMs ?? 0) / 1000 < seconds - TelemetryReading.staleThresholdSeconds
   }
 }
 
@@ -603,6 +650,8 @@ nonisolated struct EvidenceManifestInput {
   var telemetryOutsideClipCount = 0
   /// Selected clips whose telemetry could not be read (H.265 or damaged).
   var telemetryUnreadableClipCount = 0
+  /// The clips whose telemetry is missing or stops early, with the reason.
+  var telemetryProblems: [EvidenceUnreadableRecord] = []
   /// Dashcam file names carry local wall-clock time; this is the zone assumed to
   /// turn them into UTC.
   var timeZone = TimeZone.current
@@ -642,17 +691,19 @@ nonisolated enum EvidenceManifest {
     }
     func utc(_ date: Date) -> String { EvidenceFormat.iso8601(date, fractional: true) }
     func local(_ date: Date) -> String { EvidenceFormat.iso8601(date, fractional: true, timeZone: input.timeZone) }
-    let unreadable = input.unreadableClips
-      .sorted { ($0.path, $0.camera) < ($1.path, $1.camera) }
-      .map { clip -> [String: Any] in
-        [
-          "path": clip.path,
-          "camera": clip.camera,
-          "clip_start_utc": utc(clip.clipStart),
-          "clip_start_local": local(clip.clipStart),
-          "reason": clip.reason
-        ]
-      }
+    func unread(_ records: [EvidenceUnreadableRecord]) -> [[String: Any]] {
+      records
+        .sorted { ($0.path, $0.camera) < ($1.path, $1.camera) }
+        .map { clip -> [String: Any] in
+          [
+            "path": clip.path,
+            "camera": clip.camera,
+            "clip_start_utc": utc(clip.clipStart),
+            "clip_start_local": local(clip.clipStart),
+            "reason": clip.reason
+          ]
+        }
+    }
     let passages = input.passages.map { passage -> [String: Any] in
       [
         "clip": passage.clipID,
@@ -739,7 +790,7 @@ nonisolated enum EvidenceManifest {
         ]
       ] as [String: Any],
       "source_clips": clips(input.sources),
-      "unreadable_clips": unreadable,
+      "unreadable_clips": unread(input.unreadableClips),
       "missing_footage": input.missingFootage
         .sorted { ($0.start, $0.camera) < ($1.start, $1.camera) }
         .map { gap -> [String: Any] in
@@ -751,6 +802,7 @@ nonisolated enum EvidenceManifest {
         "estimated_time_samples": input.telemetryEstimatedCount,
         "samples_after_clip_end": input.telemetryOutsideClipCount,
         "unreadable_clips": input.telemetryUnreadableClipCount,
+        "incomplete_clips": unread(input.telemetryProblems),
         "timing": timing,
         "source_clips": clips(input.telemetrySources)
       ] as [String: Any],
@@ -803,6 +855,8 @@ nonisolated struct EvidenceExportInput {
   /// Cameras that camera cuts show full frame, also without a cell of their own.
   var cutCameras: [Camera] = []
   var missingFootage: [EvidenceMissingFootage] = []
+  /// Clips whose telemetry failed while the panel was engraved.
+  var telemetryProblems: [TelemetryProblem] = []
 
   /// Enabled cameras that can appear in the movie; their clips are hashed.
   var renderedCameras: [Camera] {
@@ -1087,13 +1141,15 @@ nonisolated enum EvidenceExporter {
     var estimatedCount = 0
     var outsideClipCount = 0
     var unreadableClipCount = 0
+    var problems: [TelemetryProblem] = []
   }
 
   /// Reads telemetry set by set and writes each sample straight to the CSV and
-  /// GPX temp files, so no more than one clip's samples are in memory.
+  /// GPX files in `folder`, so no more than one clip's samples are in memory.
   private static func streamTelemetry(
     _ input: EvidenceExportInput,
     prepared: EvidencePreparedSources,
+    in folder: URL,
     shouldCancel: () -> Bool
   ) throws -> TelemetryStream {
     var result = TelemetryStream()
@@ -1108,12 +1164,23 @@ nonisolated enum EvidenceExporter {
         if shouldCancel() { throw EvidenceError.cancelled }
         defer { movieStart += item.duration }
         let set = item.set
+        guard let choice = TelemetrySource.choose(for: set) else { continue }
         // Nothing is quoted from a clip that the manifest cannot name with a hash.
-        guard let choice = TelemetrySource.choose(for: set), prepared.unreadable[choice.url.path] == nil else { continue }
-        guard let timeline = try? TelemetryParser.parseTimeline(url: choice.url, shouldStop: shouldCancel) else {
+        guard prepared.unreadable[choice.url.path] == nil else {
+          result.problems.append(TelemetryProblem(choice, clipStart: set.date, reason: .unreadable))
+          continue
+        }
+        let timeline: TelemetryTimeline
+        do {
+          timeline = try TelemetryParser.parseTimeline(url: choice.url, shouldStop: shouldCancel)
+        } catch {
           if shouldCancel() { throw EvidenceError.cancelled }
           result.unreadableClipCount += 1
+          result.problems.append(TelemetryProblem(choice, clipStart: set.date, reason: .init(error)))
           continue
+        }
+        if timeline.stopped(before: item.localEnd) {
+          result.problems.append(TelemetryProblem(choice, clipStart: set.date, reason: .endedEarly))
         }
         let clipPath = relativePath(of: choice.url, roots: input.sourceRoots)
         var contributed = false
@@ -1131,14 +1198,14 @@ nonisolated enum EvidenceExporter {
           sample.clipSeconds = local
           sample.movieSeconds = movieStart + local - item.localStart
           if result.csv == nil {
-            let file = try EvidenceStreamFile(finalURL: csvURL(for: input.outputURL))
+            let file = try EvidenceStreamFile(finalURL: csvURL(for: input.outputURL), in: folder)
             result.csv = file
             try file.append(TelemetryCSVWriter.headerLine)
           }
           try result.csv?.append(rows.row(sample))
           if let point = GPXWriter.point(sample, formatter: gpxTime) {
             if result.gpx == nil {
-              let file = try EvidenceStreamFile(finalURL: gpxURL(for: input.outputURL))
+              let file = try EvidenceStreamFile(finalURL: gpxURL(for: input.outputURL), in: folder)
               result.gpx = file
               try file.append(GPXWriter.header(name: gpxName, firstDate: sample.date, timeZone: input.timeZone))
             }
@@ -1163,21 +1230,25 @@ nonisolated enum EvidenceExporter {
   }
 
   /// Writes the CSV, GPX and manifest next to the video and returns the files.
-  /// Everything is written to temp names first and moved into place only after
+  /// Everything is written in a hidden work folder first and moved into place only after
   /// the sources have been re-checked and cancellation tested, so a failed or
   /// cancelled run leaves earlier files alone. Published companions remain on a
   /// late failure; without a new manifest they are an incomplete set. The video
   /// is never touched; the
   /// error names the file at fault. `progress` receives 0...1 by the bytes read;
-  /// `onCheckingSources` is called when the second read of the clips starts.
+  /// `onCheckingSources` is called when the second read of the clips starts and
+  /// `onTelemetryProblem` for each clip whose telemetry could not be read in full.
+  /// With `noteDirectory`, the next launch can remove the work folder after a crash.
   static func write(
     _ input: EvidenceExportInput,
     prepared: EvidencePreparedSources,
     usage: EvidenceSourceUsage,
     exportedAt: Date = Date(),
     appInfo: AppInfo = .current,
+    noteDirectory: URL? = nil,
     shouldCancel: () -> Bool = { false },
     progress: (Double) -> Void = { _ in },
+    onTelemetryProblem: (TelemetryProblem) -> Void = { _ in },
     onCheckingSources: () -> Void = {},
     beforeCSVFlush: () throws -> Void = {},
     onSourceCheckBytes: (Int) -> Void = { _ in },
@@ -1186,6 +1257,9 @@ nonisolated enum EvidenceExporter {
   ) throws -> [URL] {
     var temps: [EvidenceStreamFile] = []
     var promoted: [URL] = []
+    var workFolder: EvidenceWorkFolder?
+    // After `cleanup`, which removes the files in it.
+    defer { workFolder?.remove() }
     func cleanup() {
       // Public names may have been replaced by another process. Never unlink them.
       temps.forEach { $0.discard() }
@@ -1244,7 +1318,10 @@ nonisolated enum EvidenceExporter {
         }
       }
 
-      let telemetry = try streamTelemetry(input, prepared: prepared, shouldCancel: shouldCancel)
+      let folder = try EvidenceWorkFolder(beside: input.outputURL, noteDirectory: noteDirectory)
+      workFolder = folder
+      let telemetry = try streamTelemetry(input, prepared: prepared, in: folder.url, shouldCancel: shouldCancel)
+      telemetry.problems.forEach(onTelemetryProblem)
       // Register both before either flush can fail.
       if let csv = telemetry.csv { temps.append(csv) }
       if let gpx = telemetry.gpx { temps.append(gpx) }
@@ -1283,6 +1360,15 @@ nonisolated enum EvidenceExporter {
         telemetryFiles = input.overlays.privacyMask ? "left_out_by_privacy_mode" : "left_out_by_choice"
       }
 
+      var telemetryProblems: [EvidenceUnreadableRecord] = []
+      for problem in input.telemetryProblems + telemetry.problems {
+        let record = EvidenceUnreadableRecord(
+          path: relativePath(of: problem.url, roots: input.sourceRoots), camera: problem.camera.rawValue,
+          clipStart: problem.clipStart, reason: problem.reason.rawValue
+        )
+        if !telemetryProblems.contains(record) { telemetryProblems.append(record) }
+      }
+
       let manifest = try EvidenceManifest.data(EvidenceManifestInput(
         appName: appInfo.name,
         appVersion: appInfo.version,
@@ -1316,6 +1402,7 @@ nonisolated enum EvidenceExporter {
         telemetryEstimatedCount: telemetry.estimatedCount,
         telemetryOutsideClipCount: telemetry.outsideClipCount,
         telemetryUnreadableClipCount: telemetry.unreadableClipCount,
+        telemetryProblems: telemetryProblems,
         timeZone: input.timeZone,
         camerasInMovie: names(shown),
         camerasLeftOutByLayout: names(leftOut),
@@ -1324,7 +1411,7 @@ nonisolated enum EvidenceExporter {
         unreadableClips: unreadableClips(input, prepared: prepared, usage: usage),
         telemetryFiles: telemetryFiles
       ))
-      let manifestFile = try EvidenceStreamFile(finalURL: manifestURL(for: input.outputURL))
+      let manifestFile = try EvidenceStreamFile(finalURL: manifestURL(for: input.outputURL), in: folder.url)
       temps.append(manifestFile)
       try manifestFile.append(manifest)
       let manifestRecord = try manifestFile.finish()
@@ -1440,6 +1527,186 @@ nonisolated enum ExclusiveMove {
     var info = stat()
     if lstat(destination, &info) == 0, info.st_size == 0 { _ = unlink(destination) }
     return code
+  }
+}
+
+// MARK: - Unfinished exports
+
+/// A note about the hidden folder an export works in. It is written when the
+/// folder is made and removed with it, so a note that is there at the next launch
+/// names what a crash, a forced quit or a power loss left behind. The export holds
+/// a lock on its note. The system releases the lock however the app ends, so a
+/// note that can be locked belongs to no running copy of the app.
+nonisolated final class ExportFolderNote {
+  struct Contents: Codable {
+    var folder: String
+    /// Reaches the folder around it after a new launch, where the system allows that.
+    var parentBookmark: Data?
+    var movieName: String
+    /// The movie was finished and only its evidence files were being written.
+    var isEvidence: Bool
+  }
+
+  static var defaultDirectory: URL? {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("Tescam/UnfinishedExports", isDirectory: true)
+  }
+
+  #if os(macOS)
+  private static let bookmarkOptions: URL.BookmarkCreationOptions = [.withSecurityScope]
+  #else
+  private static let bookmarkOptions: URL.BookmarkCreationOptions = []
+  #endif
+
+  private let path: String
+  private let descriptor: Int32
+
+  init?(folder: URL, movieName: String, isEvidence: Bool, in directory: URL) {
+    let contents = Contents(
+      folder: folder.path,
+      parentBookmark: try? folder.deletingLastPathComponent().bookmarkData(
+        options: Self.bookmarkOptions, includingResourceValuesForKeys: nil, relativeTo: nil
+      ),
+      movieName: movieName,
+      isEvidence: isEvidence
+    )
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    path = directory.appendingPathComponent("\(UUID().uuidString).json").path
+    guard let data = try? JSONEncoder().encode(contents) else { return nil }
+    descriptor = open(path, O_CREAT | O_EXCL | O_WRONLY | O_EXLOCK | O_CLOEXEC, 0o600)
+    guard descriptor >= 0 else { return nil }
+    let written = data.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+    if written != data.count { _ = unlink(path) }
+    _ = fsync(descriptor)
+  }
+
+  /// The folder is gone or is meant to stay. Without this call the note outlives the export.
+  func remove() {
+    _ = unlink(path)
+  }
+
+  deinit {
+    if descriptor >= 0 { close(descriptor) }
+  }
+}
+
+/// Removes what interrupted exports left behind: only folders that the app has
+/// noted, and only when they still look like the ones it made.
+nonisolated enum ExportLeftovers {
+  struct Interrupted: Equatable {
+    let movieName: String
+    let isEvidence: Bool
+  }
+
+  static let folderPrefix = ".tescam-export-"
+  /// The movie in a folder that the system named has this name plus an extension.
+  static let movieBaseName = "movie"
+  /// A note whose drive has not been seen again by then is given up.
+  private static let longestWait: TimeInterval = 90 * 24 * 60 * 60
+
+  #if os(macOS)
+  private static let bookmarkOptions: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI, .withoutMounting]
+  #else
+  private static let bookmarkOptions: URL.BookmarkResolutionOptions = []
+  #endif
+
+  /// Call it off the main thread, once at launch. Returns the exports that were
+  /// interrupted. A folder that cannot be reached now is tried again next time.
+  static func remove(in directory: URL, now: Date = Date()) -> [Interrupted] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    var interrupted: [Interrupted] = []
+    for name in names.sorted() where name.hasSuffix(".json") {
+      let note = directory.appendingPathComponent(name)
+      let descriptor = open(note.path, O_RDONLY | O_EXLOCK | O_NONBLOCK | O_CLOEXEC)
+      // An export of this or another copy of the app is at work there.
+      guard descriptor >= 0 else { continue }
+      defer { close(descriptor) }
+      guard let data = try? Data(contentsOf: note),
+            let contents = try? JSONDecoder().decode(ExportFolderNote.Contents.self, from: data) else {
+        _ = unlink(note.path)
+        continue
+      }
+      if removeFolder(contents) {
+        interrupted.append(Interrupted(movieName: contents.movieName, isEvidence: contents.isEvidence))
+        _ = unlink(note.path)
+      } else {
+        var info = stat()
+        if fstat(descriptor, &info) == 0, now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > longestWait {
+          _ = unlink(note.path)
+        }
+      }
+    }
+    return interrupted
+  }
+
+  /// What to tell the person at launch; nil when nothing was interrupted.
+  static func message(for interrupted: [Interrupted]) -> String? {
+    guard !interrupted.isEmpty else { return nil }
+    return interrupted.map { export in
+      export.isEvidence
+        ? "Tescam closed while the evidence files for \(export.movieName) were being written. The movie was finished, but its evidence files may be missing."
+        : "Tescam closed before \(export.movieName) was finished. The unfinished files were removed. Export the range again to get the movie."
+    }.joined(separator: "\n\n")
+  }
+
+  /// False while the folder is still there or cannot be reached.
+  private static func removeFolder(_ contents: ExportFolderNote.Contents) -> Bool {
+    let noted = URL(fileURLWithPath: contents.folder, isDirectory: true)
+    var parent = noted.deletingLastPathComponent()
+    if let bookmark = contents.parentBookmark {
+      var isStale = false
+      guard let resolved = try? URL(
+        resolvingBookmarkData: bookmark, options: bookmarkOptions, relativeTo: nil, bookmarkDataIsStale: &isStale
+      ) else { return false }
+      parent = resolved
+    }
+    let hasAccess = parent.startAccessingSecurityScopedResource()
+    defer { if hasAccess { parent.stopAccessingSecurityScopedResource() } }
+
+    let folder = parent.appendingPathComponent(noted.lastPathComponent, isDirectory: true)
+    var info = stat()
+    guard lstat(folder.path, &info) == 0 else {
+      return errno == ENOENT && access(parent.path, F_OK) == 0
+    }
+    guard (info.st_mode & S_IFMT) == S_IFDIR, isExportFolder(folder) else { return true }
+    try? FileManager.default.removeItem(at: folder)
+    return access(folder.path, F_OK) != 0
+  }
+
+  private static func isExportFolder(_ folder: URL) -> Bool {
+    let name = folder.lastPathComponent
+    if name.hasPrefix(folderPrefix), UUID(uuidString: String(name.dropFirst(folderPrefix.count))) != nil { return true }
+    guard let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
+    return files.allSatisfy { $0.hasPrefix(movieBaseName + ".") }
+  }
+}
+
+/// The hidden folder beside the movie in which its evidence files are written.
+/// Until they are finished nobody can take them for part of the export, and after
+/// a crash the folder and the route in it are found again by its note.
+nonisolated final class EvidenceWorkFolder {
+  let url: URL
+  private let note: ExportFolderNote?
+
+  init(beside movie: URL, noteDirectory: URL?) throws {
+    let folder = movie.deletingLastPathComponent()
+      .appendingPathComponent(ExportLeftovers.folderPrefix + UUID().uuidString, isDirectory: true)
+    guard mkdir(folder.path, 0o700) == 0 else {
+      let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+      throw EvidenceError.writeFailed(
+        file: EvidenceExporter.manifestURL(for: movie).lastPathComponent, detail: error.localizedDescription
+      )
+    }
+    url = folder
+    note = noteDirectory.flatMap {
+      ExportFolderNote(folder: folder, movieName: movie.lastPathComponent, isEvidence: true, in: $0)
+    }
+  }
+
+  /// Removes the folder once its files are published or discarded. The note stays
+  /// when that fails, for example because the drive is gone.
+  func remove() {
+    if rmdir(url.path) == 0 { note?.remove() }
   }
 }
 

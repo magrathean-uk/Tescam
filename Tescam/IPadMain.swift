@@ -18,8 +18,12 @@ struct TescamIPadApp: App {
         }
     }
     .onChange(of: scenePhase) { _, phase in
-      if phase == .active { TescamTelemetry.sceneBecameActive() }
+      if phase == .active {
+        TescamTelemetry.sceneBecameActive()
+        state.recheckExportPlan()
+      }
       if phase != .inactive { state.sceneMoved(toBackground: phase == .background) }
+      if phase == .background { state.exporter.stopForBackground() }
       // Stop the playback tick + Metal redraw when leaving the foreground so a
       // backgrounded app isn't burning CPU/battery on a hidden video.
       if phase != .active, state.playback.isPlaying {

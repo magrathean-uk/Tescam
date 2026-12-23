@@ -226,7 +226,7 @@ struct TelemetryReadingTests {
     // 2026-04-08 12:30:00 UTC. The text the export engraves.
     let instant = Date(timeIntervalSince1970: 1_775_651_400)
     func text(_ zone: String) -> String {
-      ExportOverlayDrawing.timestampText(instant, timeZone: TimeZone(identifier: zone)!)
+      EngravedClock.text(instant, timeZone: TimeZone(identifier: zone)!)
     }
     #expect(text("UTC").hasPrefix("2026-04-08  12:30:00"))
     #expect(text("Europe/London").hasPrefix("2026-04-08  13:30:00"))

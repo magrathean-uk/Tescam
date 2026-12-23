@@ -149,16 +149,17 @@ struct EngravedTelemetryTests {
     let timeline = TelemetryTimeline(frames: [TelemetryFrame(timestampMs: seconds * 1000, sei: sei)])
     return TelemetryPanelRow.rows(
       reading: .resolve(timeline: timeline, source: nil, localSeconds: seconds),
-      timestampText: ExportOverlayDrawing.timestampText(start.addingTimeInterval(seconds), timeZone: timeZone),
+      timestampText: EngravedClock.text(start.addingTimeInterval(seconds), timeZone: timeZone),
       mode: .detailed, speedUnit: .kilometersPerHour
     )
   }
 
   /// The panel on a plain picture of `level`, and its place with a top-left origin.
   private func drawn(_ rows: [TelemetryPanelRow], on level: Int, like picture: MoviePicture) throws -> (picture: MoviePicture, panel: CGRect) {
+    let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
     let context = try #require(CGContext(
       data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: picture.width * 4,
-      space: try #require(CGColorSpace(name: CGColorSpace.sRGB)),
+      space: sRGB,
       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
     ))
     let count = picture.width * picture.height

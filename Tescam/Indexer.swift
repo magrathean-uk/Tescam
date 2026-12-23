@@ -391,10 +391,7 @@ final class ClipIndexer {
   /// Loads one clip's duration + natural size. Marks the clip unreadable when
   /// the asset has no valid duration or no video track (corrupt/truncated).
   private static nonisolated func computeMetadata(for fileURL: URL, isCancelled: () -> Bool) -> ClipAssetProbe {
-    let asset = AVURLAsset(
-      url: fileURL,
-      options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-    )
+    let asset = SourceAsset.open(fileURL, preciseTiming: true)
     let loaded = loadAssetMetadata(for: asset, isCancelled: isCancelled)
     let seconds = CMTimeGetSeconds(loaded.duration)
     let durationValid = loaded.duration.isValid && seconds.isFinite && seconds > 0
@@ -518,6 +515,8 @@ final class ClipIndexer {
         var loaded = LoadedAssetMetadata()
         loaded.duration = try await duration
         if let track = try await tracks.first {
+          // Pictures kept in another file are not read, so there is nothing to show.
+          guard try await track.load(.isSelfContained) else { return }
           async let naturalSize = track.load(.naturalSize)
           async let preferredTransform = track.load(.preferredTransform)
           async let nominalFrameRate = track.load(.nominalFrameRate)
