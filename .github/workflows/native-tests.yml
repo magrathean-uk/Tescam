@@ -12,7 +12,7 @@ permissions:
 # The image's default Xcode changes without a commit, so the version is named here.
 # Releases use a newer one: see "Releases" in docs/development/runbook.md.
 env:
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 # A newer push cancels the outdated run of a pull request. Runs on main each get
 # their own group, because GitHub also drops waiting runs that share one.
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   unittest:
     name: TescamTests
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -89,7 +89,7 @@ jobs:
 
   ios-build:
     name: iPhone and iPad build
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
