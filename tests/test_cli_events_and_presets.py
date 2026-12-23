@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from tescam_cli.cli import resolve_event_window
 from tescam_cli.events import scan_events
@@ -88,15 +89,10 @@ class DeliveryPresetTests(unittest.TestCase):
     Patches the encoders-text probe so the test never shells out to ffmpeg.
     """
 
-    def _choose(self, mode: str, encoders_text: str):
-        import tescam_cli.ffmpeg_tools as ft
-
-        original = ft._encoders_text
-        ft._encoders_text = lambda *_a, **_k: encoders_text
-        try:
-            return choose_encoder(Path("/usr/bin/ffmpeg"), mode, "medium")
-        finally:
-            ft._encoders_text = original
+    def _choose(self, mode: str, encoders_text: str, starts: bool = True, canvas=(2560, 1920)):
+        with patch("tescam_cli.ffmpeg_tools._encoders_text", return_value=encoders_text), \
+             patch("tescam_cli.ffmpeg_tools._encoder_starts", return_value=starts):
+            return choose_encoder(Path("/usr/bin/ffmpeg"), mode, "medium", canvas=canvas)
 
     def test_review_prefers_videotoolbox_when_available(self):
         plan = self._choose("review", "hevc_videotoolbox\nlibx265\n")
@@ -108,6 +104,17 @@ class DeliveryPresetTests(unittest.TestCase):
         plan = self._choose("review", "hevc_videotoolbox\n")
         self.assertEqual(plan.label, "hevc_review")
         self.assertIn("hevc_videotoolbox", plan.args)
+
+    def test_hardware_encoder_that_cannot_do_the_movie_is_replaced_with_a_note(self):
+        both = "hevc_videotoolbox\nlibx265\n"
+        for text, options in (("8688x3752", {"canvas": (8688, 3752)}), ("does not start", {"starts": False})):
+            with self.subTest(text):
+                plan = self._choose("review", both, **options)
+                self.assertEqual(plan.encoder_name, "libx265")
+                self.assertIn(text, plan.note)
+                with self.assertRaisesRegex(ToolResolutionError, text):
+                    self._choose("review", "hevc_videotoolbox\n", **options)
+        self.assertEqual(self._choose("review", both, canvas=(8192, 3752)).encoder_name, "hevc_videotoolbox")
 
     def test_evidence_hevc_matches_app_style_quality_mode(self):
         plan = self._choose("evidence-hevc", "libx265\n")

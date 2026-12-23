@@ -330,6 +330,15 @@ class _DecodeCheckProbe(_StubMediaProbe):
     def decoded_end(self, ffprobe, media_path):
         return self.decoded_ends[media_path]
 
+    def decoded_holes(self, ffprobe, media_path):
+        return ()
+
+    def picture_holes(self, ffprobe, media_path):
+        return ()
+
+    def has_colour_matrix(self, ffprobe, media_path):
+        return True
+
     def lost_pictures(self, ffprobe, media_path):
         return False
 

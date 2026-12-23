@@ -49,13 +49,19 @@ class FakeMediaProbe:
     def has_video_stream(self, _ffprobe, _media_path):
         return True
 
+    def has_colour_matrix(self, _ffprobe, _media_path):
+        return True
+
+    def picture_holes(self, _ffprobe, _media_path):
+        return ()
+
     def lost_pictures(self, _ffprobe, _media_path):
         return False
 
     def frame_count(self, _ffprobe, _media_path):
         return None
 
-    def choose_encoder(self, _ffmpeg, mode, _x265_preset):
+    def choose_encoder(self, _ffmpeg, mode, _x265_preset, _canvas=None):
         return EncoderPlan(mode=mode, args=["-c:v", "libx265"], output_extension="mp4", label=f"{mode}_fake")
 
 

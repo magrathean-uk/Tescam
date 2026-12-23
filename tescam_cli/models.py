@@ -108,6 +108,7 @@ class SelectedSet:
     duration: float
     trim_start: float
     trim_end: float
+    duration_assumed: bool = False  # no camera of the set has a readable length
 
     @property
     def rendered_duration(self) -> float:
@@ -140,6 +141,11 @@ class EncoderPlan:
     args: List[str]
     output_extension: str
     label: str
+    note: str = ""  # why another encoder than the preferred one is used
+
+    @property
+    def encoder_name(self) -> str:
+        return self.args[self.args.index("-c:v") + 1] if "-c:v" in self.args[:-1] else self.label
 
 
 @dataclass(frozen=True)
