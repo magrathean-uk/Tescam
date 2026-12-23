@@ -69,7 +69,7 @@ Intentional adapter difference: the app selects on its timeline, where clip sets
 
 ## Events
 
-An event is a folder below the source that holds an `event.json`, found with the rules for hidden folders and links from **Clip file discovery**. `RecentClips` holds rolling footage and is not an event. The app also lists a folder directly inside `SentryClips` or `SavedClips` that holds recordings but no `event.json`. An `event.json` that is a link, is not a regular file, is larger than 64 KB or cannot be parsed gives no trigger time.
+An event is a folder below the source that holds an `event.json`, found with the rules for hidden folders and links from **Clip file discovery**. `RecentClips` holds rolling footage and is not an event. The app also lists a folder directly inside `SentryClips` or `SavedClips` that holds recordings but no `event.json`. Intentional adapter difference: the app opens an event in its footage, so it lists only folders with at least one recording; the command line lists the others too. An `event.json` that is a link, is not a regular file, is larger than 64 KB or cannot be parsed gives no trigger time.
 
 - `timestamp` is the trigger time, as `YYYY-MM-DDTHH:MM:SS`, `YYYY-MM-DD_HH-MM-SS` or `YYYY-MM-DDTHH:MM`, on the same clock as the clip names. `reason`, `city` and `street` are text; `est_lat` and `est_lon` are numbers or text that holds a number.
 - An event without a trigger time stays in the list. The app opens it at the start of its first clip; the command line refuses to centre a range on it (`--event`).

@@ -37,7 +37,7 @@ struct EventFileTests {
   }
 
   private func opening(of event: TescamEventSummary, in index: ClipIndex) -> EventTrigger.Resolution {
-    let coverage = TimelineCoverageMap(sets: index.sets, scale: .recordedClips)
+    let coverage = TimelineCoverageMap(sets: index.sets)
     let table = EventTriggerTable.build(events: [event]) { clip in
       EventTrigger.Clip(timelineStart: coverage.clipStartOffset(at: clip), date: index.sets[clip].date, duration: index.sets[clip].duration)
     }

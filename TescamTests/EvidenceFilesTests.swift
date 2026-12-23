@@ -389,7 +389,8 @@ struct EvidenceFilesTests {
       used: [(clip, .front, start)]
     )
 
-    let telemetry = try #require(try json(try #require(written.last))["telemetry"] as? [String: Any])
+    let manifest = try json(try #require(written.last))
+    let telemetry = try #require(manifest["telemetry"] as? [String: Any])
     #expect(telemetry["samples"] as? Int == 181)
     #expect(telemetry["samples_after_clip_end"] as? Int == 19)
     #expect(telemetry["unreadable_clips"] as? Int == 1)

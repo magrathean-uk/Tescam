@@ -292,15 +292,13 @@ struct DomainFixtureParityTests {
   @Test func defaultExportNameAndSuffixMatch() throws {
     let exportStore = ExportStore()
     try forEachCase { item, root in
-      // The name uses the zone of this computer, so a case in another zone does not apply.
-      guard item.timeZone == nil else { return }
       let index = try scan(item, at: root, policy: .mergeByTime)
       var store = TimelineStore()
       store.load(sets: index.sets)
       store.setFullRange()
       let name = exportStore.defaultFilename(
         sets: index.sets, preset: .maxQualityHEVC,
-        trimStartDate: store.trimStartDate, trimEndDate: store.trimEndDate
+        trimStartDate: store.trimStartDate, trimEndDate: store.trimEndDate, timeZone: index.timeZone
       )
       #expect(name == item.expectedOutput.appDefaultFilename, "\(item.name)")
 
