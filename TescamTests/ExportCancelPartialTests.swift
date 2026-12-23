@@ -57,7 +57,7 @@ struct ExportCancelPartialTests {
     let controller = NativeExportController()
     controller.exportTestHook = { stage in
       if stage == "afterFirstFrame" { DispatchQueue.main.sync { controller.cancelExport() } }
-      if stage == "beforePublish" { throw NSError(domain: "TescamTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "disk full"]) }
+      if stage == "beforePublish" { throw NSError(domain: "TescamTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "rename refused"]) }
     }
     controller.export(request: fixture.request)
     #expect(await waitForTerminalExport(controller))
@@ -66,7 +66,7 @@ struct ExportCancelPartialTests {
     #expect(job.phase == .cancelled)
     #expect(job.failureCategory == .cancelled)
     #expect(job.failureReason?.contains("could not be saved") == true)
-    #expect(job.failureReason?.contains("disk full") == true)
+    #expect(job.failureReason?.contains("rename refused") == true)
     #expect(!job.canRevealOutput)
     #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)

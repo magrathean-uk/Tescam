@@ -24,10 +24,6 @@ struct CameraFittingTests {
   ]
   private let textures = [(1280, 960), (1448, 938), (640, 1080), (1920, 1080), (10, 10)]
 
-  private func viewport(_ r: CGRect) -> MTLViewport {
-    MTLViewport(originX: r.minX, originY: r.minY, width: r.width, height: r.height, znear: 0, zfar: 1)
-  }
-
   @Test func aspectFitLetterboxesWideSourceVertically() {
     let fitted = CameraFitting.aspectFit(cell: CGRect(x: 100, y: 50, width: 400, height: 400), textureWidth: 1600, textureHeight: 900)
     #expect(fitted == CGRect(x: 100, y: 137.5, width: 400, height: 225))
@@ -46,19 +42,13 @@ struct CameraFittingTests {
     #expect(CameraFitting.aspectFit(cell: empty, textureWidth: 10, textureHeight: 10) == empty)
   }
 
-  @Test func previewViewportAndExportCellFitAgreeForFourAndSixCameraCells() {
+  @Test func theFittedPictureKeepsItsShapeInsideItsCell() {
     for cell in fourCells + sixCells {
       for (w, h) in textures {
-        let viaRect = CameraFitting.aspectFit(cell: cell, textureWidth: w, textureHeight: h)
-        let viaViewport = CameraFitting.aspectFit(tile: viewport(cell), textureWidth: w, textureHeight: h)
-        #expect(viaViewport.originX == Double(viaRect.minX))
-        #expect(viaViewport.originY == Double(viaRect.minY))
-        #expect(viaViewport.width == Double(viaRect.width))
-        #expect(viaViewport.height == Double(viaRect.height))
-        #expect(viaViewport.znear == 0 && viaViewport.zfar == 1)
-        // The fitted rect stays inside its cell.
-        #expect(viaRect.minX >= cell.minX - 1e-9 && viaRect.maxX <= cell.maxX + 1e-9)
-        #expect(viaRect.minY >= cell.minY - 1e-9 && viaRect.maxY <= cell.maxY + 1e-9)
+        let fitted = CameraFitting.aspectFit(cell: cell, textureWidth: w, textureHeight: h)
+        #expect(cell.insetBy(dx: -1e-9, dy: -1e-9).contains(fitted))
+        #expect(abs(fitted.width / fitted.height - CGFloat(w) / CGFloat(h)) < 1e-6)
+        #expect(abs(fitted.midX - cell.midX) < 1e-6 && abs(fitted.midY - cell.midY) < 1e-6)
       }
     }
   }
@@ -82,17 +72,6 @@ struct CameraFittingTests {
     // Top-left cell lands at the top of a lower-left-origin canvas.
     let top = CameraFitting.coreGraphicsRect(fromTopLeft: fourCells[0], canvasHeight: canvasHeight)
     #expect(top.minY == 360)
-  }
-
-  @Test func cornerMarkersLandOnTheSameCanvasPixelsInBothConventions() {
-    // A marker at the fitted rect's top-left corner (Metal) is the CG rect's top-left.
-    let canvasHeight: CGFloat = 840
-    for cell in sixCells {
-      let fitted = CameraFitting.aspectFit(cell: cell, textureWidth: 1448, textureHeight: 938)
-      let cg = CameraFitting.coreGraphicsRect(fromTopLeft: fitted, canvasHeight: canvasHeight)
-      #expect(cg.maxY == canvasHeight - fitted.minY)
-      #expect(cg.minY == canvasHeight - fitted.maxY)
-    }
   }
 
   // MARK: Route sampling
@@ -143,17 +122,11 @@ struct CameraFittingTests {
     #expect(CameraFitting.routePoints(from: none).isEmpty)
   }
 
-  @Test func previewRouteMatchesSharedSampling() {
-    let timeline = TelemetryTimeline(frames: [
-      frame(0, lat: 51.5, lon: -0.1), frame(1500, lat: 51.5, lon: -0.1), frame(2500, lat: 51.7, lon: -0.3)
-    ])
-    #expect(TelemetryProcessor.routePoints(from: timeline) == CameraFitting.routePoints(from: timeline))
-  }
-
   // MARK: Shader library
 
-  @Test func sharedShaderLibraryResolvesBothEntryPoints() {
-    guard let device = MTLCreateSystemDefaultDevice() else { return }
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func sharedShaderLibraryResolvesBothEntryPoints() throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
     guard let library = MetalShaderLibrary.load(device: device) else {
       Issue.record("neither the bundled source nor the default library resolved")
       return

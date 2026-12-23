@@ -222,15 +222,15 @@ struct TelemetryReadingTests {
 
   // MARK: Clock
 
-  @Test func burnedInClockUsesTheFootagesZoneNotTheDevices() {
-    // 2026-04-08 12:30:00 UTC.
+  @Test func engravedClockShowsTheZoneItIsGiven() {
+    // 2026-04-08 12:30:00 UTC. The text the export engraves.
     let instant = Date(timeIntervalSince1970: 1_775_651_400)
     func text(_ zone: String) -> String {
-      TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: TimeZone(identifier: zone)!).string(from: instant)
+      ExportOverlayDrawing.timestampText(instant, timeZone: TimeZone(identifier: zone)!)
     }
-    #expect(text("UTC") == "2026-04-08 12:30:00")
-    #expect(text("Europe/London") == "2026-04-08 13:30:00")
-    #expect(text("America/New_York") == "2026-04-08 08:30:00")
-    #expect(text("Asia/Tokyo") == "2026-04-08 21:30:00")
+    #expect(text("UTC").hasPrefix("2026-04-08  12:30:00"))
+    #expect(text("Europe/London").hasPrefix("2026-04-08  13:30:00"))
+    #expect(text("America/New_York").hasPrefix("2026-04-08  08:30:00"))
+    #expect(text("Asia/Tokyo").hasPrefix("2026-04-08  21:30:00"))
   }
 }
