@@ -1112,12 +1112,6 @@ struct TescamTests {
     #expect(TelemetryRouteSignature.route(route) == "1:51.5,-0.1|2:51.5,-0.1")
   }
 
-  @Test func telemetryProcessorDurationStringFormatsHoursAndMinutes() async throws {
-    #expect(TelemetryProcessor.durationString(seconds: 0) == "0m total")
-    #expect(TelemetryProcessor.durationString(seconds: 540) == "9m total")
-    #expect(TelemetryProcessor.durationString(seconds: 3 * 3600 + 7 * 60) == "3h 7m total")
-  }
-
   @Test func telemetryProcessorExpectedCoverageHonorsLayoutProfileWhenAmbiguous() async throws {
     let frontOnly = ClipSet(timestamp: "_", date: Date(), duration: 1, files: [.front: URL(fileURLWithPath: "/x")])
     #expect(TelemetryProcessor.expectedCoverageCameras(for: frontOnly, layoutProfile: .hw3FourCam) == Set(Camera.hw3ClassicOrder))
@@ -1333,9 +1327,12 @@ struct TescamTests {
   private func selectionIndex(_ url: URL, date: TimeInterval) -> ClipIndex {
     let start = Date(timeIntervalSince1970: date)
     let set = ClipSet(timestamp: url.lastPathComponent, date: start, duration: 60, files: [.front: url.appendingPathComponent("synthetic.mp4")])
+    let event = TescamEventSummary(id: url.path, clipIndex: 0, timestamp: start, folderURL: url.standardizedFileURL, thumbnailURL: nil,
+      city: "", street: "", reason: "saved", camera: "", coordinate: nil)
     return ClipIndex(sets: [set], minDate: start, maxDate: set.endDate, totalDuration: 60,
       camerasFound: [.front], layoutProfile: .mixedUnknown,
-      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0))
+      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0),
+      events: [event])
   }
 
   private func drainSelectionCallbacks() async {

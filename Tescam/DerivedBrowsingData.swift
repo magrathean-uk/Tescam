@@ -30,6 +30,8 @@ nonisolated struct EventFilterKey: Equatable {
   var query: String
   var reason: String
   var mode: TescamEventSortMode
+  /// The zone the footage was indexed in: a search for a time means the recorded time.
+  var timeZone: TimeZone
 }
 
 /// Event ordering, filtering, the "current event" lookup and the selection
@@ -61,7 +63,7 @@ final class DerivedBrowsingCache {
   func filteredEvents(_ events: [TescamEventSummary], key: EventFilterKey) -> [TescamEventSummary] {
     if filterKey != key {
       counters.eventFilters += 1
-      filtered = Self.filter(events, query: key.query, reason: key.reason, mode: key.mode)
+      filtered = Self.filter(events, query: key.query, reason: key.reason, mode: key.mode, timeZone: key.timeZone)
       filterKey = key
     }
     return filtered
@@ -92,17 +94,23 @@ final class DerivedBrowsingCache {
     return selection
   }
 
-  static func filter(_ events: [TescamEventSummary], query rawQuery: String, reason: String, mode: TescamEventSortMode) -> [TescamEventSummary] {
+  static func filter(
+    _ events: [TescamEventSummary],
+    query rawQuery: String,
+    reason: String,
+    mode: TescamEventSortMode,
+    timeZone: TimeZone
+  ) -> [TescamEventSummary] {
     let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let selectedReason = reason == "all" ? "" : reason.lowercased()
+    let dateTime = TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: timeZone)
     let matches = events.filter { event in
       let matchesReason = selectedReason.isEmpty || event.reasonTitle.lowercased() == selectedReason
       guard matchesReason else { return false }
       guard !query.isEmpty else { return true }
       return event.locationTitle.lowercased().contains(query)
         || event.reasonTitle.lowercased().contains(query)
-        || TescamFormatters.timelineSameDay.string(from: event.timestamp).lowercased().contains(query)
-        || TescamFormatters.fullDateTime.string(from: event.timestamp).lowercased().contains(query)
+        || dateTime.string(from: event.timestamp).contains(query)
     }
     switch mode {
     case .oldestFirst:

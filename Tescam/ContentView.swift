@@ -594,6 +594,7 @@ private struct IOSWorkspace: View {
         rangeButton("5m", id: "range-last-5m") { state.setRecentRange(minutes: 5) }
         rangeButton("15m", id: "range-last-15m") { state.setRecentRange(minutes: 15) }
       }
+      SelectEventButton(state: state)
       trimRow("In", text: $trimStartInput, field: .start)
       trimRow("Out", text: $trimEndInput, field: .end)
     } header: {

@@ -1381,7 +1381,7 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
   }
 }
 
-struct TescamEventSummary: Identifiable, Hashable {
+nonisolated struct TescamEventSummary: Identifiable, Hashable {
   let id: String
   let clipIndex: Int
   let timestamp: Date
@@ -1395,6 +1395,11 @@ struct TescamEventSummary: Identifiable, Hashable {
   /// False when the event has no readable trigger timestamp and `timestamp` is only
   /// the clip's own start, so playback falls back to the folder start.
   var hasRecordedTrigger: Bool = true
+  /// Every clip set that covers a minute of the event's folder, in timeline order,
+  /// also where the loaded copy lies in another folder. Empty means `clipIndex` alone.
+  var clipIndices: [Int] = []
+  /// There is an event.json, but nothing could be read from it.
+  var isEventFileUnreadable: Bool = false
 
   var locationTitle: String {
     let trimmedStreet = street.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1402,8 +1407,8 @@ struct TescamEventSummary: Identifiable, Hashable {
     if !trimmedStreet.isEmpty, !trimmedCity.isEmpty {
       return "\(trimmedStreet), \(trimmedCity)"
     }
-    if !trimmedCity.isEmpty {
-      return trimmedCity
+    if !trimmedStreet.isEmpty || !trimmedCity.isEmpty {
+      return trimmedStreet + trimmedCity
     }
     return coordinate?.isUsable == true ? "GPS Event" : "Event"
   }
@@ -2623,6 +2628,7 @@ nonisolated struct ClipIndex {
   let layoutProfile: CameraLayoutProfile
   let duplicateSummary: DuplicateResolutionSummary
   var timeZone: TimeZone = .current
+  var events: [TescamEventSummary] = []
 
   var duplicateFileCount: Int {
     duplicateSummary.duplicateFileCount
