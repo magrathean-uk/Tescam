@@ -1,0 +1,508 @@
+{
+  "description": "One event with a trigger time, one whose event.json has none, and rolling footage without an event.",
+  "event_files": [
+    {
+      "content": {
+        "camera": "0",
+        "city": "Exampletown",
+        "est_lat": "51.5",
+        "est_lon": "-0.12",
+        "reason": "sentry_aware_object_detection",
+        "street": "Station Road",
+        "timestamp": "2026-06-01T12:04:40"
+      },
+      "path": "SentryClips/2026-06-01_12-05-00/event.json"
+    },
+    {
+      "content": {
+        "reason": "user_interaction_honk"
+      },
+      "path": "SavedClips/2026-06-01_13-00-00/event.json"
+    }
+  ],
+  "expected_events": [
+    {
+      "folder": "SentryClips/2026-06-01_12-05-00",
+      "reason": "sentry_aware_object_detection",
+      "timestamp": "2026-06-01T12:04:40"
+    },
+    {
+      "folder": "SavedClips/2026-06-01_13-00-00",
+      "reason": "user_interaction_honk",
+      "timestamp": null
+    }
+  ],
+  "expected_layout": {
+    "auto": {
+      "canvas": {
+        "height": 1920,
+        "width": 2560
+      },
+      "cells": {
+        "back": {
+          "height": 960,
+          "width": 1280,
+          "x": 1280,
+          "y": 0
+        },
+        "front": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 0
+        },
+        "left_repeater": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 960
+        },
+        "right_repeater": {
+          "height": 960,
+          "width": 1280,
+          "x": 1280,
+          "y": 960
+        }
+      },
+      "expected_cameras": [
+        "front",
+        "back",
+        "left_repeater",
+        "right_repeater"
+      ],
+      "hidden_cameras": [],
+      "kind": "4up",
+      "profile": "auto",
+      "render_order": [
+        "front",
+        "back",
+        "left_repeater",
+        "right_repeater"
+      ]
+    },
+    "legacy4": {
+      "canvas": {
+        "height": 1920,
+        "width": 2560
+      },
+      "cells": {
+        "back": {
+          "height": 960,
+          "width": 1280,
+          "x": 1280,
+          "y": 0
+        },
+        "front": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 0
+        },
+        "left_repeater": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 960
+        },
+        "right_repeater": {
+          "height": 960,
+          "width": 1280,
+          "x": 1280,
+          "y": 960
+        }
+      },
+      "expected_cameras": [
+        "front",
+        "back",
+        "left_repeater",
+        "right_repeater"
+      ],
+      "hidden_cameras": [],
+      "kind": "4up",
+      "profile": "legacy4",
+      "render_order": [
+        "front",
+        "back",
+        "left_repeater",
+        "right_repeater"
+      ]
+    },
+    "sixcam": {
+      "canvas": {
+        "height": 1920,
+        "width": 3840
+      },
+      "cells": {
+        "back": {
+          "height": 960,
+          "width": 1280,
+          "x": 1280,
+          "y": 0
+        },
+        "front": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 0
+        },
+        "left": {
+          "height": 960,
+          "width": 1280,
+          "x": 2560,
+          "y": 0
+        },
+        "left_pillar": {
+          "height": 960,
+          "width": 1280,
+          "x": 1280,
+          "y": 960
+        },
+        "right": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 960
+        },
+        "right_pillar": {
+          "height": 960,
+          "width": 1280,
+          "x": 2560,
+          "y": 960
+        }
+      },
+      "expected_cameras": [
+        "front",
+        "back",
+        "left",
+        "right",
+        "left_pillar",
+        "right_pillar"
+      ],
+      "hidden_cameras": [],
+      "kind": "6up",
+      "profile": "sixcam",
+      "render_order": [
+        "front",
+        "back",
+        "left",
+        "right",
+        "left_pillar",
+        "right_pillar"
+      ]
+    }
+  },
+  "expected_output": {
+    "app_default_filename": "tescam_2026-06-01_12-04-00_to_2026-06-01_14-01-00_evidence_hevc.mp4",
+    "default_filename_by_mode": {
+      "lossless": "tescam_lossless_2026-06-01_12-04-00_to_2026-06-01_14-01-00.mp4",
+      "quality": "tescam_quality_2026-06-01_12-04-00_to_2026-06-01_14-01-00.mp4"
+    },
+    "error_with_conflict": {
+      "exception_type": "RuntimeError",
+      "message_contains": "Output file already exists",
+      "raises": true
+    },
+    "overwrite_with_conflict": "tescam_lossless_2026-06-01_12-04-00_to_2026-06-01_14-01-00.mp4",
+    "unique_resolution": [
+      "tescam_lossless_2026-06-01_12-04-00_to_2026-06-01_14-01-00.mp4",
+      "tescam_lossless_2026-06-01_12-04-00_to_2026-06-01_14-01-00-2.mp4",
+      "tescam_lossless_2026-06-01_12-04-00_to_2026-06-01_14-01-00-3.mp4"
+    ]
+  },
+  "expected_scan": {
+    "keep-all": {
+      "cameras": [
+        "front"
+      ],
+      "clip_set_count": 3,
+      "clip_sets": [
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SentryClips/2026-06-01_12-05-00/2026-06-01_12-04-00-front.mp4"
+          },
+          "start_time": "2026-06-01T12:04:00",
+          "timestamp": "2026-06-01_12-04-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SavedClips/2026-06-01_13-00-00/2026-06-01_12-59-00-front.mp4"
+          },
+          "start_time": "2026-06-01T12:59:00",
+          "timestamp": "2026-06-01_12-59-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "RecentClips/2026-06-01_14-00-00-front.mp4"
+          },
+          "start_time": "2026-06-01T14:00:00",
+          "timestamp": "2026-06-01_14-00-00"
+        }
+      ],
+      "damaged_copy_count": 0,
+      "duplicate_file_count": 0,
+      "duplicate_timestamp_count": 0,
+      "rejected_name_count": 0,
+      "repeated_time_count": 0,
+      "skipped_time_count": 0,
+      "unreadable_item_count": 0
+    },
+    "merge-by-time": {
+      "cameras": [
+        "front"
+      ],
+      "clip_set_count": 3,
+      "clip_sets": [
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SentryClips/2026-06-01_12-05-00/2026-06-01_12-04-00-front.mp4"
+          },
+          "start_time": "2026-06-01T12:04:00",
+          "timestamp": "2026-06-01_12-04-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SavedClips/2026-06-01_13-00-00/2026-06-01_12-59-00-front.mp4"
+          },
+          "start_time": "2026-06-01T12:59:00",
+          "timestamp": "2026-06-01_12-59-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "RecentClips/2026-06-01_14-00-00-front.mp4"
+          },
+          "start_time": "2026-06-01T14:00:00",
+          "timestamp": "2026-06-01_14-00-00"
+        }
+      ],
+      "damaged_copy_count": 0,
+      "duplicate_file_count": 0,
+      "duplicate_timestamp_count": 0,
+      "rejected_name_count": 0,
+      "repeated_time_count": 0,
+      "skipped_time_count": 0,
+      "unreadable_item_count": 0
+    },
+    "prefer-newest": {
+      "cameras": [
+        "front"
+      ],
+      "clip_set_count": 3,
+      "clip_sets": [
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SentryClips/2026-06-01_12-05-00/2026-06-01_12-04-00-front.mp4"
+          },
+          "start_time": "2026-06-01T12:04:00",
+          "timestamp": "2026-06-01_12-04-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SavedClips/2026-06-01_13-00-00/2026-06-01_12-59-00-front.mp4"
+          },
+          "start_time": "2026-06-01T12:59:00",
+          "timestamp": "2026-06-01_12-59-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "RecentClips/2026-06-01_14-00-00-front.mp4"
+          },
+          "start_time": "2026-06-01T14:00:00",
+          "timestamp": "2026-06-01_14-00-00"
+        }
+      ],
+      "damaged_copy_count": 0,
+      "duplicate_file_count": 0,
+      "duplicate_timestamp_count": 0,
+      "rejected_name_count": 0,
+      "repeated_time_count": 0,
+      "skipped_time_count": 0,
+      "unreadable_item_count": 0
+    }
+  },
+  "expected_selection": {
+    "keep-all": {
+      "clip_set_count": 3,
+      "clip_sets": [
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SentryClips/2026-06-01_12-05-00/2026-06-01_12-04-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T12:04:00",
+          "timestamp": "2026-06-01_12-04-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SavedClips/2026-06-01_13-00-00/2026-06-01_12-59-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T12:59:00",
+          "timestamp": "2026-06-01_12-59-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "RecentClips/2026-06-01_14-00-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T14:00:00",
+          "timestamp": "2026-06-01_14-00-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        }
+      ],
+      "rendered_duration": 180.0
+    },
+    "merge-by-time": {
+      "clip_set_count": 3,
+      "clip_sets": [
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SentryClips/2026-06-01_12-05-00/2026-06-01_12-04-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T12:04:00",
+          "timestamp": "2026-06-01_12-04-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SavedClips/2026-06-01_13-00-00/2026-06-01_12-59-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T12:59:00",
+          "timestamp": "2026-06-01_12-59-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "RecentClips/2026-06-01_14-00-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T14:00:00",
+          "timestamp": "2026-06-01_14-00-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        }
+      ],
+      "rendered_duration": 180.0
+    },
+    "prefer-newest": {
+      "clip_set_count": 3,
+      "clip_sets": [
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SentryClips/2026-06-01_12-05-00/2026-06-01_12-04-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T12:04:00",
+          "timestamp": "2026-06-01_12-04-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SavedClips/2026-06-01_13-00-00/2026-06-01_12-59-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T12:59:00",
+          "timestamp": "2026-06-01_12-59-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "RecentClips/2026-06-01_14-00-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-06-01T14:00:00",
+          "timestamp": "2026-06-01_14-00-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        }
+      ],
+      "rendered_duration": 180.0
+    }
+  },
+  "files": [
+    {
+      "path": "SentryClips/2026-06-01_12-05-00/2026-06-01_12-04-00-front.mp4"
+    },
+    {
+      "path": "SavedClips/2026-06-01_13-00-00/2026-06-01_12-59-00-front.mp4"
+    },
+    {
+      "path": "RecentClips/2026-06-01_14-00-00-front.mp4"
+    }
+  ],
+  "name": "recorded_events",
+  "schema_version": 1
+}

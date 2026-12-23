@@ -1290,10 +1290,14 @@ private extension AppState {
       gapCount: selectedClockJumps.count,
       skippedSeconds: selectedClockJumps.reduce(0) { $0 + $1.skippedSeconds },
       incompleteSpanCount: selectionSummary.partialSetCount,
+      unreadableClipCount: selectionSummary.unreadableClipCount,
+      endedEarlyCount: selectionSummary.endedEarlyCount,
+      repeatedTimeCount: selectionSummary.repeatedTimeCount,
       excludedCameraCount: selectionSummary.hiddenCameraCount,
       duplicateFileCount: duplicateSummary.duplicateFileCount,
       duplicateTimestampCount: duplicateSummary.duplicateTimestampCount,
-      overlapMinuteCount: duplicateSummary.overlapMinuteCount
+      overlapSeconds: duplicateSummary.overlapSeconds,
+      notes: scanNotes
     )
   }
 }

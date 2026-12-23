@@ -6,7 +6,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, Union
+from typing import Dict, Optional, Sequence, Union
 
 from .composer import (
     RenderConcatStarted,
@@ -40,9 +40,16 @@ from .models import (
     ScanResult,
     SelectedSet,
 )
-from .plan_report import FileState, plan_lines, reason_cell, unfinished_lines
+from .plan_report import FileState, plan_lines, reason_cell, scan_note_lines, unfinished_lines
 from .probe_cache import RunProbeCache
-from .scanner import cameras_in_sets, format_clip_timestamp, printable, require_source_folder, scan_source
+from .scanner import (
+    CopyLengths,
+    cameras_in_sets,
+    format_clip_timestamp,
+    printable,
+    require_source_folder,
+    scan_source,
+)
 from .safe_output import protect_sources
 
 UNREADABLE_FOLDERS_SHOWN = 10
@@ -145,7 +152,9 @@ class RunPlanBuilder:
 
     def build(self, options: RunOptions) -> RunPlan:
         scan = scan_source if self.folders_reported else scan_source_with_warnings
-        scan_result = scan(options.source_dir, options.duplicate_policy)
+        scan_result = scan(
+            options.source_dir, options.duplicate_policy, copy_lengths=probe_copy_lengths(options.ffprobe, self.media_probe)
+        )
         all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
                      else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
         protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
@@ -156,7 +165,7 @@ class RunPlanBuilder:
             if options.end_arg
             else dataset_range(scan_result.clip_sets, options.ffprobe, self.media_probe)[1]
         )
-        if end_time <= start_time:
+        if not scan_result.clip_sets[0].clock.windows(start_time, end_time):
             raise RuntimeError("End time must be after start time.")
 
         output_base = resolve_output_path(
@@ -245,6 +254,8 @@ class CliPresenter:
             frame_rate=plan.frame_rate,
             encoder=plan.encoder,
         ):
+            print(line)
+        for line in scan_note_lines(plan.scan_result, plan.selected_sets):
             print(line)
 
     def print_done(
@@ -591,14 +602,34 @@ def resolve_event_window(
 
 
 
-def scan_source_with_warnings(source_dir: Path, duplicate_policy: DuplicatePolicy) -> ScanResult:
-    """Scan, and name on standard error the folders whose clips had to be left out."""
+def probe_copy_lengths(ffprobe: Path, media_probe: MediaProbe) -> CopyLengths:
+    """Tells the scan how long each copy of a clip is, and which copy cannot be read."""
+
+    def length(path: Path) -> Optional[float]:
+        try:
+            return media_probe.duration(ffprobe, path) if media_probe.has_video_stream(ffprobe, path) else None
+        except (FfmpegRuntimeError, OSError):
+            return None
+
+    def lengths(paths: Sequence[Path]) -> Dict[Path, Optional[float]]:
+        return _concurrent_probe([(path, lambda path=path: length(path)) for path in paths])
+
+    return lengths
+
+
+def scan_source_with_warnings(
+    source_dir: Path, duplicate_policy: DuplicatePolicy, copy_lengths: Optional[CopyLengths] = None
+) -> ScanResult:
+    """Scan, and name on standard error the folders and files that had to be left out."""
     skipped: list[tuple[Path, OSError]] = []
+    skipped_files: list[tuple[Path, OSError]] = []
     try:
         return scan_source(
             source_dir,
             duplicate_policy=duplicate_policy,
             on_unreadable_folder=lambda folder, error: skipped.append((folder, error)),
+            on_unreadable_file=lambda path, error: skipped_files.append((path, error)),
+            copy_lengths=copy_lengths,
         )
     finally:
         for folder, error in skipped[:UNREADABLE_FOLDERS_SHOWN]:
@@ -613,8 +644,19 @@ def scan_source_with_warnings(source_dir: Path, duplicate_policy: DuplicatePolic
                 f"({len(skipped)} in total).",
                 file=sys.stderr,
             )
-        if skipped:
-            print("Warning: time shown as having no footage may be recorded in these folders.", file=sys.stderr)
+        for path, error in skipped_files[:UNREADABLE_FOLDERS_SHOWN]:
+            print(
+                f"Warning: item could not be read and is left out: {printable(path)} ({error.strerror or error})",
+                file=sys.stderr,
+            )
+        if len(skipped_files) > UNREADABLE_FOLDERS_SHOWN:
+            print(
+                f"Warning: {len(skipped_files) - UNREADABLE_FOLDERS_SHOWN} more item(s) could not be read "
+                f"({len(skipped_files)} in total).",
+                file=sys.stderr,
+            )
+        if skipped or skipped_files:
+            print("Warning: time shown as having no footage may be recorded there.", file=sys.stderr)
 
 
 def resolve_time_arg(value: Union[str, datetime]) -> datetime:
@@ -655,8 +697,8 @@ def dataset_range(
         (index, lambda cs=clip_set: clip_set_duration(cs, ffprobe, media_probe=media_probe, unanswered=[]))
         for index, clip_set in enumerate(clip_sets)
     ])
-    end = max(clip_set.start_time + timedelta(seconds=durations[index]) for index, clip_set in enumerate(clip_sets))
-    return clip_sets[0].start_time, end
+    end = max(clip_set.instant + timedelta(seconds=durations[index]) for index, clip_set in enumerate(clip_sets))
+    return clip_sets[0].start_time, clip_sets[0].clock.wall(end)
 
 
 
@@ -750,7 +792,9 @@ def prompt_run_options(
                 break
         print("Invalid folder.")
 
-    scan_result = scan_source_with_warnings(source_dir, duplicate_policy)
+    scan_result = scan_source_with_warnings(
+        source_dir, duplicate_policy, copy_lengths=probe_copy_lengths(ffprobe, media_probe)
+    )
     clip_sets = scan_result.clip_sets
     start_default, end_default = dataset_range(clip_sets, ffprobe, media_probe)
     cameras = cameras_in_sets(clip_sets)

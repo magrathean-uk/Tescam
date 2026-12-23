@@ -11,8 +11,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .clip_clock import WALL_CLOCK, ClipClock
 from .frame_rate import DEFAULT_EXPORT_FPS, ResolvedFrameRate
-from .models import Camera, EncoderPlan, LayoutSpec, SelectedSet
+from .models import Camera, EncoderPlan, LayoutSpec, ScanResult, SelectedSet
 
 # Clock distance between consecutive clip sets that counts as a gap. Clips are
 # nominally a minute long and their container durations differ by fractions of
@@ -42,10 +43,11 @@ def clock_text(seconds: float) -> str:
 class ClockGap:
     start: datetime
     end: datetime
+    clock: ClipClock = WALL_CLOCK
 
     @property
     def seconds(self) -> float:
-        return (self.end - self.start).total_seconds()
+        return (self.clock.instant(self.end) - self.clock.instant(self.start)).total_seconds()
 
 
 @dataclass(frozen=True)
@@ -60,34 +62,35 @@ def recorded_seconds(selected_sets: Iterable[SelectedSet]) -> float:
     return sum(item.rendered_duration for item in selected_sets)
 
 
-def clock_gaps(selected_sets: Iterable[SelectedSet], tolerance: float = GAP_TOLERANCE_SECONDS) -> List[ClockGap]:
-    """Stretches of the clock inside the selection that no clip set covers.
+def _clock(selected_sets: Sequence[SelectedSet]) -> ClipClock:
+    return selected_sets[0].clip_set.clock if selected_sets else WALL_CLOCK
 
-    The movie plays parts back to back, so these stretches are absent from it.
-    """
-    spans = sorted(
+
+def _spans(selected_sets: Iterable[SelectedSet]) -> List[Tuple[datetime, datetime]]:
+    """The selected stretch of each clip set in real time, first to last."""
+    return sorted(
         (
-            item.clip_set.start_time + timedelta(seconds=item.trim_start),
-            item.clip_set.start_time + timedelta(seconds=item.trim_end),
+            item.clip_set.instant + timedelta(seconds=item.trim_start),
+            item.clip_set.instant + timedelta(seconds=item.trim_end),
         )
         for item in selected_sets
     )
+
+
+def clock_gaps(selected_sets: Iterable[SelectedSet], tolerance: float = GAP_TOLERANCE_SECONDS) -> List[ClockGap]:
+    """Stretches of real time inside the selection that no clip set covers.
+
+    The movie plays parts back to back, so these stretches are absent from it.
+    """
+    selected_sets = list(selected_sets)
+    clock = _clock(selected_sets)
     gaps: List[ClockGap] = []
     covered_until: Optional[datetime] = None
-    for start, end in spans:
+    for start, end in _spans(selected_sets):
         if covered_until is not None and (start - covered_until).total_seconds() > tolerance:
-            gaps.append(ClockGap(covered_until, start))
+            gaps.append(ClockGap(clock.wall(covered_until), clock.wall(start), clock))
         covered_until = end if covered_until is None else max(covered_until, end)
     return gaps
-
-
-def footage_span(selected_sets: Iterable[SelectedSet]) -> Tuple[datetime, datetime]:
-    """The first and the last recorded moment of the selection."""
-    items = list(selected_sets)
-    return (
-        min(item.clip_set.start_time + timedelta(seconds=item.trim_start) for item in items),
-        max(item.clip_set.start_time + timedelta(seconds=item.trim_end) for item in items),
-    )
 
 
 def camera_coverage(selected_sets: Sequence[SelectedSet], layout: LayoutSpec) -> CameraCoverage:
@@ -104,6 +107,33 @@ def camera_coverage(selected_sets: Sequence[SelectedSet], layout: LayoutSpec) ->
         hidden=list(layout.hidden_cameras or []),
         set_count=len(selected_sets),
     )
+
+
+def scan_note_lines(scan_result: ScanResult, selected_sets: Sequence[SelectedSet]) -> List[str]:
+    """What the scan left out, and which times of the selection are uncertain."""
+    lines: List[str] = []
+    if scan_result.damaged_copy_count:
+        lines.append(
+            f"  Copies: {scan_result.damaged_copy_count} damaged file(s) left out; "
+            "another copy of the same clip can be read and is used"
+        )
+    if scan_result.rejected_name_count:
+        lines.append(
+            f"  Names:  {scan_result.rejected_name_count} dated video(s) left out: "
+            "impossible date or unknown camera in the name"
+        )
+    repeated = sum(item.clip_set.clock.is_repeated(item.clip_set.start_time) for item in selected_sets)
+    if repeated:
+        lines.append(
+            f"  Clock:  {repeated} clip set(s) are from an hour that came twice when the "
+            "clocks went back; their order and their times can be an hour off"
+        )
+    if scan_result.skipped_time_count:
+        lines.append(
+            f"  Clock:  {scan_result.skipped_time_count} clip set(s) have a time that was skipped when the clocks "
+            "changed here; all times are taken as the camera's own clock, without a change"
+        )
+    return lines
 
 
 def frame_rate_text(fps: float, frame_rate: Optional[ResolvedFrameRate]) -> str:
@@ -157,11 +187,23 @@ def plan_lines(
 ) -> List[str]:
     """The detail lines added to the plan summary."""
     recorded = recorded_seconds(selected_sets)
-    clock = (end_time - start_time).total_seconds()
-    gaps = clock_gaps(selected_sets)
-    first, last = footage_span(selected_sets)
-    before = max(0.0, (first - start_time).total_seconds())
-    after = max(0.0, (end_time - last).total_seconds())
+    clip_clock = _clock(selected_sets)
+    windows = clip_clock.windows(start_time, end_time)
+    clock = sum((end - start).total_seconds() for start, end in windows)
+    # A range inside a repeated hour is two stretches of real time. What lies between them was not asked for.
+    gaps = [
+        gap
+        for start, end in windows
+        for gap in clock_gaps([
+            item for item in selected_sets
+            if start <= item.clip_set.instant + timedelta(seconds=item.trim_start) < end
+        ])
+    ]
+    spans = _spans(selected_sets)
+    first, last = spans[0][0], max(end for _, end in spans)
+    before = max(0.0, (first - windows[0][0]).total_seconds())
+    after = max(0.0, (windows[-1][1] - last).total_seconds())
+    first, last = clip_clock.wall(first), clip_clock.wall(last)
     unexplained = clock - recorded - before - after
     lines = [f"  Length: {clock_text(recorded)} of footage will play (clock range {clock_text(clock)})"]
     if gaps:

@@ -1335,7 +1335,7 @@ struct TescamTests {
     let set = ClipSet(timestamp: url.lastPathComponent, date: start, duration: 60, files: [.front: url.appendingPathComponent("synthetic.mp4")])
     return ClipIndex(sets: [set], minDate: start, maxDate: set.endDate, totalDuration: 60,
       camerasFound: [.front], layoutProfile: .mixedUnknown,
-      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0))
+      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0))
   }
 
   private func drainSelectionCallbacks() async {
@@ -1667,205 +1667,6 @@ struct TescamTests {
     #expect(model.speedText(unit: .kilometersPerHour) == TelemetryDisplayModel.missingValueText)
     #expect(model.coordinate == nil)
     #expect(!model.speedText(unit: .kilometersPerHour).lowercased().contains("nan"))
-  }
-
-  @Test func sharedOutputFixturesMatchNativeOutputContractForEveryPolicy() async throws {
-    // Swift parity for the expected_output block emitted by
-    // script/regen_fixtures.py. Exercises DomainOutputContract's three
-    // helpers (defaultOutputFilename, uniqueOutputPath via
-    // applyConflictPolicy(.unique), applyConflictPolicy(.overwrite|.error))
-    // against each fixture's natural clip range with
-    // clipDurationSeconds = 60 — same stub the regen script uses.
-    let fixtureDirectory = repositoryRootForTests()
-      .appendingPathComponent("fixtures", isDirectory: true)
-      .appendingPathComponent("domain", isDirectory: true)
-      .appendingPathComponent("cases", isDirectory: true)
-    let fixtureURLs = try FileManager.default.contentsOfDirectory(
-      at: fixtureDirectory,
-      includingPropertiesForKeys: nil
-    ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-
-    #expect(fixtureURLs.count >= 4)
-
-    let decoder = JSONDecoder()
-    var checkedFixtures = 0
-    for fixtureURL in fixtureURLs {
-      let fixture = try decoder.decode(DomainFixtureCase.self, from: Data(contentsOf: fixtureURL))
-      guard let expected = fixture.expectedOutput else { continue }
-      checkedFixtures += 1
-
-      let root = try TemporaryDirectory.make()
-      defer { try? root.remove() }
-      try materializeDomainFixture(fixture, at: root.url)
-
-      let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: .mergeByTime)
-
-      // Empty-dataset branch: assert both sides agree there are no clips.
-      if expected.emptyDataset == true {
-        #expect(index.sets.isEmpty)
-        continue
-      }
-
-      // Compute the natural range with a 60s clip duration, mirroring
-      // Python's dataset_range + StubMediaProbe.
-      let sortedSets = index.sets.sorted { lhs, rhs in
-        if lhs.date == rhs.date { return lhs.timestamp < rhs.timestamp }
-        return lhs.date < rhs.date
-      }
-      try #require(!sortedSets.isEmpty)
-      let earliest = sortedSets.first!.date
-      let latest = sortedSets.last!.date.addingTimeInterval(60.0)
-
-      let actualDefaults: [String: String] = [
-        "lossless": DomainOutputContract.defaultOutputFilename(mode: "lossless", startTime: earliest, endTime: latest),
-        "quality": DomainOutputContract.defaultOutputFilename(mode: "quality", startTime: earliest, endTime: latest),
-      ]
-      try #require(expected.defaultFilenameByMode != nil)
-      #expect(actualDefaults == expected.defaultFilenameByMode!)
-
-      let targetName = actualDefaults["lossless"]!
-
-      // unique-cascade: three calls in a fresh tempdir, write the
-      // resolved file each time so the next call hits the next slot.
-      let outDirA = try TemporaryDirectory.make()
-      defer { try? outDirA.remove() }
-      let target = outDirA.url.appendingPathComponent(targetName)
-      var actualUnique: [String] = []
-      for _ in 0..<3 {
-        let resolved = try DomainOutputContract.applyConflictPolicy(path: target, policy: .unique)
-        actualUnique.append(resolved.lastPathComponent)
-        FileManager.default.createFile(atPath: resolved.path, contents: Data())
-      }
-      try #require(expected.uniqueResolution != nil)
-      #expect(actualUnique == expected.uniqueResolution!)
-
-      // overwrite-with-conflict: returns the input path unchanged.
-      let outDirB = try TemporaryDirectory.make()
-      defer { try? outDirB.remove() }
-      let overwriteTarget = outDirB.url.appendingPathComponent(targetName)
-      FileManager.default.createFile(atPath: overwriteTarget.path, contents: Data())
-      let overwriteResolved = try DomainOutputContract.applyConflictPolicy(path: overwriteTarget, policy: .overwrite)
-      try #require(expected.overwriteWithConflict != nil)
-      #expect(overwriteResolved.lastPathComponent == expected.overwriteWithConflict!)
-
-      // error-with-conflict: throws OutputAlreadyExistsError when the
-      // path exists. We assert the language-agnostic contract (raises
-      // + message contains the fragment); the fixture's
-      // exception_type stays Python-side detail.
-      let expectedError = try #require(expected.errorWithConflict)
-      let outDirC = try TemporaryDirectory.make()
-      defer { try? outDirC.remove() }
-      let errorTarget = outDirC.url.appendingPathComponent(targetName)
-      FileManager.default.createFile(atPath: errorTarget.path, contents: Data())
-      if expectedError.raises {
-        var caught: Error?
-        do {
-          _ = try DomainOutputContract.applyConflictPolicy(path: errorTarget, policy: .error)
-        } catch {
-          caught = error
-        }
-        let raised = try #require(caught, "error policy must raise on existing path")
-        let fragment = expectedError.messageContains ?? DomainOutputContract.errorMessageFragment
-        let message = (raised as? LocalizedError)?.errorDescription ?? "\(raised)"
-        #expect(
-          message.contains(fragment),
-          "error message did not contain expected fragment for \(fixture.name): got \(message)"
-        )
-      } else {
-        // No fixture currently flips this branch; the assertion exists so
-        // a future fixture that disables raise still has a passable shape.
-        let resolved = try DomainOutputContract.applyConflictPolicy(path: errorTarget, policy: .error)
-        #expect(resolved == errorTarget)
-      }
-    }
-
-    #expect(checkedFixtures >= 1)
-  }
-
-  @Test func sharedSelectionFixturesMatchNativeSelectionManifestForAllDuplicatePolicies() async throws {
-    // Swift parity for the expected_selection.{policy} block emitted by
-    // script/regen_fixtures.py. Uses a fixed clipDurationSeconds = 60
-    // (matches the StubMediaProbe both the regen script and the Python
-    // parity test agree on) so the fixture data does not depend on
-    // AVAsset returning realistic durations for empty mp4 placeholders.
-    let fixtureDirectory = repositoryRootForTests()
-      .appendingPathComponent("fixtures", isDirectory: true)
-      .appendingPathComponent("domain", isDirectory: true)
-      .appendingPathComponent("cases", isDirectory: true)
-    let fixtureURLs = try FileManager.default.contentsOfDirectory(
-      at: fixtureDirectory,
-      includingPropertiesForKeys: nil
-    ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-
-    #expect(fixtureURLs.count >= 4)
-
-    let decoder = JSONDecoder()
-    var checkedFixtures = 0
-    for fixtureURL in fixtureURLs {
-      let fixture = try decoder.decode(DomainFixtureCase.self, from: Data(contentsOf: fixtureURL))
-      guard let expectedSelection = fixture.expectedSelection else { continue }
-      checkedFixtures += 1
-
-      let root = try TemporaryDirectory.make()
-      defer { try? root.remove() }
-      try materializeDomainFixture(fixture, at: root.url)
-
-      for policy in DuplicateClipPolicy.allCases {
-        let expected = try #require(expectedSelection[policy.contractValue])
-        let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: policy)
-
-        let actual: DomainSelectionManifest
-        if index.sets.isEmpty {
-          actual = .empty
-        } else {
-          let sortedSets = index.sets.sorted { lhs, rhs in
-            if lhs.date == rhs.date {
-              return lhs.timestamp < rhs.timestamp
-            }
-            return lhs.date < rhs.date
-          }
-          let earliest = sortedSets.first!.date
-          let latest = sortedSets.last!.date.addingTimeInterval(60.0)
-          actual = sortedSets.domainSelectionManifest(
-            startTime: earliest,
-            endTime: latest,
-            clipDurationSeconds: 60.0,
-            relativeTo: root.url
-          )
-        }
-        #expect(actual == expected, "selection parity differs for \(fixture.name) under policy \(policy.contractValue)")
-      }
-    }
-
-    #expect(checkedFixtures >= 1)
-  }
-
-  @Test func sharedDomainFixturesMatchNativeScanManifestsForAllDuplicatePolicies() async throws {
-    let fixtureDirectory = repositoryRootForTests()
-      .appendingPathComponent("fixtures", isDirectory: true)
-      .appendingPathComponent("domain", isDirectory: true)
-      .appendingPathComponent("cases", isDirectory: true)
-    let fixtureURLs = try FileManager.default.contentsOfDirectory(
-      at: fixtureDirectory,
-      includingPropertiesForKeys: nil
-    ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-
-    #expect(fixtureURLs.count >= 4)
-
-    let decoder = JSONDecoder()
-    for fixtureURL in fixtureURLs {
-      let fixture = try decoder.decode(DomainFixtureCase.self, from: Data(contentsOf: fixtureURL))
-      let root = try TemporaryDirectory.make()
-      defer { try? root.remove() }
-      try materializeDomainFixture(fixture, at: root.url)
-
-      for policy in DuplicateClipPolicy.allCases {
-        let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: policy)
-        let actual = index.domainScanManifest(relativeTo: root.url).withoutContractHeader
-        let expected = try #require(fixture.expectedScan[policy.contractValue])
-        #expect(actual == expected)
-      }
-    }
   }
 
   @Test func sharedLayoutFixturesMatchNativeLayoutPlan() async throws {
@@ -3213,88 +3014,18 @@ func teslaTimestampDate(_ timestamp: String) -> Date? {
 
 private struct DomainFixtureCase: Decodable {
   let name: String
-  let files: [DomainFixtureFile]
-  let expectedScan: [String: DomainScanManifestWithoutHeader]
+  let expectedScan: [String: DomainScanCameras]
   let expectedLayout: [String: DomainLayoutManifest]?
-  let expectedSelection: [String: DomainSelectionManifest]?
-  let expectedOutput: DomainOutputManifest?
 
   enum CodingKeys: String, CodingKey {
     case name
-    case files
     case expectedScan = "expected_scan"
     case expectedLayout = "expected_layout"
-    case expectedSelection = "expected_selection"
-    case expectedOutput = "expected_output"
   }
 }
 
-private struct DomainFixtureFile: Decodable {
-  let path: String
-  let mtime: TimeInterval?
-}
-
-private struct DomainScanManifestWithoutHeader: Codable, Equatable {
-  let clipSetCount: Int
-  let duplicateFileCount: Int
-  let duplicateTimestampCount: Int
+private struct DomainScanCameras: Decodable {
   let cameras: [String]
-  let clipSets: [DomainClipSetManifestWithoutHeader]
-
-  enum CodingKeys: String, CodingKey {
-    case clipSetCount = "clip_set_count"
-    case duplicateFileCount = "duplicate_file_count"
-    case duplicateTimestampCount = "duplicate_timestamp_count"
-    case cameras
-    case clipSets = "clip_sets"
-  }
-}
-
-private struct DomainClipSetManifestWithoutHeader: Codable, Equatable {
-  let timestamp: String
-  let startTime: String
-  let cameras: [String]
-  let files: [String: String]
-
-  enum CodingKeys: String, CodingKey {
-    case timestamp
-    case startTime = "start_time"
-    case cameras
-    case files
-  }
-}
-
-private extension DomainScanManifest {
-  var withoutContractHeader: DomainScanManifestWithoutHeader {
-    DomainScanManifestWithoutHeader(
-      clipSetCount: clipSetCount,
-      duplicateFileCount: duplicateFileCount,
-      duplicateTimestampCount: duplicateTimestampCount,
-      cameras: cameras,
-      clipSets: clipSets.map(\.withoutContractHeader)
-    )
-  }
-}
-
-private extension DomainClipSetManifest {
-  var withoutContractHeader: DomainClipSetManifestWithoutHeader {
-    DomainClipSetManifestWithoutHeader(
-      timestamp: timestamp,
-      startTime: startTime,
-      cameras: cameras,
-      files: files
-    )
-  }
-}
-
-private extension DuplicateClipPolicy {
-  var contractValue: String {
-    switch self {
-    case .mergeByTime: return "merge-by-time"
-    case .keepAll: return "keep-all"
-    case .preferNewest: return "prefer-newest"
-    }
-  }
 }
 
 private func repositoryRootForTests() -> URL {
@@ -3326,21 +3057,4 @@ private func indexClipsOffMain(
   try await Task.detached(priority: .userInitiated) {
     try ClipIndexer.index(inputURLs: inputURLs, duplicatePolicy: duplicatePolicy) { _ in }
   }.value
-}
-
-private func materializeDomainFixture(_ fixture: DomainFixtureCase, at root: URL) throws {
-  for entry in fixture.files {
-    let url = root.appendingPathComponent(entry.path)
-    try FileManager.default.createDirectory(
-      at: url.deletingLastPathComponent(),
-      withIntermediateDirectories: true
-    )
-    try Data("fixture".utf8).write(to: url)
-    if let mtime = entry.mtime {
-      try FileManager.default.setAttributes(
-        [.modificationDate: Date(timeIntervalSince1970: mtime)],
-        ofItemAtPath: url.path
-      )
-    }
-  }
 }

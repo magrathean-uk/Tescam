@@ -26,7 +26,7 @@ Run them from the repository root.
 - Native tests: `TESCAM_NO_SIGNING=1 script/test_native.sh`, with the same build settings as CI. Name a suite or a test for a small change, for example `script/test_native.sh TescamTests/TrimAlignmentTests`.
 - The telemetry parser alone, on macOS or Linux: `swift test --package-path Packages/TescamTelemetry`.
 - iPhone and iPad, compile only: `xcodebuild -project Tescam.xcodeproj -scheme 'Tescam iPad' -derivedDataPath build -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`. CI only compiles this target, and it has no tests of its own.
-- After a change to the shared rules: `PYTHONPATH=. python3 script/regen_fixtures.py`, then read the fixture diff before you accept it. Without the path the script stops on a clean checkout, or uses an installed copy of the package instead of this one.
+- After a change to the shared rules: `PYTHONPATH=. python3 script/regen_fixtures.py` shows what differs from the fixtures. Check it against the contract, then store it with `--write`. Without the path the script stops on a clean checkout, or uses an installed copy of the package instead of this one.
 - There is no linter or formatter. `git diff --check origin/main...HEAD` checks committed work for whitespace errors and `git diff --cached --check` staged work; plain `git diff --check` sees only unstaged edits.
 
 Do not run `script/build_and_run.sh` while someone is using the app: it stops every running copy first. Do not run the Ruby scripts in `script/`: they are finished one-off migrations that rewrite the Xcode project in place.

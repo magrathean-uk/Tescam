@@ -100,7 +100,8 @@ nonisolated enum TelemetryProcessor {
 
     for set in sets {
       let expected = expectedCoverageCameras(for: set, layoutProfile: layoutProfile)
-      let present = Set(set.files.keys)
+      // A camera whose clip cannot be read is as good as missing.
+      let present = Set(set.files.keys).subtracting(set.unreadableCameras)
 
       if expected == Set(Camera.hw3ClassicOrder) {
         four += 1
@@ -178,14 +179,17 @@ nonisolated enum TelemetryProcessor {
 
   /// Walks distinct clip-set folders and reads `event.json` + `thumb.png`
   /// to produce one summary per recorded event for the iPad event rail.
-  static func buildEventSummaries(from sets: [ClipSet]) -> [TescamEventSummary] {
+  /// `timeZone` is the zone of the clip names; the times in `event.json` come from the same clock.
+  static func buildEventSummaries(from sets: [ClipSet], timeZone: TimeZone = .current) -> [TescamEventSummary] {
     var seenFolders = Set<String>()
     var events: [TescamEventSummary] = []
     for (index, set) in sets.enumerated() {
       guard let folder = set.files.values.first?.deletingLastPathComponent() else { continue }
       let folderKey = folder.standardizedFileURL.path
       guard seenFolders.insert(folderKey).inserted else { continue }
-      events.append(loadEventSummary(folder: folder, fallbackDate: set.date, clipIndex: index))
+      events.append(loadEventSummary(
+        folder: folder, fallbackDate: set.date, clipIndex: index, timeZone: timeZone
+      ))
     }
     return events.sorted { $0.timestamp < $1.timestamp }
   }
@@ -213,14 +217,17 @@ nonisolated enum TelemetryProcessor {
 
   /// Reads a single `event.json` payload alongside the clip folder, falling back
   /// to the clip's own timestamp and skipping a missing thumbnail.
-  static func loadEventSummary(folder: URL, fallbackDate: Date, clipIndex: Int) -> TescamEventSummary {
+  static func loadEventSummary(
+    folder: URL, fallbackDate: Date, clipIndex: Int, timeZone: TimeZone = .current
+  ) -> TescamEventSummary {
     let eventURL = folder.appendingPathComponent("event.json")
     let thumbnailURL = folder.appendingPathComponent("thumb.png")
     var payload: EventJSON?
     if let data = readEventFile(at: eventURL) {
       payload = try? JSONDecoder().decode(EventJSON.self, from: data)
     }
-    let date = payload?.parsedTimestamp ?? fallbackDate
+    let trigger = payload?.triggerDate(in: timeZone)
+    let date = trigger ?? fallbackDate
     let coordinate = TelemetryCoordinate(
       latitude: Double(payload?.estLat ?? "") ?? 0,
       longitude: Double(payload?.estLon ?? "") ?? 0
@@ -236,7 +243,7 @@ nonisolated enum TelemetryProcessor {
       reason: payload?.reason ?? "recording",
       camera: payload?.camera ?? "",
       coordinate: coordinate.isUsable ? coordinate : nil,
-      hasRecordedTrigger: payload?.parsedTimestamp != nil
+      hasRecordedTrigger: trigger != nil
     )
   }
 }
@@ -442,11 +449,11 @@ nonisolated private struct EventJSON: Decodable {
     case camera
   }
 
-  var parsedTimestamp: Date? {
+  func triggerDate(in timeZone: TimeZone) -> Date? {
     guard let timestamp else { return nil }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone.current
+    formatter.timeZone = timeZone
     formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
     return formatter.date(from: timestamp)
   }

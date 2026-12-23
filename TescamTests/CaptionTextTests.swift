@@ -36,7 +36,7 @@ struct CaptionTextTests {
   @Test func singularsAreUsedForOne() {
     let report = CoverageReport.make(
       gapCount: 1, incompleteSpanCount: 1, excludedCameraCount: 1,
-      duplicateFileCount: 1, duplicateTimestampCount: 1, overlapMinuteCount: 1
+      duplicateFileCount: 1, duplicateTimestampCount: 1, overlapSeconds: 60
     )
     #expect(report.items.map(\.text) == [
       "1 gap with no recording",
@@ -44,18 +44,18 @@ struct CaptionTextTests {
       "1 camera left out of the export",
       "1 duplicate file ignored",
       "1 clip shares a start time",
-      "1 minute recorded twice"
+      "1 min recorded twice"
     ])
   }
 
   @Test func duplicatesAreNotesNotWarnings() {
     let report = CoverageReport.make(
       gapCount: 0, incompleteSpanCount: 0, excludedCameraCount: 0,
-      duplicateFileCount: 4, duplicateTimestampCount: 2, overlapMinuteCount: 7
+      duplicateFileCount: 4, duplicateTimestampCount: 2, overlapSeconds: 420
     )
     #expect(report.items.allSatisfy { $0.severity == .note })
     #expect(report.warningLine == nil)
-    #expect(report.items.map(\.text).contains("7 minutes recorded twice"))
+    #expect(report.items.map(\.text).contains("7 min recorded twice"))
   }
 
   @Test func warningsAndNotesStayInADeterministicOrder() {

@@ -2607,10 +2607,11 @@ nonisolated struct ClipSet: Identifiable, Hashable {
 nonisolated struct DuplicateResolutionSummary: Hashable {
   let duplicateFileCount: Int
   let duplicateTimestampCount: Int
-  let overlapMinuteCount: Int
+  /// How much time was recorded more than once, in seconds.
+  let overlapSeconds: Double
 
   var hasConflicts: Bool {
-    duplicateFileCount > 0 || overlapMinuteCount > 0
+    duplicateFileCount > 0 || overlapSeconds > 0
   }
 }
 
@@ -2622,7 +2623,10 @@ nonisolated struct ClipIndex {
   let camerasFound: Set<Camera>
   let layoutProfile: CameraLayoutProfile
   let duplicateSummary: DuplicateResolutionSummary
+  /// The zone of the times in the clip names. A fixed offset when the names show that
+  /// the camera did not follow the clock changes of the scan's zone.
   var timeZone: TimeZone = .current
+  var notes = ScanNotes()
 
   var duplicateFileCount: Int {
     duplicateSummary.duplicateFileCount
@@ -2723,15 +2727,8 @@ extension ClipIndex {
   }
 }
 
-// Domain contract types live in `Tescam/DomainContract.swift`:
-//   DomainSelectedClipSetManifest, DomainSelectionManifest,
-//   [ClipSet].domainSelectionManifest(...)
-//   OutputConflictPolicy, OutputAlreadyExistsError,
-//   DomainOutputContract, DomainOutputErrorEntry, DomainOutputManifest,
-//   DomainContractPath
-//
-// Kept separate so this file stays focused on the core domain model
-// (Camera, ClipSet, layouts, scan manifest, ExportRequest, etc.).
+// The rules shared with the command line that the scan applies (recording time,
+// copies of one clip) live in `Tescam/DomainContract.swift`.
 
 struct ExportHealthSummary {
   let totalMinutes: Int

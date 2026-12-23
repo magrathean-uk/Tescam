@@ -247,7 +247,7 @@ struct ExportPublicationTests {
       )],
       minDate: date, maxDate: date.addingTimeInterval(1), totalDuration: 1, camerasFound: [.front],
       layoutProfile: .mixedUnknown,
-      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0)
+      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0)
     )
   }
 

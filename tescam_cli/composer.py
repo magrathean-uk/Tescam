@@ -5,7 +5,7 @@ import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Callable, Dict, Hashable, Iterable, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union
@@ -294,9 +294,11 @@ def select_clip_sets(
     A clip that ffprobe gives no answer for stops the run only when its clip-set
     is part of the range.
     """
-    materialized = [clip_set for clip_set in clip_sets if clip_set.start_time < end_time]
-    if not materialized:
+    clip_sets = list(clip_sets)
+    windows = clip_sets[0].clock.windows(start_time, end_time) if clip_sets else []
+    if not windows:
         return []
+    materialized = [clip_set for clip_set in clip_sets if clip_set.instant < windows[-1][1]]
 
     duration_cache: Dict[Path, float] = {}
     unanswered: List[List[FfmpegRuntimeError]] = [[] for _ in materialized]
@@ -312,23 +314,21 @@ def select_clip_sets(
     selected: List[SelectedSet] = []
     for index, clip_set in enumerate(materialized):
         duration = durations[index]
-        clip_end = clip_set.start_time + timedelta(seconds=duration)
-        if clip_end <= start_time:
-            continue
-        trim_start = max(0.0, (start_time - clip_set.start_time).total_seconds())
-        trim_end = min(duration, (end_time - clip_set.start_time).total_seconds())
-        if trim_end - trim_start <= 0.001:
-            continue
-        if unanswered[index]:
-            raise unanswered[index][0]
-        selected.append(
-            SelectedSet(
-                clip_set=clip_set,
-                duration=duration,
-                trim_start=trim_start,
-                trim_end=trim_end,
+        for window_start, window_end in windows:
+            trim_start = max(0.0, (window_start - clip_set.instant).total_seconds())
+            trim_end = min(duration, (window_end - clip_set.instant).total_seconds())
+            if trim_end - trim_start <= 0.001:
+                continue
+            if unanswered[index]:
+                raise unanswered[index][0]
+            selected.append(
+                SelectedSet(
+                    clip_set=clip_set,
+                    duration=duration,
+                    trim_start=trim_start,
+                    trim_end=trim_end,
+                )
             )
-        )
     return selected
 
 

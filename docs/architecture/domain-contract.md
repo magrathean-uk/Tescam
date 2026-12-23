@@ -20,15 +20,32 @@ Source inputs are treated as untrusted media trees. Recursive scans consider reg
 YYYY-MM-DD_HH-MM-SS-CAMERA.(mp4|mov)
 ```
 
-The timestamp is parsed with `yyyy-MM-dd_HH-mm-ss` / `%Y-%m-%d_%H-%M-%S` in the local timezone used by the process. The `CAMERA` token is normalized using the rules in **Camera vocabulary** above. Files with malformed timestamps, unknown camera tokens, unsupported extensions, or hidden path components are ignored. Hidden path components are any relative path segment beginning with `.`.
+The timestamp is parsed with `yyyy-MM-dd_HH-mm-ss` / `%Y-%m-%d_%H-%M-%S`; **Recording time** below says which instant it means. The `CAMERA` token is normalized using the rules in **Camera vocabulary** above. Files with unsupported extensions, hidden path components or other names are ignored. Hidden path components are any relative path segment beginning with `.`. A video whose name has the form above but an impossible date or an unknown camera is left out and counted (`rejected_name_count`).
+
+A folder or file that cannot be read does not stop the scan. It is reported with the reason (in the app's coverage list and log, on the command line's standard error) and counted (`unreadable_item_count`). As long as there is one, the app does not call missing time "not recorded", because it may be recorded there.
+
+A file is listed once, also when one chosen source lies inside another.
+
+Paths are compared byte by byte in UTF-8, in the spelling the file system returns, with `/` between the parts on every platform. Wherever this contract says "earliest path", it means this order.
+
+## Recording time
+
+A clip name holds a wall-clock time without an offset. It is read in the time zone of the process that scans, or in the zone the caller names. Order, lengths, gaps and overlaps are measured between instants, never between wall-clock times: at the change to summer time a clip at 01:59 and the next at 03:00 follow each other without a gap.
+
+- **A time that was skipped** when the clocks went forward is kept. Such a name shows that the camera did not follow the zone. Every name in the scan is then read with one fixed offset, the one in force just before the earliest skipped time found, so all times are shown exactly as in the names. The clip sets with such a name are counted (`skipped_time_count`) and the app and the command line say so.
+- **A time that came twice** when the clocks went back can mean two instants. A file last changed between the first instant and the second was written in the first pass, and one changed within the same length of time after the second instant in the second pass. A file whose date proves neither, for example after a copy, joins the pass that the other files with its timestamp prove; if they prove none or both, it counts as the second. The first pass is placed before the second, and the same timestamp in both passes makes two clip sets, not a duplicate. File dates can be wrong, so every clip set from such an hour is counted (`repeated_time_count`) and shown with the warning that its time can be an hour off.
+
+A range given to the command line covers all footage recorded while the clock showed those times. Inside a repeated hour that is both passes, the first before the second.
 
 ## Duplicate policy
 
 A duplicate file is a file with the same timestamp and normalized camera as another indexed file.
 
-`merge-by-time` / `mergeByTime` produces one clip set per timestamp and keeps the lexicographically earliest path for duplicate timestamp-camera pairs.
+`merge-by-time` / `mergeByTime` produces one clip set per timestamp. Of the copies of a timestamp-camera pair it keeps a readable one before one that cannot be read, then the longest, then the earliest path. Copies within 0.25 s of the longest count as equally long.
 
-`prefer-newest` / `preferNewest` produces one clip set per timestamp and keeps the file with the greatest modification time for duplicate timestamp-camera pairs. Modification-time ties fall back to the lexicographically earliest path.
+`prefer-newest` / `preferNewest` produces one clip set per timestamp. It also keeps a readable copy before one that cannot be read, then the one with the greatest modification time, then the earliest path.
+
+A copy is readable when it has a video track and a length. The app reads every clip during the scan; the command line asks FFprobe only about clips that exist more than once. The files left out because another copy can be read are counted (`damaged_copy_count`).
 
 `keep-all` / `keepAll` keeps the first timestamp set as the primary set. If a later file has a camera that is missing from the primary set, it is added to the primary set. If a later file duplicates an existing timestamp-camera pair, it creates an additional one-camera clip set for that duplicate file.
 
@@ -36,7 +53,27 @@ Duplicate timestamp count is the number of timestamps with at least one duplicat
 
 ## Clip grouping and sort order
 
-Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. When no camera has a length, both the app and the CLI assume 60 s. The CLI scan manifest does not probe durations.
+Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. When no camera has a length, both the app and the CLI assume 60 s.
+
+The app reads every length during the scan. The command line reads them while it plans, also for `--dry-run` and `--dry-run-json`; there is no plan without FFprobe. A clip that FFprobe gives no answer for, as opposed to one it rejects, stops the run when its clip set is in the requested range.
+
+The app reports time recorded more than once as the measured overlap of the clip sets. An overlap of up to one second is ordinary and not reported, because names hold whole seconds and a clip often lasts a little longer than its minute. The same second is the limit below which neither side reports a gap.
+
+## Selection
+
+Pinned by `fixtures/domain/selection.json`. A selected clip set carries the seconds from its own start at which the selection begins and ends in it (`trim_start`, `trim_end`). Time between clip sets that no clip covers is not in the movie, in the app as on the command line.
+
+Intentional adapter difference: the app selects on its timeline, where clip sets follow each other in the order above without gaps. The command line selects a range of clock time. The two give the same movie for the same moments unless clip sets overlap. Where they do, each second of the app's timeline belongs to one clip set, so 20 s selected are 20 s of movie; a clock range takes that range from every clip set that covers it, one after the other, so 20 s covered twice are 40 s of movie.
+
+## Events
+
+An event is a folder that holds an `event.json`. Events are looked for below the source with the rules for hidden folders and links from **Clip file discovery**, in the folders `SentryClips` and `SavedClips`; `RecentClips` holds rolling footage and is not an event. An `event.json` that is a link, is not a regular file or cannot be parsed gives no trigger time.
+
+- `timestamp` is the trigger time, as `YYYY-MM-DDTHH:MM:SS`, `YYYY-MM-DD_HH-MM-SS` or `YYYY-MM-DDTHH:MM`, on the same clock as the clip names. `reason`, `city` and `street` are text; `est_lat` and `est_lon` are numbers or text that holds a number.
+- An event without a trigger time stays in the list. The app opens it at the start of its first clip; the command line refuses to centre a range on it (`--event`).
+- Events with a trigger time are sorted by it. The command line puts the others last.
+
+`expected_events` in a shared case lists the folder, trigger time and reason of each recorded event. Both implementations must give these; what else a list shows is its own.
 
 ## Layout selection
 
@@ -64,7 +101,7 @@ Both renderers resolve one constant export rate for the whole movie with the sam
 - With no accepted rate the export uses 36.027 fps, the Tesla nominal rate. The app no longer falls back to 30.
 - The CLI dry-run manifest keeps `fps` and adds a `frame_rate` object (`fps`, `source` of `metadata` or `default`, `mixed`, `accepted_rates`, `ignored_sources`, `policy`). Schema version stays 1.
 
-Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path.
+Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path. The app rounds the length of the whole movie up to a whole frame, the CLI rounds it half up: 10 s at 36.027 fps are 361 frames in the app and 360 on the command line.
 
 ## Camera endpoints
 
@@ -106,6 +143,8 @@ tescam_MODE_START_to_END.mp4
 
 where `START` and `END` are contract timestamps. A directory output argument receives the default filename. A non-`.mp4` CLI output path is normalized to `.mp4`.
 
+Intentional adapter difference: the app names the codec at the end instead of a mode, `tescam_START_to_END_evidence_hevc.mp4` for the default, and always looks for a free name: `-2`, `-3` and so on up to `-999`, then a random suffix. The policies below belong to the command line.
+
 Output conflicts are handled by policy:
 
 `unique` appends `-2`, `-3`, and so on before the extension.
@@ -125,7 +164,7 @@ Both Swift and Python implementations must keep the fixture cases under `fixture
 ## Maintaining fixtures
 
 Fixtures under `fixtures/domain/cases/*.json` are the source of truth.
-Each fixture carries four expected blocks:
+Each fixture carries these expected blocks:
 
 - `expected_scan`; keyed by every duplicate policy
   (`merge-by-time`, `prefer-newest`, `keep-all`); locks `scan_manifest`
@@ -134,8 +173,12 @@ Each fixture carries four expected blocks:
   `sixcam`); locks `layout_manifest` output for that profile
 - `expected_selection`; keyed by every duplicate policy; locks
   `selected_sets_manifest` after running `select_clip_sets` over the
-  scanned clip-sets with a stub probe (every clip = 60 s)
-- `expected_output`; locks `apply_output_conflict_policy` against the
+  scanned clip-sets
+- `expected_time`; for cases with a `time_zone`: the instant at which each
+  clip set starts
+- `expected_events`; for cases with `event_files`: the recorded events
+- `expected_output`; the app's default filename for the whole case, and
+  locks `apply_output_conflict_policy` against the
   default filename derived from the fixture's natural clip range:
   the three-step `unique` cascade, the `overwrite` resolution, and the
   typed `RuntimeError` raised by the `error` policy
@@ -153,32 +196,37 @@ Authoring a new fixture only requires a minimal skeleton:
 }
 ```
 
+The files hold no media. A file is taken as a readable clip of 60 s unless it
+says otherwise with `"duration": 20.0` or `"readable": false`; `mtime` sets its
+modification time. `"time_zone": "Europe/London"` on the case sets the zone of
+the names, and `event_files` lists each `event.json` with its content.
+
 Drop it under `fixtures/domain/cases/` and run:
 
 ```bash
-python3 script/regen_fixtures.py
+PYTHONPATH=. python3 script/regen_fixtures.py
+PYTHONPATH=. python3 script/regen_fixtures.py --write
 python3 -m unittest tests.test_domain_contract
 ```
 
-`script/regen_fixtures.py` is idempotent; running it on existing
-fixtures produces no diff. Re-run it whenever the contract surfaces
-change (`scan_manifest`, `layout_manifest`, `selected_sets_manifest`,
-or `apply_output_conflict_policy`), then commit the regenerated
-fixtures.
+The first command prints what differs and changes nothing. `--write` stores
+whatever the Python code gives, right or wrong, so check every difference
+against this document before you use it. `fixtures/domain/selection.json` and the
+other files beside `cases/` are written by hand.
 
 The matching parity tests are:
 
-- `test_shared_scan_fixtures_match_python_manifest_for_all_duplicate_policies`
-- `test_shared_layout_fixtures_round_trip_through_scan_then_layout_for_all_profiles`
-- `test_shared_selection_fixtures_round_trip_through_select_clip_sets_for_all_duplicate_policies`
-- `test_shared_output_fixtures_match_apply_output_conflict_policy_for_all_policies`
+- `test_shared_cases_hold_for_the_command_line` (every block)
+- `test_shared_ranges_select_the_same_stretches` (`selection.json`)
 
-Native parity in `TescamTests/TescamTests.swift` covers these surfaces:
+`tests/test_scanner.py` pins the choice between copies and the clock-change
+rules a second time with expectations written by hand.
 
-- `sharedDomainFixturesMatchNativeScanManifestsForAllDuplicatePolicies`
-- `sharedLayoutFixturesMatchNativeLayoutPlan`
-- `sharedSelectionFixturesMatchNativeSelectionManifestForAllDuplicatePolicies`
-- `sharedOutputFixturesMatchNativeOutputContractForEveryPolicy`
+Native parity runs the app's own scan, timeline and export naming:
+
+- `DomainFixtureParityTests` (scan, start instants, selection, `selection.json`,
+  default filename and suffixes, recorded events)
+- `sharedLayoutFixturesMatchNativeLayoutPlan` in `TescamTests/TescamTests.swift`
 
 ## Implementation ownership
 

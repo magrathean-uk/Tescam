@@ -389,8 +389,10 @@ final class AppState: ObservableObject {
   @Published var duplicateSummary = DuplicateResolutionSummary(
     duplicateFileCount: 0,
     duplicateTimestampCount: 0,
-    overlapMinuteCount: 0
+    overlapSeconds: 0
   )
+  /// What the last scan left out or could not be sure about.
+  @Published private(set) var scanNotes = ScanNotes()
   @Published var telemetryRoute: [TelemetryRoutePoint] = []
   @Published var telemetryEventMarkers: [TelemetryEventMarker] = []
   /// Whether the currently-loaded clip carries usable telemetry. Presence is
@@ -663,6 +665,7 @@ final class AppState: ObservableObject {
     eventReasonFilter = "all"
     clipHealthFacts = []
     healthSummary = nil
+    scanNotes = ScanNotes()
     camerasDetected = []
     cameraTrack = .empty
     layoutPresetStatus = ""
@@ -794,6 +797,7 @@ final class AppState: ObservableObject {
           self.isDemo = false
           self.rootURL = normalizedSources.first
           self.sourceURLs = normalizedSources
+          self.scanNotes = index.notes
           self.clipSets = index.sets
           self.indexTimeZone = index.timeZone
           self.minDate = index.minDate
@@ -827,6 +831,9 @@ final class AppState: ObservableObject {
             "index ready: sets=\(index.sets.count) cameras=\(self.camerasDetected.map { $0.rawValue }.joined(separator: ",")) profile=\(index.layoutProfile.rawValue) clock jumps=\(self.clockCoverage.jumps.count)",
             category: "index"
           )
+          for item in index.notes.unreadableItems.prefix(50) {
+            self.debug("could not read \(item.url.path): \(item.reason)", category: "index")
+          }
         case .failure(let error):
           self.sourceStore.endScanAccess(scanAccess)
           self.isIndexing = false
@@ -1325,8 +1332,8 @@ final class AppState: ObservableObject {
     if duplicateSummary.duplicateTimestampCount > 0 {
       parts.append("\(duplicateSummary.duplicateTimestampCount) timestamp collision\(duplicateSummary.duplicateTimestampCount == 1 ? "" : "s")")
     }
-    if duplicateSummary.overlapMinuteCount > 0 {
-      parts.append("\(duplicateSummary.overlapMinuteCount) overlap\(duplicateSummary.overlapMinuteCount == 1 ? "" : "s")")
+    if duplicateSummary.overlapSeconds > 0 {
+      parts.append("\(ClockText.duration(duplicateSummary.overlapSeconds)) recorded twice")
     }
     return parts.joined(separator: " • ")
   }
@@ -1374,15 +1381,20 @@ final class AppState: ObservableObject {
       detectedCameras: camerasDetected
     )
     return derived.selectionSummary(key: key) {
-      let selected = selectedSetsForExport
-      var partial = 0
-      if !enabled.isEmpty {
-        for set in selected where Set(set.files.keys).intersection(enabled).count < enabled.count { partial += 1 }
+      // The same rule as the export plan, so the two never contradict each other.
+      let selected = ResolvedClipInterval.resolve(selectedIntervalsForExport, sets: clipSets)
+      let gaps = selected.map {
+        ExportCoverageGap.gaps(
+          in: $0.set, cameras: Array(enabled), localStart: $0.localStart, localEnd: $0.localEnd, renderStart: 0
+        ).map(\.reason)
       }
       return SelectionSummary(
         selectedSpanCount: selected.count,
-        partialSetCount: partial,
-        hiddenCameraCount: camerasDetected.filter { !enabled.contains($0) }.count
+        partialSetCount: gaps.filter { $0.contains(.absent) }.count,
+        hiddenCameraCount: camerasDetected.filter { !enabled.contains($0) }.count,
+        unreadableClipCount: gaps.joined().filter { $0 == .unreadable }.count,
+        endedEarlyCount: gaps.joined().filter { $0 == .ended }.count,
+        repeatedTimeCount: selected.filter { scanNotes.repeatedTimeSetIDs.contains($0.set.id) }.count
       )
     }
   }
@@ -2108,7 +2120,7 @@ final class AppState: ObservableObject {
   }
 
   private func buildEventSummaries(from sets: [ClipSet]) -> [TescamEventSummary] {
-    TelemetryProcessor.buildEventSummaries(from: sets)
+    TelemetryProcessor.buildEventSummaries(from: sets, timeZone: indexTimeZone)
   }
 
   private func camerasForCurrentLayout() -> [Camera] {
@@ -2258,8 +2270,9 @@ final class AppState: ObservableObject {
     duplicateSummary = DuplicateResolutionSummary(
       duplicateFileCount: 0,
       duplicateTimestampCount: 0,
-      overlapMinuteCount: 0
+      overlapSeconds: 0
     )
+    scanNotes = ScanNotes()
     currentEvent = eventSummaries.first
     eventSearchText = ""
     eventReasonFilter = "all"

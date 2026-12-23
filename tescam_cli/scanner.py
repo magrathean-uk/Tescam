@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
+from datetime import datetime, tzinfo
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set
+from typing import Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from .clip_clock import ClipClock
 from .models import Camera, ClipSet, DuplicatePolicy, ScanResult
 
 _TIMESTAMP_FORMAT = "%Y-%m-%d_%H-%M-%S"
@@ -87,104 +88,165 @@ def require_source_folder(root: Path) -> None:
         ) from exc
 
 
+# Copies of one clip whose lengths differ by no more than this count as equally long.
+COPY_LENGTH_TOLERANCE_SECONDS = 0.25
+
+# Gives the length of each clip in seconds, None for one that cannot be read.
+CopyLengths = Callable[[Sequence[Path]], Mapping[Path, Optional[float]]]
+
+
+class _NamedClip(NamedTuple):
+    path: Path
+    timestamp: str
+    wall: datetime
+    camera: Camera
+
+
 def scan_source(
     root: Path,
     duplicate_policy: DuplicatePolicy = DuplicatePolicy.MERGE_BY_TIME,
     on_unreadable_folder: Optional[Callable[[Path, OSError], None]] = None,
+    on_unreadable_file: Optional[Callable[[Path, OSError], None]] = None,
+    copy_lengths: Optional[CopyLengths] = None,
+    zone: Optional[tzinfo] = None,
 ) -> ScanResult:
-    """Scan ``root`` for clips. ``on_unreadable_folder`` gets every folder left out because it could not be listed."""
-    require_source_folder(root)
-    unreadable_count = 0
+    """Scan ``root`` for clips.
 
-    def report_unreadable(folder: Path, error: OSError) -> None:
-        nonlocal unreadable_count
-        unreadable_count += 1
+    ``on_unreadable_folder`` gets every folder left out because it could not be
+    listed, ``on_unreadable_file`` every item whose kind could not be read.
+    ``copy_lengths`` is asked only about clips that exist more than once; without
+    it a damaged copy cannot be told from a good one. ``zone`` is the time zone of
+    the names, by default the one of this computer.
+    """
+    require_source_folder(root)
+    unreadable_folders = 0
+    unreadable_files = 0
+
+    def report_folder(folder: Path, error: OSError) -> None:
+        nonlocal unreadable_folders
+        unreadable_folders += 1
         if on_unreadable_folder is not None:
             on_unreadable_folder(folder, error)
 
-    grouped: Dict[str, Dict[Camera, Path]] = {}
-    dates: Dict[str, datetime] = {}
-    keep_all_sets: List[ClipSet] = []
-    keep_all_primary_index_by_timestamp: Dict[str, int] = {}
-    cameras_found: Set[Camera] = set()
-    duplicate_file_count = 0
-    duplicate_timestamp_count = 0
-    seen_duplicate_timestamps: Set[str] = set()
+    def report_file(path: Path, error: OSError) -> None:
+        nonlocal unreadable_files
+        unreadable_files += 1
+        if on_unreadable_file is not None:
+            on_unreadable_file(path, error)
 
-    for path in _candidate_clip_paths(root, report_unreadable):
+    clips: List[_NamedClip] = []
+    rejected_name_count = 0
+    for path in _candidate_clip_paths(root, report_folder, report_file):
         match = _FILENAME_RE.match(path.name)
         if not match:
             continue
-        timestamp = match.group("timestamp")
         camera = normalize_camera(match.group("camera"))
-        if camera is None:
+        try:
+            wall = parse_clip_timestamp(match.group("timestamp"))
+        except ValueError:
+            wall = None
+        if camera is None or wall is None:
+            rejected_name_count += 1
             continue
+        clips.append(_NamedClip(path, match.group("timestamp"), wall, camera))
 
-        if timestamp not in dates:
-            try:
-                dates[timestamp] = parse_clip_timestamp(timestamp)
-            except ValueError:
-                continue
+    zone_clock = ClipClock(zone=zone)
+    clock = _clock_of_names(clips, zone_clock)
+    groups: Dict[Tuple[str, int], List[_NamedClip]] = {}
+    for clip, second_pass in zip(clips, _second_passes(clips, clock)):
+        groups.setdefault((clip.timestamp, second_pass), []).append(clip)
 
-        start_time = dates[timestamp]
+    copies: Dict[Tuple[str, int], Dict[Camera, List[Path]]] = {}
+    for key, members in groups.items():
+        by_camera = copies.setdefault(key, {})
+        for clip in members:
+            by_camera.setdefault(clip.camera, []).append(clip.path)
+    duplicated = [paths for by_camera in copies.values() for paths in by_camera.values() if len(paths) > 1]
+    keep_all = duplicate_policy == DuplicatePolicy.KEEP_ALL
+    lengths: Mapping[Path, Optional[float]] = {}
+    if copy_lengths is not None and duplicated and not keep_all:
+        lengths = copy_lengths([path for paths in duplicated for path in paths])
 
-        if duplicate_policy == DuplicatePolicy.KEEP_ALL:
-            primary_index = keep_all_primary_index_by_timestamp.get(timestamp)
-            if primary_index is None:
-                keep_all_primary_index_by_timestamp[timestamp] = len(keep_all_sets)
-                keep_all_sets.append(ClipSet(timestamp=timestamp, start_time=start_time, files={camera: path}))
-            else:
-                primary = keep_all_sets[primary_index]
-                if camera not in primary.files:
-                    files = dict(primary.files)
-                    files[camera] = path
-                    keep_all_sets[primary_index] = ClipSet(
-                        timestamp=primary.timestamp,
-                        start_time=primary.start_time,
-                        files=files,
-                    )
-                else:
-                    duplicate_file_count += 1
-                    if timestamp not in seen_duplicate_timestamps:
-                        seen_duplicate_timestamps.add(timestamp)
-                        duplicate_timestamp_count += 1
-                    keep_all_sets.append(ClipSet(timestamp=timestamp, start_time=start_time, files={camera: path}))
-            cameras_found.add(camera)
-            continue
-
-        if timestamp not in grouped:
-            grouped[timestamp] = {}
-
-        existing = grouped[timestamp].get(camera)
-        if existing is None:
-            grouped[timestamp][camera] = path
+    clip_sets: List[ClipSet] = []
+    damaged_copy_count = 0
+    for (timestamp, second_pass), members in groups.items():
+        start_time = members[0].wall.replace(fold=second_pass)
+        by_camera = copies[(timestamp, second_pass)]
+        file_choices: List[Dict[Camera, Path]] = []
+        if keep_all:
+            # The first copy of each camera makes the set, every other copy one of its own.
+            file_choices.append({camera: paths[0] for camera, paths in by_camera.items()})
+            file_choices.extend({clip.camera: clip.path} for clip in members if clip.path != by_camera[clip.camera][0])
         else:
-            duplicate_file_count += 1
-            if timestamp not in seen_duplicate_timestamps:
-                seen_duplicate_timestamps.add(timestamp)
-                duplicate_timestamp_count += 1
-            grouped[timestamp][camera] = _resolve_duplicate_path(existing, path, duplicate_policy)
-        cameras_found.add(camera)
+            for paths in by_camera.values():
+                damaged_copy_count += _damaged_copies(paths, lengths)
+            file_choices.append({
+                camera: _preferred_copy(paths, duplicate_policy, lengths) for camera, paths in by_camera.items()
+            })
+        clip_sets.extend(
+            ClipSet(timestamp=timestamp, start_time=start_time, files=files, clock=clock) for files in file_choices
+        )
 
-    if duplicate_policy == DuplicatePolicy.KEEP_ALL:
-        clip_sets = keep_all_sets
-    else:
-        clip_sets = [
-            ClipSet(timestamp=timestamp, start_time=dates[timestamp], files=grouped[timestamp])
-            for timestamp in grouped
-        ]
-    clip_sets.sort(key=lambda item: (item.start_time, item.timestamp, tuple(sorted(str(path) for path in item.files.values()))))
+    clip_sets.sort(key=lambda item: (item.instant, item.timestamp, sorted(map(_path_key, item.files.values()))))
     if not clip_sets:
         message = f"No Tescam clips found under: {_safe_path_for_error(root)}"
-        if unreadable_count:
-            message += f" ({unreadable_count} folder(s) could not be read and may hold clips)"
+        if unreadable_folders:
+            message += f" ({unreadable_folders} folder(s) could not be read and may hold clips)"
         raise RuntimeError(message)
     return ScanResult(
         clip_sets=clip_sets,
-        cameras=cameras_found,
-        duplicate_file_count=duplicate_file_count,
-        duplicate_timestamp_count=duplicate_timestamp_count,
+        cameras={clip.camera for clip in clips},
+        duplicate_file_count=sum(len(paths) - 1 for paths in duplicated),
+        duplicate_timestamp_count=sum(
+            any(len(paths) > 1 for paths in by_camera.values()) for by_camera in copies.values()
+        ),
+        damaged_copy_count=damaged_copy_count,
+        unreadable_item_count=unreadable_folders + unreadable_files,
+        rejected_name_count=rejected_name_count,
+        repeated_time_count=sum(clock.is_repeated(item.start_time) for item in clip_sets),
+        skipped_time_count=sum(zone_clock.is_skipped(item.start_time) for item in clip_sets),
     )
+
+
+def _clock_of_names(clips: Sequence[_NamedClip], zone_clock: ClipClock) -> ClipClock:
+    """The clock that named the clips.
+
+    A name inside an hour that the zone skipped shows that the camera did not follow
+    the zone. All names are then read with the offset in force before that change.
+    """
+    skipped = [clip.wall for clip in clips if zone_clock.is_skipped(clip.wall)]
+    if not skipped:
+        return zone_clock
+    first = min(skipped)
+    return ClipClock(fixed_offset=first - zone_clock.instant(first))
+
+
+def _second_passes(clips: Sequence[_NamedClip], clock: ClipClock) -> List[int]:
+    """For each clip, 1 when it belongs to the second pass through a repeated hour, else 0.
+
+    A file last changed between the two instants its name can mean was written in the
+    first pass, one changed within the same length of time after the second instant
+    in the second. Copying a file can lose that date. Such a clip joins the pass that
+    the other files of its timestamp prove, or else the second.
+    """
+    proofs: Dict[str, Set[int]] = {}
+    own: List[Optional[int]] = []
+    for clip in clips:
+        before, after = clock.readings(clip.wall)
+        if before == after:
+            own.append(0)
+            continue
+        changed = _safe_mtime(clip.path)
+        shift = (after - before).total_seconds()
+        since_first = changed - (before - datetime(1970, 1, 1)).total_seconds()
+        proof = 0 if 0 <= since_first < shift else 1 if shift <= since_first < 2 * shift else None
+        own.append(proof)
+        if proof is not None:
+            proofs.setdefault(clip.timestamp, set()).add(proof)
+    return [
+        (0 if proofs.get(clip.timestamp) == {0} else 1) if proof is None else proof
+        for clip, proof in zip(clips, own)
+    ]
 
 
 def scan_clips(root: Path) -> List[ClipSet]:
@@ -198,7 +260,11 @@ def cameras_in_sets(clip_sets: Iterable[ClipSet]) -> Set[Camera]:
     return cameras
 
 
-def _candidate_clip_paths(root: Path, on_unreadable: Callable[[Path, OSError], None]) -> Iterator[Path]:
+def _candidate_clip_paths(
+    root: Path,
+    on_unreadable: Callable[[Path, OSError], None],
+    on_unreadable_file: Callable[[Path, OSError], None],
+) -> Iterator[Path]:
     root = root.resolve()
     candidates: List[str] = []
     stack: List[str] = [str(root)]
@@ -225,7 +291,8 @@ def _candidate_clip_paths(root: Path, on_unreadable: Callable[[Path, OSError], N
                     continue
                 if not entry.is_file(follow_symlinks=False):
                     continue
-            except OSError:
+            except OSError as exc:
+                on_unreadable_file(Path(entry.path), exc)
                 continue
 
             if _FILENAME_RE.match(name) is None:
@@ -234,26 +301,35 @@ def _candidate_clip_paths(root: Path, on_unreadable: Callable[[Path, OSError], N
 
         stack.extend(sorted(child_dirs, reverse=True))
 
-    for path_text in sorted(candidates):
-        path = Path(path_text)
+    for path in sorted(map(Path, candidates), key=_path_key):
         if _is_hidden_path(path, root):
             continue
         yield path
 
 
-def _resolve_duplicate_path(existing: Path, candidate: Path, duplicate_policy: DuplicatePolicy) -> Path:
-    if duplicate_policy == DuplicatePolicy.PREFER_NEWEST:
-        existing_mtime = _safe_mtime(existing)
-        candidate_mtime = _safe_mtime(candidate)
-        if candidate_mtime > existing_mtime:
-            return candidate
-        if candidate_mtime == existing_mtime and str(candidate) < str(existing):
-            return candidate
-        return existing
+def _path_key(path: Path) -> bytes:
+    """Paths are compared with ``/`` between the parts, byte by byte in UTF-8, on every platform."""
+    return path.as_posix().encode("utf-8", "surrogatepass")
 
-    if str(candidate) < str(existing):
-        return candidate
-    return existing
+
+def _damaged_copies(paths: Sequence[Path], lengths: Mapping[Path, Optional[float]]) -> int:
+    """How many copies cannot be read although another one can."""
+    unreadable = sum(lengths.get(path) is None for path in paths)
+    return unreadable if unreadable < len(paths) else 0
+
+
+def _preferred_copy(
+    paths: Sequence[Path], duplicate_policy: DuplicatePolicy, lengths: Mapping[Path, Optional[float]]
+) -> Path:
+    """The copy to use of ``paths``, which are in path order."""
+    readable = {path: length for path, length in ((path, lengths.get(path)) for path in paths) if length is not None}
+    candidates = [path for path in paths if path in readable] or list(paths)
+    if duplicate_policy == DuplicatePolicy.PREFER_NEWEST:
+        return max(candidates, key=_safe_mtime)  # the first of equals
+    if readable:
+        longest = max(readable.values())
+        candidates = [path for path in candidates if readable[path] >= longest - COPY_LENGTH_TOLERANCE_SECONDS]
+    return candidates[0]
 
 
 def _safe_mtime(path: Path) -> float:

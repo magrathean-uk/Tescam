@@ -14,23 +14,17 @@ final class ClipIndexer {
     return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
   }()
 
-  private static nonisolated func makeDateFormatter(timeZone: TimeZone) -> DateFormatter {
-    let df = DateFormatter()
-    df.locale = Locale(identifier: "en_US_POSIX")
-    df.timeZone = timeZone
-    df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-    return df
-  }
-
   static nonisolated func index(rootURL: URL, progress: @escaping (Int) -> Void) throws -> ClipIndex {
     try index(inputURLs: [rootURL], duplicatePolicy: .mergeByTime, progress: progress)
   }
 
+  /// `probe` replaces the reading of each clip's media (tests).
   static nonisolated func index(
     inputURLs: [URL],
     duplicatePolicy: DuplicateClipPolicy = .mergeByTime,
     timeZone: TimeZone = .current,
     phase: ((ScanProgress) -> Void)? = nil,
+    probe: (@Sendable (URL) -> ClipAssetProbe)? = nil,
     progress: @escaping (Int) -> Void
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
@@ -41,14 +35,7 @@ final class ClipIndexer {
       var discovered = 0
       let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .nameKey, .isHiddenKey]
 
-      var map: [String: IndexedClipSetBuilder] = [:]
-      var keepAllSets: [ClipSet] = []
-      var keepAllPrimaryIndexByTimestamp: [String: Int] = [:]
-      var camerasFound = Set<Camera>()
-      var duplicateFileCount = 0
-      var duplicateTimestampCount = 0
-      var scanned = 0
-      var seenDuplicateTimestamps = Set<String>()
+      var notes = ScanNotes()
       var metadataCache: [String: ClipAssetProbe] = [:]
 
       let normalizedInputs = normalizeInputs(inputURLs)
@@ -59,28 +46,61 @@ final class ClipIndexer {
       // Pass 1: enumerate every candidate file in a deterministic order
       // (per input, path-sorted within a directory) WITHOUT probing media.
       var orderedURLs: [URL] = []
+      // One input can lie inside another. A file counts once.
+      var listedPaths = Set<String>()
       for input in normalizedInputs {
-        let values = try? input.resourceValues(forKeys: Set(keys))
-        let isDir = values?.isDirectory ?? false
+        let values: URLResourceValues
+        do {
+          values = try input.resourceValues(forKeys: Set(keys))
+        } catch {
+          notes.unreadableItems.append(UnreadableSourceItem(
+            url: input, isFolder: input.hasDirectoryPath, reason: error.localizedDescription
+          ))
+          continue
+        }
 
-        if isDir {
+        if values.isDirectory == true {
+          var unreadable: [UnreadableSourceItem] = []
           guard let enumerator = fm.enumerator(
             at: input,
             includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles]
+            options: [.skipsHiddenFiles],
+            errorHandler: { url, error in
+              if !hasHiddenPathComponent(url, relativeTo: input) {
+                let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? url.hasDirectoryPath
+                unreadable.append(UnreadableSourceItem(url: url, isFolder: isFolder, reason: error.localizedDescription))
+              }
+              return true  // the rest of the folder is still worth reading
+            }
           ) else {
+            notes.unreadableItems.append(UnreadableSourceItem(
+              url: input, isFolder: true, reason: "The folder could not be opened."
+            ))
             continue
           }
 
           var fileURLs: [URL] = []
           while let item = enumerator.nextObject() as? URL {
             let fileURL = item.standardizedFileURL
-            let resourceValues = try? fileURL.resourceValues(forKeys: Set(keys))
+            var resourceValues: URLResourceValues?
+            var readError: Error?
+            do {
+              resourceValues = try fileURL.resourceValues(forKeys: Set(keys))
+            } catch {
+              readError = error
+            }
 
             if hasHiddenPathComponent(fileURL, relativeTo: input) {
               if resourceValues?.isDirectory == true {
                 enumerator.skipDescendants()
               }
+              continue
+            }
+
+            if let readError {
+              unreadable.append(UnreadableSourceItem(
+                url: fileURL, isFolder: item.hasDirectoryPath, reason: readError.localizedDescription
+              ))
               continue
             }
 
@@ -95,7 +115,7 @@ final class ClipIndexer {
               continue
             }
 
-            guard resourceValues?.isRegularFile == true else {
+            guard resourceValues?.isRegularFile == true, listedPaths.insert(fileURL.path).inserted else {
               continue
             }
 
@@ -106,69 +126,74 @@ final class ClipIndexer {
             }
           }
 
-          fileURLs.sort { $0.path < $1.path }
+          fileURLs.sort(by: ClipCopyRule.precedes)
           orderedURLs.append(contentsOf: fileURLs)
+          notes.unreadableItems.append(contentsOf: unreadable)
         } else {
-          if values?.isSymbolicLink == true || values?.isRegularFile != true {
+          if values.isSymbolicLink == true || values.isRegularFile != true {
             continue
           }
-          orderedURLs.append(input)
+          if listedPaths.insert(input.path).inserted {
+            orderedURLs.append(input)
+          }
         }
       }
 
       // Pass 2: probe the actual clips' media metadata concurrently. This is
       // the cold-scan bottleneck on large dumps; parallelizing it is the win.
-      let clipURLs = orderedURLs.filter { url in
-        let ext = url.pathExtension.lowercased()
-        return (ext == "mp4" || ext == "mov") && firstMatch(in: url.lastPathComponent) != nil
+      let wallTimes = ClipClock.wallTimeParser()
+      var clips: [NamedClip] = []
+      for url in orderedURLs where isRecordingName(url.lastPathComponent) {
+        if let match = firstMatch(in: url.lastPathComponent), let wall = wallTimes.date(from: match.timestamp) {
+          clips.append(NamedClip(url: url, timestamp: match.timestamp, wall: wall, camera: match.camera))
+        } else {
+          notes.rejectedNameCount += 1
+        }
       }
+      let clipURLs = clips.map(\.url)
       reporter?.report(ScanProgress(phase: .probing, completed: 0, total: clipURLs.count))
-      prewarmMetadata(clipURLs, cache: &metadataCache) { done in
+      prewarmMetadata(clipURLs, cache: &metadataCache, using: probe ?? computeMetadataAwayFromMainThread) { done in
         reporter?.report(ScanProgress(phase: .probing, completed: done, total: clipURLs.count))
       }
 
-      // Pass 3: build the index in deterministic order. parseClipFile now hits
-      // the warmed cache, so this pass does no blocking media I/O.
-      let dateFormatter = makeDateFormatter(timeZone: timeZone)
-      for (position, fileURL) in orderedURLs.enumerated() {
-        reporter?.report(ScanProgress(phase: .matching, completed: position, total: orderedURLs.count))
-        parseClipFile(
-          fileURL,
-          duplicatePolicy: duplicatePolicy,
-          dateFormatter: dateFormatter,
-          into: &map,
-          keepAllSets: &keepAllSets,
-          keepAllPrimaryIndexByTimestamp: &keepAllPrimaryIndexByTimestamp,
-          camerasFound: &camerasFound,
-          duplicateFileCount: &duplicateFileCount,
-          duplicateTimestampCount: &duplicateTimestampCount,
-          seenDuplicateTimestamps: &seenDuplicateTimestamps,
-          scanned: &scanned,
-          metadataCache: &metadataCache,
-          progress: progress
-        )
+      // Pass 3: build the index in deterministic order from the probed clips,
+      // so this pass does no blocking media I/O.
+      let zoneClock = ClipClock(timeZone: timeZone)
+      let clock = ClipClock.thatNamed(clips.map(\.wall), timeZone: timeZone)
+      var groups: [ClipSetKey: [NamedClip]] = [:]
+      for (clip, key) in zip(clips, clipSetKeys(for: clips, clock: clock)) {
+        groups[key, default: []].append(clip)
       }
-      reporter?.report(ScanProgress(phase: .matching, completed: orderedURLs.count, total: orderedURLs.count))
-
-      var sets: [ClipSet]
-      if duplicatePolicy == .keepAll {
-        sets = keepAllSets
-      } else {
-        sets = []
-        sets.reserveCapacity(map.count)
-        for (_, entry) in map {
-          sets.append(entry.makeClipSet())
+      var sets: [ClipSet] = []
+      sets.reserveCapacity(groups.count)
+      var duplicateFileCount = 0
+      var duplicateTimestampCount = 0
+      var scanned = 0
+      for (key, members) in groups {
+        reporter?.report(ScanProgress(phase: .matching, completed: scanned, total: clips.count))
+        let made = clipSets(for: key, clips: members, policy: duplicatePolicy, probes: metadataCache, notes: &notes)
+        sets.append(contentsOf: made)
+        let extraCopies = members.count - Set(members.map(\.camera)).count
+        duplicateFileCount += extraCopies
+        if extraCopies > 0 { duplicateTimestampCount += 1 }
+        if key.isRepeated { notes.repeatedTimeSetIDs.formUnion(made.map(\.id)) }
+        if zoneClock.isSkipped(members[0].wall) { notes.skippedTimeCount += made.count }
+        for _ in members {
+          scanned += 1
+          if scanned % 100 == 0 { progress(scanned) }
         }
       }
+      reporter?.report(ScanProgress(phase: .matching, completed: clips.count, total: clips.count))
+
       sets.sort { lhs, rhs in
         if lhs.date == rhs.date {
           if lhs.timestamp == rhs.timestamp {
-            let lhsPaths = lhs.files.values.map(\.path).sorted()
-            let rhsPaths = rhs.files.values.map(\.path).sorted()
+            let lhsPaths = lhs.files.values.sorted(by: ClipCopyRule.precedes)
+            let rhsPaths = rhs.files.values.sorted(by: ClipCopyRule.precedes)
             if lhsPaths == rhsPaths {
               return lhs.id < rhs.id
             }
-            return lhsPaths.lexicographicallyPrecedes(rhsPaths)
+            return lhsPaths.lexicographicallyPrecedes(rhsPaths, by: ClipCopyRule.precedes)
           }
           return lhs.timestamp < rhs.timestamp
         }
@@ -181,8 +206,8 @@ final class ClipIndexer {
 
       let maxEnd = sets.map(\.endDate).max() ?? last.endDate
       let totalDuration = max(0.1, maxEnd.timeIntervalSince(first.date))
-      let overlapMinuteCount = overlapCount(in: sets)
 
+      let camerasFound = Set(clips.map(\.camera))
       return ClipIndex(
         sets: sets,
         minDate: first.date,
@@ -193,9 +218,10 @@ final class ClipIndexer {
         duplicateSummary: DuplicateResolutionSummary(
           duplicateFileCount: duplicateFileCount,
           duplicateTimestampCount: duplicateTimestampCount,
-          overlapMinuteCount: overlapMinuteCount
+          overlapSeconds: overlapSeconds(in: sets)
         ),
-        timeZone: timeZone
+        timeZone: clock.timeZone,
+        notes: notes
       )
     }
   }
@@ -235,138 +261,69 @@ final class ClipIndexer {
     return relativePath.split(separator: "/").contains { $0.hasPrefix(".") }
   }
 
-  private static nonisolated func parseClipFile(
-    _ fileURL: URL,
-    duplicatePolicy: DuplicateClipPolicy,
-    dateFormatter: DateFormatter,
-    into map: inout [String: IndexedClipSetBuilder],
-    keepAllSets: inout [ClipSet],
-    keepAllPrimaryIndexByTimestamp: inout [String: Int],
-    camerasFound: inout Set<Camera>,
-    duplicateFileCount: inout Int,
-    duplicateTimestampCount: inout Int,
-    seenDuplicateTimestamps: inout Set<String>,
-    scanned: inout Int,
-    metadataCache: inout [String: ClipAssetProbe],
-    progress: (Int) -> Void
-  ) {
-    let fm = FileManager.default
-    let ext = fileURL.pathExtension.lowercased()
-    if ext != "mp4" && ext != "mov" { return }
-
-    let name = fileURL.lastPathComponent
-    guard let match = firstMatch(in: name) else { return }
-    let timestamp = match.timestamp
-    guard let date = dateFormatter.date(from: timestamp) else { return }
-    let camera = match.camera
-    let metadata = probeMetadata(for: fileURL, cache: &metadataCache)
-
-    if duplicatePolicy == .keepAll {
-      if let primaryIndex = keepAllPrimaryIndexByTimestamp[timestamp] {
-        if keepAllSets[primaryIndex].files[camera] == nil {
-          var files = keepAllSets[primaryIndex].files
-          files[camera] = fileURL
-          var durations = keepAllSets[primaryIndex].cameraDurations
-          durations[camera] = metadata.duration
-          var naturalSizes = keepAllSets[primaryIndex].naturalSizes
-          naturalSizes[camera] = metadata.naturalSize
-          var frameRates = keepAllSets[primaryIndex].cameraFrameRates
-          if let frameRate = metadata.frameRate {
-            frameRates[camera] = frameRate
-          } else {
-            frameRates.removeValue(forKey: camera)
-          }
-          var codecs = keepAllSets[primaryIndex].cameraCodecs
-          if let codec = metadata.codec {
-            codecs[camera] = codec
-          } else {
-            codecs.removeValue(forKey: camera)
-          }
-          var unreadable = keepAllSets[primaryIndex].unreadableCameras
-          if metadata.isReadable { unreadable.remove(camera) } else { unreadable.insert(camera) }
-          keepAllSets[primaryIndex] = ClipSet(
-            id: keepAllSets[primaryIndex].id,
-            timestamp: keepAllSets[primaryIndex].timestamp,
-            date: keepAllSets[primaryIndex].date,
-            duration: setDuration(durations, unreadable: unreadable),
-            files: files,
-            cameraDurations: durations,
-            naturalSizes: naturalSizes,
-            cameraFrameRates: frameRates,
-            cameraCodecs: codecs,
-            unreadableCameras: unreadable
-          )
-        } else {
-          duplicateFileCount += 1
-          if seenDuplicateTimestamps.insert(timestamp).inserted {
-            duplicateTimestampCount += 1
-          }
-          let suffix = keepAllSets.filter { $0.timestamp == timestamp }.count + 1
-          let duplicateID = "\(timestamp)__dup\(suffix)"
-          keepAllSets.append(
-            ClipSet(
-              id: duplicateID,
-              timestamp: timestamp,
-              date: date,
-              duration: metadata.duration,
-              files: [camera: fileURL],
-              cameraDurations: [camera: metadata.duration],
-              naturalSizes: [camera: metadata.naturalSize],
-              cameraFrameRates: metadata.frameRate.map { [camera: $0] } ?? [:],
-              cameraCodecs: metadata.codec.map { [camera: $0] } ?? [:],
-              unreadableCameras: metadata.isReadable ? [] : [camera]
-            )
-          )
-        }
-      } else {
-        keepAllPrimaryIndexByTimestamp[timestamp] = keepAllSets.count
-        keepAllSets.append(
-          ClipSet(
-            id: timestamp,
-            timestamp: timestamp,
-            date: date,
-            duration: metadata.duration,
-            files: [camera: fileURL],
-            cameraDurations: [camera: metadata.duration],
-            naturalSizes: [camera: metadata.naturalSize],
-            cameraFrameRates: metadata.frameRate.map { [camera: $0] } ?? [:],
-            cameraCodecs: metadata.codec.map { [camera: $0] } ?? [:],
-            unreadableCameras: metadata.isReadable ? [] : [camera]
-          )
+  /// The clip set each clip belongs to. In a repeated hour the file dates tell the two
+  /// passes apart; a clip whose date proves nothing joins the pass that the other
+  /// files of its timestamp prove, or else the second.
+  private static nonisolated func clipSetKeys(for clips: [NamedClip], clock: ClipClock) -> [ClipSetKey] {
+    var proven: [String: Set<ClipClock.Pass>] = [:]
+    let passes = clips.map { clip -> ClipClock.Pass? in
+      guard case .repeated(let first, let second) = clock.reading(of: clip.wall) else { return nil }
+      let changed = try? FileManager.default.attributesOfItem(atPath: clip.url.path)[.modificationDate] as? Date
+      let pass = ClipClock.pass(changed: changed, first: first, second: second)
+      if let pass { proven[clip.timestamp, default: []].insert(pass) }
+      return pass
+    }
+    return zip(clips, passes).map { clip, pass in
+      switch clock.reading(of: clip.wall) {
+      case .once(let date), .skipped(let date):
+        return ClipSetKey(timestamp: clip.timestamp, date: date, isRepeated: false, isFirstPass: false)
+      case .repeated(let first, let second):
+        let others = proven[clip.timestamp, default: []]
+        let isFirst = pass.map { $0 == .first } ?? (others.contains(.first) && !others.contains(.second))
+        return ClipSetKey(
+          timestamp: clip.timestamp, date: isFirst ? first : second, isRepeated: true, isFirstPass: isFirst
         )
       }
-      camerasFound.insert(camera)
-      scanned += 1
-      if scanned % 100 == 0 { progress(scanned) }
-      return
+    }
+  }
+
+  /// The clip sets that the clips of one timestamp make: one with the best copy of each
+  /// camera, or for `keepAll` one with the first copies and one for every other copy.
+  private static nonisolated func clipSets(
+    for key: ClipSetKey,
+    clips: [NamedClip],
+    policy: DuplicateClipPolicy,
+    probes: [String: ClipAssetProbe],
+    notes: inout ScanNotes
+  ) -> [ClipSet] {
+    func probe(of clip: NamedClip) -> ClipAssetProbe { probes[clip.url.path] ?? .unreadable }
+    var main = IndexedClipSetBuilder(id: key.setID, timestamp: key.timestamp, date: key.date)
+
+    if policy == .keepAll {
+      var others: [ClipSet] = []
+      for clip in clips {
+        if main.files[clip.camera] == nil {
+          main.insert(camera: clip.camera, url: clip.url, metadata: probe(of: clip))
+        } else {
+          var other = IndexedClipSetBuilder(
+            id: "\(key.setID)__dup\(others.count + 2)", timestamp: key.timestamp, date: key.date
+          )
+          other.insert(camera: clip.camera, url: clip.url, metadata: probe(of: clip))
+          others.append(other.makeClipSet())
+        }
+      }
+      return [main.makeClipSet()] + others
     }
 
-    var entry = map[timestamp] ?? IndexedClipSetBuilder(timestamp: timestamp, date: date)
-    if let existing = entry.files[camera] {
-      duplicateFileCount += 1
-      if seenDuplicateTimestamps.insert(timestamp).inserted {
-        duplicateTimestampCount += 1
-      }
-      switch duplicatePolicy {
-      case .mergeByTime, .keepAll:
-        if fileURL.path < existing.path {
-          entry.replace(camera: camera, url: fileURL, metadata: metadata)
-        }
-      case .preferNewest:
-        let existingDate = (try? fm.attributesOfItem(atPath: existing.path)[.modificationDate] as? Date) ?? .distantPast
-        let candidateDate = (try? fm.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date) ?? .distantPast
-        if candidateDate > existingDate || (candidateDate == existingDate && fileURL.path < existing.path) {
-          entry.replace(camera: camera, url: fileURL, metadata: metadata)
-        }
-      }
-    } else {
-      entry.insert(camera: camera, url: fileURL, metadata: metadata)
+    for (camera, members) in Dictionary(grouping: clips, by: \.camera) {
+      let copies = members.map { (url: $0.url, probe: probe(of: $0)) }
+      let chosen = copies[ClipCopyRule.preferredIndex(of: copies, policy: policy) { url in
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast
+      }]
+      if chosen.probe.isReadable { notes.damagedCopyCount += copies.filter { !$0.probe.isReadable }.count }
+      main.insert(camera: camera, url: chosen.url, metadata: chosen.probe)
     }
-    map[timestamp] = entry
-    camerasFound.insert(camera)
-
-    scanned += 1
-    if scanned % 100 == 0 { progress(scanned) }
+    return [main.makeClipSet()]
   }
 
   /// True for every name the camera system gives a clip, also with a camera this app does not know.
@@ -424,15 +381,6 @@ final class ClipIndexer {
     return Camera(rawValue: token)
   }
 
-  private static nonisolated func probeMetadata(for fileURL: URL, cache: inout [String: ClipAssetProbe]) -> ClipAssetProbe {
-    if let cached = cache[fileURL.path] {
-      return cached
-    }
-    let probe = computeMetadataAwayFromMainThread(for: fileURL)
-    cache[fileURL.path] = probe
-    return probe
-  }
-
   /// Loads one clip's duration + natural size. Marks the clip unreadable when
   /// the asset has no valid duration or no video track (corrupt/truncated).
   private static nonisolated func computeMetadata(for fileURL: URL) -> ClipAssetProbe {
@@ -465,6 +413,7 @@ final class ClipIndexer {
   private static nonisolated func prewarmMetadata(
     _ urls: [URL],
     cache: inout [String: ClipAssetProbe],
+    using probe: @Sendable (URL) -> ClipAssetProbe,
     probed progress: @escaping (Int) -> Void = { _ in }
   ) {
     var toProbe: [URL] = []
@@ -483,7 +432,7 @@ final class ClipIndexer {
 
     guard toProbe.count > 1 else {
       for url in toProbe {
-        cache[url.path] = computeMetadataAwayFromMainThread(for: url)
+        cache[url.path] = probe(url)
       }
       progress(toProbe.count)
       return
@@ -494,19 +443,20 @@ final class ClipIndexer {
     results.reserveCapacity(toProbe.count)
     DispatchQueue.concurrentPerform(iterations: toProbe.count) { index in
       let url = toProbe[index]
-      let probe = computeMetadataAwayFromMainThread(for: url)
+      let result = probe(url)
       lock.lock()
-      results[url.path] = probe
+      results[url.path] = result
       let done = results.count
       lock.unlock()
       progress(done)
     }
-    for (path, probe) in results {
-      cache[path] = probe
+    for (path, result) in results {
+      cache[path] = result
     }
   }
 
-  private static nonisolated func computeMetadataAwayFromMainThread(for fileURL: URL) -> ClipAssetProbe {
+  @Sendable
+  private static nonisolated func computeMetadataAwayFromMainThread(_ fileURL: URL) -> ClipAssetProbe {
     if Thread.isMainThread {
       return DispatchQueue.global(qos: .userInitiated).sync {
         computeMetadata(for: fileURL)
@@ -567,19 +517,43 @@ final class ClipIndexer {
     CameraLayoutPlan.detectedProfile(for: camerasFound)
   }
 
-  private static nonisolated func overlapCount(in sets: [ClipSet]) -> Int {
-    guard sets.count > 1 else { return 0 }
-    var overlaps = 0
-    for index in 0..<(sets.count - 1) {
-      if sets[index + 1].date < sets[index].endDate {
-        overlaps += 1
-      }
+  /// How much of the recorded time was recorded more than once. Neighbours that overlap
+  /// by up to a second are ordinary: names hold whole seconds, and a clip lasts a little
+  /// longer than its minute.
+  static nonisolated func overlapSeconds(in sets: [ClipSet], tolerance: Double = 1) -> Double {
+    var total = 0.0
+    var coveredEnd = Date.distantPast
+    for set in sets.sorted(by: { $0.date < $1.date }) {
+      let overlap = min(coveredEnd, set.endDate).timeIntervalSince(set.date)
+      if overlap > tolerance { total += overlap }
+      coveredEnd = max(coveredEnd, set.endDate)
     }
-    return overlaps
+    return total
   }
 }
 
-nonisolated private struct ClipAssetProbe {
+/// A clip whose name could be read in full.
+nonisolated private struct NamedClip {
+  let url: URL
+  let timestamp: String
+  /// The time in the name as if it were UTC.
+  let wall: Date
+  let camera: Camera
+}
+
+/// What the clips of one set have in common.
+nonisolated private struct ClipSetKey: Hashable {
+  let timestamp: String
+  let date: Date
+  let isRepeated: Bool
+  let isFirstPass: Bool
+
+  /// Both passes through a repeated hour can hold the same timestamp.
+  var setID: String { isFirstPass ? "\(timestamp)__first" : timestamp }
+}
+
+/// What the scan needs to know about the media in one file.
+nonisolated struct ClipAssetProbe {
   let duration: Double
   let naturalSize: CGSize
   let frameRate: Double?
@@ -591,9 +565,14 @@ nonisolated private struct ClipAssetProbe {
   /// duration so the timeline stays intact, but they are flagged rather than
   /// silently presented as a healthy 60-second set.
   var isReadable: Bool = true
+
+  static let unreadable = ClipAssetProbe(
+    duration: 60, naturalSize: CGSize(width: 1280, height: 960), frameRate: nil, codec: nil, isReadable: false
+  )
 }
 
 nonisolated private struct IndexedClipSetBuilder {
+  let id: String
   let timestamp: String
   let date: Date
   var files: [Camera: URL] = [:]
@@ -624,12 +603,9 @@ nonisolated private struct IndexedClipSetBuilder {
     }
   }
 
-  mutating func replace(camera: Camera, url: URL, metadata: ClipAssetProbe) {
-    insert(camera: camera, url: url, metadata: metadata)
-  }
-
   func makeClipSet() -> ClipSet {
     ClipSet(
+      id: id,
       timestamp: timestamp,
       date: date,
       duration: ClipIndexer.setDuration(durations, unreadable: unreadableCameras),
