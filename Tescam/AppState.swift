@@ -779,6 +779,7 @@ final class AppState: ObservableObject {
           // (Previously done up front; moved here so a failed scan keeps the
           // old session intact — see the prologue note above.)
           self.currentEvent = nil
+          self.inspectedCameraRequest = nil
           // Retire the previous recording's frames and telemetry together: the
           // controller drops its files and cached frames (new load epoch), and
           // the telemetry timeline, route cache and in-flight parses go too.

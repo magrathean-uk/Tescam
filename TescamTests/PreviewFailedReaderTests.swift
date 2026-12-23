@@ -58,8 +58,8 @@ struct PreviewFailedReaderTests {
     return (cache, decoder)
   }
 
-  private func snapshot(_ seconds: Double, generation: Int = 1, epoch: Int = 1) -> PlaybackSnapshot {
-    PlaybackSnapshot(loadEpoch: epoch, seekGeneration: generation, itemSeconds: seconds, isPlaying: true,
+  private func snapshot(_ seconds: Double, generation: Int = 1, epoch: Int = 1, playing: Bool = true) -> PlaybackSnapshot {
+    PlaybackSnapshot(loadEpoch: epoch, seekGeneration: generation, itemSeconds: seconds, isPlaying: playing,
                      files: [.front: url], cameraDurations: [.front: 60], cameraFrameRates: [.front: 30])
   }
 
@@ -117,6 +117,22 @@ struct PreviewFailedReaderTests {
     #expect(decoder.repositions == [1, 5])
     #expect(cache.frame(for: .front, snapshot: snapshot(6, generation: 2), onReady: {}) == nil)
     #expect(cache.previewState(for: .front, snapshot: snapshot(6, generation: 2)) == .failed)
+  }
+
+  @Test func pausingAndResumingTriesAgainWithoutASeek() throws {
+    let (cache, decoder) = try makeCache()
+    playIntoFailure(cache, decoder)
+    #expect(cache.previewState(for: .front, snapshot: snapshot(2.3)) == .failed)
+
+    decoder.failsAt = nil
+    _ = cache.frame(for: .front, snapshot: snapshot(2.3, playing: false), onReady: {})
+    _ = cache.frame(for: .front, snapshot: snapshot(2.4), onReady: {})
+    #expect(decoder.repositions == [1, 2.4])
+    // Well past the grace of the old failure.
+    for seconds in [2.5, 2.9, 3.3] {
+      #expect(cache.frame(for: .front, snapshot: snapshot(seconds), onReady: {}) != nil, "at \(seconds)")
+      #expect(cache.previewState(for: .front, snapshot: snapshot(seconds)) == .live, "at \(seconds)")
+    }
   }
 
   @Test func otherFootageClearsTheFailure() throws {

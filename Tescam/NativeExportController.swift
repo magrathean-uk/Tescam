@@ -296,11 +296,33 @@ final class NativeMovieStaging {
 enum ExportDestinationCheck {
   /// Why the destination can never be used, or nil. Recordings are recognised by
   /// file identity, so another spelling of the path or a link is caught as well.
+  /// A scan leaves out duplicates and other sources are not loaded, so no file with
+  /// a recording's name and no file inside the source is replaced either.
   static func recordingConflict(for request: ExportRequest) -> String? {
     guard let destination = identity(of: request.outputURL) else { return nil }
     let recordings = Set(request.sets.flatMap { $0.files.values } + request.protectedRecordings)
-    guard recordings.contains(where: { identity(of: $0) == destination }) else { return nil }
-    return "The export destination is one of the source recordings. Choose another name."
+    if recordings.contains(where: { identity(of: $0) == destination }) {
+      return "The export destination is one of the source recordings. Choose another name."
+    }
+    guard request.replacesExistingFile else { return nil }
+    if ClipIndexer.isRecordingName(request.outputURL.lastPathComponent) {
+      return "The file to replace has the name of a recording. Choose another name."
+    }
+    if isInside(request.evidenceSourceRoots, file: request.outputURL) {
+      return "The file to replace is in the folder of the source recordings. Choose another name or folder."
+    }
+    return nil
+  }
+
+  private static func isInside(_ roots: [URL], file: URL) -> Bool {
+    let folders = roots.compactMap { identity(of: $0) }
+    var path = file.deletingLastPathComponent().resolvingSymlinksInPath().path
+    while true {
+      if let folder = identity(of: URL(fileURLWithPath: path)), folders.contains(folder) { return true }
+      let parent = (path as NSString).deletingLastPathComponent
+      if parent == path || parent.isEmpty { return false }
+      path = parent
+    }
   }
 
   /// Stops an export before rendering when its destination is taken and the user

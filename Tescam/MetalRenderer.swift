@@ -338,6 +338,12 @@ final class PreviewFrameCache: PreviewFrameCaching {
     } else {
       lastLinearTime[camera] = nil
       catchUps[camera] = nil
+      // Playback that resumes here starts a new reader, so the failure of the
+      // old one says nothing about it. At rest the exact path decides.
+      linearStart[camera] = nil
+      cacheLock.lock()
+      readerFailures[camera] = nil
+      cacheLock.unlock()
       // Just paused, no seek since: the frame playback left on screen stays up
       // while the exact sample is decoded, instead of a black flash.
       if !snapshot.isPlaying, playedGeneration[camera] == snapshot.seekGeneration {
@@ -420,7 +426,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
       duration: snapshot.cameraDurations[camera],
       streamEnd: endedAt
     )
-    if state == .live, let failure, failure.path == url.path, failure.generation == snapshot.seekGeneration,
+    if state == .live, snapshot.isPlaying, let failure, failure.path == url.path, failure.generation == snapshot.seekGeneration,
        seconds >= failure.at + CameraPreviewState.normalEndGrace {
       return .failed
     }
@@ -931,11 +937,12 @@ final class SequentialCameraDecoder: SequentialDecoding {
   }
 
   /// True when the stream has no newer sample for `target` than the published
-  /// one: that frame is then right, however long ago it began.
+  /// one, or the reader already holds that sample: the published frame is then
+  /// right or about to be replaced, however long ago it began.
   func isUpToDate(at target: Double) -> Bool {
     lock.lock(); defer { lock.unlock() }
     guard current != nil, let nextSampleTime else { return false }
-    return target < nextSampleTime
+    return !PreviewFrameTiming.isTooFarBehind(frameTime: nextSampleTime, target: target)
   }
 
   /// Point the reader at `seconds` in `url` for the playback that follows a
@@ -1017,8 +1024,9 @@ final class SequentialCameraDecoder: SequentialDecoding {
         guard let sample else {
           // EOF or a read error: remember where the stream stopped so the
           // cache labels the cell instead of holding this frame forever.
-          if reader.status == .completed, let last = lastPTS {
-            setTail(.ended(at: last + interval), url: url, generation: startedGeneration)
+          // Without a sample the reader was started past the real end.
+          if reader.status == .completed {
+            setTail(.ended(at: lastPTS.map { $0 + interval } ?? startSeconds), url: url, generation: startedGeneration)
           } else if reader.status == .failed {
             setTail(.failed(at: lastPTS.map { $0 + interval } ?? startSeconds), url: url, generation: startedGeneration)
           }

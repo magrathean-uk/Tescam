@@ -67,6 +67,19 @@ struct TelemetryParserTests {
     #expect(frames.allSatisfy { $0.isTimeEstimated == !hasIndex })
   }
 
+  /// 200,000 readings are more than an hour and a half; more would only fill the memory.
+  @Test(arguments: [true, false])
+  func aClipWithTooManyReadingsIsRefused(hasIndex: Bool) throws {
+    let pair = [Clip.telemetry(sequence: 1), Clip.picture()]
+    func clip(readings: Int) -> Data {
+      let units = Array(repeating: pair, count: readings).flatMap { $0 }
+      return hasIndex ? Clip.timed(durations: [(4, 1_000)], units: units) : Clip.mediaData(units)
+    }
+
+    #expect(try TelemetryParser.parseTimeline(data: clip(readings: 200_000)).frames.count == 200_000)
+    #expect(throws: (any Error).self) { try TelemetryParser.parseTimeline(data: clip(readings: 200_001)) }
+  }
+
   /// Each of these files used to end the process. An error is as good as a timeline.
   @Test func filesThatStoppedTheParserGiveAnErrorOrATimeline() throws {
     var root = URL(fileURLWithPath: #filePath)

@@ -329,7 +329,7 @@ private enum FrameNumberedClip {
       .first { FileManager.default.isExecutableFile(atPath: $0.path) }
   }
 
-  static func make(at url: URL, seconds: Int, offset: Int) throws -> Bool {
+  static func make(at url: URL, seconds: Int, offset: Int, indexFirst: Bool = false) throws -> Bool {
     guard let ffmpeg = ffmpegURL() else { return false }
     var filters: [String] = []
     for bit in 0..<bits {
@@ -340,8 +340,8 @@ private enum FrameNumberedClip {
     process.arguments = [
       "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=256x144:r=30:d=\(seconds)",
       "-vf", filters.joined(separator: ","), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8",
-      "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0", url.path
-    ]
+      "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0"
+    ] + (indexFirst ? ["-movflags", "+faststart"] : []) + [url.path]
     try process.run()
     process.waitUntilExit()
     return process.terminationStatus == 0 && FileManager.default.fileExists(atPath: url.path)
@@ -413,6 +413,33 @@ struct PreviewFrameCacheSettlingTests {
   private func requireCache() throws -> PreviewFrameCache {
     let device = try #require(MTLCreateSystemDefaultDevice())
     return PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil)
+  }
+
+  /// The index of a cut clip still promises its full length, so a slow camera can be sent past the real end.
+  @Test func aReaderStartedPastTheRealEndOfACutClipSaysSo() async throws {
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    let url = dir.url.appendingPathComponent("cut.mp4")
+    guard try FrameNumberedClip.make(at: url, seconds: 8, offset: 0, indexFirst: true) else {
+      Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return
+    }
+    let whole = try Data(contentsOf: url)
+    let pictures = try #require(whole.range(of: Data("mdat".utf8))).upperBound
+    try whole.prefix(pictures + (whole.count - pictures) / 4).write(to: url)
+
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    var textureCache: CVMetalTextureCache?
+    CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
+    let decoder = SequentialCameraDecoder(textureCache: try #require(textureCache))
+    defer { decoder.tearDown() }
+    decoder.reposition(url: url, at: 6)
+    var tail: SequentialCameraDecoder.Tail?
+    for step in 0..<200 where tail == nil {
+      _ = decoder.requestFrame(url: url, at: 6 + Double(step) * 0.005, interval: 1.0 / 30.0, onReady: {})
+      try await Task.sleep(nanoseconds: 20_000_000)
+      tail = decoder.tail(for: url)
+    }
+    #expect(tail == .ended(at: 6) || tail == .failed(at: 6), "\(String(describing: tail))")
   }
 
   @Test func backwardSeekSettlesOnTheSampleCoveringTheTargetForEveryCamera() async throws {

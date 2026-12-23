@@ -90,6 +90,28 @@ struct ExportPublicationTests {
     #expect(try Data(contentsOf: clip) == old)
   }
 
+  /// A scan keeps one copy of a duplicate, so the loaded clips do not name every recording.
+  @Test func recordingsThatAreNotLoadedAreNotReplacedEither() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let source = root.url.appendingPathComponent("source", isDirectory: true)
+    let event = source.appendingPathComponent("SavedClips/2026-01-01_12-05-00", isDirectory: true)
+    try FileManager.default.createDirectory(at: event, withIntermediateDirectories: true)
+    let duplicate = root.url.appendingPathComponent("2026-01-01_12-00-00-front.mp4")
+    let eventMovie = event.appendingPathComponent("event.mp4")
+    for file in [duplicate, eventMovie] {
+      try old.write(to: file)
+      let controller = NativeExportController()
+      controller.export(request: request(output: file, roots: [source], replaces: true))
+      #expect(controller.currentJob?.isBlocked == true, "\(file.lastPathComponent)")
+      #expect(try Data(contentsOf: file) == old)
+    }
+
+    let ordinary = root.url.appendingPathComponent("movie.mov")
+    try old.write(to: ordinary)
+    #expect(ExportDestinationCheck.recordingConflict(for: request(output: ordinary, roots: [source], replaces: true)) == nil)
+  }
+
   @Test func aStoppedExportNeverReplacesTheOldFile() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }

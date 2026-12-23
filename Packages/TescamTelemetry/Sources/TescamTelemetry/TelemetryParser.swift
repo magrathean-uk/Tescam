@@ -223,6 +223,8 @@ nonisolated private final class DashcamMP4 {
   private static let telemetryUnitType: UInt8 = 6
   /// A telemetry unit is a few hundred bytes. A larger one is refused before it is copied.
   private static let maxTelemetryUnitBytes = 64 * 1024
+  /// A one-minute clip has about 2,200 readings. A file with this many is refused.
+  private static let maxFrames = 200_000
   private let data: Data
 
   init(data: Data) {
@@ -232,7 +234,7 @@ nonisolated private final class DashcamMP4 {
   func parseSeiFrames() throws -> [TelemetryFrame] {
     let mdat = try findMdat()
     guard let config = try? getConfig() else {
-      return parseUntimedSeiFrames(in: mdat)
+      return try parseUntimedSeiFrames(in: mdat)
     }
     var frames: [TelemetryFrame] = []
     frames.reserveCapacity(1024)
@@ -256,6 +258,7 @@ nonisolated private final class DashcamMP4 {
       } else if type == 5 || type == 1 {
         let duration = (frameIndex < config.durations.count) ? config.durations[frameIndex] : 33.333
         if let sei = pendingSei, currentTime.isFinite {
+          try requireRoom(for: frames)
           frames.append(TelemetryFrame(timestampMs: currentTime, sei: sei))
         }
         currentTime += duration
@@ -269,7 +272,13 @@ nonisolated private final class DashcamMP4 {
     return frames
   }
 
-  private func parseUntimedSeiFrames(in mdat: (offset: Int, size: Int)) -> [TelemetryFrame] {
+  private func requireRoom(for frames: [TelemetryFrame]) throws {
+    guard frames.count < Self.maxFrames else {
+      throw NSError(domain: "DashcamMP4", code: 3, userInfo: [NSLocalizedDescriptionKey: "Too many telemetry readings for one clip"])
+    }
+  }
+
+  private func parseUntimedSeiFrames(in mdat: (offset: Int, size: Int)) throws -> [TelemetryFrame] {
     var frames: [TelemetryFrame] = []
     var cursor = mdat.offset
     let end = mdat.offset + mdat.size
@@ -282,6 +291,7 @@ nonisolated private final class DashcamMP4 {
 
       guard let header = try? readUInt8(at: cursor) else { break }
       if header & 0x1F == Self.telemetryUnitType, let sei = decodeSei(at: cursor, length: len) {
+        try requireRoom(for: frames)
         let timestampMs = Double(frames.count) * 33.333
         frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
       }
