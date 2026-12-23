@@ -195,7 +195,8 @@ final class ClipIndexer {
           duplicateTimestampCount: duplicateTimestampCount,
           overlapMinuteCount: overlapMinuteCount
         ),
-        timeZone: timeZone
+        timeZone: timeZone,
+        events: TelemetryProcessor.buildEventSummaries(recordings: clipURLs, sets: sets, timeZone: timeZone)
       )
     }
   }

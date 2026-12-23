@@ -211,12 +211,13 @@ struct ExportStore {
     sets: [ClipSet],
     preset: ExportPreset,
     trimStartDate: Date,
-    trimEndDate: Date
+    trimEndDate: Date,
+    timeZone: TimeZone
   ) -> String {
     guard !sets.isEmpty else {
       return "tescam_\(preset.outputLabel).\(preset.defaultExtension)"
     }
-    let suffix = "\(filenameStamp(trimStartDate))_to_\(filenameStamp(trimEndDate))"
+    let suffix = "\(filenameStamp(trimStartDate, timeZone))_to_\(filenameStamp(trimEndDate, timeZone))"
     return "tescam_\(suffix)_\(preset.outputLabel).\(preset.defaultExtension)"
   }
 
@@ -280,7 +281,8 @@ struct ExportStore {
           sets: sets,
           preset: preset,
           trimStartDate: trimStartDate,
-          trimEndDate: trimEndDate
+          trimEndDate: trimEndDate,
+          timeZone: evidenceTimeZone
         ),
         preset: preset
       ),
@@ -331,9 +333,8 @@ struct ExportStore {
     return fallback
   }
 
-  private func filenameStamp(_ date: Date) -> String {
-    TescamFormatters.fullDateTime
-      .string(from: date)
+  private func filenameStamp(_ date: Date, _ timeZone: TimeZone) -> String {
+    ClockText.timeOfDay(date, timeZone: timeZone, withDate: true)
       .replacingOccurrences(of: ":", with: "-")
       .replacingOccurrences(of: " ", with: "_")
   }
@@ -817,7 +818,7 @@ final class AppState: ObservableObject {
           self.selectedExportCameras = Set(self.camerasDetected)
           self.healthSummary = self.buildHealthSummary(from: index.sets)
           self.clipHealthFacts = self.buildClipHealthFacts(from: index.sets)
-          self.eventSummaries = self.buildEventSummaries(from: index.sets)
+          self.eventSummaries = index.events
           self.duplicateSummary = index.duplicateSummary
           if keepingRememberedSources {
             // The report stays until the missing folder is back or another source is chosen.
@@ -840,6 +841,10 @@ final class AppState: ObservableObject {
             "index ready: sets=\(index.sets.count) cameras=\(self.camerasDetected.map { $0.rawValue }.joined(separator: ",")) profile=\(index.layoutProfile.rawValue) clock jumps=\(self.clockCoverage.jumps.count)",
             category: "index"
           )
+          let unreadableEventFiles = index.events.filter(\.isEventFileUnreadable).count
+          if unreadableEventFiles > 0 {
+            self.debug("event files that could not be read: \(unreadableEventFiles)", category: "event")
+          }
         case .failure(let error):
           self.sourceStore.endScanAccess(scanAccess)
           self.isIndexing = false
@@ -914,12 +919,11 @@ final class AppState: ObservableObject {
   /// highlight, row activation, playback and the previous/next commands read this.
   var eventTriggers: EventTriggerTable {
     derived.triggerTable(for: eventSummaries, revision: eventsRevision, timelineRevision: clipSetsRevision) { events in
-      EventTriggerTable.build(
-        events: events,
-        totalDuration: totalDuration,
-        folderStart: { clipStartOffset(at: $0) },
-        seconds: { globalSeconds(for: $0) }
-      )
+      EventTriggerTable.build(events: events) { index in
+        clipSets[safe: index].map {
+          EventTrigger.Clip(timelineStart: clipStartOffset(at: index), date: $0.date, duration: $0.duration)
+        }
+      }
     }
   }
 
@@ -950,6 +954,15 @@ final class AppState: ObservableObject {
   func jumpToNextEvent(direction: Int = 1) {
     guard let target = eventTarget(direction: direction) else { return }
     jumpToEvent(target)
+  }
+
+  /// Puts the footage around an event's trigger in the export range; the trim
+  /// controls can still change it. Nothing happens without an event.
+  func selectEventRange(_ event: TescamEventSummary?) {
+    guard let event, let seconds = eventTriggers.seconds(for: event) else { return }
+    let range = EventTrigger.exportRange(around: seconds, totalDuration: totalDuration, jumps: clockCoverage.jumps)
+    setTrimRange(startSeconds: range.start, endSeconds: range.end)
+    trimEditMessage = nil
   }
 
   func restart() {
@@ -1305,17 +1318,17 @@ final class AppState: ObservableObject {
   var filteredEventSummaries: [TescamEventSummary] {
     derived.filteredEvents(
       eventSummaries,
-      key: EventFilterKey(revision: eventsRevision, query: eventSearchText, reason: eventReasonFilter, mode: eventSortMode)
+      key: EventFilterKey(revision: eventsRevision, query: eventSearchText, reason: eventReasonFilter, mode: eventSortMode, timeZone: indexTimeZone)
     )
   }
 
   var scanDateRangeSummary: String {
     guard let minDate, let maxDate else { return "Detecting date range" }
-    return "\(formatShortDate(minDate)) – \(formatShortDate(maxDate))"
+    return SourceText.dateRange(from: minDate, to: maxDate, timeZone: indexTimeZone)
   }
 
   var scanDurationSummary: String {
-    TelemetryProcessor.durationString(seconds: totalDuration)
+    ClockText.duration(totalDuration)
   }
 
   var selectedSetsForExport: [ClipSet] {
@@ -1851,11 +1864,11 @@ final class AppState: ObservableObject {
     if overlayText != overlay { overlayText = overlay }
     let triggers = eventTriggers
     let event = triggers.event(at: globalSeconds)
-    // Two events can share one trigger: keep the one the user picked.
+    // Two events can share one trigger, or lie closer than the tolerance: keep the one the user picked.
     var keepsSelection = false
     if let selected = currentEvent, let event,
        let selectedSeconds = triggers.seconds(for: selected), let eventSeconds = triggers.seconds(for: event) {
-      keepsSelection = abs(selectedSeconds - eventSeconds) < 0.001
+      keepsSelection = abs(selectedSeconds - eventSeconds) < 0.001 || abs(selectedSeconds - globalSeconds) < 0.5
     }
     if !keepsSelection, currentEvent?.id != event?.id { currentEvent = event }
     guard clipIndex != nil else {
@@ -1942,7 +1955,8 @@ final class AppState: ObservableObject {
       sets: clipSets,
       preset: effectiveExportPreset,
       trimStartDate: trimStartDate,
-      trimEndDate: trimEndDate
+      trimEndDate: trimEndDate,
+      timeZone: indexTimeZone
     )
   }
 
@@ -1987,7 +2001,8 @@ final class AppState: ObservableObject {
           sets: request.sets,
           preset: request.preset,
           trimStartDate: request.trimStartDate,
-          trimEndDate: request.trimEndDate
+          trimEndDate: request.trimEndDate,
+          timeZone: request.evidenceTimeZone
         ),
         preset: request.preset
       )
@@ -2120,10 +2135,6 @@ final class AppState: ObservableObject {
 
   private func buildClipHealthFacts(from sets: [ClipSet]) -> [ClipHealthFact] {
     TelemetryProcessor.buildClipHealthFacts(from: sets, layoutProfile: layoutProfile)
-  }
-
-  private func buildEventSummaries(from sets: [ClipSet]) -> [TescamEventSummary] {
-    TelemetryProcessor.buildEventSummaries(from: sets)
   }
 
   private func camerasForCurrentLayout() -> [Camera] {
