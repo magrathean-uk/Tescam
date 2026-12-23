@@ -47,7 +47,18 @@ Inspect the resulting fixture changes. Fixture parity, native tests and a succes
 
 ## Native app
 
-Use Xcode on macOS. Both native scripts source `TESCAM_BUILD_ENV` when set. Otherwise they check for `build-env.sh` in `BOLYKI_SOURCE_ROOT` (default `~/dev/source`), then `~/dev/machine/bin`. Set `XCODE_DERIVED_DATA_PATH` or `TESCAM_DERIVED_DATA` to a routed build location. On the managed Mac, use the existing Xcode gate for builds and tests.
+Use Xcode on macOS. A clean checkout needs no other setup:
+
+```sh
+TESCAM_NO_SIGNING=1 script/test_native.sh
+TESCAM_NO_SIGNING=1 script/build_and_run.sh
+```
+
+`TESCAM_NO_SIGNING=1` turns signing off with the same build settings as the native workflow. Leave it out to sign with the project's team. An unsigned build has no sandbox entitlements, so it does not establish signed-app behaviour.
+
+Both native scripts source `TESCAM_BUILD_ENV` when set, and stop if that file does not exist. Otherwise they source `build-env.sh` from `BOLYKI_SOURCE_ROOT` (default `~/dev/source`), then `~/dev/machine/bin`, when one exists. Build output goes to `TESCAM_DERIVED_DATA`, then a folder inside `XCODE_DERIVED_DATA_PATH`, then a folder inside `build/`, which Git ignores.
+
+On the managed Mac, set a routed build location and use the existing Xcode gate for builds and tests. `hostload` is a tool on that Mac, not part of this repository:
 
 ```sh
 hostload run --pool xcode --label tescam-tests --strict -- env TESCAM_XCODE_JOBS=4 script/test_native.sh

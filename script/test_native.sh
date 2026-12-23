@@ -47,36 +47,35 @@ resolve_build_env() {
   local installed_env="$HOME/dev/machine/bin/build-env.sh"
   if [[ -f "$installed_env" ]]; then
     printf '%s\n' "$installed_env"
-    return 0
   fi
-
-  cat >&2 <<EOM
-Missing build environment script.
-Set TESCAM_BUILD_ENV to a valid build-env.sh. Checked $default_env and $installed_env.
-EOM
-  return 1
+  return 0
 }
 
+# The environment script is optional: a clean checkout builds without one.
 BUILD_ENV_SCRIPT="$(resolve_build_env)"
-# shellcheck disable=SC1090
-source "$BUILD_ENV_SCRIPT"
+if [[ -n "$BUILD_ENV_SCRIPT" ]]; then
+  # shellcheck disable=SC1090
+  source "$BUILD_ENV_SCRIPT"
+fi
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "xcodebuild was not found. Run this script on macOS with Xcode command line tools installed." >&2
   exit 1
 fi
 
-if [[ -z "${TESCAM_DERIVED_DATA:-}" && -z "${XCODE_DERIVED_DATA_PATH:-}" ]]; then
-  echo "XCODE_DERIVED_DATA_PATH is not set. Load the routed environment (source ~/dev/machine/env.zsh) or point TESCAM_BUILD_ENV at a build-env.sh that sets it." >&2
-  exit 1
-fi
-
-DERIVED_DATA="${TESCAM_DERIVED_DATA:-$XCODE_DERIVED_DATA_PATH/Tescam-tests}"
+# Without a routed location, use build/, which Git ignores.
+DERIVED_DATA="${TESCAM_DERIVED_DATA:-${XCODE_DERIVED_DATA_PATH:-$ROOT/build}/Tescam-tests}"
 
 # Optional: cap xcodebuild parallelism, e.g. TESCAM_XCODE_JOBS=4.
 JOBS_ARGS=()
 if [[ -n "${TESCAM_XCODE_JOBS:-}" ]]; then
   JOBS_ARGS=(-jobs "$TESCAM_XCODE_JOBS")
+fi
+
+# Optional: TESCAM_NO_SIGNING=1 builds without the maintainers' signing team, as hosted CI does.
+SIGNING_ARGS=()
+if [[ "${TESCAM_NO_SIGNING:-0}" == 1 ]]; then
+  SIGNING_ARGS=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM=)
 fi
 
 xcodebuild \
@@ -89,4 +88,5 @@ xcodebuild \
   -maximum-parallel-testing-workers 1 \
   ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"} \
   "-only-testing:$TEST_SELECTOR" \
+  ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
   test
