@@ -38,8 +38,9 @@ without vendoring their code:
 
 ## Build dependencies
 
-The Xcode project declares no external Swift package or CocoaPods dependencies; the native
-app uses only Apple frameworks (including AVFoundation and Metal). The Python package
+The Xcode project uses three local packages (TescamTelemetry, magrathean-telemetry and
+magrathean-stats) and Apple frameworks (including AVFoundation and Metal). Its only external
+dependency is sentry-cocoa, described below. The Python package
 (`tescam-cli`) declares no runtime dependencies; its build requirements are
 `setuptools>=82.0.1` and `wheel>=0.48.0`. Both are MIT-licensed build tools and are not
 distributed with the package.
@@ -51,7 +52,7 @@ its independence from Tesla, Inc.
 
 ## sentry-cocoa (crash reports)
 
-Used through Magrathean's own magrathean-telemetry package, which pins sentry-cocoa 9.x (9.37.0 when
+Used through Magrathean's own magrathean-telemetry package, which pins sentry-cocoa 9.x (9.38.0 when
 this was written) and links its prebuilt `Sentry` framework. Source: https://github.com/getsentry/sentry-cocoa.
 Licence: MIT, Copyright (c) 2015 Sentry. The framework includes SentryCrash, a modified KSCrash (MIT, Karl
 Stenerud), code derived from YANDEX LLC (MIT) and facebook/fishhook (BSD 3-Clause), and portions under the Apple
