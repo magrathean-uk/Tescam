@@ -824,7 +824,7 @@ private struct IOSWorkspace: View {
       // A finished movie waits in temporary storage until it is saved or shared;
       // closing its sheet must not lose it.
       if !state.exporter.isExporting {
-        ForEach(state.openableExports) { ExportResultRow(state: state, job: $0) }
+        ForEach(state.openableExports) { FinishedVideoRow(state: state, job: $0) }
       }
 
       OriginalClipsControl(state: state)
@@ -2434,7 +2434,7 @@ private struct ExportPlanCaption: View {
 
 /// One finished video of this launch: a tap opens it again to save or share it,
 /// a swipe deletes it.
-private struct ExportResultRow: View {
+private struct FinishedVideoRow: View {
   @ObservedObject var state: AppState
   let job: ExportJobSnapshot
   @State private var asksToDelete = false
