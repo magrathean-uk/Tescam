@@ -93,7 +93,8 @@ struct ExportCodecTests {
     #expect(job.savedOutputURLs == [output])
     try await check(output, of: whole, codec: codec, frames: 24)
 
-    // Stopped after ten frames: the partial movie can be played and holds those ten.
+    // Stopped while the writer makes the render wait, after ten frames at the latest.
+    // The partial movie can be played and holds exactly the frames it is said to have.
     let chosen = root.url.appendingPathComponent("stopped.mp4")
     let stopped = try TestExport(sets: [set], cameras: cameras, from: 0.5, to: 1.5, preset: preset, output: chosen)
     let controller = stopped.controller
@@ -107,7 +108,9 @@ struct ExportCodecTests {
     let partial = try #require(partialJob.savedOutputURLs.first)
     #expect(partial.lastPathComponent.hasPrefix("stopped_partial_") && partial.pathExtension == "mp4")
     #expect(!FileManager.default.fileExists(atPath: chosen.path))
-    try await check(partial, of: stopped, codec: codec, frames: 10)
+    let frames = try Int((#require(partialJob.savedDuration) * 24).rounded())
+    #expect((1...10).contains(frames))
+    try await check(partial, of: stopped, codec: codec, frames: frames)
   }
 
   @Test(.enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder."))

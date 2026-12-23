@@ -273,6 +273,6 @@ struct ExportRunTests {
 
   @Test func theOverdueQuestionSaysWhatIsLost() {
     #expect(ExportQuitPrompt.overdue(movieIsComplete: false).message.contains("the partial video is not saved"))
-    #expect(ExportQuitPrompt.overdue(movieIsComplete: true).message.contains("The movie is complete"))
+    #expect(ExportQuitPrompt.overdue(movieIsComplete: true).message.contains("The video is complete"))
   }
 }

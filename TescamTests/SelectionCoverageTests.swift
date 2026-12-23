@@ -39,9 +39,9 @@ struct SelectionCoverageTests {
   @Test func theCountFollowsTheSelectionAndTheCameras() throws {
     let state = state()
     #expect(state.partialSelectedSetCount == 1)
-    #expect(state.coverageReport.items.map(\.text) == ["1 span is missing a camera"])
+    #expect(state.coverageReport.items.map(\.text) == ["1 clip is missing a camera"])
     let warnings = try planWarnings(of: state)
-    #expect(warnings.contains { $0.hasPrefix("1 selected clip span(s) are missing") })
+    #expect(warnings.contains { $0.hasPrefix("1 selected clip is missing") })
     #expect(warnings.contains("Back camera has no clip: black from 1:00.0 to 2:00.0."))
 
     // The first minute alone is complete.
@@ -60,7 +60,7 @@ struct SelectionCoverageTests {
     let state = state()
     #expect(state.applyTrimEdit(startSeconds: 60, endSeconds: 120))
     #expect(state.partialSelectedSetCount == 1)
-    #expect(state.coverageReport.warningLine == "1 span is missing a camera")
+    #expect(state.coverageReport.warningLine == "1 clip is missing a camera")
     #expect(try planWarnings(of: state).contains("Back camera has no clip: black from 0:00.0 to 1:00.0."))
   }
 

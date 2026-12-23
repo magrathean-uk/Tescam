@@ -29,7 +29,7 @@ struct ExportWriteFailureTests {
     #expect(job.failureReason == reason)
     #expect(job.presentation.title == "Export Failed")
     #expect(job.presentation.detail.contains(reason))
-    #expect(job.presentation.detail.hasSuffix("No movie was saved."))
+    #expect(job.presentation.detail.hasSuffix("No video was saved."))
     #expect(!job.canRevealOutput && job.savedOutputURLs.isEmpty)
     #expect(try files() == before, "neither a movie nor a staging folder is left")
 
