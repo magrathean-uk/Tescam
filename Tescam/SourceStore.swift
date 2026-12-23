@@ -105,6 +105,7 @@ final class SourceStore {
   /// remembered folders may hold a clip that stops it.
   let stoppedWhileOpening: Bool
   private var isOpening = false
+  private var hasOpened = false
 
   /// Notes that a source is being opened. The note outlives a crash.
   func beginOpening() {
@@ -113,12 +114,32 @@ final class SourceStore {
     userDefaults.synchronize() // The next step may be the one that stops the app.
   }
 
-  /// Removes the note of this launch. A note left by an earlier one stays until
-  /// a source has opened, so the folder is not tried again at every other launch.
+  /// A source has opened: removes the note.
   func finishOpening() {
     guard isOpening else { return }
+    hasOpened = true
     isOpening = false
     userDefaults.removeObject(forKey: openingKey)
+  }
+
+  /// The opening was given up or failed: removes the note of this launch. A note
+  /// left by an earlier one stays until a source has opened, so the folder is not
+  /// tried again at every other launch.
+  func abandonOpening() {
+    guard isOpening else { return }
+    isOpening = false
+    if !stoppedWhileOpening || hasOpened { userDefaults.removeObject(forKey: openingKey) }
+  }
+
+  /// In the background the system may end the app at any time, which is no crash.
+  func setInBackground(_ isInBackground: Bool) {
+    guard isOpening else { return }
+    if !isInBackground {
+      userDefaults.set(true, forKey: openingKey)
+    } else if !stoppedWhileOpening || hasOpened {
+      userDefaults.removeObject(forKey: openingKey)
+    }
+    userDefaults.synchronize()
   }
 
   /// Persists security-scoped bookmarks for the supplied URLs so they can be

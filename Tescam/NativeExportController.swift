@@ -235,12 +235,13 @@ final class NativeMovieStaging {
   /// Publishes the movie of a stopped export as `name`, beside the chosen place.
   /// Where the save panel granted only the chosen name, the movie goes there and
   /// `isNamed` is false. It never replaces a file, whatever the user agreed to
-  /// for the whole movie.
-  func publishPartial(named name: String) throws -> (url: URL, isNamed: Bool) {
+  /// for the whole movie: with that name taken it stays where it was rendered,
+  /// until it is given a place of its own.
+  func publishPartial(named name: String) -> (url: URL, isNamed: Bool) {
     movieFinished = true
     let renamed = destination.deletingLastPathComponent().appendingPathComponent(name)
     if let url = try? publishWithoutReplacing(at: renamed) { return (url, true) }
-    return (try publishWithoutReplacing(at: destination), false)
+    return ((try? publishWithoutReplacing(at: destination)) ?? movieURL, false)
   }
 
   private func publishWithoutReplacing(at url: URL) throws -> URL {
@@ -1641,16 +1642,7 @@ final class NativeExportController: ObservableObject {
       end: last.set?.date.addingTimeInterval(last.localSeconds) ?? plan.trimStartDate.addingTimeInterval(savedDuration),
       timeZone: plan.evidenceTimeZone
     )
-    let partial: (url: URL, isNamed: Bool)
-    do {
-      partial = try staging.publishPartial(named: name)
-    } catch {
-      let kept = "The partial movie was kept at \(staging.movieURL.path)."
-      if let failure {
-        throw ExportError.keptElsewhere(url: staging.movieURL, detail: "\(failure)\n\(kept)")
-      }
-      throw ExportError.partialNotSaved("\(error.localizedDescription)\n\(kept)")
-    }
+    let partial = staging.publishPartial(named: name)
     staging.cleanup()
     try? fm.removeItem(at: tempRoot)
     let losses = logSourceLosses(stats, movieSeconds: savedDuration)

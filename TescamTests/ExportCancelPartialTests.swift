@@ -155,10 +155,26 @@ struct ExportCancelPartialTests {
       URL(fileURLWithPath: target).lastPathComponent == "chosen.mov" ? ExclusiveMove.kernelRename(source, target) : EPERM
     })
     try Data("movie".utf8).write(to: staging.movieURL)
-    let result = try staging.publishPartial(named: "chosen_partial.mov")
+    let result = staging.publishPartial(named: "chosen_partial.mov")
     staging.cleanup()
     #expect(result.url == chosen)
     #expect(!result.isNamed)
     #expect(try Data(contentsOf: chosen) == Data("movie".utf8))
+  }
+
+  @Test func aPartialNeverReplacesTheChosenFileAndIsNotLost() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let chosen = root.url.appendingPathComponent("chosen.mov")
+    try Data("old movie".utf8).write(to: chosen)
+    let staging = try NativeMovieStaging(destination: chosen, exclusiveRename: { source, target in
+      URL(fileURLWithPath: target).lastPathComponent == "chosen.mov" ? ExclusiveMove.kernelRename(source, target) : EPERM
+    })
+    try Data("movie".utf8).write(to: staging.movieURL)
+    let result = staging.publishPartial(named: "chosen_partial.mov")
+    staging.cleanup()
+    #expect(!result.isNamed)
+    #expect(try Data(contentsOf: result.url) == Data("movie".utf8))
+    #expect(try Data(contentsOf: chosen) == Data("old movie".utf8))
   }
 }

@@ -21,7 +21,7 @@ Sorted keys, two-space indent, trailing newline. Only `exported_at` differs betw
 | `passages` | what the movie shows, in movie order: `clip` (its identifier, the time in the file name), `clip_start_utc`, `clip_start_local`, `in_seconds` and `out_seconds` in that clip, `start_local`, `end_local`, `movie_start_seconds` |
 | `clock_jumps` | where the movie skips more than one second that no clip covers: `movie_seconds`, `skipped_seconds`, `last_covered_utc`, `last_covered_local`, `next_start_utc`, `next_start_local`. Empty when nothing is missing. The export log lists the same jumps |
 | `cameras` | cameras enabled for the export, sorted. Not all of them need to be in the movie |
-| `cameras_in_movie` | cameras the export read pictures from |
+| `cameras_in_movie` | cameras the export read pictures from; one whose every clip was unreadable is black throughout and only in `missing_footage` |
 | `cameras_left_out_by_layout` | cameras that were recorded and enabled, but have no cell in the layout and were not shown |
 | `cameras_switched_off` | cameras that were recorded in the exported clips, but switched off by the user |
 | `export` | `preset`, `preset_name`, `codec` (`hevc`, `h264`, `prores_422_hq`, `passthrough`), `layout`, `six_camera_grid`, `canvas` (`width`, `height`), `camera_cuts`, `overlays` (HUD, route map, privacy mask, report, screenshot) |

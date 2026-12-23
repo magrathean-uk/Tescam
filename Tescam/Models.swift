@@ -2363,7 +2363,11 @@ extension ExportJobSnapshot {
     var partialNote: String {
       guard let savedDuration else { return "" }
       var note = " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
-      if suggestedPartialName != nil { note += " Its name still gives the whole selection, so rename it before you pass it on." }
+      if suggestedPartialName != nil {
+        note += outputURL.deletingLastPathComponent().path == request.outputURL.deletingLastPathComponent().path
+          ? " Its name still gives the whole selection, so rename it before you pass it on."
+          : " There was no free name for it at the chosen place, so it is in a temporary folder. Move it to keep it."
+      }
       return note
     }
     let confirmedInFiles: Bool = {

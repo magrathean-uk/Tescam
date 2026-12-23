@@ -511,9 +511,14 @@ struct SourceRestorationAndReplacementTests {
     state.shutdownForTermination()
     #expect(makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
 
+    // Trying again and giving up opens nothing, so the folders still do not count as safe.
+    state.retryRestoration()
+    state.cancelScan()
+    #expect(makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
+
     // Opened by hand, the first clip and its telemetry are read and the folders count as safe.
     state.retryRestoration()
-    runs.completions[1](.success(index(drives.front, date: 100)))
+    runs.completions[2](.success(index(drives.front, date: 100)))
     var isUnfinished = true
     for _ in 0..<100 where isUnfinished {
       try await Task.sleep(for: .milliseconds(100))
@@ -521,6 +526,19 @@ struct SourceRestorationAndReplacementTests {
     }
     #expect(!isUnfinished)
     #expect(state.restorationReport == nil)
+  }
+
+  @Test func anAppThatEndsInTheBackgroundDidNotStopWhileOpening() throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    state.restoreLastSourcesAtLaunch()
+    state.sceneMoved(toBackground: true)
+    #expect(!makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
+    state.sceneMoved(toBackground: false)
+    #expect(makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
+    state.cancelScan()
   }
 
   @Test func aCancelledOrReplacedScanReachesNobody() async throws {

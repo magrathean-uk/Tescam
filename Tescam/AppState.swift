@@ -770,7 +770,7 @@ final class AppState: ObservableObject {
   private func stopScan() {
     activeScan?.cancel()
     activeScan = nil
-    sourceStore.finishOpening()
+    sourceStore.abandonOpening()
     scanStatus.progress = nil
     isIndexing = false
     indexStatus = clipSets.isEmpty ? "" : "Ready"
@@ -923,7 +923,7 @@ final class AppState: ObservableObject {
           }
         case .failure(let error):
           self.sourceStore.endScanAccess(scanAccess)
-          self.sourceStore.finishOpening()
+          self.sourceStore.abandonOpening()
           self.isIndexing = false
           self.indexStatus = self.clipSets.isEmpty ? "" : "Ready"
           let names = normalizedSources.map(\.lastPathComponent)
@@ -1954,7 +1954,7 @@ final class AppState: ObservableObject {
   private func loadTelemetry(for set: ClipSet?) {
     guard showsVehicleReadings else {
       clearTelemetry()
-      // Nothing of the clip is read here, so its first picture alone decides.
+      // Nothing of the clip is read here, only its first picture.
       if set != nil { finishOpening(of: telemetryLoadToken) }
       return
     }
@@ -2004,8 +2004,8 @@ final class AppState: ObservableObject {
   }
 
   /// The clip is open and its telemetry, where it is shown, has been read. After a
-  /// moment for its first picture the source counts as opened, and the next launch
-  /// may open it again.
+  /// moment, in which its first picture is normally decoded, the source counts as
+  /// opened, and the next launch may open it again.
   private func finishOpening(of loadToken: Int) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
       guard let self, self.telemetryLoadToken == loadToken else { return }
@@ -2080,6 +2080,10 @@ final class AppState: ObservableObject {
       debug("could not refresh \(restoration.failedRefreshCount) outdated folder bookmark(s)", category: "index")
     }
     return restoration
+  }
+
+  func sceneMoved(toBackground isInBackground: Bool) {
+    sourceStore.setInBackground(isInBackground)
   }
 
   /// Opens the remembered folders without being asked, unless the app stopped while

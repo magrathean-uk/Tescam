@@ -1270,7 +1270,10 @@ nonisolated enum EvidenceExporter {
 
       let recorded = Set(input.sets.flatMap { $0.files.keys })
       let enabled = Set(input.cameras)
-      let shown = Set(usage.entries.map(\.camera))
+      // A camera whose every clip was unreadable was black throughout.
+      let shown = Set(usage.entries.filter { entry in
+        !input.sets.contains { $0.files[entry.camera] == entry.url && $0.unreadableCameras.contains(entry.camera) }
+      }.map(\.camera))
       let leftOut = input.layoutCameras.map { recorded.intersection(enabled).subtracting($0).subtracting(shown) } ?? []
       func names(_ cameras: Set<Camera>) -> [String] { cameras.map(\.rawValue).sorted() }
       let telemetryFiles: String
