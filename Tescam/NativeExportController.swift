@@ -2090,11 +2090,21 @@ private struct TimelineFrameLayout {
     // an oversized canvas. With no exported camera present, every recording counts.
     let exported = enabledCameras.intersection(present)
     let sizing = exported.isEmpty ? present : exported
+    var sizes = probe.naturalSizes(for: Camera.mixedOrder.filter { sizing.contains($0) })
+    // The layout gives a camera of unknown size the largest known one. A camera
+    // switched off therefore keeps its own size, cut to the largest exported
+    // one: its black cell can shrink the canvas but never enlarge it.
+    if let maxWidth = sizes.values.map(\.width).max(), let maxHeight = sizes.values.map(\.height).max() {
+      let switchedOff = Camera.mixedOrder.filter { present.contains($0) && !sizing.contains($0) }
+      for (camera, size) in probe.naturalSizes(for: switchedOff) {
+        sizes[camera] = CGSize(width: min(size.width, maxWidth), height: min(size.height, maxHeight))
+      }
+    }
     let plan = CameraLayoutPlan.build(
       requestedProfile: requestedProfile,
       detectedCameras: present,
       enabledCameras: enabledCameras,
-      naturalSizes: probe.naturalSizes(for: Camera.mixedOrder.filter { sizing.contains($0) })
+      naturalSizes: sizes
     )
     let sizedCells = plan.renderOrder.filter { sizing.contains($0) }
 
@@ -2915,6 +2925,22 @@ nonisolated enum ExportMemoryPolicy {
   static let poolAllocationThreshold = 12
 }
 
+/// How long the render has waited for a frame buffer. Only time spent polling
+/// counts: a computer that slept or an app that was suspended during one pause
+/// adds at most `longestPause`, so it cannot use up the limit.
+nonisolated struct FrameBufferWait: Equatable {
+  static let limit: TimeInterval = 60
+  static let longestPause: TimeInterval = 1
+
+  private(set) var waited: TimeInterval = 0
+
+  var isExhausted: Bool { waited >= Self.limit }
+
+  mutating func record(_ pause: TimeInterval) {
+    waited += min(max(0, pause), Self.longestPause)
+  }
+}
+
 /// Counters for one export, used for the log and for tests.
 /// A camera clip that stopped covering the export before it should have (#13).
 nonisolated struct ExportSourceLossRecord: Equatable {
@@ -3078,7 +3104,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       let auxiliary = [
         kCVPixelBufferPoolAllocationThresholdKey as String: ExportMemoryPolicy.poolAllocationThreshold
       ] as CFDictionary
-      let deadline = ContinuousClock.now + .seconds(60)
+      var wait = FrameBufferWait()
       var announcedWait = false
       repeat {
         if faults.withholdPoolBuffers {
@@ -3088,10 +3114,17 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         }
         if status != kCVReturnWouldExceedAllocationThreshold { break }
         if shouldCancel() { throw NativeMovieWriter.Cancelled() }
+        // Checked after asking the pool, so it is always asked once more after
+        // the last pause.
+        if wait.isExhausted {
+          throw NSError(domain: "Tescam", code: 1, userInfo: [NSLocalizedDescriptionKey: "The video encoder stopped responding and released no frame buffer."])
+        }
         if !announcedWait { announcedWait = true; faults.onPoolWait?() }
         stats.poolWaits += 1
+        let pauseStarted = ProcessInfo.processInfo.systemUptime
         Thread.sleep(forTimeInterval: 0.002)
-      } while ContinuousClock.now < deadline
+        wait.record(ProcessInfo.processInfo.systemUptime - pauseStarted)
+      } while true
     } else {
       status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
     }

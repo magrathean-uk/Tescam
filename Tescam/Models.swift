@@ -85,11 +85,14 @@ nonisolated enum CameraPreviewState: Equatable {
   case unreadable
   /// The clip probed fine but this sample could not be decoded.
   case failed
+  /// Decoding fell too far behind the playback clock; the reader is skipping ahead.
+  case catchingUp
 
   /// Short, system-styled text for the cell; nil when nothing needs explaining.
   var label: String? {
     switch self {
     case .live: return nil
+    case .catchingUp: return "Catching up"
     case .absent: return "No footage"
     case .ended: return "Clip ended"
     case .unreadable: return "Unreadable clip"

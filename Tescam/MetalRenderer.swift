@@ -124,6 +124,11 @@ final class PreviewFrameCache: PreviewFrameCaching {
   private let metalTextureCache: CVMetalTextureCache?
   private var sequentialDecoders: [Camera: SequentialCameraDecoder] = [:]
   private var lastLinearTime: [Camera: Double] = [:]
+  // Cameras whose reader fell too far behind the clock during linear playback.
+  private var catchUps: [Camera: ReaderCatchUp] = [:]
+  // Seek generation each camera was last played under: until the next seek, a
+  // paused view may keep the frame that playback left on screen.
+  private var playedGeneration: [Camera: Int] = [:]
   private var fallbackGenerators: [URL: PreviewImageGeneratorBox] = [:]
   private var generatorOrder: [URL] = []
   // Bound the per-URL generator dictionary (previously unbounded — one
@@ -229,6 +234,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
     let epoch = snapshot.loadEpoch
     let index = frameIndex(seconds: seconds, interval: interval, duration: heldEnd(camera: camera, snapshot: snapshot, url: url))
     let key = PreviewFrameKey(loadEpoch: epoch, path: url.path, sampleIndex: index)
+    if snapshot.isPlaying { playedGeneration[camera] = snapshot.seekGeneration }
 
     // The frame already on screen is exactly the sample covering this time.
     let shown = shownFrame(for: camera, epoch: epoch, path: url.path)
@@ -268,18 +274,37 @@ final class PreviewFrameCache: PreviewFrameCaching {
         && (seconds - previousLinear!) < 1.0
       lastLinearTime[camera] = seconds
       if isLinearForward {
+        let end = heldEnd(camera: camera, snapshot: snapshot, url: url)
         if let decoded = decoder.requestFrame(url: url, at: seconds, interval: interval, onReady: onReady) {
-          setShown(decoded, camera: camera, epoch: epoch, path: url.path)
-          return decoded
+          if !PreviewFrameTiming.isTooFarBehind(frameTime: decoded.sampleTime, target: seconds) || decoder.isUpToDate(at: seconds) {
+            catchUps[camera]?.frameShown()
+            setShown(decoded, camera: camera, epoch: epoch, path: url.path)
+            return decoded
+          }
+          // This camera decodes slower than the clock runs: show no picture from
+          // another moment, and continue ahead of the clock instead.
+          skipAhead(decoder, camera: camera, url: url, from: seconds, end: end)
+          return nil
         }
         // The decoder is still catching up: a frame behind the target may stay
         // for now, a frame ahead of it never.
         if let shown, PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: shown.frame.sampleTime, target: seconds) {
           return shown.frame
         }
+        if let catchUp = catchUps[camera], catchUp.isWaiting {
+          // Exact decodes for every passing instant would only slow it further.
+          guard catchUp.isOverdue(at: seconds) else { return nil }
+          if catchUp.canExtendLead {
+            skipAhead(decoder, camera: camera, url: url, from: seconds, end: end)
+            return nil
+          }
+          // The reader delivers nothing: the exact path shows or labels the sample.
+          catchUps[camera] = nil
+        }
       } else {
         // New clip / seek / resume: position the reader here for the playback
         // that follows; this instant is served by the exact path below.
+        catchUps[camera] = nil
         decoder.reposition(url: url, at: seconds)
         holdable = shown.flatMap {
           PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: $0.frame.sampleTime, target: seconds) ? $0.frame : nil
@@ -287,6 +312,14 @@ final class PreviewFrameCache: PreviewFrameCaching {
       }
     } else {
       lastLinearTime[camera] = nil
+      catchUps[camera] = nil
+      // Just paused, no seek since: the frame playback left on screen stays up
+      // while the exact sample is decoded, instead of a black flash.
+      if !snapshot.isPlaying, playedGeneration[camera] == snapshot.seekGeneration {
+        holdable = shown.flatMap {
+          PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: $0.frame.sampleTime, target: seconds) ? $0.frame : nil
+        }
+      }
     }
 
     if let cached = cachedFrame(for: key) {
@@ -311,18 +344,29 @@ final class PreviewFrameCache: PreviewFrameCaching {
     }
 
     queuePreviewDecode(camera: camera, request: DecodeRequest(key: key, url: url, interval: interval, maxSize: decodeBound, onReady: onReady))
-    // Pending: nothing wrong may stand in for the requested sample, except
-    // while a scrub is in flight, where the last frame of this same file and
-    // recording (shownFrame checks both) avoids a black flash on every step.
+    // Pending: nothing wrong may stand in for the requested sample, except the
+    // last played frame around a pause or resume (`holdable`), and while a scrub
+    // is in flight, where the last frame of this same file and recording
+    // (shownFrame checks both) avoids a black flash on every step.
     // Once seeks stop the window lapses and only the covering sample is shown.
     if let holdable { return holdable }
     return scrubbing ? shown?.frame : nil
+  }
+
+  /// Restarts a camera's reader ahead of the clock it could not keep up with.
+  private func skipAhead(_ decoder: SequentialCameraDecoder, camera: Camera, url: URL, from seconds: Double, end: Double?) {
+    var catchUp = catchUps[camera] ?? ReaderCatchUp()
+    if let position = catchUp.skip(from: seconds, end: end) {
+      decoder.reposition(url: url, at: position)
+    }
+    catchUps[camera] = catchUp
   }
 
   func previewState(for camera: Camera, snapshot: PlaybackSnapshot) -> CameraPreviewState {
     guard let url = snapshot.files[camera] else { return .absent }
     let base = baseState(camera: camera, snapshot: snapshot, url: url)
     guard base == .live else { return base }
+    if snapshot.isPlaying, catchUps[camera]?.isWaiting == true { return .catchingUp }
     let seconds = max(0, snapshot.itemSeconds.isFinite ? snapshot.itemSeconds : 0)
     let interval = PreviewFrameTiming.frameInterval(frameRate: snapshot.cameraFrameRates[camera])
     let key = PreviewFrameKey(
@@ -409,6 +453,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
     if runningByCamera[camera] != nil { cancelledRunning.insert(camera) }
     cacheLock.unlock()
     lastLinearTime[camera] = nil
+    catchUps[camera] = nil
     sequentialDecoders[camera]?.tearDown()
   }
 
@@ -437,6 +482,8 @@ final class PreviewFrameCache: PreviewFrameCaching {
     generatorOrder.removeAll()
     generatorLock.unlock()
     lastLinearTime.removeAll()
+    catchUps.removeAll()
+    playedGeneration.removeAll()
     for decoder in sequentialDecoders.values { decoder.tearDown() }
   }
 
@@ -788,6 +835,8 @@ final class SequentialCameraDecoder {
   // Lock-guarded state shared with the main (draw) thread.
   private var _currentURL: URL?
   private var current: PreviewFrame?
+  /// Start of the sample after `current`, once the reader has seen it.
+  private var nextSampleTime: Double?
   private var decoding = false
   private var generation = 0
   private var pendingReposition: (url: URL, seconds: Double)?
@@ -835,6 +884,14 @@ final class SequentialCameraDecoder {
       }
     }
     return frame
+  }
+
+  /// True when the stream has no newer sample for `target` than the published
+  /// one: that frame is then right, however long ago it began.
+  func isUpToDate(at target: Double) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    guard current != nil, let nextSampleTime else { return false }
+    return target < nextSampleTime
   }
 
   /// Point the reader at `seconds` in `url` for the playback that follows a
@@ -939,12 +996,16 @@ final class SequentialCameraDecoder {
                 sampleIndex: PreviewFrameTiming.sampleIndex(at: pts, interval: interval),
                 owner: made.retain
               )
+              nextSampleTime = nil
               produced = true
             }
             lock.unlock()
           }
         } else {
           pending = sample // future frame; consume on the next advance
+          lock.lock()
+          if generation == startedGeneration { nextSampleTime = pts }
+          lock.unlock()
           break
         }
       }
@@ -1281,7 +1342,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         // Black either way; the state says whether that is "still decoding"
         // (live, no label) or a camera that has nothing to show.
         states[camera] = frameCache.previewState(for: camera, snapshot: snapshot)
-        if states[camera] == .live { drawCounters.missingInput += 1 }
+        if states[camera] == .live || states[camera] == .catchingUp { drawCounters.missingInput += 1 }
       }
     }
 
