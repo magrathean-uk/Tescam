@@ -262,11 +262,6 @@ class ClockChangeTests(unittest.TestCase):
             (datetime(2026, 10, 25, 0, 10), datetime(2026, 10, 25, 0, 20)),
             (datetime(2026, 10, 25, 1, 10), datetime(2026, 10, 25, 1, 20)),
         ])
-        # From the first pass into the second: the clock shows an earlier time at the end.
-        self.assertEqual(
-            clock.windows(end, start.replace(fold=1)),
-            [(datetime(2026, 10, 25, 0, 20), datetime(2026, 10, 25, 1, 10))],
-        )
         self.assertEqual(clock.windows(end, start), [])
 
     def test_times_survive_the_way_through_real_time(self):

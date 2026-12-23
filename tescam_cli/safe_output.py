@@ -12,6 +12,7 @@ from typing import Iterator, List, Sequence
 from uuid import uuid4
 
 from .models import OutputConflictPolicy
+from .scanner import named_like_a_recording
 
 WORKDIR_PREFIX = "tescam_cli_"
 _STAGED_NAME_RE = re.compile(r"\..+\.tescam-[0-9a-f]{32}(\.[^.]*)?")
@@ -34,6 +35,16 @@ def protect_sources(path: Path, sources: Sequence[Path]) -> None:
             except FileNotFoundError:
                 pass
 
+
+
+def refuse_to_replace_recording(path: Path) -> None:
+    """Stop when ``path`` exists under the name of a clip.
+
+    A scan does not know every recording: it leaves out links, hidden files and
+    cameras it cannot name.
+    """
+    if os.path.lexists(path) and named_like_a_recording(path):
+        raise RuntimeError(f"The file has the name of a recording, so it is not replaced: {path}. Choose a new output path.")
 
 
 class _ExclusiveRenameUnsupported(RuntimeError):
@@ -221,6 +232,7 @@ def atomic_output_target(
             if counter == 1 or policy != OutputConflictPolicy.UNIQUE:
                 protect_sources(candidate, protected_sources)
             if policy == OutputConflictPolicy.OVERWRITE:
+                refuse_to_replace_recording(candidate)
                 if occupied is not None and os.path.lexists(candidate):
                     occupied.append(candidate)
                 os.replace(temp_path, candidate)

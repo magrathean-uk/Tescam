@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
+
+# From one instant to another, the end not included.
+Stretch = Tuple[datetime, datetime]
 
 
 @dataclass(frozen=True)
@@ -59,27 +62,69 @@ class ClipClock:
         before, after = self.readings(wall)
         return wall.replace(fold=1) if before < after and instant == after else wall
 
-    def windows(self, start: datetime, end: datetime) -> List[Tuple[datetime, datetime]]:
+    def windows(
+        self,
+        start: Optional[datetime],
+        end: Optional[datetime],
+        first: datetime = datetime.min,
+        last: datetime = datetime.max,
+    ) -> List[Stretch]:
         """The stretches of real time in which the clock showed ``start`` to ``end``, in order.
 
-        Usually one. Two when both times lie in a repeated hour and do not say which
-        pass is meant. None when ``end`` is not after ``start``.
+        Usually one. Two when a time lies in a repeated hour, because the clock showed
+        it in both passes. None when ``end`` is not after ``start``, or when the clock
+        skipped the whole range. Without ``start`` the range begins at the instant
+        ``first``, without ``end`` it ends at the instant ``last``.
         """
-        if start.fold or end.fold:
-            stretches = [(self.instant(start), self.readings(end)[1])]
+        starts = [(first, datetime.max)] if start is None else self._from(start)
+        ends = [(datetime.min, last)] if end is None else self._until(end)
+        return _joined(
+            (max(begin, earliest), min(latest, finish)) for begin, latest in starts for earliest, finish in ends
+        )
+
+    def windows_around(self, moment: datetime, before: timedelta, after: timedelta) -> List[Stretch]:
+        """Real time from ``before`` a moment to ``after`` it, for each instant the moment can mean."""
+        instants = self.readings(moment) if self.is_repeated(moment) else (self.instant(moment),)
+        return _joined((instant - before, instant + after) for instant in instants)
+
+    def _from(self, wall: datetime) -> List[Stretch]:
+        """When the clock showed ``wall`` or later."""
+        before, after = self.readings(wall)
+        if before == after:
+            return [(before, datetime.max)]
+        change = self._change(wall)
+        return [(before, change), (after, datetime.max)] if before < after else [(change, datetime.max)]
+
+    def _until(self, wall: datetime) -> List[Stretch]:
+        """When the clock showed a time before ``wall``."""
+        before, after = self.readings(wall)
+        if before == after:
+            return [(datetime.min, before)]
+        change = self._change(wall)
+        return [(datetime.min, before), (change, after)] if before < after else [(datetime.min, change)]
+
+    def _change(self, wall: datetime) -> datetime:
+        """The instant of the clock change that repeated or skipped ``wall``. It is a whole second."""
+        early, late = sorted(reading.replace(microsecond=0) for reading in self.readings(wall))
+        old = self._offset(early)
+        while late - early > timedelta(seconds=1):
+            middle = early + timedelta(seconds=(late - early) // timedelta(seconds=2))
+            early, late = (middle, late) if self._offset(middle) == old else (early, middle)
+        return late
+
+    def _offset(self, instant: datetime) -> timedelta:
+        return self.wall(instant).replace(fold=0) - instant
+
+
+def _joined(stretches: Iterable[Stretch]) -> List[Stretch]:
+    """The stretches in order, without empty ones, and as one where they touch."""
+    result: List[Stretch] = []
+    for first, last in sorted(item for item in stretches if item[0] < item[1]):
+        if result and first <= result[-1][1]:
+            result[-1] = (result[-1][0], max(result[-1][1], last))
         else:
-            stretches = list(zip(self.readings(start), self.readings(end)))
-            if self.is_skipped(start) or self.is_skipped(end):
-                stretches = stretches[:1]
-        result: List[Tuple[datetime, datetime]] = []
-        for first, last in stretches:
-            if last <= first:
-                continue
-            if result and first <= result[-1][1]:
-                result[-1] = (result[-1][0], max(result[-1][1], last))
-            else:
-                result.append((first, last))
-        return result
+            result.append((first, last))
+    return result
 
 
 # Plain arithmetic on the times in the names.
