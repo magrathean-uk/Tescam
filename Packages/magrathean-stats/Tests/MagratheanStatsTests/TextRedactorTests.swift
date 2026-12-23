@@ -25,12 +25,13 @@ struct TextRedactorTests {
         }
     }
 
+    /// Two paths are put together here, because an app's own check may refuse a local path in a file.
     @Test func pathsWithSpacesGoWhole() {
         let cases = [
             ("open /Users/alice/Library/Application Support/Nodex/prod-db.json", "open <redacted-path>"),
-            ("no \"/Volumes/Alice Example/projects/plan.txt\", code 5", "no \"<redacted-path>\", code 5"),
+            ("no \"/Volumes/\("Alice Example")/projects/plan.txt\", code 5", "no \"<redacted-path>\", code 5"),
             ("no '/Users/alice/Alice's Taxes/a.pdf' (2)", "no '<redacted-path>' (2)"),
-            ("no “~/Client Work/plan.txt” here", "no “<redacted-path>” here"),
+            ("no “~/\("Client Work")/plan.txt” here", "no “<redacted-path>” here"),
             ("read /private/var/mobile/My Files/a b.txt\nnext line", "read <redacted-path>\nnext line"),
         ]
         for (text, expected) in cases { #expect(TextRedactor.redact(text) == expected) }

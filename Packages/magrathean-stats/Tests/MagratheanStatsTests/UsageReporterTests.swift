@@ -263,6 +263,17 @@ struct UsageReporterTests {
         #expect(names.first == "first_launch")
     }
 
+    /// An app that erases its data removes the folder, and nothing recorded before that may bring it back.
+    @Test func nothingIsWrittenAfterFinishWriting() async throws {
+        let (usage, directory) = reporter(Recorder())
+        for _ in 0..<50 { usage.recordActive(now: Self.day1) }
+        await usage.finishWriting()
+        #expect(FileManager.default.fileExists(atPath: directory.path))
+        try FileManager.default.removeItem(at: directory)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
     @Test func deleteQueueDropsEverythingButFirstLaunch() async throws {
         let recorder = Recorder()
         let (usage, directory) = reporter(recorder)

@@ -284,6 +284,12 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         }
     }
 
+    /// Returns once everything recorded so far is in the state file. An app that is about to delete the folder waits for
+    /// this first, or a record still on its way would write the file again.
+    public func finishWriting() async {
+        await withCheckedContinuation { done in queue.async { done.resume() } }
+    }
+
     // MARK: Sending
 
     /// Events waiting, including today's aggregates (for tests and diagnostics).
