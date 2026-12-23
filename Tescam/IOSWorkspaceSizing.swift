@@ -34,6 +34,8 @@ nonisolated enum IOSWorkspaceSizing {
     /// Fitted canvas each arrangement would give, for tests and diagnostics.
     let stackedCanvas: CGSize
     let sideCanvas: CGSize
+    /// The event list may stand beside the picture without making it too small.
+    let fitsEventSidebar: Bool
 
     var canvas: CGSize { arrangement == .stacked ? stackedCanvas : sideCanvas }
   }
@@ -42,8 +44,8 @@ nonisolated enum IOSWorkspaceSizing {
   // these are the heights they occupy, kept in one place.
   /// Play/pause row (extra-large circular button plus its vertical padding).
   static let transportHeight: CGFloat = 72
-  /// Export button bar (large prominent button plus padding).
-  static let exportBarHeight: CGFloat = 66
+  /// Export button bar (large prominent button, the 44 pt plan line and padding).
+  static let exportBarHeight: CGFloat = 102
   /// One-line recording clock between the picture and the transport.
   static let captionHeight: CGFloat = 24
   /// Form height the stacked arrangement keeps for its scrolling controls
@@ -56,6 +58,18 @@ nonisolated enum IOSWorkspaceSizing {
   /// Stacked must beat the side column by this factor to be chosen: when the gain
   /// is marginal the side column keeps every control on screen without scrolling.
   static let stackedAdvantage: CGFloat = 1.15
+  /// Width of the event sidebar beside the picture.
+  static let eventSidebarWidth: CGFloat = 280
+  /// The picture keeps at least this width beside the event sidebar; below it the
+  /// events open in a sheet, which leaves the picture alone.
+  static let minimumPictureWidthBesideSidebar: CGFloat = 700
+  /// The tallest inset the home indicator takes. A taller bottom inset is the keyboard.
+  static let homeIndicatorInset: CGFloat = 34
+
+  /// How much of the bottom safe area is the keyboard.
+  static func keyboardOverlap(bottomInset: CGFloat) -> CGFloat {
+    max(0, bottomInset - homeIndicatorInset)
+  }
 
   /// The largest size of the given aspect ratio (width / height) that fits inside
   /// `available` without cropping. Empty when there is no room or no aspect.
@@ -83,12 +97,12 @@ nonisolated enum IOSWorkspaceSizing {
   }
 
   /// Picture size in the side-column arrangement inside `usable`.
-  static func sideCanvas(aspect: CGFloat, usable: CGSize, pagePadding: CGFloat) -> CGSize {
+  static func sideCanvas(aspect: CGFloat, usable: CGSize, pagePadding: CGFloat, sidebarWidth: CGFloat = 0) -> CGSize {
     let column = controlColumnWidth(usableWidth: usable.width)
     return fitted(
       aspect: aspect,
       in: CGSize(
-        width: usable.width - column - pagePadding * 2,
+        width: usable.width - column - sidebarWidth - pagePadding * 2,
         height: usable.height - pictureInset * 2
       )
     )
@@ -98,9 +112,11 @@ nonisolated enum IOSWorkspaceSizing {
   ///   - window: the whole window including safe areas, independent of whether the
   ///     navigation bar is showing (so the choice cannot flip when the bar hides).
   ///   - safeInsets: the window's own safe-area insets (status bar, home indicator,
-  ///     landscape sensor housing), without the navigation bar.
-  ///   - canvasAspect: width / height of the camera plan's canvas, or of the one
-  ///     expanded camera.
+  ///     landscape sensor housing), without the navigation bar. The bottom one may
+  ///     include the keyboard, which is left out of the decision: the workspace must
+  ///     not change shape under a time that is being typed.
+  ///   - canvasAspect: width / height of the camera plan's canvas. Expanding one
+  ///     camera does not change it, so the arrangement stays.
   static func decide(
     window: CGSize,
     safeInsets: Insets,
@@ -108,7 +124,7 @@ nonisolated enum IOSWorkspaceSizing {
     pagePadding: CGFloat
   ) -> Decision {
     let width = window.width - safeInsets.leading - safeInsets.trailing
-    let height = window.height - safeInsets.top - safeInsets.bottom
+    let height = window.height - safeInsets.top - safeInsets.bottom + keyboardOverlap(bottomInset: safeInsets.bottom)
     let stacked = stackedCanvas(
       aspect: canvasAspect,
       usable: CGSize(width: width, height: height - navigationBarHeight),
@@ -119,11 +135,20 @@ nonisolated enum IOSWorkspaceSizing {
       usable: CGSize(width: width, height: height),
       pagePadding: pagePadding
     )
+    let besideSidebar = sideCanvas(
+      aspect: canvasAspect,
+      usable: CGSize(width: width, height: height),
+      pagePadding: pagePadding,
+      sidebarWidth: eventSidebarWidth
+    )
     let stackedWins = area(stacked) > area(side) * stackedAdvantage
     return Decision(
       arrangement: stackedWins ? .stacked : .sideColumn(controlWidth: controlColumnWidth(usableWidth: width)),
       stackedCanvas: stacked,
-      sideCanvas: side
+      sideCanvas: side,
+      fitsEventSidebar: !stackedWins
+        && besideSidebar.width >= minimumPictureWidthBesideSidebar
+        && area(stacked) <= area(besideSidebar) * stackedAdvantage
     )
   }
 
@@ -143,8 +168,14 @@ nonisolated enum IOSWorkspaceSizing {
 
 extension AppState {
   /// Width / height of what the player draws, from the real camera plan (or the
-  /// one expanded camera). Shared by the iPhone/iPad arrangement and the Mac player.
-  var previewCanvasAspect: CGFloat {
+  /// one expanded camera). Sizes the picture on every platform.
+  var previewCanvasAspect: CGFloat { canvasAspect(expanded: inspectedCamera) }
+
+  /// Width / height of the whole camera grid, whichever camera is expanded. The
+  /// iPhone/iPad arrangement is chosen from this.
+  var gridCanvasAspect: CGFloat { canvasAspect(expanded: nil) }
+
+  private func canvasAspect(expanded: Camera?) -> CGFloat {
     let cameras = Set(gridPreviewCameras)
     let plan = CameraLayoutPlan.build(
       requestedProfile: layoutRequest,
@@ -154,7 +185,7 @@ extension AppState {
     )
     return IOSWorkspaceSizing.canvasAspect(
       plan: plan,
-      expanded: inspectedCamera,
+      expanded: expanded,
       naturalSizes: currentPreviewNaturalSizes
     )
   }

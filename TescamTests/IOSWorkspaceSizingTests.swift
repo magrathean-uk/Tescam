@@ -103,6 +103,39 @@ struct IOSWorkspaceSizingTests {
     #expect(a == b)
   }
 
+  @Test func theKeyboardDoesNotChangeTheArrangement() {
+    // Six cameras of the 2896 x 1876 shape on the smallest phone, and four 4:3
+    // cameras on a current one: above a keyboard neither has room for a stacked picture.
+    let sixWide: CGFloat = 3 * 2896.0 / 1876.0 / 2
+    let small = { (bottom: CGFloat) in
+      self.decide(375, 667, aspect: sixWide, insets: IOSWorkspaceSizing.Insets(top: 20, bottom: bottom))
+    }
+    #expect(small(0).arrangement == .stacked)
+    #expect(small(260).arrangement == .stacked)
+    let current = { (bottom: CGFloat) in
+      self.decide(402, 874, aspect: 4.0 / 3.0, insets: IOSWorkspaceSizing.Insets(top: 62, bottom: bottom))
+    }
+    #expect(current(34).arrangement == .stacked)
+    #expect(current(335) == current(34))
+  }
+
+  // MARK: Event sidebar
+
+  @Test func eventsNeverTakeTheRoomOfThePictureOnAnIPadInLandscape() {
+    let sixWide: CGFloat = 3 * 2896.0 / 1876.0 / 2
+    for (width, height) in [(CGFloat(1210), CGFloat(834)), (1133, 744), (1376, 1032)] {
+      for aspect in [sixWide, four, 4.0 / 3.0] {
+        #expect(!decide(width, height, aspect: aspect, insets: padInsets, padding: 24).fitsEventSidebar)
+      }
+    }
+  }
+
+  @Test func aWideWindowHasRoomForTheEventSidebar() {
+    let decision = decide(1600, 800, aspect: six, insets: padInsets, padding: 24)
+    #expect(decision.arrangement.isSideColumn)
+    #expect(decision.fitsEventSidebar)
+  }
+
   // MARK: Aspect from the real camera plan
 
   private func plan(_ detected: Set<Camera>, sizes: [Camera: CGSize] = [:]) -> CameraLayoutPlan {

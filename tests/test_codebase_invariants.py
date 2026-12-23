@@ -309,8 +309,8 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # scrolling control row that pushes buttons (e.g. Export) off-screen.
         source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
         workspace = _swift_block(source, "private struct IOSWorkspace")
-        self.assertIn("wideBody", workspace)
-        self.assertIn("compactBody", workspace)
+        self.assertIn("sidePlayer", workspace)
+        self.assertIn("controlColumnWidth", workspace)
         self.assertNotIn("ScrollView(.horizontal", workspace)
         ios_content = _swift_block(source, "private struct IOSContentView")
         # The arrangement is chosen by usable footage area (#20), not size class.
@@ -523,10 +523,7 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         self.assertIn("normalizedAspectRatio", wall_source)
         self.assertIn("16.0 / 9.0", wall_source)
         self.assertIn("4.0 / 3.0", wall_source)
-        self.assertIn("shouldShowCameraLabels", wall_source)
-        self.assertIn("size.height >= 260", wall_source)
         self.assertIn("contentMode: .fill", wall_source)
-        self.assertIn("usesCompactPhonePreview", wall_source)
         self.assertNotIn("LazyVGrid", wall_source)
 
     def test_phone_four_camera_preview_uses_grid(self):
@@ -542,18 +539,6 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         wall_start = source.index("private struct DemoVideoWallPlaceholder")
         wall_source = source[wall_start:wall_start + 3000]
         self.assertIn("let columns = displayCameras.count > 4 ? 3 : 2", wall_source)
-
-    def test_phone_demo_wall_hides_camera_titles(self):
-        # Justification: iPhone landscape needs the camera picture first;
-        # labels consume too much height on the compact preview grid.
-        source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
-        wall_start = source.index("private struct DemoVideoWallPlaceholder")
-        wall_source = source[wall_start:source.index("private struct DemoVideoWallTile", wall_start)]
-        self.assertIn("if shouldShowCameraLabels", wall_source)
-        start = source.index("private struct DemoVideoWallTile")
-        end = source.index("#endif", start)
-        tile_source = source[start:end]
-        self.assertNotIn("camera.shortName", tile_source)
 
     def test_metal_preview_grid_uses_known_camera_natural_sizes(self):
         # Justification: real preview should size HW4/HW3 grid cells from

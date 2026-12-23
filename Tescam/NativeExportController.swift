@@ -570,6 +570,8 @@ nonisolated struct ExportPlanSummary: Equatable {
     let message: String
     /// Something the current controls can do about it; nil when nothing can.
     let remedy: String?
+    /// The message in a few words, for the one line under Export.
+    var shortMessage: String? = nil
     var id: String { kind.rawValue }
   }
 
@@ -584,6 +586,12 @@ nonisolated struct ExportPlanSummary: Equatable {
   var isBlocked: Bool { !blockingNotices.isEmpty }
   /// Nothing to warn about: Export is simply one click.
   var isClean: Bool { notices.isEmpty }
+  /// The first warning in words, and how many more there are; nil for a clean plan.
+  var warningLine: String? {
+    guard let first = notices.first else { return nil }
+    let text = first.shortMessage ?? first.message
+    return notices.count > 1 ? "\(text) (and \(notices.count - 1) more)" : text
+  }
 
   /// Where the telemetry panel would sit, as fractions of the movie (origin at
   /// the top left, y down) - the #31 indicative bounds, ready to draw.
@@ -688,7 +696,8 @@ nonisolated struct ExportPlanSummary: Equatable {
         kind: .unreadableClips,
         severity: .warning,
         message: "\(names(unreadable)) could not be read when the footage was scanned, so \(unreadable.count == 1 ? "it" : "they") will be black where listed below.",
-        remedy: nil
+        remedy: nil,
+        shortMessage: "Clips from \(names(unreadable)) could not be read and will be black"
       ))
     }
     if !environment.unreadableNow.isEmpty {
@@ -698,7 +707,10 @@ nonisolated struct ExportPlanSummary: Equatable {
         kind: .sourceFilesUnavailable,
         severity: .warning,
         message: "\(environment.unreadableNow.count) source file(s) cannot be opened now: \(shown)\(more). The drive may have been disconnected.",
-        remedy: "Reconnect the drive, then reload the source."
+        remedy: "Reconnect the drive, then reload the source.",
+        shortMessage: environment.unreadableNow.count == 1
+          ? "1 source file cannot be opened now"
+          : "\(environment.unreadableNow.count) source files cannot be opened now"
       ))
     }
 

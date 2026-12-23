@@ -610,8 +610,8 @@ nonisolated enum CameraInspection {
 
 /// Source video codec detected from a clip's video track. Tesla hardware
 /// generations differ: older cars (HW2/2.5/3) record H.264, HW4 records HEVC
-/// (H.265). The export pipeline adopts this codec so H.264 footage is never
-/// needlessly transcoded to HEVC.
+/// (H.265). It describes the recording only: a movie is always encoded again, in
+/// the codec chosen for the export.
 nonisolated enum VideoCodec: String, Hashable, Codable {
   case hevc
   case h264

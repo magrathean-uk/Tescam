@@ -29,23 +29,37 @@ struct ScanProgressBanner: View {
 
   var body: some View {
     let progress = state.scanProgress ?? .starting
-    HStack(spacing: TescamTheme.Spacing.m) {
+    layout {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
         Text(progress.title)
           .font(.subheadline.weight(.semibold))
         ScanProgressContent(progress: progress)
       }
+      #if os(macOS)
       Spacer(minLength: 0)
+      #endif
       Text("The current timeline stays until the new one is ready.")
         .font(.caption)
         .foregroundStyle(.secondary)
         .lineLimit(2)
+        #if os(macOS)
         .frame(maxWidth: 220, alignment: .trailing)
+        #endif
     }
     .padding(TescamTheme.Spacing.m)
     .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
     .padding(TescamTheme.Spacing.s)
     .accessibilityIdentifier("scan-progress-banner")
+  }
+
+  /// Side by side over the Mac window; stacked in the controls on iPhone and iPad,
+  /// which are never wide enough for both.
+  private var layout: AnyLayout {
+    #if os(macOS)
+    AnyLayout(HStackLayout(spacing: TescamTheme.Spacing.m))
+    #else
+    AnyLayout(VStackLayout(alignment: .leading, spacing: TescamTheme.Spacing.xs))
+    #endif
   }
 }
 
@@ -112,8 +126,9 @@ struct DemoBadge: View {
   }
 }
 
-/// Notices over a loaded workspace: the partial-restoration report and a
-/// replacement scan in progress. Empty (zero height) when there is neither.
+/// Notices for a loaded workspace: the partial-restoration report and a
+/// replacement scan in progress. Empty (zero height) when there is neither. Over
+/// the window on the Mac, first in the controls on iPhone and iPad.
 struct LoadedSourceNotices: View {
   @ObservedObject var state: AppState
 
