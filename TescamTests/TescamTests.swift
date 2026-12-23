@@ -1287,7 +1287,7 @@ struct TescamTests {
     }
   }
 
-  @Test func importerFailureInvalidatesOlderScanAndKeepsSession() async throws {
+  @Test func importerFailureKeepsTheRunningScanAndTheSession() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let previous = root.url.appendingPathComponent("previous", isDirectory: true)
@@ -1311,16 +1311,18 @@ struct TescamTests {
     state.indexSources([pending])
     state.sourceImportFailed()
     #expect(state.showError)
-    #expect(!state.isIndexing)
+    #expect(state.isIndexing)
+    #expect(state.sourceURLs == [previous.standardizedFileURL])
+    #expect(state.minDate == Date(timeIntervalSince1970: 50))
     state.showError = false
     progress[1](99)
     completions[1](.success(selectionIndex(pending, date: 200)))
     await drainSelectionCallbacks()
     #expect(!state.showError)
     #expect(state.indexStatus == "Ready")
-    #expect(state.sourceURLs == [previous.standardizedFileURL])
-    #expect(state.minDate == Date(timeIntervalSince1970: 50))
-    #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [previous.resolvingSymlinksInPath().path])
+    #expect(state.sourceURLs == [pending.standardizedFileURL])
+    #expect(state.minDate == Date(timeIntervalSince1970: 200))
+    #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [pending.resolvingSymlinksInPath().path])
     state.shutdownForTermination()
   }
 

@@ -364,10 +364,10 @@ final class AppState: ObservableObject {
   @Published var isIndexing: Bool = false
   @Published var indexStatus: String = ""
   @Published var scanStage: ScanStage = .scanningNestedFolders
-  @Published var scanDiscoveredClipCount: Int = 0
-  /// Where the running scan is: discovery, probing or matching, coalesced.
-  @Published private(set) var scanProgress: ScanProgress?
-  /// Set when reopening the previous session found only some of its folders.
+  /// Not published: it changes many times during a scan and no view shows it.
+  private(set) var scanDiscoveredClipCount: Int = 0
+  let scanStatus = ScanStatus()
+  /// Set when opening several folders, or the remembered ones, did not open everything.
   @Published private(set) var restorationReport: RestorationReport?
   @Published var minDate: Date?
   @Published var maxDate: Date?
@@ -487,10 +487,16 @@ final class AppState: ObservableObject {
   private let exportStore = ExportStore()
   typealias ScanRunner = ([URL], DuplicateClipPolicy, @escaping (Int) -> Void, @escaping (Result<ClipIndex, Error>) -> Void) -> Void
   private let sourceStore: SourceStore
-  private let scanRunner: ScanRunner
-  /// Carries the default scanner's discovery/probing/matching reports to `scanProgress`.
-  private let scanProgressRelay: ScanProgressRelay
-  private var scanGeneration = 0
+  /// Replaces the indexer in tests.
+  private let scanRunner: ScanRunner?
+  private let clipDetails = ClipDetailsCache()
+  /// The scan whose result will be shown. Only one is wanted at a time; a report
+  /// or result of any other is ignored.
+  private(set) var activeScan: SourceScan?
+  /// Orders the choices of a source, which can resolve later than they were made.
+  private var selectionGeneration = 0
+  /// A remembered folder is not in the timeline, so a reload looks for it again.
+  private var sourcesAreIncomplete = false
   private var observers: Set<AnyCancellable> = []
   private var currentSegmentStartSeconds: Double = 0
   private var currentSegmentClipIndex: Int?
@@ -515,20 +521,8 @@ final class AppState: ObservableObject {
   var derivedWorkCounters: DerivedWorkCounters { derived.counters }
 
   init(sourceStore: SourceStore = SourceStore(), scanRunner: ScanRunner? = nil) {
-    let relay = ScanProgressRelay()
-    self.scanProgressRelay = relay
     self.sourceStore = sourceStore
-    self.scanRunner = scanRunner ?? { urls, policy, progress, completion in
-      let scanTimeZone = TimeZone.current
-      DispatchQueue.global(qos: .userInitiated).async {
-        completion(Result {
-          try ClipIndexer.index(
-            inputURLs: urls, duplicatePolicy: policy, timeZone: scanTimeZone,
-            phase: { relay.send($0) }, progress: progress
-          )
-        })
-      }
-    }
+    self.scanRunner = scanRunner
     exporter = NativeExportController(
       beginSourceAccess: { sourceStore.beginScanAccess(for: $0) },
       endSourceAccess: { sourceStore.endScanAccess($0) }
@@ -552,6 +546,24 @@ final class AppState: ObservableObject {
     // The clock, current event and clip handover depend on these callbacks, so
     // they are wired with the controller, not when a view first appears.
     configurePlaybackCallbacks()
+  }
+
+  private static func indexer(for scan: SourceScan, clipDetails: ClipDetailsCache) -> ScanRunner {
+    return { urls, policy, progress, completion in
+      let scanTimeZone = TimeZone.current
+      DispatchQueue.global(qos: .userInitiated).async {
+        let result = Result {
+          try ClipIndexer.index(
+            inputURLs: urls, duplicatePolicy: policy, timeZone: scanTimeZone,
+            phase: { scan.send($0) }, clipDetails: clipDetails, isCancelled: { scan.isCancelled },
+            progress: progress
+          )
+        }
+        completion(result)
+        // Also after a cancelled scan: the next one need not open these clips again.
+        clipDetails.save()
+      }
+    }
   }
 
   var currentSeconds: Double {
@@ -595,7 +607,7 @@ final class AppState: ObservableObject {
     // Re-open the folder(s) the user picked last time so they don't have to
     // re-pick on every launch. No-op (falls through to onboarding) when no
     // bookmarks are persisted or none currently resolve.
-    restoreLastSourcesIfPossible()
+    restoreLastSourcesAtLaunch()
   }
 
   private func configurePlaybackCallbacks() {
@@ -650,8 +662,8 @@ final class AppState: ObservableObject {
 
   func loadDemoTimeline() {
     guard !exporter.isExporting else { return }
-    scanGeneration += 1
-    isIndexing = false
+    selectionGeneration += 1
+    stopScan()
     indexStatus = ""
     scanStage = .scanningNestedFolders
     scanDiscoveredClipCount = 0
@@ -664,7 +676,7 @@ final class AppState: ObservableObject {
   /// Leaves the sample timeline for the empty start screen, where a folder can be opened.
   func leaveDemo() {
     guard sourceMenuState.canReturnFromDemo else { return }
-    scanGeneration += 1
+    selectionGeneration += 1
     playback.stop()
     playbackNeedsReload = true
     clearTelemetry()
@@ -695,47 +707,92 @@ final class AppState: ObservableObject {
     indexSources([url])
   }
 
-  /// Reserve ordering when a selection is accepted, before asynchronous providers resolve.
+  /// Reserve ordering when a selection is accepted, before asynchronous providers
+  /// resolve. A running scan goes on until the new selection turns out to be usable.
   func reserveSourceSelection() -> Int? {
     guard !exporter.isExporting else { return nil }
-    scanGeneration += 1
-    isIndexing = false
-    indexStatus = clipSets.isEmpty ? "" : "Ready"
-    return scanGeneration
+    selectionGeneration += 1
+    return selectionGeneration
   }
+
+  private static let unopenedSourceMessage = "Couldn't open the selected folder. Choose the dashcam folder again."
 
   func sourceImportFailed() {
     guard reserveSourceSelection() != nil else { return }
-    errorMessage = "Couldn't open the selected folder. Pick the dashcam folder again from Files."
+    reportSourceError(Self.unopenedSourceMessage)
+  }
+
+  /// Says why a folder that arrives during an export is not opened.
+  func reportSourceChangeUnavailable() {
+    guard let reason = sourceMenuState.chooseUnavailableReason else { return }
+    errorMessage = reason
     showError = true
   }
 
-  func indexSources(_ urls: [URL], surfaceErrors: Bool = true) {
-    guard let generation = reserveSourceSelection() else { return }
-    indexSources(urls, surfaceErrors: surfaceErrors, generation: generation)
+  private func reportSourceError(_ message: String) {
+    var message = message
+    if !clipSets.isEmpty { message += " The current timeline is unchanged." }
+    if isIndexing { message += " The scan that was already running continues." }
+    errorMessage = message
+    showError = true
   }
 
-  /// `keepingRememberedSources`: a partial restoration reopens a subset of the
-  /// remembered folders; the remembered list must stay whole so the missing one
-  /// can come back. Any other successful scan replaces it.
-  private func indexSources(
-    _ urls: [URL],
-    surfaceErrors: Bool,
-    generation: Int,
-    keepingRememberedSources: Bool = false
-  ) {
-    guard !exporter.isExporting, generation == scanGeneration else { return }
-    let normalizedSources = normalizeSources(urls)
-    guard !normalizedSources.isEmpty else {
-      isIndexing = false
-      indexStatus = clipSets.isEmpty ? "" : "Ready"
-      if surfaceErrors {
-        errorMessage = "Couldn't open the selected folder. Pick the dashcam folder again from Files."
-        showError = true
-        debug("index failed: selected source was unreadable", category: "index")
-      }
+  func indexSources(_ urls: [URL]) {
+    guard let selection = reserveSourceSelection() else {
+      reportSourceChangeUnavailable()
       return
     }
+    openSelection(urls, unavailableNames: [], selection: selection)
+  }
+
+  /// `unavailableNames`: items of the same choice that could not be opened at all.
+  private func openSelection(_ urls: [URL], unavailableNames: [String], selection: Int) {
+    guard selection == selectionGeneration else { return }
+    guard !exporter.isExporting else {
+      reportSourceChangeUnavailable()
+      return
+    }
+    let survey = sourceStore.survey(urls)
+    guard !survey.found.isEmpty else {
+      reportSourceError(Self.unopenedSourceMessage)
+      debug("index failed: selected source was unreadable", category: "index")
+      return
+    }
+    guard survey.found.contains(where: { sourceStore.mayHoldRecordings($0) }) else {
+      reportSourceError(SourceFailure.noRecordings.message(names: survey.found.map(\.lastPathComponent)))
+      debug("index failed: the selected files are not recordings", category: "index")
+      return
+    }
+    startScan(survey.found, purpose: .choice, missingNames: unavailableNames + survey.missingNames)
+  }
+
+  /// Ends the running scan, if any: its reports and its result reach nobody, and
+  /// the indexer stops at the next clip.
+  private func stopScan() {
+    activeScan?.cancel()
+    activeScan = nil
+    sourceStore.finishOpening()
+    scanStatus.progress = nil
+    isIndexing = false
+    indexStatus = clipSets.isEmpty ? "" : "Ready"
+  }
+
+  func cancelScan() {
+    guard isIndexing else { return }
+    stopScan()
+    debug("scan cancelled", category: "index")
+  }
+
+  /// Why a scan runs. Only a choice replaces the remembered folders: a reload or a
+  /// restoration may find only some of them, and the others must be able to come back.
+  private enum ScanPurpose { case choice, reload, restoration }
+
+  /// `missingNames`: what belongs to the same request but is not there to be scanned.
+  private func startScan(_ normalizedSources: [URL], purpose: ScanPurpose, missingNames: [String]) {
+    let replacesRunningScan = activeScan != nil
+    stopScan()
+    // Nobody is asked before a restoration, so a crash in it must not repeat itself.
+    if purpose == .restoration { sourceStore.beginOpening() }
     debug("index start: \(normalizedSources.map { $0.lastPathComponent }.joined(separator: ", "))", category: "index")
 
     let scanAccess = sourceStore.beginScanAccess(for: normalizedSources)
@@ -744,11 +801,13 @@ final class AppState: ObservableObject {
     indexStatus = "Putting the timeline together"
     scanStage = .scanningNestedFolders
     scanDiscoveredClipCount = 0
-    scanProgress = .starting
-    scanProgressRelay.setHandler { [weak self] progress in
+    let scan = SourceScan()
+    activeScan = scan
+    scanStatus.progress = .starting
+    scan.setHandler { [weak self, weak scan] progress in
       DispatchQueue.main.async {
-        guard let self, self.scanGeneration == generation, self.isIndexing else { return }
-        self.scanProgress = progress
+        guard let self, let scan, self.activeScan === scan else { return }
+        self.scanStatus.progress = progress
       }
     }
     // The current timeline and its derived state are deliberately NOT cleared
@@ -757,22 +816,20 @@ final class AppState: ObservableObject {
     // below — atomically, just before the freshly-scanned index is applied.
 
     let policy = duplicatePolicy
-    scanRunner(normalizedSources, policy, { scanned in
+    let runner = scanRunner ?? Self.indexer(for: scan, clipDetails: clipDetails)
+    runner(normalizedSources, policy, { scanned in
       DispatchQueue.main.async {
-        guard self.scanGeneration == generation else { return }
-        self.scanStage = .scanningNestedFolders
+        guard self.activeScan === scan else { return }
         self.scanDiscoveredClipCount = scanned
-        self.indexStatus = "Putting the timeline together"
       }
     }, { result in
       DispatchQueue.main.async {
-        guard self.scanGeneration == generation else {
+        guard self.activeScan === scan else {
           self.sourceStore.endScanAccess(scanAccess)
           return
         }
-        self.scanGeneration += 1 // Ignore progress delivered after the terminal callback.
-        self.scanProgress = nil
-        self.scanProgressRelay.setHandler(nil)
+        self.activeScan = nil // Ignore progress delivered after the terminal callback.
+        self.scanStatus.progress = nil
         // An ejected source can disappear after the indexer has collected its files.
         let sourcesStillExist = self.normalizeSources(normalizedSources).count == normalizedSources.count
         let checkedResult: Result<ClipIndex, Error>
@@ -781,9 +838,9 @@ final class AppState: ObservableObject {
           // This catches a removed recording without another full directory scan.
           let samples = [index.sets.first, index.sets.last].compactMap { $0?.files.values.sorted { $0.path < $1.path }.first }
           let mediaStillExists = !samples.isEmpty && samples.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
-          checkedResult = sourcesStillExist && mediaStillExists ? result : .failure(ClipIndexError.noClipsFound)
+          checkedResult = sourcesStillExist && mediaStillExists ? result : .failure(SourceFailure.disappeared)
         } else {
-          checkedResult = result
+          checkedResult = sourcesStillExist ? result : .failure(SourceFailure.disappeared)
         }
         switch checkedResult {
         case .success(let index):
@@ -820,12 +877,29 @@ final class AppState: ObservableObject {
           self.clipHealthFacts = self.buildClipHealthFacts(from: index.sets)
           self.eventSummaries = index.events
           self.duplicateSummary = index.duplicateSummary
-          if keepingRememberedSources {
-            // The report stays until the missing folder is back or another source is chosen.
-          } else {
+          let openedNames = normalizedSources.map(\.lastPathComponent)
+          switch purpose {
+          case .choice:
             self.rememberLastSources(normalizedSources)
-            self.restorationReport = nil
+            self.sourcesAreIncomplete = false
+            self.restorationReport = RestorationReport.make(restored: openedNames, missing: missingNames, cause: .opening)
+          case .reload, .restoration:
+            self.sourcesAreIncomplete = !missingNames.isEmpty
+            // A reload cannot bring back what never opened, so that notice stays.
+            if !missingNames.isEmpty || self.restorationReport?.cause != .opening {
+              self.restorationReport = RestorationReport.make(restored: openedNames, missing: missingNames)
+            }
           }
+          if missingNames.isEmpty, self.scanRunner == nil {
+            let clipDetails = self.clipDetails
+            DispatchQueue.global(qos: .utility).async {
+              clipDetails.keepOnly(under: normalizedSources)
+              clipDetails.save()
+            }
+          }
+          // The first clip is opened next. Should it stop the app, the next launch
+          // must not open it again by itself.
+          self.sourceStore.beginOpening()
           self.scanStage = .mergingClips
           self.rebuildTimeline()
           self.setTrimRange(
@@ -847,30 +921,46 @@ final class AppState: ObservableObject {
           }
         case .failure(let error):
           self.sourceStore.endScanAccess(scanAccess)
+          self.sourceStore.finishOpening()
           self.isIndexing = false
-          if !surfaceErrors && self.clipSets.isEmpty {
-            self.indexStatus = ""
-            self.showError = false
-            self.debug("silent restore failed: \(error.localizedDescription)", category: "index")
-            return
-          }
-          if self.clipSets.isEmpty {
-            self.indexStatus = ""
-            self.errorMessage = "Couldn't load the selected source. Check that the drive is connected and contains clips."
+          self.indexStatus = self.clipSets.isEmpty ? "" : "Ready"
+          let names = normalizedSources.map(\.lastPathComponent)
+          if purpose == .restoration && self.clipSets.isEmpty {
+            // Nobody asked for this scan just now: the start screen says what became of it.
+            self.restorationReport = RestorationReport(
+              restoredNames: [], missingNames: missingNames, unloadedNames: names
+            )
           } else {
-            self.indexStatus = "Ready"
-            self.errorMessage = "Couldn't load the selected source. Check that the drive is connected. The current timeline is unchanged."
+            self.reportSourceError(
+              SourceFailure(error).message(names: names)
+                + (replacesRunningScan ? " The scan that was running before was stopped." : "")
+            )
           }
-          self.showError = true
           self.debug("index failed: \(error.localizedDescription)", category: "index")
         }
       }
     })
   }
 
+  /// Scans the open folders again, together with remembered ones that were missing
+  /// so far. A folder that is not there now is named in the notice.
   func reloadSources() {
-    guard !sourceURLs.isEmpty else { return }
-    indexSources(sourceURLs)
+    guard !sourceURLs.isEmpty, reserveSourceSelection() != nil else { return }
+    var wanted = sourceURLs
+    var missingNames: [String] = []
+    if sourcesAreIncomplete {
+      let remembered = restoreBookmarks()
+      missingNames = remembered.missingNames
+      wanted = remembered.urls + sourceStore.normalize(sourceURLs).filter { open in
+        !remembered.urls.contains { SourceStore.isSamePlace($0, open) }
+      }
+    }
+    let survey = sourceStore.survey(wanted)
+    guard !survey.found.isEmpty else {
+      reportSourceError(SourceFailure.disappeared.message(names: sourceURLs.map(\.lastPathComponent)))
+      return
+    }
+    startScan(survey.found, purpose: .reload, missingNames: missingNames + survey.missingNames)
   }
 
   func togglePlay() {
@@ -1280,10 +1370,11 @@ final class AppState: ObservableObject {
     seekToGlobalTime(seconds, exact: false)
   }
 
-  func ingestDroppedURLs(_ urls: [URL], selection: Int) {
-    guard !exporter.isExporting, selection == scanGeneration else { return }
+  /// `unavailableNames`: dropped items that did not arrive (empty name: unknown).
+  func ingestDroppedURLs(_ urls: [URL], selection: Int, unavailableNames: [String] = []) {
+    guard selection == selectionGeneration else { return }
     debug("drop ingest: \(urls.map { $0.lastPathComponent }.joined(separator: ", "))", category: "index")
-    indexSources(urls, surfaceErrors: true, generation: selection)
+    openSelection(urls, unavailableNames: unavailableNames, selection: selection)
   }
 
   var sourceSummary: String {
@@ -1635,7 +1726,8 @@ final class AppState: ObservableObject {
   }
 
   func shutdownForTermination() {
-    scanGeneration += 1
+    selectionGeneration += 1
+    stopScan()
     playback.stop()
     exporter.cancelExport()
     deactivateSecurityScopedAccess()
@@ -1829,7 +1921,10 @@ final class AppState: ObservableObject {
       : .pending(source: choice, requestedSeconds: 0)
     telemetryText = ""
     telemetryAvailability = url == nil ? .unavailable : .unknown
-    guard let fileURL = url else { return }
+    guard let fileURL = url else {
+      finishOpening(of: loadToken)
+      return
+    }
     debug("telemetry load \(fileURL.lastPathComponent)", category: "telemetry")
     DispatchQueue.global(qos: .utility).async {
       let timeline = try? TelemetryParser.parseTimeline(url: fileURL)
@@ -1839,6 +1934,7 @@ final class AppState: ObservableObject {
         guard self.telemetryURL == fileURL, self.telemetryLoadToken == loadToken else { return }
         self.telemetryTimeline = timeline
         self.telemetryIsLoading = false
+        self.finishOpening(of: loadToken)
         self.telemetryRouteByURL[fileURL] = route
         self.telemetryRoute = route
         self.telemetryEventMarkers = markers
@@ -1854,6 +1950,15 @@ final class AppState: ObservableObject {
           localSeconds: local
         )
       }
+    }
+  }
+
+  /// The clip's telemetry has been read. After a moment for its first picture the
+  /// source counts as opened, and the next launch may open it again.
+  private func finishOpening(of loadToken: Int) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+      guard let self, self.telemetryLoadToken == loadToken else { return }
+      self.sourceStore.finishOpening()
     }
   }
 
@@ -1918,28 +2023,54 @@ final class AppState: ObservableObject {
     sourceStore.rememberBookmarks(for: urls)
   }
 
-  @discardableResult
-  private func restoreLastSourcesIfPossible() -> Bool {
+  private func restoreBookmarks() -> SourceStore.BookmarkRestoration {
     let restoration = sourceStore.restoreBookmarks()
-    restorationReport = RestorationReport.make(
-      restored: restoration.urls.map(\.lastPathComponent),
-      missing: restoration.missingNames
-    )
-    guard !restoration.urls.isEmpty else { return false }
-    guard let generation = reserveSourceSelection() else { return false }
-    indexSources(
-      restoration.urls,
-      surfaceErrors: false,
-      generation: generation,
-      keepingRememberedSources: !restoration.missingNames.isEmpty
-    )
-    return true
+    if restoration.failedRefreshCount > 0 {
+      debug("could not refresh \(restoration.failedRefreshCount) outdated folder bookmark(s)", category: "index")
+    }
+    return restoration
+  }
+
+  /// Opens the remembered folders without being asked, unless the app stopped while
+  /// it did so last time: then it only offers them.
+  func restoreLastSourcesAtLaunch() {
+    let restoration = restoreBookmarks()
+    if sourceStore.stoppedWhileOpening {
+      let names = restoration.urls.map(\.lastPathComponent) + restoration.missingNames
+      restorationReport = RestorationReport.make(restored: [], missing: names, cause: .stoppedWhileOpening)
+      debug("the last opening did not finish; folders not reopened", category: "index")
+      return
+    }
+    reopen(restoration)
+  }
+
+  private func reopen(_ restoration: SourceStore.BookmarkRestoration) {
+    let survey = sourceStore.survey(restoration.urls)
+    let missingNames = restoration.missingNames + survey.missingNames
+    guard !survey.found.isEmpty else {
+      if clipSets.isEmpty || isDemo { restorationReport = RestorationReport.make(restored: [], missing: missingNames) }
+      return
+    }
+    guard reserveSourceSelection() != nil else { return }
+    startScan(survey.found, purpose: .restoration, missingNames: missingNames)
   }
 
   /// Looks for the remembered folders again (a drive that was unplugged may be back).
+  /// The session stays as it is unless a folder has come back.
   func retryRestoration() {
     guard !exporter.isExporting, !isIndexing else { return }
-    restoreLastSourcesIfPossible()
+    let restoration = restoreBookmarks()
+    let nothingCameBack = restoration.urls.allSatisfy { url in
+      sourceURLs.contains { SourceStore.isSamePlace($0, url) }
+    }
+    if !clipSets.isEmpty, !sourceURLs.isEmpty, nothingCameBack {
+      // With an open folder gone too, the present notice still says what is loaded.
+      if restoration.urls.count == sourceURLs.count {
+        restorationReport = RestorationReport.make(restored: restoration.urls.map(\.lastPathComponent), missing: restoration.missingNames)
+      }
+      return
+    }
+    reopen(restoration)
   }
 
   func dismissRestorationReport() {

@@ -232,3 +232,82 @@ extension PlatformFileAccess {
     preset.defaultExtension == "mov" ? [.movie] : [.mpeg4Movie]
   }
 }
+
+// MARK: - Dropped sources
+
+extension PlatformFileAccess {
+  /// What the window takes in a drop. The Mac hands over file URLs. On iPhone and
+  /// iPad a folder or movie has to be opened in place: the text of a file URL
+  /// carries no permission there.
+  #if os(macOS)
+  static let droppedSourceTypes: [UTType] = [.fileURL]
+  #else
+  static let droppedSourceTypes: [UTType] = [.folder, .movie]
+  #endif
+
+  private static func droppedSourceIdentifier(of provider: NSItemProvider) -> String? {
+    provider.registeredTypeIdentifiers.first { identifier in
+      guard let type = UTType(identifier) else { return false }
+      return droppedSourceTypes.contains { type.conforms(to: $0) }
+    }
+  }
+
+  static func canOpenDroppedItem(_ provider: NSItemProvider) -> Bool {
+    droppedSourceIdentifier(of: provider) != nil
+  }
+
+  /// Resolves dropped items in the order of the drop. `completion` runs on the main
+  /// queue with the URLs and the names of the items that did not arrive (empty
+  /// name: unknown). Access to the URLs ends when it returns.
+  static func loadDroppedSources(
+    _ providers: [NSItemProvider],
+    completion: @escaping (_ urls: [URL], _ unavailableNames: [String]) -> Void
+  ) {
+    let group = DispatchGroup()
+    let arrivals = DroppedSourceArrivals()
+    for (position, provider) in providers.enumerated() {
+      guard let identifier = droppedSourceIdentifier(of: provider) else { continue }
+      group.enter()
+      #if os(macOS)
+      provider.loadDataRepresentation(forTypeIdentifier: identifier) { data, _ in
+        defer { group.leave() }
+        guard let data,
+              let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: raw),
+              url.isFileURL else { return }
+        arrivals.add(url, holdsAccess: false, at: position)
+      }
+      #else
+      provider.loadInPlaceFileRepresentation(forTypeIdentifier: identifier) { url, isInPlace, _ in
+        defer { group.leave() }
+        // Anything but the original is a temporary copy that is gone in a moment.
+        guard let url, isInPlace else { return }
+        arrivals.add(url, holdsAccess: url.startAccessingSecurityScopedResource(), at: position)
+      }
+      #endif
+    }
+
+    group.notify(queue: .main) {
+      let arrived = providers.indices.compactMap { arrivals.item(at: $0) }
+      let missing = providers.indices.filter { arrivals.item(at: $0) == nil }
+      completion(arrived.map { $0.url }, missing.map { providers[$0].suggestedName ?? "" })
+      for item in arrived where item.holdsAccess {
+        item.url.stopAccessingSecurityScopedResource()
+      }
+    }
+  }
+}
+
+/// Providers answer on their own queues and in any order.
+nonisolated private final class DroppedSourceArrivals: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [Int: (url: URL, holdsAccess: Bool)] = [:]
+
+  func add(_ url: URL, holdsAccess: Bool, at position: Int) {
+    lock.withLock { items[position] = (url, holdsAccess) }
+  }
+
+  func item(at position: Int) -> (url: URL, holdsAccess: Bool)? {
+    lock.withLock { items[position] }
+  }
+}

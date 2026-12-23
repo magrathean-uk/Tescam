@@ -25,10 +25,11 @@ struct ScanProgressContent: View {
 
 /// A replacement scan over a timeline that keeps working until the scan succeeds.
 struct ScanProgressBanner: View {
-  @ObservedObject var state: AppState
+  let state: AppState
+  @ObservedObject var scan: ScanStatus
 
   var body: some View {
-    let progress = state.scanProgress ?? .starting
+    let progress = scan.progress ?? .starting
     HStack(spacing: TescamTheme.Spacing.m) {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
         Text(progress.title)
@@ -41,6 +42,10 @@ struct ScanProgressBanner: View {
         .foregroundStyle(.secondary)
         .lineLimit(2)
         .frame(maxWidth: 220, alignment: .trailing)
+      Button("Cancel", role: .cancel) { state.cancelScan() }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Cancel Scan")
+        .accessibilityIdentifier("cancel-scan")
     }
     .padding(TescamTheme.Spacing.m)
     .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
@@ -49,7 +54,7 @@ struct ScanProgressBanner: View {
   }
 }
 
-/// Says that only part of the previous session reopened, and offers the way back.
+/// Says what did not open, of the previous folders or of a new choice, and offers the way back.
 struct RestorationBanner: View {
   @ObservedObject var state: AppState
   let report: RestorationReport
@@ -65,8 +70,10 @@ struct RestorationBanner: View {
       HStack {
         Button("Choose Folder…") { state.chooseFolder() }
           .disabled(state.exporter.isExporting)
-        Button("Try Again") { state.retryRestoration() }
-          .disabled(state.exporter.isExporting || state.isIndexing)
+        if report.canTryAgain {
+          Button("Try Again") { state.retryRestoration() }
+            .disabled(state.exporter.isExporting || state.isIndexing)
+        }
         Button("Dismiss") { state.dismissRestorationReport() }
       }
       .buttonStyle(.bordered)
@@ -112,7 +119,7 @@ struct DemoBadge: View {
   }
 }
 
-/// Notices over a loaded workspace: the partial-restoration report and a
+/// Notices over a loaded workspace: the report of what did not open and a
 /// replacement scan in progress. Empty (zero height) when there is neither.
 struct LoadedSourceNotices: View {
   @ObservedObject var state: AppState
@@ -123,7 +130,7 @@ struct LoadedSourceNotices: View {
         RestorationBanner(state: state, report: report)
       }
       if state.isIndexing, !state.clipSets.isEmpty {
-        ScanProgressBanner(state: state)
+        ScanProgressBanner(state: state, scan: state.scanStatus)
       }
     }
   }
