@@ -107,7 +107,7 @@ enum MovieReader {
 
 extension NativeExportController {
   /// Takes a software encoder as well, which is all that a virtual Mac may have.
-  static func forTests() -> NativeExportController {
+  @MainActor static func forTests() -> NativeExportController {
     let controller = NativeExportController()
     controller.exportFaults.allowSoftwareEncoder = true
     return controller
