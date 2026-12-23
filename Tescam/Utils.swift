@@ -23,7 +23,7 @@ func formatDateTime(_ date: Date) -> String {
 
 /// A position in whole seconds. Like the recording clock it drops the fraction; the
 /// millisecond only keeps a sum such as 3.9999999 from reading a second early.
-func formatHMS(_ seconds: Double) -> String {
+nonisolated func formatHMS(_ seconds: Double) -> String {
   let total = max(0, Int((seconds + 0.001).rounded(.down)))
   let h = total / 3600
   let m = (total % 3600) / 60
@@ -32,7 +32,7 @@ func formatHMS(_ seconds: Double) -> String {
 }
 
 /// Hours:minutes:seconds, with optional decimals on the seconds ("0:12.5").
-func parseHMS(_ text: String) -> Double? {
+nonisolated func parseHMS(_ text: String) -> Double? {
   let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
   guard !trimmed.isEmpty else { return nil }
 

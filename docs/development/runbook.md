@@ -4,7 +4,7 @@ These instructions are for maintainers authorised to work on Tescam under the [r
 
 ## Python CLI
 
-Use Python 3.11 or newer. Python 3.9 and 3.10 can still run the CLI, but they no longer get security fixes; hosted runs test 3.10, 3.12 and 3.14. The package declares no runtime Python dependencies. Install into an active virtual environment when package installation is needed. An editable install needs pip 21.3 or newer:
+Use Python 3.11 or newer. Python 3.9 and 3.10 can still run the CLI, but they no longer get security fixes; hosted runs test 3.10, 3.12 and 3.15. The package declares no runtime Python dependencies. Install into an active virtual environment when package installation is needed. An editable install needs pip 21.3 or newer:
 
 ```sh
 python3 -m pip install --upgrade pip
@@ -96,7 +96,7 @@ For playback, layout or export changes, verify the affected step with representa
 
 ## Existing CI
 
-The Python workflow runs the full unittest suite on Linux with Python 3.10, 3.12 and 3.14 after installing FFmpeg and the package. On macOS and Windows it runs only the quick modules for publishing a movie, scanning and the shared rules, without FFmpeg, and starts the launcher once with `--help`. Rendering on those two systems is not tested.
+The Python workflow runs the full unittest suite on Linux with Python 3.10, 3.12 and 3.15 after installing FFmpeg and the package. On macOS and Windows it runs only the quick modules for publishing a movie, scanning and the shared rules, without FFmpeg, and starts the launcher once with `--help`. Rendering on those two systems is not tested.
 
 The native workflow runs `TescamTests` on `macos-26` with signing disabled, tests the telemetry parser package, and builds the iPhone and iPad app in Release. It names its Xcode version in `DEVELOPER_DIR`. When the unit tests fail, the run keeps their result bundle for 14 days as `TescamTests-xcresult`. It does not run the UI tests. Those cover the Mac app only; no automated test runs the iPhone and iPad app.
 

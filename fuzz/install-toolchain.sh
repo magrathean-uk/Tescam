@@ -12,6 +12,7 @@ DEST="$ROOT/$VER"
 
 if [ -x "$DEST/usr/bin/swiftc" ]; then
   echo "toolchain $VER already installed in $DEST"
+  ln -sfn "$DEST" "$ROOT/current"
   exit 0
 fi
 

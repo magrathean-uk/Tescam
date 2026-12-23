@@ -14,7 +14,7 @@ Use Python 3.11 or newer (3.9 and 3.10 can still run the CLI, but no longer get 
 fixes), plus `ffmpeg` and `ffprobe` installed separately (the repository
 does not ship them) and on `PATH`, or passed with `--ffmpeg`/`--ffprobe` or the
 `TESCAM_FFMPEG`/`TESCAM_FFPROBE` environment variables. The hosted test suite runs on
-Linux with Python 3.10, 3.12 and 3.14. On macOS and Windows only the quick tests run, without
+Linux with Python 3.10, 3.12 and 3.15. On macOS and Windows only the quick tests run, without
 rendering a movie. The modes `evidence-hevc` (the default), `quality` and `lossless` stop with
 an error when the ffmpeg build has no `libx265`; `review` and `share` use VideoToolbox or
 `libx265`. FFmpeg 6.1 is the oldest release that the tests are run with. `--list-events`,

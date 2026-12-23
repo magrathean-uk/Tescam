@@ -16,7 +16,7 @@ private final class FakeReader: SequentialDecoding {
 
   func tail(for url: URL) -> SequentialCameraDecoder.Tail? { nil }
 
-  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping () -> Void) -> PreviewFrame? {
+  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping @MainActor @Sendable () -> Void) -> PreviewFrame? {
     guard delivers, url == currentURL else { return nil }
     return PreviewFrame(texture: texture, sampleTime: target,
                         sampleIndex: PreviewFrameTiming.sampleIndex(at: target, interval: interval), owner: nil,
@@ -37,7 +37,7 @@ private final class RecordingCache: PreviewFrameCaching {
   struct Release: Equatable { let keepingShown: Bool; let keepingReaders: Bool }
   private(set) var releases: [Release] = []
 
-  func frame(for camera: Camera, snapshot: PlaybackSnapshot, onReady: @escaping () -> Void) -> PreviewFrame? { nil }
+  func frame(for camera: Camera, snapshot: PlaybackSnapshot, onReady: @escaping @MainActor @Sendable () -> Void) -> PreviewFrame? { nil }
   func releaseMemory(keepingShown: Bool, keepingReaders: Bool) {
     releases.append(Release(keepingShown: keepingShown, keepingReaders: keepingReaders))
   }

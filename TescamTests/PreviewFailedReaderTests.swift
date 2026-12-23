@@ -17,7 +17,7 @@ private final class ScriptedDecoder: SequentialDecoding {
 
   func tail(for url: URL) -> SequentialCameraDecoder.Tail? { url == currentURL ? failure : nil }
 
-  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping () -> Void) -> PreviewFrame? {
+  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping @MainActor @Sendable () -> Void) -> PreviewFrame? {
     guard url == currentURL, let start = repositions.last else { return nil }
     var time = target
     if let failsAt, target >= failsAt {

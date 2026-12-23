@@ -6,6 +6,7 @@ import Testing
 /// user sends it somewhere (#29). The wording must never claim a permanent
 /// destination before Files or the share sheet confirms one, and the Mac's
 /// save-panel flow keeps its "saved" wording.
+@MainActor
 struct ExportResultPlacementTests {
   private let base = Date(timeIntervalSince1970: 100)
 

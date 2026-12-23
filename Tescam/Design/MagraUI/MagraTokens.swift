@@ -20,14 +20,15 @@ public extension Color {
         }
         let (lr, lg, lb) = components(light)
         let (dr, dg, db) = components(dark)
+        // `@Sendable`, because the system may ask for the colour on a rendering thread.
         #if canImport(UIKit)
-        self.init(uiColor: UIColor { traits in
+        self.init(uiColor: UIColor { @Sendable traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: dr, green: dg, blue: db, alpha: darkAlpha)
                 : UIColor(red: lr, green: lg, blue: lb, alpha: lightAlpha)
         })
         #elseif canImport(AppKit)
-        self.init(nsColor: NSColor(name: nil) { appearance in
+        self.init(nsColor: NSColor(name: nil) { @Sendable appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? NSColor(srgbRed: dr, green: dg, blue: db, alpha: darkAlpha)
                 : NSColor(srgbRed: lr, green: lg, blue: lb, alpha: lightAlpha)

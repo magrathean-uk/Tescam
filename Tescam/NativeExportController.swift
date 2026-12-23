@@ -430,6 +430,21 @@ nonisolated enum BlockingLoad {
     finished.wait()
     return result.value
   }
+
+  /// The same for a value that belongs to the caller, such as a track.
+  static func value<Subject, Value>(
+    from subject: Subject,
+    _ load: @escaping @Sendable (Subject) async -> Value?
+  ) -> Value? {
+    let lent = Lent(subject: subject)
+    return value { await load(lent.subject) }
+  }
+
+  /// Unchecked, because the wait is the guard: the caller stands still until the
+  /// load has finished, so only one of the two uses the subject at any time.
+  private struct Lent<Subject>: @unchecked Sendable {
+    let subject: Subject
+  }
 }
 
 /// A recording that was there when the export was planned and is not any more,
@@ -1040,15 +1055,16 @@ final class NativeExportController: ObservableObject {
   private let fm = FileManager.default
   private var activeSession: MutableExportSession?
   private var settleHandlers: [() -> Void] = []
-  private let cancelFlag = AtomicFlag()
-  private var cancelRequested: Bool {
+  nonisolated private let cancelFlag = AtomicFlag()
+  nonisolated private var cancelRequested: Bool {
     get { cancelFlag.value }
     set { cancelFlag.value = newValue }
   }
-  // Test seam for deterministic collision and cancellation timing.
-  var exportTestHook: ((String) throws -> Void)?
-  // Test seams for GPU failure and CPU-only composition, and the counters from
-  // the most recent render.
+  // Test seam for deterministic collision and cancellation timing. It runs on the
+  // export thread, and an export keeps the one that was set when it started.
+  var exportTestHook: (@Sendable (String) throws -> Void)?
+  // Test seams for GPU failure and CPU-only composition (also read at the start),
+  // and the counters from the most recent render.
   var exportFaults = ExportFaultInjection()
   private(set) var lastRenderStats: ExportRenderStats?
   private var activeOutputScopeURL: URL?
@@ -1063,10 +1079,11 @@ final class NativeExportController: ObservableObject {
   private var backgroundTask = UIBackgroundTaskIdentifier.invalid
   #endif
   /// The export was stopped because the app left the screen.
-  private let leftScreen = AtomicFlag()
+  nonisolated private let leftScreen = AtomicFlag()
   /// The log file is written from the main and the export thread, one line at a time.
-  private static let logFileQueue = DispatchQueue(label: "com.magrathean.Tescam.export-log")
-  private lazy var logFileURL: URL = {
+  nonisolated private static let logFileQueue = DispatchQueue(label: "com.magrathean.Tescam.export-log")
+  nonisolated private static let logFileURL: URL = {
+    let fm = FileManager.default
     let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
       ?? URL(fileURLWithPath: NSTemporaryDirectory())
     let dir = base.appendingPathComponent("Tescam", isDirectory: true)
@@ -1074,7 +1091,13 @@ final class NativeExportController: ObservableObject {
     return dir.appendingPathComponent("native-export.log")
   }()
 
-  private enum ExportError: LocalizedError {
+  /// The test seams of one export, handed to the export thread with it.
+  nonisolated private struct TestSeams: Sendable {
+    let hook: (@Sendable (String) throws -> Void)?
+    let faults: ExportFaultInjection
+  }
+
+  nonisolated private enum ExportError: LocalizedError {
     case preparation(String)
     case encoding(String)
     case cancelled
@@ -1160,7 +1183,7 @@ final class NativeExportController: ObservableObject {
       startedAt: Date(),
       finishedAt: nil,
       outputURL: request.outputURL,
-      logFileURL: logFileURL,
+      logFileURL: Self.logFileURL,
       failureReason: nil,
       completedParts: 0,
       totalParts: request.totalParts,
@@ -1198,13 +1221,14 @@ final class NativeExportController: ObservableObject {
     publishCurrentSession()
     isStatusPresented = true
 
+    let seams = TestSeams(hook: exportTestHook, faults: exportFaults)
     DispatchQueue.global(qos: .userInitiated).async {
       do {
-        try self.performExport(request: request)
+        try self.performExport(request: request, seams: seams)
       } catch {
         self.runOnMain {
           if case ExportError.cancelled = error {} else {
-            MainActor.assumeIsolated { TescamTelemetry.recordExport(request, ok: false) }
+            TescamTelemetry.recordExport(request, ok: false)
           }
           self.finishFailure(request: request, error: error)
         }
@@ -1231,7 +1255,7 @@ final class NativeExportController: ObservableObject {
       startedAt: now,
       finishedAt: now,
       outputURL: request.outputURL,
-      logFileURL: logFileURL,
+      logFileURL: Self.logFileURL,
       failureReason: message,
       completedParts: 0,
       totalParts: request.totalParts,
@@ -1316,7 +1340,7 @@ final class NativeExportController: ObservableObject {
 
   /// Removes what exports of an earlier launch left behind when the app ended
   /// before they did, and hands over which ones they were. Call once at launch.
-  func removeLeftovers(then report: @escaping ([ExportLeftovers.Interrupted]) -> Void) {
+  func removeLeftovers(then report: @escaping @MainActor @Sendable ([ExportLeftovers.Interrupted]) -> Void) {
     guard let directory = ExportFolderNote.defaultDirectory else { return }
     DispatchQueue.global(qos: .utility).async {
       let interrupted = ExportLeftovers.remove(in: directory)
@@ -1396,13 +1420,13 @@ final class NativeExportController: ObservableObject {
 
   func revealLog() {
     #if os(macOS)
-    NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
+    NSWorkspace.shared.activateFileViewerSelecting([Self.logFileURL])
     #endif
   }
 
   /// The log of the last export, from the file: it is complete and survives a relaunch.
   var savedLogText: String {
-    let text = Self.logFileQueue.sync { try? String(contentsOf: logFileURL, encoding: .utf8) }
+    let text = Self.logFileQueue.sync { try? String(contentsOf: Self.logFileURL, encoding: .utf8) }
     return text ?? log
   }
 
@@ -1424,10 +1448,11 @@ final class NativeExportController: ObservableObject {
     #endif
   }
 
-  private func performExport(request: ExportRequest) throws {
+  /// Runs on the export thread, like everything below that is not of the main actor.
+  nonisolated private func performExport(request: ExportRequest, seams: TestSeams) throws {
     try measure("native_export_full") {
       let plan = try ExportPlan(request: request)
-      try exportTestHook?("beforeWriter")
+      try seams.hook?("beforeWriter")
       if cancelRequested { throw ExportError.cancelled }
       if let occupied = ExportDestinationCheck.occupiedMessage(for: request) {
         throw ExportError.preparation(occupied)
@@ -1515,15 +1540,15 @@ final class NativeExportController: ObservableObject {
       appendLog("Render fps: \(String(format: "%.3f", fps)) (\(frameRate.summary))\n")
       let writer = try NativeMovieWriter(
         outputURL: staging.movieURL, size: plan.canvasSize, preset: plan.preset, frameRate: fps,
-        allowSoftwareEncoder: exportFaults.allowSoftwareEncoder, metadata: plan.movieMetadata
+        allowSoftwareEncoder: seams.faults.allowSoftwareEncoder, metadata: plan.movieMetadata
       )
-      writer.testHoldAfterAppends = exportFaults.writerNotReadyAfterFrames
-      writer.testDriveFullAfterAppends = exportFaults.driveFullAfterFrames
-      writer.testDriveFullAtFinish = exportFaults.driveFullAtFinish
-      writer.onWait = { [weak self] in try? self?.exportTestHook?("writerWaiting") }
+      writer.testHoldAfterAppends = seams.faults.writerNotReadyAfterFrames
+      writer.testDriveFullAfterAppends = seams.faults.driveFullAfterFrames
+      writer.testDriveFullAtFinish = seams.faults.driveFullAtFinish
+      writer.onWait = { try? seams.hook?("writerWaiting") }
       try writer.start()
       do {
-        try exportTestHook?("afterWriter")
+        try seams.hook?("afterWriter")
       } catch {
         writer.cancel()
         throw error
@@ -1544,7 +1569,7 @@ final class NativeExportController: ObservableObject {
         timeZone: plan.evidenceTimeZone,
         usage: usage
       )
-      composer.faults = exportFaults
+      composer.faults = seams.faults
       composer.frameDuration = 1 / fps
       defer {
         let finalStats = composer.stats
@@ -1562,7 +1587,7 @@ final class NativeExportController: ObservableObject {
       // Ends the render before its last frame and keeps what there is.
       func stopEarly(after error: Error) throws {
         try self.stopRender(
-          after: error, writer: writer, staging: staging, plan: plan, request: request,
+          after: error, seams: seams, writer: writer, staging: staging, plan: plan, request: request,
           frameProvider: frameProvider, stats: composer.stats, renderedSeconds: Double(renderedFrames) / fps
         )
       }
@@ -1614,7 +1639,7 @@ final class NativeExportController: ObservableObject {
               renderMetrics.recordAppend(appendStarted.duration(to: .now), writerWait: writerWait)
               if writerWait > 0 { composer.stats.writerWaits += 1; composer.stats.writerWaitSeconds += writerWait }
               renderedFrames += 1
-              if renderedFrames == 1 { try exportTestHook?("afterFirstFrame") }
+              if renderedFrames == 1 { try seams.hook?("afterFirstFrame") }
               if renderMetrics.shouldLog(frame: renderedFrames, fps: fps) {
                 appendLog(renderMetrics.summaryLine(frame: renderedFrames, totalFrames: frameCount, renderSeconds: renderSeconds))
               }
@@ -1667,11 +1692,11 @@ final class NativeExportController: ObservableObject {
         try stopEarly(after: error)
         return
       }
-      try exportTestHook?("beforePublish")
+      try seams.hook?("beforePublish")
       try publishFinishedMovie(staging)
       staging.cleanup()
       completeExport(
-        plan: plan, request: request, renderDuration: renderDuration, evidence: evidence,
+        plan: plan, request: request, seams: seams, renderDuration: renderDuration, evidence: evidence,
         plannedGaps: plannedGaps, losses: losses, telemetryProblems: telemetryProblems
       )
     }
@@ -1679,7 +1704,7 @@ final class NativeExportController: ObservableObject {
 
   /// Writes what was lost while rendering to the log and returns it in movie
   /// order, cut to the length of the movie.
-  private func logSourceLosses(_ stats: ExportRenderStats, movieSeconds: Double) -> [ExportSourceLossRecord] {
+  nonisolated private func logSourceLosses(_ stats: ExportRenderStats, movieSeconds: Double) -> [ExportSourceLossRecord] {
     appendLog(stats.summary)
     var losses: [ExportSourceLossRecord] = []
     for (url, records) in stats.sourceLosses.sorted(by: { $0.key.path < $1.key.path }) {
@@ -1701,7 +1726,7 @@ final class NativeExportController: ObservableObject {
     return losses.sorted { ($0.start, $0.camera.rawValue) < ($1.start, $1.camera.rawValue) }
   }
 
-  private func logTelemetryProblems(_ problems: [TelemetryProblem]) {
+  nonisolated private func logTelemetryProblems(_ problems: [TelemetryProblem]) {
     for problem in problems {
       appendLog("Warning: \(problem.message)\n")
       appendStructuredLogEvent(
@@ -1716,7 +1741,7 @@ final class NativeExportController: ObservableObject {
   /// Publishes the whole movie. If its destination cannot be used, the movie is
   /// kept under the next free name, or else where it was rendered, and the error
   /// says where it is.
-  private func publishFinishedMovie(_ staging: NativeMovieStaging) throws {
+  nonisolated private func publishFinishedMovie(_ staging: NativeMovieStaging) throws {
     do {
       try staging.publish()
     } catch {
@@ -1736,8 +1761,9 @@ final class NativeExportController: ObservableObject {
   /// `error`. Footage rendered so far is kept as a playable partial movie instead
   /// of being discarded with a long export; without any the reason is thrown.
   /// Runs on the export thread.
-  private func stopRender(
+  nonisolated private func stopRender(
     after error: Error,
+    seams: TestSeams,
     writer: NativeMovieWriter,
     staging: NativeMovieStaging,
     plan: ExportPlan,
@@ -1760,7 +1786,7 @@ final class NativeExportController: ObservableObject {
         // After a writer failure the file normally cannot be played.
         throw writer.failure ?? error
       }
-      try exportTestHook?("beforePublish")
+      try seams.hook?("beforePublish")
     } catch {
       writer.cancel()
       throw failure.map(ExportError.encoding) ?? ExportError.partialNotSaved(error.localizedDescription)
@@ -1792,12 +1818,12 @@ final class NativeExportController: ObservableObject {
     }
   }
 
-  private struct EvidenceRun {
+  nonisolated private struct EvidenceRun {
     let usage: EvidenceSourceUsage
     let prepared: Result<EvidencePreparedSources, Error>
   }
 
-  private func prepareEvidence(_ plan: ExportPlan) -> Result<EvidencePreparedSources, Error> {
+  nonisolated private func prepareEvidence(_ plan: ExportPlan) -> Result<EvidencePreparedSources, Error> {
     runOnMain {
       self.updateSession { $0.phaseLabel = "Fingerprinting source clips" }
     }
@@ -1832,9 +1858,10 @@ final class NativeExportController: ObservableObject {
   /// Runs on the export thread once the video is final: writes the optional
   /// evidence files, then finishes the job. The video is kept whatever happens
   /// to the evidence files.
-  private func completeExport(
+  nonisolated private func completeExport(
     plan: ExportPlan,
     request: ExportRequest,
+    seams: TestSeams,
     renderDuration: Double,
     evidence: EvidenceRun?,
     plannedGaps: [ExportCoverageGap] = [],
@@ -1871,7 +1898,7 @@ final class NativeExportController: ObservableObject {
     }
     input.telemetryProblems = telemetryProblems
     do {
-      try exportTestHook?("beforeEvidenceWrite")
+      try seams.hook?("beforeEvidenceWrite")
       let prepared = try evidence.prepared.get()
       let urls = try EvidenceExporter.write(
         input,
@@ -1971,7 +1998,7 @@ final class NativeExportController: ObservableObject {
     letScreenSleepIfIdle()
   }
 
-  private func measure<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
+  nonisolated private func measure<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
     #if DEBUG
     let start = ContinuousClock.now
     defer {
@@ -2115,7 +2142,7 @@ final class NativeExportController: ObservableObject {
   /// `ExportFrameRate` and the domain contract. Matching the footage's own
   /// rate keeps duplicated and skipped samples to a minimum: slower sources
   /// repeat a sample, none is dropped.
-  private func resolveExportFrameRate(for plan: ExportPlan) -> ExportFrameRate.Resolution {
+  nonisolated private func resolveExportFrameRate(for plan: ExportPlan) -> ExportFrameRate.Resolution {
     var rates: [Double?] = []
     let cameras = plan.cameraOrder.filter { plan.enabledCameras.contains($0) }
     for set in plan.sets {
@@ -2252,7 +2279,7 @@ final class NativeExportController: ObservableObject {
     }
   }
 
-  private func appendStructuredLogEvent(_ name: String, fields: [String: String] = [:]) {
+  nonisolated private func appendStructuredLogEvent(_ name: String, fields: [String: String] = [:]) {
     var payload = fields
     payload["event"] = name
     payload["timestamp"] = ISO8601DateFormatter().string(from: Date())
@@ -2264,13 +2291,9 @@ final class NativeExportController: ObservableObject {
     }
   }
 
-  private func appendLog(_ text: String) {
+  nonisolated private func appendLog(_ text: String) {
     appendLogToFile(text)
-    if Thread.isMainThread {
-      appendLogInMemory(text)
-    } else {
-      runOnMain { self.appendLogInMemory(text) }
-    }
+    runOnMain { self.appendLogInMemory(text) }
   }
 
   private func appendLogInMemory(_ text: String) {
@@ -2283,54 +2306,55 @@ final class NativeExportController: ObservableObject {
 
   private func resetLogFile() {
     Self.logFileQueue.sync {
-      if fm.fileExists(atPath: logFileURL.path) {
-        try? fm.removeItem(at: logFileURL)
+      if fm.fileExists(atPath: Self.logFileURL.path) {
+        try? fm.removeItem(at: Self.logFileURL)
       }
-      fm.createFile(atPath: logFileURL.path, contents: nil)
+      fm.createFile(atPath: Self.logFileURL.path, contents: nil)
     }
   }
 
-  private func appendLogToFile(_ text: String) {
+  nonisolated private func appendLogToFile(_ text: String) {
     guard let data = text.data(using: .utf8) else { return }
     // Waits for the write, so every line is on disk before the job can settle.
     Self.logFileQueue.sync {
-      if let handle = try? FileHandle(forWritingTo: logFileURL) {
+      if let handle = try? FileHandle(forWritingTo: Self.logFileURL) {
         defer { try? handle.close() }
         _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: data)
       } else {
-        fm.createFile(atPath: logFileURL.path, contents: data)
+        FileManager.default.createFile(atPath: Self.logFileURL.path, contents: data)
       }
     }
   }
 
   /// Where the bar stands when only the evidence files are left. That step reads
   /// the movie and every used clip in full, so it needs a visible share.
-  private static let evidenceProgressStart = 0.85
+  nonisolated private static let evidenceProgressStart = 0.85
 
   /// Fits the movie's progress (0.10 to 0.98) before that share, if there is one.
-  private func movieProgress(_ progress: Double, plan: ExportPlan) -> Double {
+  nonisolated private func movieProgress(_ progress: Double, plan: ExportPlan) -> Double {
     guard plan.evidenceFiles else { return progress }
     return 0.10 + (progress - 0.10) * (Self.evidenceProgressStart - 0.10) / 0.88
   }
 
-  private func renderProgress(completed: Double, total: Double) -> Double {
+  nonisolated private func renderProgress(completed: Double, total: Double) -> Double {
     guard total > 0 else { return 0.10 }
     let clamped = min(max(completed / total, 0), 1)
     return 0.10 + (0.80 * clamped)
   }
 
-  private func runOnMain(_ block: @escaping () -> Void) {
+  /// At once on the main thread, otherwise in the order of the calls.
+  nonisolated private func runOnMain(_ block: @escaping @MainActor @Sendable () -> Void) {
     if Thread.isMainThread {
-      block()
+      MainActor.assumeIsolated(block)
     } else {
       let runLoop = CFRunLoopGetMain()
-      CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue, block)
+      CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(block) }
       CFRunLoopWakeUp(runLoop)
     }
   }
 
-  private func debug(_ message: String, category: String) {
+  nonisolated private func debug(_ message: String, category: String) {
     runOnMain { self.debugLog?.record(message, category: category) }
   }
 }
@@ -3557,7 +3581,7 @@ nonisolated struct ExportSourceLossRecord: Equatable {
 }
 
 /// Counters for one export, used for the log and for tests.
-nonisolated struct ExportRenderStats: Equatable {
+nonisolated struct ExportRenderStats: Equatable, Sendable {
   var metalFrames = 0
   var cpuFrames = 0
   /// Frames that went to the CPU because Metal decoding or texture wrapping failed.
@@ -3588,7 +3612,7 @@ nonisolated struct ExportRenderStats: Equatable {
 }
 
 /// Test seam: forces the failure paths that real hardware rarely takes.
-nonisolated struct ExportFaultInjection {
+nonisolated struct ExportFaultInjection: Sendable {
   /// Frame indexes (in composition order) whose GPU command buffer reports an error.
   var failGPUFrames = Set<Int>()
   /// Compose every frame on the CPU, as when no Metal device exists.
@@ -3610,7 +3634,7 @@ nonisolated struct ExportFaultInjection {
   /// The frame buffer pool never returns a buffer, so the render waits for one.
   var withholdPoolBuffers = false
   /// Called each time the render starts waiting on the pool (once per buffer).
-  var onPoolWait: (() -> Void)?
+  var onPoolWait: (@Sendable () -> Void)?
 }
 
 nonisolated private final class TimelineFrameComposer: @unchecked Sendable {

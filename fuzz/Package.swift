@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.4
 //
 // Fuzz-only package for the Tescam MP4 telemetry parser. It never ships; nothing in the app depends on it.
 // The parser is the unchanged product package Packages/TescamTelemetry (the same source the app links).

@@ -4,7 +4,7 @@
 # fuzz/Containerfile). Idempotent.
 #
 #   FZ                 output root        (default ~/.cache/tescam-fuzz)
-#   FUZZ_SWIFT_ROOT    toolchain install  (default ~/.cache/fuzz-swift-toolchain, read-only reuse if 6.x is already there)
+#   FUZZ_SWIFT_ROOT    toolchain install  (default ~/.cache/fuzz-swift-toolchain, read-only reuse if 6.4 or later is already there)
 #   SWIFT_VERSION      release to install when no suitable swiftc is on PATH (default 6.4.4)
 #   FUZZ_JOBS          parallel build jobs (default 4)
 #   FUZZ_TARGETS       space separated subset to build (default: all)
@@ -18,10 +18,11 @@ JOBS="${FUZZ_JOBS:-4}"
 TARGETS="${FUZZ_TARGETS:-mp4_telemetry}"
 ROOT="${FUZZ_SWIFT_ROOT:-$HOME/.cache/fuzz-swift-toolchain}"
 
-# --- toolchain: a Swift 6.x already on PATH (container), else the shared swift.org install (installed only if missing) ---
-have_swift6() { command -v swiftc >/dev/null 2>&1 && swiftc --version 2>&1 | grep -Eq 'Swift version 6\.[2-9]'; }
-if ! have_swift6; then
-  if [ -x "$ROOT/current/usr/bin/swiftc" ]; then
+# --- toolchain: a Swift 6.4 or later already on PATH (container), else the shared swift.org install (installed only if missing) ---
+# fuzz/Package.swift has tools version 6.4, which an older release refuses to read.
+suitable() { command -v "$1" >/dev/null 2>&1 && "$1" --version 2>&1 | grep -Eq 'Swift version 6\.([4-9]|[1-9][0-9])'; }
+if ! suitable swiftc; then
+  if suitable "$ROOT/current/usr/bin/swiftc"; then
     echo "using the existing toolchain in $ROOT/current (read-only)"
   else
     FUZZ_SWIFT_ROOT="$ROOT" bash "$HERE/install-toolchain.sh"

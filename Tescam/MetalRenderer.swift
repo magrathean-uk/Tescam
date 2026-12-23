@@ -92,7 +92,7 @@ nonisolated protocol PreviewFrameCaching: AnyObject {
   func frame(
     for camera: Camera,
     snapshot: PlaybackSnapshot,
-    onReady: @escaping () -> Void
+    onReady: @escaping @MainActor @Sendable () -> Void
   ) -> PreviewFrame?
 
   /// Why a camera's cell is (or is not) showing footage right now. Anything but
@@ -189,7 +189,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     let url: URL
     let interval: Double
     let maxSize: CGSize
-    let onReady: () -> Void
+    let onReady: @MainActor @Sendable () -> Void
     var isFull: Bool { maxSize == .zero }
   }
   private var wantedByCamera: [Camera: DecodeRequest] = [:]
@@ -309,7 +309,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   func frame(
     for camera: Camera,
     snapshot: PlaybackSnapshot,
-    onReady: @escaping () -> Void
+    onReady: @escaping @MainActor @Sendable () -> Void
   ) -> PreviewFrame? {
     adoptEpoch(snapshot.loadEpoch)
     let scrubbing = noteSeekGeneration(snapshot.seekGeneration)
@@ -545,7 +545,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
 
   /// A paused view draws only when asked to. Ask once more when the scrub window
   /// has passed: only then is the sample at rest decoded at native size.
-  private func scheduleSettleDraw(_ onReady: @escaping () -> Void) {
+  private func scheduleSettleDraw(_ onReady: @escaping @MainActor @Sendable () -> Void) {
     guard !settleDrawPending else { return }
     settleDrawPending = true
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.scrubHoldWindow + 0.01) { [weak self] in
@@ -1023,7 +1023,10 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
 }
 
 private actor PreviewImageGeneratorBox {
-  private let generator: AVAssetImageGenerator
+  /// Unsafe, because its `image(at:)` leaves the actor. Guarded by the one caller:
+  /// `drainDecodes` runs one request of a camera at a time and waits for its picture,
+  /// and a clip belongs to one camera, so the generator never serves two calls.
+  nonisolated(unsafe) private let generator: AVAssetImageGenerator
   private let asset: AVAsset
   private var native: CGSize??
   private var known: (firstPictureStart: Double, usualInterval: Double)?
@@ -1110,7 +1113,7 @@ private actor PreviewImageGeneratorBox {
 nonisolated protocol SequentialDecoding: AnyObject {
   var currentURL: URL? { get }
   func tail(for url: URL) -> SequentialCameraDecoder.Tail?
-  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping () -> Void) -> PreviewFrame?
+  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping @MainActor @Sendable () -> Void) -> PreviewFrame?
   func isUpToDate(at target: Double) -> Bool
   /// The stretch without pictures that the reader has met after its last one.
   func hole(for url: URL) -> Range<Double>?
@@ -1200,7 +1203,7 @@ nonisolated final class SequentialCameraDecoder: SequentialDecoding, @unchecked 
   /// schedules a forward decode toward `target`. Non-blocking; safe to call
   /// every draw. A frame after `target` is never returned, nor one that a hole follows
   /// once the hole has begun.
-  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping () -> Void) -> PreviewFrame? {
+  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping @MainActor @Sendable () -> Void) -> PreviewFrame? {
     lock.lock()
     guard _currentURL == url else { lock.unlock(); return nil }
     let isOver = _hole.map { target >= $0.lowerBound } ?? false
@@ -1303,7 +1306,7 @@ nonisolated final class SequentialCameraDecoder: SequentialDecoding, @unchecked 
     }
   }
 
-  private func advance(url: URL, to target: Double, interval: Double, generation startedGeneration: Int, onReady: @escaping () -> Void) {
+  private func advance(url: URL, to target: Double, interval: Double, generation startedGeneration: Int, onReady: @escaping @MainActor @Sendable () -> Void) {
     var produced = false
     if let reader, reader.url == url {
       // The newest frame at or before the target. At high speed a step passes
@@ -1664,7 +1667,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     let snapshot = snapshotProvider?() ?? PlaybackSnapshot()
     // A late valid decode: refresh a paused view once (coalesced by the view).
-    let onReady: () -> Void = { [weak self] in self?.handle(.decoded) }
+    let onReady: @MainActor @Sendable () -> Void = { [weak self] in self?.handle(.decoded) }
     let w = Double(view.drawableSize.width)
     let h = Double(view.drawableSize.height)
     let viewSize = CGSize(width: w, height: h)

@@ -125,7 +125,7 @@ nonisolated enum PreviewOrientation {
   }
 
   private static func loadGeometry(_ track: AVAssetTrack) -> (stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)? {
-    BlockingLoad.value {
+    BlockingLoad.value(from: track) { track in
       guard let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange, .formatDescriptions) else { return nil }
       var stored = loaded.0
       if let description = loaded.4.first {

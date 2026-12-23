@@ -20,7 +20,7 @@ trap 'rm -f "$build_log"' EXIT
 cd "$root"
 files=$(find Tescam -name '*.swift' | grep -v -E '/Main.swift|IPadMain|_iPad')
 # shellcheck disable=SC2086
-if ! swiftc -profile-generate -disable-sandbox -swift-version 5 -default-isolation MainActor \
+if ! swiftc -profile-generate -disable-sandbox -swift-version 6 -default-isolation MainActor \
   -enable-upcoming-feature MemberImportVisibility -Onone -module-name Tescam \
   -I "$products" -F "$products/PackageFrameworks" -F "$products" \
   -Xlinker -rpath -Xlinker "$products/PackageFrameworks" -Xlinker -rpath -Xlinker "$products" \

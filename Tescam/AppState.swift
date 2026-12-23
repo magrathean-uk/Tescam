@@ -422,7 +422,7 @@ final class AppState: ObservableObject {
   /// Clip clock shown over the preview: the footage's own zone, as in evidence.
   private var overlayClock = TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: .current)
   private let exportStore = ExportStore()
-  typealias ScanRunner = ([URL], @escaping (Result<ClipIndex, Error>) -> Void) -> Void
+  typealias ScanRunner = ([URL], @escaping @Sendable (Result<ClipIndex, Error>) -> Void) -> Void
   private let sourceStore: SourceStore
   /// Replaces the indexer in tests.
   private let scanRunner: ScanRunner?

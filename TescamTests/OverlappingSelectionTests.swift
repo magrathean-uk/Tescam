@@ -183,14 +183,7 @@ struct OverlappingSelectionTests {
   /// cameras this export does not have.
   private func centreBrightnessPerFrame(of movie: URL, tile: CGRect) throws -> [Int] {
     let asset = AVURLAsset(url: movie)
-    let semaphore = DispatchSemaphore(value: 0)
-    var loaded: AVAssetTrack?
-    Task.detached {
-      loaded = try? await asset.loadTracks(withMediaType: .video).first
-      semaphore.signal()
-    }
-    semaphore.wait()
-    let track = try #require(loaded)
+    let track = try #require(BlockingLoad.value { try? await asset.loadTracks(withMediaType: .video).first })
     let reader = try AVAssetReader(asset: asset)
     let output = AVAssetReaderTrackOutput(
       track: track,

@@ -36,10 +36,10 @@ struct ExportPublicationTests {
     defer { try? root.remove() }
     let output = root.url.appendingPathComponent("movie.mp4")
     try old.write(to: output)
-    let atPublish = Box<Data?>(nil)
+    let atPublish = LockedBox<Data?>(nil)
     let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
-      if stage == "beforePublish" { atPublish.value = try? Data(contentsOf: output) }
+      if stage == "beforePublish" { atPublish.update { $0 = try? Data(contentsOf: output) } }
     }
     controller.export(request: request(output: output, replaces: true))
     #expect(await waitForTerminalExport(controller))
@@ -55,10 +55,10 @@ struct ExportPublicationTests {
     defer { try? root.remove() }
     let output = root.url.appendingPathComponent("movie.mp4")
     try old.write(to: output)
-    let writerStarted = Box(false)
+    let writerStarted = LockedBox(false)
     let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
-      if stage == "afterWriter" { writerStarted.value = true }
+      if stage == "afterWriter" { writerStarted.update { $0 = true } }
     }
     controller.export(request: request(output: output))
     #expect(await waitForTerminalExport(controller))

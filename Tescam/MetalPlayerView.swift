@@ -92,8 +92,11 @@ final class PlayerMTKView: MTKView {
       ]
       observers = names.map { name in
         NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-          guard let self else { return }
-          self.onVisibilityChange?(self.isReallyVisible)
+          // The queue is the main one.
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            self.onVisibilityChange?(self.isReallyVisible)
+          }
         }
       }
     }
@@ -103,6 +106,6 @@ final class PlayerMTKView: MTKView {
   override func viewDidHide() { super.viewDidHide(); onVisibilityChange?(isReallyVisible) }
   override func viewDidUnhide() { super.viewDidUnhide(); onVisibilityChange?(isReallyVisible) }
 
-  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+  isolated deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 }
 #endif

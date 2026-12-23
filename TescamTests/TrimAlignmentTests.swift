@@ -4,6 +4,7 @@ import Testing
 
 /// #17: one coordinate system and time mapping for the selection track, exact
 /// edits, and minute snapping only for deliberate preset choices.
+@MainActor
 struct TrimAlignmentTests {
   private let anchor = Date(timeIntervalSince1970: 1_775_650_200)
 
@@ -198,7 +199,7 @@ struct TrimAlignmentTests {
     #expect(store.trimStartSeconds == 0 && store.trimEndSeconds == 1234.5)
   }
 
-  @Test @MainActor func appStateEditsMatchAndExplainRefusals() {
+  @Test func appStateEditsMatchAndExplainRefusals() {
     let state = AppState()
     state.clipSets = [ClipSet(timestamp: "clip", date: anchor, duration: 120,
                               files: [.front: URL(fileURLWithPath: "/tmp/tescam-trim-front.mp4")])]

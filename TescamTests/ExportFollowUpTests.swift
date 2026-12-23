@@ -38,7 +38,7 @@ struct ExportFollowUpTests {
     #expect(prompt.stopLabel == "Stop and Quit" && prompt.keepLabel == "Keep Exporting")
   }
 
-  @Test func settledHandlerRunsAtOnceWhenNothingIsExportingAndWaitsOtherwise() {
+  @Test @MainActor func settledHandlerRunsAtOnceWhenNothingIsExportingAndWaitsOtherwise() {
     let idle = NativeExportController()
     var ran = 0
     idle.whenSettled { ran += 1 }
