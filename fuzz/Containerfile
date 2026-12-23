@@ -1,5 +1,5 @@
 # Build image for the Tescam fuzz targets on aarch64 or x86_64.
-# swift.org's official multi-arch image swift:6.4.3-noble (Ubuntu 24.04) resolves to linux/arm64 or linux/amd64
+# swift.org's official multi-arch image swift:6.4.4-noble (Ubuntu 24.04) resolves to linux/arm64 or linux/amd64
 # and ships the libFuzzer and ASan runtimes under /usr/lib/clang/*/lib/linux. The same release is what fuzz/build.sh
 # installs on a host without Swift. Nothing here is Tescam specific beyond python3 for the seed and replay scripts.
 #
@@ -12,7 +12,7 @@
 #   apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" tescam-fuzz.sif \
 #       taskset -c 0-3 /fz/bin/mp4_telemetry -max_len=65536 -timeout=10 -rss_limit_mb=2048 \
 #       -dict=/src/fuzz/dicts/mp4_telemetry.dict /fz/corpus/mp4_telemetry /src/fuzz/seeds/mp4_telemetry
-FROM docker.io/library/swift:6.4.3-noble
+FROM docker.io/library/swift:6.4.4-noble
 
 # python3 for fuzz/seedgen.py and fuzz/differential.py; util-linux for taskset.
 RUN apt-get update \
