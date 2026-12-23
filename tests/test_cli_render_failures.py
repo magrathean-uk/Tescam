@@ -1,5 +1,7 @@
 """The command line never publishes a movie that silently lacks footage."""
+from collections import namedtuple
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 from io import StringIO
 import os
 from pathlib import Path
@@ -14,7 +16,6 @@ from tescam_cli.composer import _concurrent_probe, probe_dimensions_for_selectio
 from tescam_cli.ffmpeg_tools import (
     FfmpegRuntimeError,
     ToolResolutionError,
-    _probe_json,
     probe_has_video_stream,
     resolve_tools,
 )
@@ -142,11 +143,89 @@ class WorkDirectoryTests(unittest.TestCase):
             self.assertEqual((work / "concat.txt").read_text(), "unrelated")
 
 
-class ProbeFailureTests(unittest.TestCase):
-    def setUp(self):
-        _probe_json.cache_clear()
-        self.addCleanup(_probe_json.cache_clear)
+class PartWritingRunner(PartRunner):
+    """Leaves a file for every part, and can fail when the parts are joined."""
 
+    def __init__(self, join_works=True):
+        super().__init__()
+        self.join_works = join_works
+
+    def run(self, args, cwd=None):
+        if "concat" in args and not self.join_works:
+            raise RuntimeError("no space for the movie")
+        super().run(args, cwd)
+        if "concat" not in args:
+            Path(args[-1]).write_bytes(b"p" * 100)
+
+
+class LastStepTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.root = Path(temp.__enter__())
+        self.addCleanup(temp.cleanup)
+        self.source, self.clips = make_source(self.root)
+        self.temporary = self.root / "temporary"
+        self.temporary.mkdir()
+        patcher = patch("tempfile.tempdir", str(self.temporary))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_with(self, runner, *extra):
+        return run_main([str(self.source), "-o", str(self.root / "out.mp4"), *extra], runner)
+
+    def test_a_failed_join_keeps_the_parts_and_a_repeated_run_only_joins(self):
+        code, _out, err = self.run_with(PartWritingRunner(join_works=False))
+        self.assertEqual(code, 1)
+        workdir, = self.temporary.iterdir()
+        self.assertIn(f"Work directory kept: {workdir}", err)
+        self.assertIn("--workdir", err)
+
+        runner = PartWritingRunner(join_works=False)
+        code, out, _err = self.run_with(runner, "--workdir", str(workdir))
+        self.assertEqual((code, runner.parts), (1, 0))
+        self.assertIn("Using the finished parts", out)
+
+        self.clips[0].write_bytes(b"another recording")
+        runner = PartWritingRunner()
+        code, _out, err = self.run_with(runner, "--workdir", str(workdir))
+        self.assertEqual((code, runner.parts), (0, 3), err)
+
+        runner = PartWritingRunner()
+        self.run_with(runner, "--workdir", str(workdir))
+        self.assertEqual(runner.parts, 3)  # the published movie ended the reuse
+
+    def test_an_interrupted_render_still_removes_its_parts(self):
+        def stop(part):
+            if part == 2:
+                raise KeyboardInterrupt
+
+        code, _out, _err = self.run_with(PartRunner(stop))
+        self.assertEqual(code, 130)
+        self.assertEqual(list(self.temporary.iterdir()), [])
+
+    def test_a_render_that_cannot_fit_stops_after_the_first_part(self):
+        usage = namedtuple("usage", "total used free")
+        for free, parts in ((150, 1), (10_000, 3)):
+            with self.subTest(free=free):
+                runner = PartWritingRunner()
+                with patch("tescam_cli.composer.shutil.disk_usage", return_value=usage(10_000, 0, free)):
+                    code, _out, err = self.run_with(runner)
+                self.assertEqual(runner.parts, parts)
+                self.assertEqual(code, 0 if parts == 3 else 1)
+                self.assertEqual("not enough free space" in err, parts == 1)
+
+    def test_a_destination_that_cannot_take_a_file_stops_the_run_before_the_first_part(self):
+        runner = PartWritingRunner()
+        refused = OSError(errno.EROFS, "Read-only file system")
+        with patch("tescam_cli.safe_output._publish_without_replacing", side_effect=refused):
+            code, _out, err = self.run_with(runner)
+        self.assertEqual((code, runner.parts), (1, 0))
+        self.assertIn("Read-only file system", err)
+        self.assertIn("Nothing was rendered", err)
+        self.assertEqual({path.name for path in self.root.iterdir()}, {"clips", "temporary"})
+
+
+class ProbeFailureTests(unittest.TestCase):
     def ask(self, *outcomes):
         """Outcomes are exceptions or (exit code, stdout) pairs, one per ffprobe call."""
         steps = [
@@ -162,7 +241,7 @@ class ProbeFailureTests(unittest.TestCase):
 
     VIDEO = (0, '{"streams": [{"codec_type": "video", "width": 64, "height": 48}]}')
 
-    def test_a_timeout_is_retried_once_and_not_cached(self):
+    def test_a_timeout_is_retried_once(self):
         timeout = LimitedProcessTimeout("Timed out")
         with self.assertRaisesRegex(FfmpegRuntimeError, "clip.mp4"):
             self.ask(timeout, timeout)

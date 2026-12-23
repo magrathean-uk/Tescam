@@ -207,6 +207,7 @@ def plan_lines(
     notes = encoding_notes(encoder)
     lines.append(f"  Encode: {notes[0]}")
     lines.extend(f"          {note}" for note in notes[1:])
+    lines.append(f"  Encoder: {encoder.encoder_name}" + (f" ({encoder.note})" if encoder.note else ""))
     lines.append(f"  Overlays: {OVERLAY_NOTE}")
     return lines
 
@@ -225,6 +226,11 @@ def reason_cell(reason: str, full: bool) -> str:
 
 
 # MARK: Run outcome
+
+
+def progress_text(index: int, total: int, fraction: float, speed: float, remaining_seconds: float) -> str:
+    left = clock_text(remaining_seconds).rpartition(".")[0]
+    return f"[{index}/{total}] {int(fraction * 100)}% done, {speed:.{1 if speed >= 1 else 2}f}x speed, about {left} left"
 
 
 @dataclass(frozen=True)

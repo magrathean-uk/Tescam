@@ -3,13 +3,18 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import re
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Iterator, List, Sequence
 from uuid import uuid4
 
 from .models import OutputConflictPolicy
+
+WORKDIR_PREFIX = "tescam_cli_"
+_STAGED_NAME_RE = re.compile(r"\..+\.tescam-[0-9a-f]{32}(\.[^.]*)?")
 
 
 def protect_sources(path: Path, sources: Sequence[Path]) -> None:
@@ -96,6 +101,99 @@ def _publish_without_replacing(source: Path, destination: Path) -> None:
         source.unlink()
 
 
+def _staged_path(final_path: Path, suffix: str) -> Path:
+    return final_path.parent / f".{final_path.name}.tescam-{uuid4().hex}{suffix}"
+
+
+def _sync_file(path: Path) -> None:
+    """Wait until the content of a file is on the disk."""
+    with path.open("rb+") as handle:
+        if sys.platform == "darwin":
+            import fcntl
+
+            try:
+                # fsync alone leaves the data in the drive's own cache on macOS.
+                fcntl.fcntl(handle.fileno(), fcntl.F_FULLFSYNC)
+                return
+            except OSError:
+                pass  # network and some external volumes know only fsync
+        try:
+            os.fsync(handle.fileno())
+        except OSError as exc:
+            if exc.errno not in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}:
+                raise  # the data did not reach the disk
+
+
+def _sync_folder(folder: Path) -> None:
+    """Make a new name in a folder last, where the system allows it."""
+    if os.name == "nt":
+        return
+    try:
+        descriptor = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def check_destination(final_path: Path, policy: OutputConflictPolicy, suffix: str = ".mp4") -> None:
+    """Publish and remove a small file, so that a folder that cannot take the movie
+    is found before the render and not after it."""
+    folder = final_path.parent.resolve()
+    final_path = folder / final_path.name
+    staged, published = _staged_path(final_path, suffix), _staged_path(final_path, suffix)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            staged.write_bytes(b"tescam")
+            _sync_file(staged)
+            if policy == OutputConflictPolicy.OVERWRITE:
+                os.replace(staged, published)
+                if os.name == "nt" and final_path.exists():
+                    os.rename(final_path, final_path)  # fails while another program holds the file
+            else:
+                _publish_without_replacing(staged, published)
+        finally:
+            for path in (staged, published):
+                path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"The movie could not be saved as {final_path} ({exc.strerror or exc}). "
+            "Nothing was rendered. Choose another destination with -o."
+        ) from exc
+
+
+def find_leftovers(final_path: Path) -> List[Path]:
+    """Unfinished movies next to the destination and temporary work directories.
+
+    A run that was killed leaves them behind, but one that still runs has them too.
+    """
+    found: List[Path] = []
+    for folder, matches in (
+        (final_path.parent, lambda name: _STAGED_NAME_RE.fullmatch(name) is not None),
+        (Path(tempfile.gettempdir()), lambda name: name.startswith(WORKDIR_PREFIX)),
+    ):
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if matches(entry.name) and _is_own(entry):
+                        found.append(Path(entry.path))
+        except OSError:
+            continue
+    return sorted(found)
+
+
+def _is_own(entry: "os.DirEntry[str]") -> bool:
+    try:
+        return not hasattr(os, "getuid") or entry.stat(follow_symlinks=False).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
 @contextmanager
 def atomic_output_target(
     final_path: Path,
@@ -110,9 +208,10 @@ def atomic_output_target(
     final_path = final_path.parent.resolve() / final_path.name
     protect_sources(final_path, protected_sources)
     final_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = final_path.parent / f".{final_path.name}.tescam-{uuid4().hex}{suffix}"
+    temp_path = _staged_path(final_path, suffix)
     try:
         yield temp_path
+        _sync_file(temp_path)
         for counter in range(1, 10_000):
             candidate = final_path if counter == 1 else final_path.with_name(
                 f"{final_path.stem}-{counter}{final_path.suffix}"
@@ -130,6 +229,7 @@ def atomic_output_target(
                     raise RuntimeError(f"Output file already exists: {candidate}")
             if published is not None:
                 published.append(candidate)
+            _sync_folder(candidate.parent)
             break
         else:
             raise RuntimeError(f"Could not find an available output filename next to: {final_path}")

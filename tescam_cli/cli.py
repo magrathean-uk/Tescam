@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,16 +14,23 @@ from .composer import (
     RenderCoverageGaps,
     RenderEvent,
     RenderPartStarted,
+    RenderPartsReused,
+    RenderProgress,
+    RenderProgressEnded,
     RenderReporter,
     RenderStarted,
     RenderUnreadableClips,
     _concurrent_probe,
+    assumed_length_lines,
     clip_set_duration,
     compose,
+    has_finished_parts,
     prepare_workdir,
     probe_dimensions_for_selection,
     resolve_selection_fps,
     select_clip_sets,
+    sets_that_can_end_last,
+    space_lines,
 )
 from .domain_contract import dry_run_manifest, write_manifest_json
 from .events import CamEvent, scan_events
@@ -40,12 +48,15 @@ from .models import (
     ScanResult,
     SelectedSet,
 )
-from .plan_report import FileState, plan_lines, reason_cell, unfinished_lines
+from .plan_report import FileState, plan_lines, progress_text, reason_cell, unfinished_lines
 from .probe_cache import RunProbeCache
+from .process_tools import termination_as_interrupt
 from .scanner import cameras_in_sets, format_clip_timestamp, printable, require_source_folder, scan_source
-from .safe_output import protect_sources
+from .safe_output import find_leftovers, protect_sources
 
 UNREADABLE_FOLDERS_SHOWN = 10
+# Seconds between two progress lines when the output is a file or a pipe.
+PROGRESS_LINE_SECONDS = 30.0
 
 
 @dataclass(frozen=True)
@@ -192,7 +203,9 @@ class RunPlanBuilder:
             options.ffprobe, selected_sets, cameras=layout.cameras, media_probe=self.media_probe
         )
         fps = frame_rate.fps
-        encoder = self.media_probe.choose_encoder(options.ffmpeg, options.mode, options.x265_preset)
+        encoder = self.media_probe.choose_encoder(
+            options.ffmpeg, options.mode, options.x265_preset, (layout.canvas_width, layout.canvas_height)
+        )
 
         return RunPlan(
             source_dir=options.source_dir,
@@ -222,6 +235,11 @@ class RunPlanBuilder:
 
 
 class CliPresenter:
+    def __init__(self) -> None:
+        self._progress_width = 0  # of the unfinished progress line on a terminal
+        self._progress_printed: Optional[float] = None
+        self.parts_complete = False
+
     def print_plan(self, plan: RunPlan) -> None:
         print_summary(
             source_dir=plan.source_dir,
@@ -246,6 +264,36 @@ class CliPresenter:
             encoder=plan.encoder,
         ):
             print(line)
+        for line in assumed_length_lines(plan.selected_sets) + space_lines(
+            plan.workdir_arg, plan.output_file, plan.selected_sets, plan.layout.cameras, plan.encoder.mode
+        ):
+            print(printable(line))
+
+    def print_leftovers(self, paths: list[Path]) -> None:
+        if not paths:
+            return
+        print(f"Left over from other runs ({len(paths)}). When no other run is active, these can be deleted:")
+        for path in paths[:5]:
+            print(f"  - {printable(path)}")
+        if len(paths) > 5:
+            print(f"  ... {len(paths) - 5} more")
+
+    def print_progress(self, event: RenderProgress) -> None:
+        text = progress_text(event.index, event.total, event.fraction, event.speed, event.remaining_seconds)
+        now = time.monotonic()
+        if sys.stdout.isatty():
+            print("\r" + text.ljust(self._progress_width), end="", flush=True)
+            self._progress_width = len(text)
+        elif self._progress_printed is None:
+            self._progress_printed = now  # a short render needs no line
+        elif now - self._progress_printed >= PROGRESS_LINE_SECONDS:
+            self._progress_printed = now
+            print(text)
+
+    def end_progress(self) -> None:
+        if self._progress_width:
+            print()
+            self._progress_width = 0
 
     def print_done(
         self,
@@ -295,7 +343,14 @@ class CliPresenter:
                 f"[{event.index}/{event.total}] {event.timestamp} "
                 f"trim {event.trim_start:.3f}s -> {event.trim_end:.3f}s"
             )
+        elif isinstance(event, RenderProgress):
+            self.print_progress(event)
+        elif isinstance(event, RenderProgressEnded):
+            self.end_progress()
+        elif isinstance(event, RenderPartsReused):
+            print(f"Using the finished parts of an earlier run: {printable(event.folder)}")
         elif isinstance(event, RenderConcatStarted):
+            self.parts_complete = True
             print("Concatenating final MP4...")
 
 
@@ -353,7 +408,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ffprobe", help="Path to ffprobe")
     parser.add_argument("--workdir", help="Working directory for intermediate parts")
     parser.add_argument("--keep-workdir", action="store_true", help="Keep intermediate files")
-    parser.add_argument("--loglevel", default="info", help="ffmpeg loglevel (default: info)")
+    parser.add_argument(
+        "--loglevel",
+        default="info",
+        help="FFmpeg log level for the report of a failed step; a render that works shows no log (default: info)",
+    )
     parser.add_argument("--interactive", action="store_true", help="Force prompt mode even when arguments are supplied")
     parser.add_argument(
         "--list-events",
@@ -404,12 +463,14 @@ class RunState:
     published: list[Path]
 
 
+@termination_as_interrupt()
 def main(argv: Optional[list[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        # A name that the output encoding lacks must not stop the run.
+        # A name that the output encoding lacks must not stop the run, and a log
+        # file or a pipe gets every line at once.
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
-            reconfigure(errors="backslashreplace")
+            reconfigure(errors="backslashreplace", line_buffering=True)
     parser = build_parser()
     args = parser.parse_args(argv)
     run_state: Optional[RunState] = None
@@ -479,6 +540,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print("Dry run: nothing was rendered or written.")
             return 0
 
+        presenter.print_leftovers(
+            [path for path in find_leftovers(plan.output_base) if path.resolve() != plan.workdir_arg]
+        )
         workdir, _workdir_was_explicit = prepare_workdir(plan.workdir_arg)
         # Paths the run may publish: the planned name and the name the conflict
         # policy starts from. Their state before the run is the baseline for
@@ -496,7 +560,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 published=run_state.published,
             )
         finally:
-            if not plan.keep_workdir and workdir.exists():
+            # Complete parts took the whole encoding time and need only the last step.
+            if not plan.keep_workdir and workdir.exists() and not has_finished_parts(workdir):
                 shutil.rmtree(workdir, ignore_errors=True)
         replaced = (
             plan.output_conflict == OutputConflictPolicy.OVERWRITE
@@ -528,6 +593,11 @@ def report_unfinished(kind: str, state: Optional[RunState], presenter: CliPresen
     presenter.print_unfinished(
         unfinished_lines(kind=kind, before=state.before, published=state.published, workdir=state.workdir)
     )
+    if presenter.parts_complete and not state.published and has_finished_parts(state.workdir):
+        presenter.print_unfinished([
+            "  All parts in it are complete. Run the same command again with --workdir and this folder "
+            "to repeat only the last step."
+        ])
 
 
 def describe_event(number: int, event: CamEvent) -> str:
@@ -651,12 +721,14 @@ def dataset_range(
     # Sets can overlap, so the last one to start is not always the last to end.
     # The run cache keeps the durations for the selection, which also stops the run
     # when a clip in the range got no answer from ffprobe.
+    first_start = clip_sets[0].start_time
+    clip_sets = sets_that_can_end_last(clip_sets)
     durations = _concurrent_probe([
         (index, lambda cs=clip_set: clip_set_duration(cs, ffprobe, media_probe=media_probe, unanswered=[]))
         for index, clip_set in enumerate(clip_sets)
     ])
     end = max(clip_set.start_time + timedelta(seconds=durations[index]) for index, clip_set in enumerate(clip_sets))
-    return clip_sets[0].start_time, end
+    return first_start, end
 
 
 

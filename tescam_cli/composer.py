@@ -1,20 +1,38 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
+import shutil
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from tempfile import mkdtemp
-from typing import Callable, Dict, Hashable, Iterable, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union
+from tempfile import gettempdir, mkdtemp
+from typing import (
+    Callable, Collection, Dict, Hashable, Iterable, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union,
+)
 
 from .concat_safety import ffconcat_path
-from .ffmpeg_tools import DEFAULT_DURATION_SECONDS, FfmpegRunner, FfmpegRuntimeError, MediaProbe, render_log_args
+from .ffmpeg_tools import (
+    CLIP_INPUT_ARGS,
+    DEFAULT_DURATION_SECONDS,
+    MAX_CLIP_SECONDS,
+    MAX_CLIP_SIDE_PIXELS,
+    NORMAL_END_GRACE_SECONDS,
+    FfmpegRunner,
+    FfmpegRuntimeError,
+    MediaProbe,
+    PictureHole,
+    render_log_args,
+)
 from .frame_rate import MIN_EXPORT_FPS, ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
-from .safe_output import atomic_output_target
+from .process_tools import end_running_processes
+from .safe_output import WORKDIR_PREFIX, atomic_output_target, check_destination
 
 
 @dataclass(frozen=True)
@@ -44,8 +62,31 @@ class RenderPartStarted:
 
 
 @dataclass(frozen=True)
+class RenderProgress:
+    """How far the render is, over all parts. Comes about twice a second."""
+
+    index: int
+    total: int
+    fraction: float
+    speed: float  # seconds of the movie per second of rendering
+    remaining_seconds: float
+
+
+@dataclass(frozen=True)
+class RenderProgressEnded:
+    """No more ``RenderProgress`` for the current part. Comes only after at least one."""
+
+
+@dataclass(frozen=True)
+class RenderPartsReused:
+    """The parts of an earlier run whose last step failed are used again."""
+
+    folder: Path
+
+
+@dataclass(frozen=True)
 class RenderConcatStarted:
-    pass
+    """Every part is complete; joining and publishing them is left."""
 
 
 @dataclass(frozen=True)
@@ -59,13 +100,14 @@ class CoverageGap:
     clip_timestamp: str
     start: float
     end: float
-    reason: str  # "absent", "unreadable" or "ended"
+    reason: str  # "absent", "unreadable", "ended" or "hole"
 
     def describe(self) -> str:
         what = {
             "absent": "has no clip",
             "unreadable": "could not be read",
             "ended": "ended early",
+            "hole": "has no pictures for a while",
         }.get(self.reason, self.reason)
         return (
             f"{self.camera.value} camera {what} (clip {self.clip_timestamp}): "
@@ -79,7 +121,8 @@ class RenderCoverageGaps:
 
 
 RenderEvent = Union[
-    RenderStarted, RenderUnreadableClips, RenderCoverageGaps, RenderPartStarted, RenderConcatStarted
+    RenderStarted, RenderUnreadableClips, RenderCoverageGaps, RenderPartStarted, RenderProgress,
+    RenderProgressEnded, RenderPartsReused, RenderConcatStarted,
 ]
 
 
@@ -95,14 +138,6 @@ SHORT_STREAM_TAIL_POLICY = "black-after-eof"
 # Differences up to this many seconds between a camera and its clip set are
 # container rounding, not an early end.
 COVERAGE_TOLERANCE_SECONDS = 0.25
-
-# Normal end grace (#13, shared with the app's ``ExportSampleHold`` and
-# fixtures/domain/end_grace.json): a camera whose stream ends early holds its
-# last picture for this many seconds past its own end as an ordinary sample
-# hold (clip sets routinely differ by tens of milliseconds per camera). Beyond
-# it the cell is black and the interval is reported. Truncated streams follow
-# the same rule from where decoding stopped.
-NORMAL_END_GRACE_SECONDS = 0.25
 
 # A trim rarely starts exactly on a frame. The first frame after the trim start is
 # shown from the start when it comes within one frame interval of the slowest
@@ -164,6 +199,32 @@ def coverage_gaps(
             if not merged:
                 gaps.append(CoverageGap(camera, selected.clip_set.timestamp, start, end, reason))
         offset += part
+    return sorted(gaps, key=lambda gap: (gap.start, gap.camera.value))
+
+
+def hole_intervals(selected: SelectedSet, holes: Iterable[PictureHole]) -> List[Tuple[float, float]]:
+    """Where holes inside a clip leave its cell black, in seconds from the part's start."""
+    intervals: List[Tuple[float, float]] = []
+    for hole in holes:
+        # A trim that starts after the last picture has nothing to hold.
+        black_from = hole.black_from if hole.last_picture >= selected.trim_start else selected.trim_start
+        start = max(0.0, black_from - selected.trim_start)
+        end = min(hole.resumes, selected.trim_end) - selected.trim_start
+        snapped = start == 0.0 and end < TRIM_START_SNAP_SECONDS and hole.resumes < selected.trim_end
+        if end - start > 0.001 and not snapped:
+            intervals.append((start, end))
+    return intervals
+
+
+def hole_gaps(
+    selected: SelectedSet, cameras: Sequence[Camera], clip_holes: Dict[Path, Sequence[PictureHole]], offset: float
+) -> List[CoverageGap]:
+    """``hole_intervals`` of every camera on the movie's clock; the part starts at ``offset``."""
+    gaps: List[CoverageGap] = []
+    for camera in cameras:
+        path = selected.clip_set.files.get(camera)
+        for start, end in hole_intervals(selected, clip_holes.get(path, ()) if path is not None else ()):
+            gaps.append(CoverageGap(camera, selected.clip_set.timestamp, offset + start, offset + end, "hole"))
     return sorted(gaps, key=lambda gap: (gap.start, gap.camera.value))
 
 
@@ -237,6 +298,7 @@ def _concurrent_probe(
     except BaseException:
         # Ctrl-C or a failed probe: do not work through the queue first.
         pool.shutdown(wait=False, cancel_futures=True)
+        end_running_processes()
         raise
     pool.shutdown()
     return results
@@ -254,6 +316,17 @@ def clip_set_duration(
     ``unanswered`` collects the clips that ffprobe gave no answer for; without it
     the first one is raised.
     """
+    return _known_set_duration(clip_set, ffprobe, duration_cache, media_probe, unanswered) or DEFAULT_DURATION_SECONDS
+
+
+def _known_set_duration(
+    clip_set: ClipSet,
+    ffprobe: Path,
+    duration_cache: Optional[Dict[Path, float]],
+    media_probe: Optional[MediaProbe],
+    unanswered: Optional[List[FfmpegRuntimeError]],
+) -> float:
+    """``clip_set_duration``, or 0 when no camera has a readable length."""
     probe = media_probe or MediaProbe()
     max_duration = 0.0
     for clip_path in clip_set.files.values():
@@ -273,7 +346,16 @@ def clip_set_duration(
             if duration_cache is not None:
                 duration_cache[clip_path] = duration
         max_duration = max(max_duration, duration)
-    return max_duration or DEFAULT_DURATION_SECONDS
+    return max_duration
+
+
+def sets_that_can_end_last(clip_sets: Sequence[ClipSet]) -> List[ClipSet]:
+    """The sets whose length matters for the end of the recordings."""
+    last_start = max(clip_set.start_time for clip_set in clip_sets)
+    return [
+        clip_set for clip_set in clip_sets
+        if (last_start - clip_set.start_time).total_seconds() < MAX_CLIP_SECONDS
+    ]
 
 
 def select_clip_sets(
@@ -292,9 +374,14 @@ def select_clip_sets(
     inside the per-set walk hit the cache.
 
     A clip that ffprobe gives no answer for stops the run only when its clip-set
-    is part of the range.
+    is part of the range. No clip is longer than ``MAX_CLIP_SECONDS``, so a set
+    that starts that long before the range needs no probe.
     """
-    materialized = [clip_set for clip_set in clip_sets if clip_set.start_time < end_time]
+    materialized = [
+        clip_set for clip_set in clip_sets
+        if clip_set.start_time < end_time
+        and (start_time - clip_set.start_time).total_seconds() < MAX_CLIP_SECONDS
+    ]
     if not materialized:
         return []
 
@@ -303,7 +390,7 @@ def select_clip_sets(
     duration_jobs: List[Tuple[int, Callable[[], float]]] = [
         (
             index,
-            (lambda cs=clip_set, i=index: clip_set_duration(cs, ffprobe, duration_cache, media_probe, unanswered[i])),
+            (lambda cs=clip_set, i=index: _known_set_duration(cs, ffprobe, duration_cache, media_probe, unanswered[i])),
         )
         for index, clip_set in enumerate(materialized)
     ]
@@ -311,7 +398,7 @@ def select_clip_sets(
 
     selected: List[SelectedSet] = []
     for index, clip_set in enumerate(materialized):
-        duration = durations[index]
+        duration = durations[index] or DEFAULT_DURATION_SECONDS
         clip_end = clip_set.start_time + timedelta(seconds=duration)
         if clip_end <= start_time:
             continue
@@ -327,9 +414,110 @@ def select_clip_sets(
                 duration=duration,
                 trim_start=trim_start,
                 trim_end=trim_end,
+                duration_assumed=not durations[index],
             )
         )
     return selected
+
+
+def assumed_length_lines(selected_sets: Iterable[SelectedSet]) -> List[str]:
+    """Plan lines about clip sets whose length is a guess."""
+    stamps = [item.clip_set.timestamp for item in selected_sets if item.duration_assumed]
+    if not stamps:
+        return []
+    shown = ", ".join(stamps[:5]) + (f" and {len(stamps) - 5} more" if len(stamps) > 5 else "")
+    return [
+        f"  Assumed: the length of {len(stamps)} clip set(s) could not be read; "
+        f"{DEFAULT_DURATION_SECONDS:g} s is assumed: {shown}"
+    ]
+
+
+# Rough size of the movie compared with the clips it is made of. Used only for a
+# warning before the start; during the render the size of the finished parts counts.
+_SIZE_FACTORS = {"lossless": 4.0, "review": 0.3, "share": 0.1}
+_SIZE_FACTOR_DEFAULT = 1.0
+
+
+@dataclass(frozen=True)
+class DiskSpace:
+    """Free bytes for the parts and for the movie, which can share one volume."""
+
+    work_free: int
+    output_free: int
+    shared: bool
+
+    def is_enough(self, parts: float, movie: float) -> bool:
+        if self.shared:
+            return parts + movie <= self.work_free
+        return parts <= self.work_free and movie <= self.output_free
+
+
+def disk_space(workdir: Path, output_folder: Path) -> Optional[DiskSpace]:
+    try:
+        work, output = _existing_folder(workdir), _existing_folder(output_folder)
+        work_usage, output_usage = shutil.disk_usage(work), shutil.disk_usage(output)
+        # Volumes of one APFS container have their own numbers but share the space.
+        same = os.stat(work).st_dev == os.stat(output).st_dev or work_usage == output_usage
+    except OSError:
+        return None
+    return DiskSpace(work_usage.free, output_usage.free, same)
+
+
+def _existing_folder(folder: Path) -> Path:
+    return next((item for item in (folder, *folder.parents) if item.is_dir()), folder)
+
+
+def _size_text(size: float) -> str:
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(1.0, size / 1e6):.0f} MB"
+
+
+def space_lines(
+    workdir: Optional[Path], output_file: Path, selected_sets: Iterable[SelectedSet], cameras: Sequence[Camera], mode: str
+) -> List[str]:
+    """Plan lines about the work directory and the room that the export needs."""
+    folder = workdir or Path(gettempdir())
+    space = disk_space(folder, output_file.parent)
+    if space is None:
+        return [f"  Work:   parts go to {folder}"]
+    where = "the same volume as the movie" if space.shared else f"{_size_text(space.output_free)} free for the movie"
+    lines = [f"  Work:   parts go to {folder} ({_size_text(space.work_free)} free, {where})"]
+    source = 0.0
+    for selected in selected_sets:
+        for camera in cameras:
+            path = selected.clip_set.files.get(camera)
+            try:
+                size = path.stat().st_size if path is not None else 0
+            except OSError:
+                continue
+            source += size * selected.rendered_duration / selected.duration
+    expected = source * _SIZE_FACTORS.get(mode, _SIZE_FACTOR_DEFAULT)
+    if not space.is_enough(expected, expected):
+        lines.append(
+            f"          Warning: the parts and the movie may need about {_size_text(expected)} each, more than is free. "
+            "Use --workdir and -o to choose other places."
+        )
+    return lines
+
+
+def _require_space(workdir: Path, output_folder: Path, sizes: Sequence[int], done: float, left: float) -> None:
+    """Stop when the parts so far show that the rest or the joined movie cannot fit.
+
+    ``done`` and ``left`` are seconds of the movie. The rest counts only four fifths
+    of the average, because a later scene can be simpler.
+    """
+    space = disk_space(workdir, output_folder)
+    if space is None or done <= 0:
+        return
+    rendered = sum(sizes)
+    rest = 0.8 * rendered * left / done
+    if space.is_enough(rest, rendered + rest):
+        return
+    raise RuntimeError(
+        f"There is not enough free space to finish: the movie will take about {_size_text(rendered + rest)} and "
+        f"needs that once more for its parts. {_size_text(space.work_free)} is free in {workdir} and "
+        f"{_size_text(space.output_free)} in {output_folder}. Free some space, or choose other places with "
+        "--workdir and -o."
+    )
 
 
 
@@ -353,7 +541,7 @@ def first_existing_clip(
 # Output colour policy: limited-range BT.709 SDR, labelled completely (matrix, primaries,
 # transfer, range) so players do not guess. Every camera (and every black placeholder)
 # is converted to it explicitly, before the tiles meet, from its own tags: BT.601 and
-# full-range sources are converted, untagged ones are taken as already BT.709. Left to
+# full-range sources are converted, untagged ones are first labelled BT.709. Left to
 # ffmpeg's link negotiation the matrix of the whole movie depended on which inputs
 # happened to be real (measured: a missing camera turned the output into untagged
 # BT.601 values). The labels go on the frames (setparams) because encoder options such
@@ -363,7 +551,14 @@ OUTPUT_COLOUR_LABEL = "setparams=colorspace=bt709:color_primaries=bt709:color_tr
 CONVERT_TO_OUTPUT_COLOUR = "scale=out_color_matrix=bt709:out_range=tv," + OUTPUT_COLOUR_LABEL + ",format=yuv420p"
 
 # Widen (or heighten) anamorphic pixels to square ones; a no-op for 1:1 or unset SAR.
-SQUARE_PIXELS = "scale=w='if(gt(sar,1),round(iw*sar),iw)':h='if(lt(sar,1),round(ih/sar),ih)',setsar=1,"
+# A shape that would stretch the picture beyond ``MAX_CLIP_SIDE_PIXELS`` is not applied.
+SQUARE_PIXELS = (
+    f"scale=w='if(gt(sar,1)*lte(iw*sar,{MAX_CLIP_SIDE_PIXELS}),round(iw*sar),iw)'"
+    f":h='if(lt(sar,1)*lte(ih,{MAX_CLIP_SIDE_PIXELS}*sar),round(ih/sar),ih)',setsar=1,"
+)
+
+# FFmpeg releases differ in the matrix they take for a clip that names none.
+UNTAGGED_IS_BT709 = "setparams=colorspace=bt709,"
 
 
 def probe_dimensions_for_selection(
@@ -446,7 +641,7 @@ def probe_selection_fps(
 
 def prepare_workdir(workdir: Optional[Path]) -> tuple[Path, bool]:
     if workdir is None:
-        created = Path(mkdtemp(prefix="tescam_cli_"))
+        created = Path(mkdtemp(prefix=WORKDIR_PREFIX))
         return created, False
     workdir.mkdir(parents=True, exist_ok=True)
     return workdir.resolve(), True
@@ -463,15 +658,11 @@ def compose(
     """Render and publish. ``published`` (optional) receives the path actually
     published, so a caller interrupted right after publication can still say so."""
     media_probe = plan.media_probe or MediaProbe()
-    runner = plan.ffmpeg_runner or FfmpegRunner()
     reporter = plan.render_reporter
-    # A folder of its own per run: two runs may share one named work directory.
+    target = output_base or plan.output_file
+    suffix = plan.output_file.suffix or ".tmp"
+    check_destination(target, output_conflict, suffix)
     plan.workdir.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(mkdtemp(prefix="run_", dir=plan.workdir))
-    parts_dir = run_dir / "parts"
-    parts_dir.mkdir()
-    concat_file = run_dir / "concat.txt"
-    part_paths: List[Path] = []
     clip_readability = collect_clip_readability(plan.ffprobe, plan.selected_sets, media_probe=media_probe)
     unreadable_paths = sorted(path for path, readable in clip_readability.items() if not readable)
 
@@ -497,77 +688,39 @@ def compose(
     if gaps:
         emit_render_event(reporter, RenderCoverageGaps(gaps=gaps))
 
+    untagged = {
+        path for selected in plan.selected_sets for path in _clips_in_use(plan, selected, clip_readability)
+        if not media_probe.has_colour_matrix(plan.ffprobe, path)
+    }
     frame_counts = part_frame_counts([item.trim_end - item.trim_start for item in plan.selected_sets], plan.fps)
-    rendered_frames: List[Optional[int]] = []
-    decoded_ends: Dict[Path, float] = {}
-    for index, selected in enumerate(plan.selected_sets, start=1):
-        part_path = parts_dir / f"{index:06d}_{selected.clip_set.timestamp}.{plan.encoder.output_extension}"
-        emit_render_event(
-            reporter,
-            RenderPartStarted(
-                index=index,
-                total=len(plan.selected_sets),
-                timestamp=selected.clip_set.timestamp,
-                trim_start=selected.trim_start,
-                trim_end=selected.trim_end,
-            ),
+    meter = _ProgressMeter(reporter, frame_counts, plan.fps)
+    runner = plan.ffmpeg_runner or FfmpegRunner(on_frame=meter.frames_written)
+    key = _render_key(plan, clip_readability, untagged, frame_counts)
+    finished = _find_finished_parts(plan.workdir, key)
+    if finished is not None:
+        emit_render_event(reporter, RenderPartsReused(folder=finished.folder))
+        if finished.unreadable:
+            emit_render_event(reporter, RenderUnreadableClips(paths=finished.unreadable))
+        if finished.gaps:
+            emit_render_event(reporter, RenderCoverageGaps(gaps=finished.gaps))
+    else:
+        finished = _render_parts(
+            plan, runner, media_probe, meter, frame_counts, untagged, clip_readability, clip_durations, gaps, target.parent
         )
-        command = build_part_command(plan, selected, part_path, clip_readability, frame_count=frame_counts[index - 1])
-        clips_in_use = _clips_in_use(plan, selected, clip_readability)
-        _require_clips(clips_in_use)
-        try:
-            logged_errors = runner.run(command)
-        except FfmpegRuntimeError:
-            _require_clips(clips_in_use)
-            # One clip without a single picture that decodes stops FFmpeg, whatever
-            # its index says. It is unreadable; the other cameras keep playing.
-            ends = collect_decoded_ends(plan.ffprobe, clips_in_use, media_probe)
-            dead = sorted(path for path, end in ends.items() if end <= 0.0)
-            clip_readability.update({path: False for path in dead})
-            if not dead or not any(_clips_in_use(plan, item, clip_readability) for item in plan.selected_sets):
-                raise
-            decoded_ends.update(ends)
-            emit_render_event(reporter, RenderUnreadableClips(paths=dead))
-            clips_in_use = _clips_in_use(plan, selected, clip_readability)
-            logged_errors = runner.run(
-                build_part_command(plan, selected, part_path, clip_readability, frame_count=frame_counts[index - 1])
-            )
-        # FFmpeg can end normally although an input went away while it was reading.
-        _require_clips(clips_in_use)
-        if logged_errors:
-            warn_logged_errors(
-                f"part {index}/{len(plan.selected_sets)} (clip {selected.clip_set.timestamp})", logged_errors
-            )
-            suspects = clips_in_use
-        else:
-            suspects = _clips_with_lost_pictures(plan.ffprobe, clips_in_use, clip_durations, media_probe)
-        decoded_ends.update(collect_decoded_ends(plan.ffprobe, suspects, media_probe))
-        rendered_frames.append(media_probe.frame_count(plan.ffprobe, part_path))
-        part_paths.append(part_path)
+        _record_finished_parts(finished, key)
+    emit_render_event(reporter, RenderConcatStarted())
+    part_sizes = [_size_of(path) for path in finished.paths]
+    _require_space(plan.workdir, target.parent, part_sizes, done=1.0, left=0.0)
 
-    if decoded_ends:
-        # The gaps above trusted each clip's index. Report what changes with the
-        # point where decoding really stopped.
-        decoded_gaps = coverage_gaps(
-            plan.selected_sets,
-            plan.layout.cameras,
-            {**clip_readability, **{path: end > 0.0 for path, end in decoded_ends.items()}},
-            {**clip_durations, **decoded_ends},
-        )
-        new_gaps = [gap for gap in decoded_gaps if not _already_reported(gap, gaps)]
-        if new_gaps:
-            emit_render_event(reporter, RenderCoverageGaps(gaps=new_gaps))
-
+    concat_file = finished.folder / "concat.txt"
     with concat_file.open("w", encoding="utf-8", newline="\n") as handle:
-        for part_path in part_paths:
+        for part_path in finished.paths:
             handle.write(f"file '{ffconcat_path(part_path)}'\n")
 
-    plan.output_file.parent.mkdir(parents=True, exist_ok=True)
     if published is None:
         published = []
     with atomic_output_target(
-        output_base or plan.output_file, suffix=plan.output_file.suffix or ".tmp",
-        policy=output_conflict, protected_sources=protected_sources, published=published,
+        target, suffix=suffix, policy=output_conflict, protected_sources=protected_sources, published=published,
     ) as temp_output_file:
         concat_command = [
             str(plan.ffmpeg),
@@ -587,15 +740,261 @@ def compose(
             "+faststart",
             str(temp_output_file),
         ]
-        emit_render_event(reporter, RenderConcatStarted())
         logged_errors = runner.run(concat_command)
         if logged_errors:
             warn_logged_errors("joining the parts", logged_errors)
         # FFmpeg leaves out a part that it cannot read and still ends normally.
         _require_complete_join(
-            media_probe.frame_count(plan.ffprobe, temp_output_file), rendered_frames, bool(logged_errors)
+            media_probe.frame_count(plan.ffprobe, temp_output_file), finished.frames, bool(logged_errors)
         )
+    (finished.folder / FINISHED_RECORD).unlink(missing_ok=True)
     return published[0]
+
+
+# Written into the folder of a run once all its parts are complete, and removed when
+# the movie is published. So it marks parts that only have to be joined.
+FINISHED_RECORD = "finished.json"
+FINISHED_RECORD_VERSION = 1
+
+
+@dataclass(frozen=True)
+class _FinishedParts:
+    folder: Path
+    paths: List[Path]
+    frames: List[Optional[int]]
+    unreadable: List[Path]  # found while rendering
+    gaps: List[CoverageGap]  # found while rendering
+
+
+class _ProgressMeter:
+    """Turns the frame numbers of one part into the progress of the whole render."""
+
+    def __init__(self, reporter: Optional[RenderReporter], frame_counts: Sequence[int], fps: float) -> None:
+        self._reporter = reporter
+        self._counts = frame_counts
+        self._fps = fps
+        self._started: Optional[float] = None
+        self._index = 0  # no part is being rendered
+        self._reported = False
+
+    def start_part(self, index: int) -> None:
+        if self._started is None:
+            self._started = time.monotonic()
+        self._index = index
+        self._reported = False
+
+    def end_part(self) -> None:
+        self._index = 0
+        if self._reported:
+            emit_render_event(self._reporter, RenderProgressEnded())
+
+    def frames_written(self, frames: int) -> None:
+        if self._index == 0 or self._started is None or frames <= 0:
+            return
+        done = sum(self._counts[: self._index - 1]) + min(frames, self._counts[self._index - 1])
+        total = sum(self._counts)
+        rate = done / max(0.001, time.monotonic() - self._started)
+        self._reported = True
+        emit_render_event(
+            self._reporter,
+            RenderProgress(
+                index=self._index,
+                total=len(self._counts),
+                fraction=done / total,
+                speed=rate / self._fps,
+                remaining_seconds=(total - done) / rate,
+            ),
+        )
+
+
+def _render_parts(
+    plan: ComposePlan,
+    runner: FfmpegRunner,
+    media_probe: MediaProbe,
+    meter: _ProgressMeter,
+    frame_counts: Sequence[int],
+    untagged: Collection[Path],
+    clip_readability: Dict[Path, bool],
+    clip_durations: Dict[Path, Optional[float]],
+    reported_gaps: Sequence[CoverageGap],
+    output_folder: Path,
+) -> _FinishedParts:
+    """Render every part. ``clip_readability`` is corrected where a clip turns out to be dead."""
+    reporter = plan.render_reporter
+    # A folder of its own per run: two runs may share one named work directory.
+    run_dir = Path(mkdtemp(prefix="run_", dir=plan.workdir))
+    parts_dir = run_dir / "parts"
+    parts_dir.mkdir()
+    finished = _FinishedParts(run_dir, [], [], [], [])
+    seconds = [item.trim_end - item.trim_start for item in plan.selected_sets]
+    decoded_ends: Dict[Path, float] = {}
+
+    def report_gaps(gaps: List[CoverageGap]) -> None:
+        if gaps:
+            finished.gaps.extend(gaps)
+            emit_render_event(reporter, RenderCoverageGaps(gaps=gaps))
+
+    for index, selected in enumerate(plan.selected_sets, start=1):
+        part_path = parts_dir / f"{index:06d}_{selected.clip_set.timestamp}.{plan.encoder.output_extension}"
+        emit_render_event(
+            reporter,
+            RenderPartStarted(
+                index=index,
+                total=len(plan.selected_sets),
+                timestamp=selected.clip_set.timestamp,
+                trim_start=selected.trim_start,
+                trim_end=selected.trim_end,
+            ),
+        )
+        clips_in_use = _clips_in_use(plan, selected, clip_readability)
+        _require_clips(clips_in_use)
+        holes = _collect_holes(plan.ffprobe, clips_in_use, media_probe.picture_holes)
+        offset = sum(seconds[: index - 1])
+        known_holes = hole_gaps(selected, plan.layout.cameras, holes, offset)
+        report_gaps(known_holes)
+
+        def render() -> List[str]:
+            command = build_part_command(
+                plan, selected, part_path, clip_readability,
+                frame_count=frame_counts[index - 1], untagged=untagged, clip_holes=holes,
+            )
+            meter.start_part(index)
+            try:
+                return runner.run(command)
+            finally:
+                meter.end_part()
+
+        try:
+            logged_errors = render()
+        except FfmpegRuntimeError:
+            _require_clips(clips_in_use)
+            # One clip without a single picture that decodes stops FFmpeg, whatever
+            # its index says. It is unreadable; the other cameras keep playing.
+            ends = collect_decoded_ends(plan.ffprobe, clips_in_use, media_probe)
+            dead = sorted(path for path, end in ends.items() if end <= 0.0)
+            clip_readability.update({path: False for path in dead})
+            if not dead or not any(_clips_in_use(plan, item, clip_readability) for item in plan.selected_sets):
+                raise
+            decoded_ends.update(ends)
+            finished.unreadable.extend(dead)
+            emit_render_event(reporter, RenderUnreadableClips(paths=dead))
+            clips_in_use = _clips_in_use(plan, selected, clip_readability)
+            logged_errors = render()
+        # FFmpeg can end normally although an input went away while it was reading.
+        _require_clips(clips_in_use)
+        if logged_errors:
+            warn_logged_errors(
+                f"part {index}/{len(plan.selected_sets)} (clip {selected.clip_set.timestamp})", logged_errors
+            )
+            suspects = clips_in_use
+        else:
+            suspects = _clips_with_lost_pictures(plan.ffprobe, clips_in_use, clip_durations, media_probe)
+        ends = collect_decoded_ends(plan.ffprobe, suspects, media_probe)
+        decoded_ends.update(ends)
+        # Pictures that are stored but do not decode leave a hole as well. The part
+        # shows a still picture there, so it is rendered once more.
+        holes.update(_collect_holes(plan.ffprobe, ends, media_probe.decoded_holes))
+        new_holes = [
+            gap for gap in hole_gaps(selected, plan.layout.cameras, holes, offset)
+            if not _already_reported(gap, known_holes)
+        ]
+        if new_holes:
+            report_gaps(new_holes)
+            render()
+            _require_clips(clips_in_use)
+        finished.frames.append(media_probe.frame_count(plan.ffprobe, part_path))
+        finished.paths.append(part_path)
+        if index < len(seconds):
+            sizes = [_size_of(path) for path in finished.paths]
+            _require_space(plan.workdir, output_folder, sizes, done=sum(seconds[:index]), left=sum(seconds[index:]))
+
+    if decoded_ends:
+        # The first list of gaps trusted each clip's index. Report what changes with
+        # the point where decoding really stopped.
+        decoded_gaps = coverage_gaps(
+            plan.selected_sets,
+            plan.layout.cameras,
+            {**clip_readability, **{path: end > 0.0 for path, end in decoded_ends.items()}},
+            {**clip_durations, **decoded_ends},
+        )
+        report_gaps([gap for gap in decoded_gaps if not _already_reported(gap, reported_gaps)])
+    return finished
+
+
+def _collect_holes(
+    ffprobe: Path, paths: Iterable[Path], find: Callable[[Path, Path], Sequence[PictureHole]]
+) -> Dict[Path, Sequence[PictureHole]]:
+    return dict(_concurrent_probe([(path, (lambda p=path: find(ffprobe, p))) for path in paths]))
+
+
+def _size_of(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _render_key(
+    plan: ComposePlan, clip_readability: Dict[Path, bool], untagged: Collection[Path], frame_counts: Sequence[int]
+) -> str:
+    """The same for two runs exactly when they render the same parts from the same files."""
+
+    def signature(path: Path) -> List[object]:
+        try:
+            info = path.stat()
+        except OSError:
+            return [str(path)]
+        return [str(path), info.st_size, info.st_mtime_ns]
+
+    facts: List[object] = [FINISHED_RECORD_VERSION, signature(plan.ffmpeg)]
+    for selected, count in zip(plan.selected_sets, frame_counts):
+        facts.append(
+            build_part_command(plan, selected, Path("part"), clip_readability, frame_count=count, untagged=untagged)
+        )
+        facts.append([signature(path) for path in selected.clip_set.files.values()])
+    return hashlib.sha256(json.dumps(facts).encode("ascii")).hexdigest()
+
+
+def _record_finished_parts(finished: _FinishedParts, key: str) -> None:
+    if not all(path.is_file() for path in finished.paths):
+        return
+    record = {
+        "key": key,
+        "parts": [
+            {"name": path.name, "size": _size_of(path), "frames": frames}
+            for path, frames in zip(finished.paths, finished.frames)
+        ],
+        "unreadable": [str(path) for path in finished.unreadable],
+        "gaps": [[gap.camera.value, gap.clip_timestamp, gap.start, gap.end, gap.reason] for gap in finished.gaps],
+    }
+    (finished.folder / FINISHED_RECORD).write_text(json.dumps(record), encoding="ascii")
+
+
+def _find_finished_parts(workdir: Path, key: str) -> Optional[_FinishedParts]:
+    """The complete parts of an earlier run of exactly this render."""
+    for path in sorted(workdir.glob(f"run_*/{FINISHED_RECORD}")):
+        try:
+            record = json.loads(path.read_text(encoding="ascii"))
+            if record["key"] != key:
+                continue
+            parts = [path.parent / "parts" / Path(part["name"]).name for part in record["parts"]]
+            if [_size_of(part) for part in parts] != [part["size"] for part in record["parts"]]:
+                continue
+            return _FinishedParts(
+                folder=path.parent,
+                paths=parts,
+                frames=[part["frames"] for part in record["parts"]],
+                unreadable=[Path(item) for item in record["unreadable"]],
+                gaps=[CoverageGap(Camera(camera), *rest) for camera, *rest in record["gaps"]],
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def has_finished_parts(workdir: Path) -> bool:
+    """Whether a run that did not publish its movie left complete parts here."""
+    return any(workdir.glob(f"run_*/{FINISHED_RECORD}"))
 
 
 def _clips_in_use(plan: ComposePlan, selected: SelectedSet, clip_readability: Dict[Path, bool]) -> List[Path]:
@@ -681,12 +1080,15 @@ def build_part_command(
     part_path: Path,
     clip_readability: Optional[Dict[Path, bool]] = None,
     frame_count: Optional[int] = None,
+    untagged: Collection[Path] = (),
+    clip_holes: Optional[Dict[Path, Sequence[PictureHole]]] = None,
 ) -> List[str]:
     """FFmpeg command for one part.
 
     A camera is black only when it has no clip or ``clip_readability`` says that
     the clip was unreadable. A clip that disappeared later stays an input, so
-    that its loss is an error and not a black cell.
+    that its loss is an error and not a black cell. ``untagged`` names the clips
+    without a colour matrix, ``clip_holes`` the stretches without pictures.
     """
     input_args: List[str] = []
     filter_parts: List[str] = []
@@ -703,7 +1105,7 @@ def build_part_command(
             and (clip_readability.get(clip_path, True) if clip_readability is not None else True)
         )
         if clip_is_usable and clip_path is not None:
-            input_args.extend(["-i", str(clip_path)])
+            input_args.extend([*CLIP_INPUT_ARGS, "-i", str(clip_path)])
         else:
             input_args.extend(
                 [
@@ -728,7 +1130,16 @@ def build_part_command(
             + "pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,".format(cell.width, cell.height)
             + CONVERT_TO_OUTPUT_COLOUR
         )
-        if clip_is_usable:
+        if clip_is_usable and clip_path is not None:
+            if clip_path in untagged:
+                fit = UNTAGGED_IS_BT709 + fit
+            # ``fps`` repeats the last picture until the next one comes. Where that is
+            # a hole, the black source shows through. The first picture after it can
+            # land half a frame early.
+            holes = "+".join(
+                "gte(t,{})*lt(t,{})".format(_fmt_float(start), _fmt_float(end - 0.5 / plan.fps))
+                for start, end in hole_intervals(selected, (clip_holes or {}).get(clip_path, ()))
+            )
             # Short-stream tail policy: see SHORT_STREAM_TAIL_POLICY. The clip is
             # laid over a black source of exactly the part duration and is
             # dropped (not repeated) when it ends. ``fps`` first, so every
@@ -740,7 +1151,7 @@ def build_part_command(
                 "[{i}:v]trim=start={ts}:end={te},"
                 "setpts='if(eq(N,0)*lt(T-{ts},{snap}),0,PTS-{ts}/TB)',fps={fps},"
                 "tpad=stop_mode=clone:stop_duration={grace},{fit}[raw{i}];"
-                "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0,setsar=1[{label}]".format(
+                "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0{shown},setsar=1[{label}]".format(
                     w=cell.width,
                     h=cell.height,
                     fps=fps_text,
@@ -752,6 +1163,7 @@ def build_part_command(
                     fit=fit,
                     colour=OUTPUT_COLOUR_LABEL,
                     grace=_fmt_float(NORMAL_END_GRACE_SECONDS),
+                    shown=f":enable='1-({holes})'" if holes else "",
                     label=label,
                 )
             )

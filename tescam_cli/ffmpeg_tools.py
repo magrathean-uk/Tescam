@@ -4,14 +4,18 @@ import json
 import os
 import platform
 import re
+import statistics
+import sys
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .concat_safety import ffconcat_path as _safe_ffconcat_path
 from .models import Dimensions, EncoderPlan
 from .probe_cache import RunProbeCache
 from .process_tools import LimitedProcessTimeout, executable_regular_file, run_limited_process
+from .scanner import printable
 
 DEFAULT_DURATION_SECONDS = 60.0
 DEFAULT_FPS = 36.027
@@ -19,6 +23,29 @@ DEFAULT_FFPROBE_TIMEOUT_SECONDS = 20.0
 DEFAULT_TOOL_QUERY_TIMEOUT_SECONDS = 15.0
 # Decoding a whole clip takes far longer than reading its header.
 DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS = 600.0
+
+# The car starts a new clip about every minute. A clip that declares more than this
+# is damaged or prepared, and its length would become the length of the movie.
+MAX_CLIP_SECONDS = 600.0
+# Longest side of a clip as shown. A declared pixel shape can stretch a small picture
+# to a size that no encoder accepts.
+MAX_CLIP_SIDE_PIXELS = 8192
+# Longest side that the Mac hardware encoder accepts. The app has the same limit.
+VIDEOTOOLBOX_MAX_SIDE_PIXELS = 8192
+
+# Options in front of every clip that FFmpeg opens. Without them the content decides
+# about the reader, and a text file under a clip name could list other files.
+CLIP_INPUT_ARGS = ("-f", "mov", "-protocol_whitelist", "file")
+
+# Normal end grace (#13, shared with the app's ``ExportSampleHold`` and
+# fixtures/domain/end_grace.json): a camera whose stream ends early holds its
+# last picture for this many seconds past its own end as an ordinary sample
+# hold (clip sets routinely differ by tens of milliseconds per camera). Beyond
+# it the cell is black and the interval is reported. Truncated streams follow
+# the same rule from where decoding stopped, and so does a hole inside a clip.
+NORMAL_END_GRACE_SECONDS = 0.25
+# Holes of one clip that are kept apart. Every one lengthens FFmpeg's command.
+MAX_HOLES_PER_CLIP = 100
 
 
 class ToolResolutionError(RuntimeError):
@@ -77,80 +104,107 @@ class FfmpegRuntimeError(RuntimeError):
         self.stderr_tail = stderr_tail
 
 
+@dataclass(frozen=True)
+class PictureHole:
+    """A stretch inside a clip without pictures, in seconds from the clip's start."""
+
+    last_picture: float  # when the last picture before the hole is shown; below 0 without one
+    black_from: float  # that picture's own time plus the grace
+    resumes: float  # the next picture
+
+
+@dataclass(frozen=True)
+class PictureTimes:
+    """What a clip really holds, as opposed to what its index declares."""
+
+    end: Optional[float]
+    holes: Tuple[PictureHole, ...] = ()
+    lost: bool = False  # fewer pictures than declared
+
+
 class MediaProbe:
+    """Answers about clips. ffprobe reads the metadata of an unchanged file once."""
+
     def __init__(
         self,
         probe_cache: Optional[RunProbeCache] = None,
         ffprobe_timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
     ) -> None:
-        self.probe_cache = probe_cache
+        self.probe_cache = RunProbeCache() if probe_cache is None else probe_cache
         self.ffprobe_timeout_seconds = ffprobe_timeout_seconds
 
     def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:
-        return self._with_cache(
-            ffprobe,
-            media_path,
-            "duration",
-            lambda: probe_duration(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
-        )
+        return _duration_of(self._metadata(ffprobe, media_path))
 
     def dimensions(self, ffprobe: Path, media_path: Path) -> Optional[Dimensions]:
-        return self._with_cache(
-            ffprobe,
-            media_path,
-            "dimensions",
-            lambda: probe_dimensions(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
-        )
+        return _dimensions_of(self._metadata(ffprobe, media_path))
 
     def fps(self, ffprobe: Path, media_path: Path) -> float:
-        return self._with_cache(
-            ffprobe,
-            media_path,
-            "fps",
-            lambda: probe_fps(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
-        )
+        fps = self.fps_metadata(ffprobe, media_path)
+        return fps if fps is not None else DEFAULT_FPS
 
     def fps_metadata(self, ffprobe: Path, media_path: Path) -> Optional[float]:
-        return self._with_cache(
-            ffprobe,
-            media_path,
-            "fps_metadata",
-            lambda: probe_fps_metadata(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
-        )
+        return _fps_of(self._metadata(ffprobe, media_path))
 
     def has_video_stream(self, ffprobe: Path, media_path: Path) -> bool:
-        return self._with_cache(
-            ffprobe,
-            media_path,
-            "has_video_stream",
-            lambda: probe_has_video_stream(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
-        )
+        return _has_video(self._metadata(ffprobe, media_path))
+
+    def has_colour_matrix(self, ffprobe: Path, media_path: Path) -> bool:
+        return _has_colour_matrix(self._metadata(ffprobe, media_path))
 
     def decoded_end(self, ffprobe: Path, media_path: Path) -> Optional[float]:
-        return probe_decoded_end(ffprobe, media_path)
+        times = self._decoded(ffprobe, media_path)
+        return times.end if times is not None else None
+
+    def decoded_holes(self, ffprobe: Path, media_path: Path) -> Sequence[PictureHole]:
+        """Like ``picture_holes``, but counts only pictures that decode."""
+        times = self._decoded(ffprobe, media_path)
+        return times.holes if times is not None else ()
+
+    def picture_holes(self, ffprobe: Path, media_path: Path) -> Sequence[PictureHole]:
+        times = self._stored(ffprobe, media_path)
+        return times.holes if times is not None else ()
 
     def lost_pictures(self, ffprobe: Path, media_path: Path) -> bool:
-        return probe_lost_pictures(ffprobe, media_path)
+        times = self._stored(ffprobe, media_path)
+        return times is not None and times.lost
 
     def frame_count(self, ffprobe: Path, media_path: Path) -> Optional[int]:
         return probe_frame_count(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds)
 
-    def choose_encoder(self, ffmpeg: Path, mode: str, x265_preset: str) -> EncoderPlan:
-        return choose_encoder(ffmpeg, mode, x265_preset)
+    def choose_encoder(
+        self, ffmpeg: Path, mode: str, x265_preset: str, canvas: Optional[Tuple[int, int]] = None
+    ) -> EncoderPlan:
+        return choose_encoder(ffmpeg, mode, x265_preset, canvas=canvas)
 
-    def _with_cache(self, ffprobe: Path, media_path: Path, operation: str, compute):
-        if self.probe_cache is None:
-            return compute()
-        return self.probe_cache.get_or_compute(ffprobe, media_path, operation, compute)
+    def _metadata(self, ffprobe: Path, media_path: Path) -> Dict[str, Any]:
+        return self.probe_cache.get_or_compute(
+            ffprobe, media_path, "metadata",
+            lambda: _clip_metadata(ffprobe, media_path, self.ffprobe_timeout_seconds),
+        )
+
+    def _stored(self, ffprobe: Path, media_path: Path) -> Optional[PictureTimes]:
+        return self.probe_cache.get_or_compute(
+            ffprobe, media_path, "stored pictures", lambda: probe_stored_pictures(ffprobe, media_path)
+        )
+
+    def _decoded(self, ffprobe: Path, media_path: Path) -> Optional[PictureTimes]:
+        return self.probe_cache.get_or_compute(
+            ffprobe, media_path, "decoded pictures", lambda: probe_decoded_pictures(ffprobe, media_path)
+        )
 
 
 class FfmpegRunner:
-    def __init__(self, timeout_seconds: Optional[float] = None) -> None:
+    def __init__(
+        self, timeout_seconds: Optional[float] = None, on_frame: Optional[Callable[[int], None]] = None
+    ) -> None:
+        """``on_frame`` gets the number of frames written so far, about twice a second."""
         self.timeout_seconds = timeout_seconds
+        self.on_frame = on_frame
 
     def run(self, args: Sequence[str], cwd: Optional[Path] = None) -> List[str]:
         """Run to completion; returns the error lines of a run that still exited with 0."""
-        return run_command(args, cwd=cwd, timeout_seconds=self.timeout_seconds)
+        return run_command(args, cwd=cwd, timeout_seconds=self.timeout_seconds, on_frame=self.on_frame)
 
 
 @lru_cache(maxsize=8)
@@ -170,29 +224,37 @@ def _encoders_text(ffmpeg_path: str, timeout_seconds: Optional[float]) -> str:
     return result.stdout
 
 
-@lru_cache(maxsize=256)
-def _probe_json(
-    ffprobe_path: str,
-    media_path: str,
-    entries: str,
-    timeout_seconds: Optional[float],
-) -> Dict[str, object]:
-    """ffprobe's answer about one file; empty when ffprobe rejects the file.
-
-    Raises ``FfmpegRuntimeError`` when ffprobe gave no answer (two timeouts, a
-    crash, or it could not start properly). That says nothing about the file, so
-    it must not count as "no video". Exceptions are not cached.
-    """
-    argv = [
-        ffprobe_path,
+def _probe_args(ffprobe: Path, media_path: Path, entries: str) -> List[str]:
+    return [
+        str(ffprobe),
         "-v",
         "error",
+        *CLIP_INPUT_ARGS,
+        # A clip that another tool rewrote can hold sound or data in front of the video.
+        "-select_streams",
+        "v:0",
         "-of",
         "json",
         "-show_entries",
         entries,
-        media_path,
+        str(media_path),
     ]
+
+
+def _probe_json(ffprobe: Path, media_path: Path, timeout_seconds: Optional[float]) -> Dict[str, Any]:
+    """ffprobe's answer about one file; empty when ffprobe rejects the file.
+
+    Raises ``FfmpegRuntimeError`` when ffprobe gave no answer (two timeouts, a
+    crash, or it could not start properly). That says nothing about the file, so
+    it must not count as "no video".
+    """
+    argv = _probe_args(
+        ffprobe,
+        media_path,
+        "format=duration"
+        ":stream=codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,color_space"
+        ":stream_side_data=rotation",
+    )
 
     def query():
         return run_limited_process(
@@ -224,9 +286,38 @@ def _probe_json(
     if result.returncode != 0 or result.stdout_truncated:
         return {}
     try:
-        return json.loads(result.stdout or "{}")
+        payload = json.loads(result.stdout or "{}")
     except json.JSONDecodeError:
         return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _clip_metadata(ffprobe: Path, media_path: Path, timeout_seconds: Optional[float]) -> Dict[str, Any]:
+    """``_probe_json`` without a length or size that no dashcam clip has."""
+    payload = _probe_json(ffprobe, media_path, timeout_seconds)
+    duration = _duration_of(payload)
+    if duration is not None and duration > MAX_CLIP_SECONDS:
+        del payload["format"]["duration"]
+        _warn_implausible(media_path, f"a length of {duration:.0f} s", "its length")
+    size = _dimensions_of(payload)
+    if size is not None and max(size.width, size.height) > MAX_CLIP_SIDE_PIXELS:
+        stream = _video_stream(payload)
+        del stream["width"], stream["height"]
+        _warn_implausible(media_path, f"a picture of {size.width}x{size.height}", "its size")
+    return payload
+
+
+def _warn_implausible(media_path: Path, declared: str, ignored: str) -> None:
+    print(f"Warning: {printable(media_path)} declares {declared}; {ignored} is ignored.", file=sys.stderr)
+
+
+def _video_stream(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The first video stream, empty when there is none."""
+    streams = payload.get("streams")
+    for stream in streams if isinstance(streams, list) else ():
+        if isinstance(stream, dict) and stream.get("codec_type") == "video":
+            return stream
+    return {}
 
 
 def _find_on_path(name: str) -> Optional[Path]:
@@ -356,18 +447,11 @@ def probe_dimensions(
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
 ) -> Optional[Dimensions]:
     """Displayed size of the first video stream (see ``presentation_dimensions``)."""
-    payload = _probe_json(
-        str(ffprobe),
-        str(media_path),
-        "stream=width,height,sample_aspect_ratio:stream_side_data=rotation",
-        timeout_seconds,
-    )
-    streams = payload.get("streams") if isinstance(payload, dict) else None
-    if not isinstance(streams, list) or not streams:
-        return None
-    stream = streams[0]
-    if not isinstance(stream, dict):
-        return None
+    return _dimensions_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
+
+
+def _dimensions_of(payload: Dict[str, Any]) -> Optional[Dimensions]:
+    stream = _video_stream(payload)
     width = stream.get("width")
     height = stream.get("height")
     if not isinstance(width, int) or not isinstance(height, int):
@@ -390,21 +474,20 @@ def probe_has_video_stream(
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
 ) -> bool:
-    payload = _probe_json(str(ffprobe), str(media_path), "stream=codec_type,width,height", timeout_seconds)
-    streams = payload.get("streams") if isinstance(payload, dict) else None
-    if not isinstance(streams, list):
-        return False
-    for stream in streams:
-        if not isinstance(stream, dict):
-            continue
-        codec_type = stream.get("codec_type")
-        width = stream.get("width")
-        height = stream.get("height")
-        if codec_type == "video":
-            if isinstance(width, int) and isinstance(height, int):
-                return width > 0 and height > 0
-            return True
-    return False
+    return _has_video(_clip_metadata(ffprobe, media_path, timeout_seconds))
+
+
+def _has_video(payload: Dict[str, Any]) -> bool:
+    stream = _video_stream(payload)
+    width = stream.get("width")
+    height = stream.get("height")
+    if isinstance(width, int) and isinstance(height, int):
+        return width > 0 and height > 0
+    return bool(stream)
+
+
+def _has_colour_matrix(payload: Dict[str, Any]) -> bool:
+    return _video_stream(payload).get("color_space") not in {None, "unknown", "unspecified", "reserved"}
 
 
 def probe_duration(
@@ -413,28 +496,45 @@ def probe_duration(
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
 ) -> Optional[float]:
     """Length the clip's index declares; ``None`` when it does not say."""
-    payload = _probe_json(str(ffprobe), str(media_path), "format=duration", timeout_seconds)
-    fmt = payload.get("format") if isinstance(payload, dict) else None
+    return _duration_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
+
+
+def _duration_of(payload: Dict[str, Any]) -> Optional[float]:
+    fmt = payload.get("format")
     duration = _parse_seconds(fmt.get("duration")) if isinstance(fmt, dict) else None
     return duration if duration is not None and 0.0 < duration < float("inf") else None
 
 
-def _count_pictures(
-    ffprobe: Path, media_path: Path, options: Sequence[str], timeout_seconds: Optional[float]
-) -> tuple[Optional[int], Optional[int]]:
-    """Pictures the index of a file declares, and packets read with ``-count_packets``."""
+def _read_file(
+    ffprobe: Path, media_path: Path, entries: str, timeout_seconds: Optional[float]
+) -> Tuple[Dict[str, Any], bool]:
+    """ffprobe's list of packets or frames, and whether it read to the end without a failure."""
     try:
         result = run_limited_process(
-            [str(ffprobe), "-v", "error", "-select_streams", "v:0", *options,
-             "-show_entries", "stream=nb_frames,nb_read_packets", "-of", "json", str(media_path)],
+            _probe_args(ffprobe, media_path, entries),
             timeout_seconds=timeout_seconds,
+            stdout_limit_bytes=64 * 1024 * 1024,
         )
-        streams = json.loads(result.stdout).get("streams")
-    except (LimitedProcessTimeout, OSError, ValueError, AttributeError):
-        return None, None
-    stream = streams[0] if isinstance(streams, list) and streams else {}
-    declared, read = (_parse_seconds(stream.get(key)) for key in ("nb_frames", "nb_read_packets"))
-    return (int(declared) if declared else None), (int(read) if read is not None else None)
+        payload = json.loads(result.stdout)
+    except (LimitedProcessTimeout, OSError, ValueError):
+        return {}, False
+    return (payload if isinstance(payload, dict) else {}), result.returncode == 0
+
+
+def _entries(payload: Dict[str, Any], name: str) -> List[Dict[str, Any]]:
+    items = payload.get(name)
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _declared_pictures(payload: Dict[str, Any]) -> Optional[int]:
+    streams = _entries(payload, "streams")
+    declared = _parse_seconds(streams[0].get("nb_frames")) if streams else None
+    return int(declared) if declared else None
+
+
+def _clip_start(payload: Dict[str, Any]) -> float:
+    fmt = payload.get("format")
+    return (_parse_seconds(fmt.get("start_time")) if isinstance(fmt, dict) else None) or 0.0
 
 
 def probe_frame_count(
@@ -443,74 +543,96 @@ def probe_frame_count(
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
 ) -> Optional[int]:
     """Pictures the index of a movie declares; ``None`` when it cannot be told. Not cached."""
-    return _count_pictures(ffprobe, media_path, (), timeout_seconds)[0]
+    return _declared_pictures(_read_file(ffprobe, media_path, "stream=nb_frames", timeout_seconds)[0])
 
 
-def probe_lost_pictures(
+def find_holes(shown: Sequence[float]) -> Tuple[PictureHole, ...]:
+    """Where the pictures of a clip stop for longer than the grace and then go on.
+
+    ``shown`` holds the time of every picture, in seconds from the clip's start.
+    """
+    times = sorted(shown)
+    if not times:
+        return ()
+    steps = [later - earlier for earlier, later in zip(times, times[1:])]
+    # The declared length of the picture in front of a hole often covers the hole.
+    held = (statistics.median(steps) if steps else 0.0) + NORMAL_END_GRACE_SECONDS
+    holes: List[PictureHole] = []
+    if times[0] > held:
+        holes.append(PictureHole(-1.0, 0.0, times[0]))
+    for earlier, later in zip(times, times[1:]):
+        if later - earlier > held + 0.001:
+            holes.append(PictureHole(earlier, earlier + held, later))
+    if len(holes) > MAX_HOLES_PER_CLIP:
+        kept = holes[: MAX_HOLES_PER_CLIP - 1]
+        rest = holes[MAX_HOLES_PER_CLIP - 1]
+        holes = kept + [replace(rest, resumes=holes[-1].resumes)]
+    return tuple(holes)
+
+
+def probe_stored_pictures(
     ffprobe: Path,
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS,
-) -> bool:
-    """True when the file holds fewer pictures than its index declares.
+) -> Optional[PictureTimes]:
+    """The pictures stored in a clip; ``None`` when the check failed.
 
     A clip that is cut off exactly between two pictures ends without an error in
-    FFmpeg's log. This reads the file but decodes nothing.
+    FFmpeg's log, and one with a hole logs nothing either. This reads the file but
+    decodes nothing.
     """
-    declared, read = _count_pictures(ffprobe, media_path, ("-count_packets",), timeout_seconds)
-    return declared is not None and read is not None and read < declared
+    payload, _complete = _read_file(
+        ffprobe, media_path, "packet=pts_time:stream=nb_frames:format=start_time", timeout_seconds
+    )
+    if "packets" not in payload:
+        return None
+    packets = _entries(payload, "packets")
+    declared = _declared_pictures(payload)
+    clip_start = _clip_start(payload)
+    shown = [time - clip_start for time in (_parse_seconds(item.get("pts_time")) for item in packets) if time is not None]
+    return PictureTimes(
+        end=max(shown) if shown else None,
+        holes=find_holes(shown),
+        lost=declared is not None and len(packets) < declared,
+    )
 
 
-def probe_decoded_end(
+def probe_decoded_pictures(
     ffprobe: Path,
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS,
-) -> Optional[float]:
-    """Seconds from the clip's start to the end of its last picture that decodes.
+) -> Optional[PictureTimes]:
+    """The pictures of a clip that decode; ``end`` is the end of the last one.
 
     ``probe_duration`` reports what the index declares, which stays the full
     length when the picture data is cut off or damaged. This decodes the whole
     clip instead, so it is only worth running on a clip under suspicion.
-    ``0.0`` means that no picture decodes, ``None`` that the check itself failed.
+    An ``end`` of ``0.0`` means that no picture decodes, ``None`` as the result
+    that the check itself failed.
     """
-    try:
-        result = run_limited_process(
-            [
-                str(ffprobe),
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-of",
-                "json",
-                "-show_entries",
-                # The frame duration was called pkt_duration_time in older builds.
-                "frame=best_effort_timestamp_time,duration_time,pkt_duration_time:format=start_time",
-                str(media_path),
-            ],
-            timeout_seconds=timeout_seconds,
-            stdout_limit_bytes=64 * 1024 * 1024,
-        )
-    except LimitedProcessTimeout:
+    payload, complete = _read_file(
+        ffprobe,
+        media_path,
+        # The frame duration was called pkt_duration_time in older builds.
+        "frame=best_effort_timestamp_time,duration_time,pkt_duration_time:format=start_time",
+        timeout_seconds,
+    )
+    if "frames" not in payload:
         return None
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    frames = payload.get("frames") if isinstance(payload, dict) else None
-    if not isinstance(frames, list):
-        return None
+    frames = _entries(payload, "frames")
     if not frames:
-        return 0.0 if result.returncode == 0 else None
-    fmt = payload.get("format")
-    clip_start = (_parse_seconds(fmt.get("start_time")) if isinstance(fmt, dict) else None) or 0.0
+        return PictureTimes(end=0.0) if complete else None
+    clip_start = _clip_start(payload)
+    shown: List[float] = []
     ends: List[float] = []
     for frame in frames:
         shown_at = _parse_seconds(frame.get("best_effort_timestamp_time"))
         if shown_at is None:
             continue
         length = _parse_seconds(frame.get("duration_time")) or _parse_seconds(frame.get("pkt_duration_time")) or 0.0
+        shown.append(shown_at - clip_start)
         ends.append(shown_at - clip_start + length)
-    return max(ends) if ends else None
+    return PictureTimes(end=max(ends), holes=find_holes(shown)) if ends else None
 
 
 def _parse_seconds(value: object) -> Optional[float]:
@@ -526,11 +648,11 @@ def probe_fps_metadata(
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
 ) -> Optional[float]:
     """The first video stream's declared rate, or ``None`` when it has none."""
-    payload = _probe_json(str(ffprobe), str(media_path), "stream=avg_frame_rate,r_frame_rate", timeout_seconds)
-    streams = payload.get("streams") if isinstance(payload, dict) else None
-    if not isinstance(streams, list) or not streams:
-        return None
-    stream = streams[0] if isinstance(streams[0], dict) else {}
+    return _fps_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
+
+
+def _fps_of(payload: Dict[str, Any]) -> Optional[float]:
+    stream = _video_stream(payload)
     for key in ("avg_frame_rate", "r_frame_rate"):
         value = stream.get(key)
         fps = _parse_rate(value)
@@ -572,11 +694,13 @@ def choose_encoder(
     mode: str,
     x265_preset: str,
     timeout_seconds: Optional[float] = DEFAULT_TOOL_QUERY_TIMEOUT_SECONDS,
+    canvas: Optional[Tuple[int, int]] = None,
 ) -> EncoderPlan:
+    """``canvas`` is the size of the movie, which the hardware encoder may refuse."""
     encoders = _encoders_text(str(ffmpeg), timeout_seconds)
     have_x265 = "libx265" in encoders
     if mode in _DELIVERY_MODES:
-        return _delivery_encoder(mode, x265_preset, encoders)
+        return _delivery_encoder(ffmpeg, mode, x265_preset, encoders, canvas or (1280, 960))
     if not have_x265:
         raise ToolResolutionError(
             "This ffmpeg build does not include libx265. Lossless/near-lossless HEVC requires libx265."
@@ -639,13 +763,30 @@ _DELIVERY_MODES = {
 }
 
 
-def _delivery_encoder(mode: str, x265_preset: str, encoders: str) -> EncoderPlan:
+def _encoder_starts(ffmpeg: Path, encoder_args: Sequence[str], canvas: Tuple[int, int]) -> bool:
+    """Whether the encoder accepts one black picture of the movie's size."""
+    try:
+        result = run_limited_process(
+            [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi",
+             "-i", f"color=size={canvas[0]}x{canvas[1]}:rate=25:color=black", "-frames:v", "1",
+             *encoder_args, "-f", "null", "-"],
+            timeout_seconds=DEFAULT_FFPROBE_TIMEOUT_SECONDS,
+        )
+    except (LimitedProcessTimeout, OSError):
+        return False
+    return result.returncode == 0
+
+
+def _delivery_encoder(
+    ffmpeg: Path, mode: str, x265_preset: str, encoders: str, canvas: Tuple[int, int]
+) -> EncoderPlan:
     crf, vt_quality = _DELIVERY_MODES[mode]
     have_videotoolbox = "hevc_videotoolbox" in encoders
     have_x265 = "libx265" in encoders
     label = f"hevc_{mode}"
+    refused = ""
     if have_videotoolbox:
-        return EncoderPlan(
+        plan = EncoderPlan(
             mode=mode,
             label=label,
             output_extension="mp4",
@@ -660,6 +801,16 @@ def _delivery_encoder(mode: str, x265_preset: str, encoders: str) -> EncoderPlan
                 "yuv420p",
             ],
         )
+        if max(canvas) > VIDEOTOOLBOX_MAX_SIDE_PIXELS:
+            refused = (
+                f"the Mac hardware encoder takes at most {VIDEOTOOLBOX_MAX_SIDE_PIXELS} pixels per side "
+                f"and this movie is {canvas[0]}x{canvas[1]}"
+            )
+        elif _encoder_starts(ffmpeg, plan.args, canvas):
+            return plan
+        else:
+            # Intel Macs refuse the constant quality that these modes use.
+            refused = "the Mac hardware encoder does not start on this computer"
     if have_x265:
         return EncoderPlan(
             mode=mode,
@@ -681,6 +832,11 @@ def _delivery_encoder(mode: str, x265_preset: str, encoders: str) -> EncoderPlan
                 "-threads",
                 "0",
             ],
+            note=refused,
+        )
+    if refused:
+        raise ToolResolutionError(
+            f"The '{mode}' mode needs another HEVC encoder: {refused}, and this ffmpeg build does not include libx265."
         )
     raise ToolResolutionError(
         f"The '{mode}' mode needs an HEVC encoder. This ffmpeg build has neither "
@@ -805,8 +961,8 @@ def render_log_args(loglevel: str) -> List[str]:
     FFmpeg can lose an input part-way, log an error and still exit with 0, so
     the error lines must be there whatever level was asked for: quieter levels
     are raised to ``error``, and ``+level`` tags each line with its severity.
-    ``-nostats`` keeps the progress lines, which are never shown, from filling
-    the captured log.
+    ``-nostats`` keeps the progress lines from filling the captured log; they
+    are read from ``-progress`` instead.
     """
     flags, plus, level = loglevel.rpartition("+")
     try:
@@ -823,17 +979,35 @@ _LOGGED_ERROR = re.compile(r"(?:\[[^\]@]*@[^\]]*\] )*\[(?:error|fatal|panic)\] "
 
 
 def run_command(
-    args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds: Optional[float] = None
+    args: Sequence[str],
+    cwd: Optional[Path] = None,
+    timeout_seconds: Optional[float] = None,
+    on_frame: Optional[Callable[[int], None]] = None,
 ) -> List[str]:
-    """Run ffmpeg; raise when it fails, else return the error lines it logged."""
+    """Run ffmpeg; raise when it fails, else return the error lines it logged.
+
+    ``on_frame`` gets the number of frames written so far while it runs.
+    """
+    argv = list(args)
+    pass_line: Optional[Callable[[str], None]] = None
+    if on_frame is not None:
+        report = on_frame
+        argv[1:1] = ["-progress", "pipe:1"]
+
+        def pass_line(line: str) -> None:
+            key, _, value = line.partition("=")
+            if key == "frame" and value.strip().isdigit():
+                report(int(value))
+
     try:
         result = run_limited_process(
-            list(args),
+            argv,
             cwd=cwd,
             timeout_seconds=timeout_seconds,
             stdout_limit_bytes=65_536,
             stderr_limit_bytes=262_144,
             stderr_pattern=_LOGGED_ERROR,
+            on_stdout_line=pass_line,
         )
     except LimitedProcessTimeout as exc:
         raise FfmpegRuntimeError(str(exc), command_args=tuple(str(item) for item in args)) from exc

@@ -106,6 +106,7 @@ def selected_sets_manifest(selected_sets: Iterable[SelectedSet], source_dir: Pat
                     camera.value: path_for_manifest(clip_set.files[camera], source_dir)
                     for camera in ordered_cameras
                 },
+                **({"duration_assumed": True} if selected.duration_assumed else {}),
             }
         )
     return {
