@@ -286,9 +286,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     own(rangeMenu, "Set Out at Playhead", #selector(setRangeEnd), "o")
     rangeMenu.addItem(NSMenuItem.separator())
     own(rangeMenu, "Whole Timeline", #selector(chooseWholeTimeline))
-    own(rangeMenu, "Current Minute", #selector(chooseCurrentMinute))
-    own(rangeMenu, "Last 5 Minutes", #selector(chooseLast5Minutes))
-    own(rangeMenu, "Last 15 Minutes", #selector(chooseLast15Minutes))
+    own(rangeMenu, "Minute at Playhead", #selector(chooseCurrentMinute))
+    own(rangeMenu, "5 Minutes Around Playhead", #selector(choose5Minutes))
+    own(rangeMenu, "15 Minutes Around Playhead", #selector(choose15Minutes))
     rangeMenuItem.submenu = rangeMenu
 
     let windowMenuItem = NSMenuItem()
@@ -355,12 +355,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     state.setCurrentMinuteRange()
   }
 
-  @objc private func chooseLast5Minutes() {
-    state.setRecentRange(minutes: 5)
+  @objc private func choose5Minutes() {
+    state.setRangeAroundPlayhead(minutes: 5)
   }
 
-  @objc private func chooseLast15Minutes() {
-    state.setRecentRange(minutes: 15)
+  @objc private func choose15Minutes() {
+    state.setRangeAroundPlayhead(minutes: 15)
   }
 
   @objc private func findEvents() {
@@ -501,7 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     case #selector(setRangeStart): return .setRangeStart
     case #selector(setRangeEnd): return .setRangeEnd
     case #selector(chooseWholeTimeline), #selector(chooseCurrentMinute),
-         #selector(chooseLast5Minutes), #selector(chooseLast15Minutes):
+         #selector(choose5Minutes), #selector(choose15Minutes):
       return .chooseRange
     case #selector(findEvents): return .findEvents
     case #selector(showAllCameras), #selector(showCamera(_:)): return .chooseCamera

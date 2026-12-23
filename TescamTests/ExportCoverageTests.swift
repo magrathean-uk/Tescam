@@ -87,7 +87,7 @@ struct ExportCoverageTests {
         camera: .front, setTimestamp: "a", loss: loss, expectedEnd: 60, clipSeconds: 30, start: 65.25, end: 120
       ).message
     }
-    #expect(message(.ended(at: 5)) == "Front camera in clip a ended at 5.0s of 60.0s; black in the movie from 1:05.3 to 2:00.0.")
+    #expect(message(.ended(at: 5)) == "Front camera in clip a ended at 5.0s of 60.0s; black in the video from 1:05.3 to 2:00.0.")
     #expect(message(.ended(at: nil)).contains("had already ended before 30.0s of 60.0s"))
   }
 
@@ -363,7 +363,7 @@ struct ExportCoverageTests {
     // The log names the cameras whose coverage was lost.
     let log = controller.log
     #expect(log.contains("Back camera ended early: black from 0:01.3 to 0:02.0."))
-    #expect(log.contains("Front camera in clip synthetic_0 ended at 1.0s of 2.0s; black in the movie from 0:01.3 to 0:02.0."))
+    #expect(log.contains("Front camera in clip synthetic_0 ended at 1.0s of 2.0s; black in the video from 0:01.3 to 0:02.0."))
     // Front was not in the plan, so the result says it; Back was, and is not repeated.
     let job = try #require(controller.currentJob)
     #expect(job.missingFootage == ["Front: black from 0:01.3 to 0:02.0, its recording ended early."])

@@ -96,7 +96,7 @@ nonisolated struct CoverageReport: Equatable {
     if incompleteSpanCount > 0 {
       items.append(Item(
         severity: .warning,
-        text: "\(incompleteSpanCount) \(incompleteSpanCount == 1 ? "span is" : "spans are") missing a camera"
+        text: "\(incompleteSpanCount) \(incompleteSpanCount == 1 ? "clip is" : "clips are") missing a camera"
       ))
     }
     if unreadableClipCount > 0 {

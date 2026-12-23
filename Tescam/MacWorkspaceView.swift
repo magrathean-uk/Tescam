@@ -3,8 +3,8 @@ import SwiftUI
 
 struct MacLoadedWorkspace: View {
   @ObservedObject var state: AppState
-  @ObservedObject var playback: MultiCamPlaybackController
-  @ObservedObject var playbackUI: PlaybackUIState
+  let playback: MultiCamPlaybackController
+  let playbackUI: PlaybackUIState
   /// The window became too narrow while the event browser was open.
   @State private var reopensEventBrowser = false
 

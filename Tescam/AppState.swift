@@ -67,15 +67,9 @@ struct TimelineStore {
     setTrimRange(startSeconds: range.start, endSeconds: range.end)
   }
 
-  /// The last `minutes` of the timeline, exactly that long (or all of it when
-  /// the timeline is shorter). Presets never widen to whole minutes.
-  mutating func setRecentRange(minutes: Int) {
-    guard totalDuration > 0 else { return }
-    let range = TrimRules.recentRange(minutes: minutes, totalDuration: totalDuration)
-    setTrimRange(startSeconds: range.start, endSeconds: range.end)
-  }
-
-  mutating func setTestExportRange(minutes: Int, currentSeconds: Double) {
+  /// The `minutes` around the playhead, exactly that long (or all of the timeline
+  /// when it is shorter). It never widens to whole minutes.
+  mutating func setRangeAroundPlayhead(minutes: Int, currentSeconds: Double) {
     guard totalDuration > 0 else { return }
     let range = TrimRules.centredRange(minutes: minutes, currentSeconds: currentSeconds, totalDuration: totalDuration)
     setTrimRange(startSeconds: range.start, endSeconds: range.end)
@@ -117,24 +111,18 @@ struct TimelineStore {
 
     trimStartSeconds = normalizedStart
     trimEndSeconds = normalizedEnd
-    selectedStart = trimStartDate
-    selectedEnd = trimEndDate
+    let bounds = clockBounds(startSeconds: normalizedStart, endSeconds: normalizedEnd)
+    selectedStart = bounds?.start ?? date(forGlobalSeconds: normalizedStart)
+    selectedEnd = bounds?.end ?? date(forGlobalSeconds: normalizedEnd)
   }
 
   /// Clock bounds are derived from the selected intervals (earliest recorded
   /// start, latest recorded end), so a range that ends at a clip boundary or
   /// starts inside an overlapping recording still reads as what was chosen.
-  var trimStartDate: Date {
-    selectionClockBounds?.start ?? date(forGlobalSeconds: trimStartSeconds)
-  }
+  /// Worked out once for each range, because views read them often.
+  var trimStartDate: Date { selectedStart }
 
-  var trimEndDate: Date {
-    selectionClockBounds?.end ?? date(forGlobalSeconds: trimEndSeconds)
-  }
-
-  private var selectionClockBounds: (start: Date, end: Date)? {
-    clockBounds(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
-  }
+  var trimEndDate: Date { selectedEnd }
 
   func clockBounds(startSeconds: Double, endSeconds: Double) -> (start: Date, end: Date)? {
     SelectedClipInterval.clockBounds(of: selectedIntervals(startSeconds: startSeconds, endSeconds: endSeconds), sets: clipSets)
@@ -329,6 +317,8 @@ final class AppState: ObservableObject {
 
   let debugLog = DebugLogSink()
   let playbackUI = PlaybackUIState()
+  /// The In and Out fields: what is typed there and not applied yet.
+  let timeEntry = TrimTimeEntry()
 
   @Published var rootURL: URL?
   @Published var sourceURLs: [URL] = []
@@ -1077,8 +1067,8 @@ final class AppState: ObservableObject {
     applyTimelineStoreSnapshot()
   }
 
-  func setRecentRange(minutes: Int) {
-    timelineStore.setRecentRange(minutes: minutes)
+  func setRangeAroundPlayhead(minutes: Int) {
+    timelineStore.setRangeAroundPlayhead(minutes: minutes, currentSeconds: currentSeconds)
     applyTimelineStoreSnapshot()
   }
 
@@ -1110,11 +1100,6 @@ final class AppState: ObservableObject {
   func setTrimEndAtPlayhead() -> Bool {
     guard totalDuration > 0 else { return false }
     return applyTrimEdit(startSeconds: trimStartSeconds, endSeconds: currentSeconds)
-  }
-
-  func setTestExportRange(minutes: Int = 3) {
-    timelineStore.setTestExportRange(minutes: minutes, currentSeconds: currentSeconds)
-    applyTimelineStoreSnapshot()
   }
 
   func toggleExportCamera(_ camera: Camera, isEnabled: Bool) {
@@ -1225,6 +1210,9 @@ final class AppState: ObservableObject {
     // Demo has no recording behind it: no export, whichever control asked.
     guard !isDemo else { return }
     guard queued || !exporter.isExporting else { return }
+    // The range on screen is the range exported: a time still being typed counts,
+    // and one that is refused stops here, with the reason beside its field.
+    guard applyTypedTimes() else { return }
     normalizeRange()
     debug("export open save panel: \(selectedRangeDescription)", category: "export")
 
@@ -1305,7 +1293,7 @@ final class AppState: ObservableObject {
       waiters.forEach { $0() }
     }
     PlatformFileAccess.presentSavePanel(
-      title: "Save Partial Movie",
+      title: "Save Partial Video",
       nameFieldStringValue: name,
       allowedContentTypes: PlatformFileAccess.contentTypes(for: job.request.preset),
       directoryURL: job.outputURL.deletingLastPathComponent(),
@@ -1314,7 +1302,7 @@ final class AppState: ObservableObject {
       do {
         try self?.exporter.movePartial(job, to: url)
       } catch {
-        self?.errorMessage = "The partial movie could not be renamed: \(error.localizedDescription)"
+        self?.errorMessage = "The partial video could not be renamed: \(error.localizedDescription)"
         self?.showError = true
       }
       finish()
@@ -1385,19 +1373,13 @@ final class AppState: ObservableObject {
 
   @discardableResult
   func applyTrimStartInput(_ text: String) -> Bool {
-    guard let seconds = parseHMS(text) else {
-      trimEditMessage = TrimRejection.notANumber.message
-      return false
-    }
+    guard let seconds = timelineSeconds(typed: text) else { return false }
     return applyTrimEdit(startSeconds: seconds, endSeconds: trimEndSeconds)
   }
 
   @discardableResult
   func applyTrimEndInput(_ text: String) -> Bool {
-    guard let seconds = parseHMS(text) else {
-      trimEditMessage = TrimRejection.notANumber.message
-      return false
-    }
+    guard let seconds = timelineSeconds(typed: text) else { return false }
     return applyTrimEdit(startSeconds: trimStartSeconds, endSeconds: seconds)
   }
 
@@ -1672,7 +1654,7 @@ final class AppState: ObservableObject {
   var exportWarningsPreview: [String] {
     var warnings: [String] = []
     if partialSelectedSetCount > 0 {
-      warnings.append("\(partialSelectedSetCount) selected clip span(s) are missing one or more enabled cameras and will use black placeholders.")
+      warnings.append("\(partialSelectedSetCount) selected \(partialSelectedSetCount == 1 ? "clip is" : "clips are") missing one or more enabled cameras and will use black placeholders.")
     }
     if !hiddenExportCameraNames.isEmpty {
       warnings.append("Hidden cameras will export as black tiles: \(hiddenExportCameraNames.joined(separator: ", ")).")
@@ -1833,6 +1815,7 @@ final class AppState: ObservableObject {
     isDraggingTrim = timelineStore.isDraggingTrim
     totalDuration = timelineStore.totalDuration
     clockCoverage = timelineStore.clockCoverage
+    timeEntry.show(start: trimStartSeconds, end: trimEndSeconds)
   }
 
   private func setTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
@@ -1840,11 +1823,11 @@ final class AppState: ObservableObject {
     applyTimelineStoreSnapshot()
   }
 
-  private func date(forGlobalSeconds seconds: Double) -> Date {
+  func date(forGlobalSeconds seconds: Double) -> Date {
     timelineStore.date(forGlobalSeconds: seconds)
   }
 
-  private func globalSeconds(for date: Date) -> Double {
+  func globalSeconds(for date: Date) -> Double {
     timelineStore.globalSeconds(for: date)
   }
 
@@ -1913,7 +1896,7 @@ final class AppState: ObservableObject {
     currentSegmentStartSeconds = segment.startSeconds
     currentSegmentClipIndex = clipIndex
     let local = max(0, min(clamped - segment.startSeconds, segment.duration))
-    currentIndex = clipIndex
+    if currentIndex != clipIndex { currentIndex = clipIndex }
 
     if segmentChanged {
       playback.load(set: clipSets[clipIndex], startSeconds: local, sameRecording: !isNewRecording)

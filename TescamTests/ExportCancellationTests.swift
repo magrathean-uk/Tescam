@@ -44,7 +44,7 @@ struct ExportCancellationTests {
     #expect(view.title == "Exporting Video")
     #expect(view.bar == .determinate(0.4))
     #expect(view.detail.contains("0:04 / 0:10"))
-    #expect(view.detail.contains("partial movie"))
+    #expect(view.detail.contains("partial video"))
     #expect(view.showsCancel && view.cancelEnabled)
   }
 
@@ -65,7 +65,7 @@ struct ExportCancellationTests {
     #expect(view.title == "Export Blocked")
     #expect(view.bar == .none)
     #expect(view.detail.contains("Select at least one camera to export."))
-    #expect(view.detail.contains("No movie was created."))
+    #expect(view.detail.contains("No video was created."))
     #expect(!view.showsCancel)
     #expect(job.statusDismissLabel == "Back to export settings")
     #expect(job.savedOutputURLs.isEmpty)
@@ -80,9 +80,9 @@ struct ExportCancellationTests {
                        reason: "Export cancelled. A partial video was saved.")
     job.savedDuration = 3
     let view = job.presentation
-    #expect(view.title == "Partial Movie Saved")
-    #expect(view.detail.contains("0:03 long"))
-    #expect(view.detail.contains("0:10"))
+    #expect(view.title == "Partial Video Saved")
+    #expect(view.detail.contains("3 s long"))
+    #expect(view.detail.contains("the selection was 10 s."))
     #expect(view.detail.contains("Saved: partial.mov"))
     #expect(view.bar == .none)
     #expect(job.savedOutputURLs == [movie])
@@ -104,7 +104,7 @@ struct ExportCancellationTests {
     #expect(job.presentation.title == "Export Complete")
     #expect(job.presentation.bar == .determinate(1))
     try FileManager.default.removeItem(at: movie)
-    #expect(job.presentation.title == "Movie Not Found")
+    #expect(job.presentation.title == "Video Not Found")
     #expect(job.presentation.bar == .none)
   }
 
@@ -201,7 +201,7 @@ struct ExportCancellationTests {
     #expect(job.canRevealOutput)
     let partial = try #require(job.savedOutputURLs.first)
     #expect(partial.lastPathComponent.contains("partial"))
-    #expect(job.presentation.title == "Partial Movie Saved")
+    #expect(job.presentation.title == "Partial Video Saved")
     let saved = try #require(job.savedDuration)
     let onDisk = try await duration(of: partial)
     #expect(abs(saved - onDisk) < 0.05, "published duration \(saved) against the file's \(onDisk)")
@@ -233,7 +233,7 @@ struct ExportCancellationTests {
     let job = try #require(controller.currentJob)
     #expect(job.phase == .completed && job.isCancelled == false)
     #expect(job.presentation.title == "Export Complete")
-    #expect(job.presentation.detail.contains("stop request arrived after the movie was finished"))
+    #expect(job.presentation.detail.contains("stop request arrived after the video was finished"))
     #expect(job.savedOutputURLs == [fixture.outputURL])
     let onDisk = try await duration(of: fixture.outputURL)
     #expect(onDisk > 0.9, "the whole second, not a partial: \(onDisk)")

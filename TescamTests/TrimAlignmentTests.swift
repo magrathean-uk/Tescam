@@ -107,11 +107,10 @@ struct TrimAlignmentTests {
     #expect(TrimRules.validate(start: .nan, end: 10, totalDuration: 120) == .rejected(.notANumber))
   }
 
-  @Test func recentPresetsGiveTheRequestedDuration() {
-    let five = TrimRules.recentRange(minutes: 5, totalDuration: 1234.5)
-    #expect(five.end == 1234.5)
-    #expect(abs((five.end - five.start) - 300) < 1e-9)
-    let all = TrimRules.recentRange(minutes: 15, totalDuration: 200)
+  @Test func presetsAroundThePlayheadGiveTheRequestedDuration() {
+    let five = TrimRules.centredRange(minutes: 5, currentSeconds: 600, totalDuration: 1234.5)
+    #expect(five.start == 450 && five.end == 750)
+    let all = TrimRules.centredRange(minutes: 15, currentSeconds: 90, totalDuration: 200)
     #expect(all.start == 0 && all.end == 200)   // shorter timeline: the whole of it
     let centred = TrimRules.centredRange(minutes: 3, currentSeconds: 100, totalDuration: 1000)
     #expect(centred.start == 10 && centred.end == 190)
@@ -124,6 +123,20 @@ struct TrimAlignmentTests {
     #expect(minute.start == 60 && minute.end == 120)
     let tail = TrimRules.currentMinuteRange(currentSeconds: 390, totalDuration: 400)
     #expect(tail.start == 360 && tail.end == 400)
+  }
+
+  @Test(arguments: [(60.03, 0.0, 60.0), (120, 60, 120), (60.10, 0.10, 60.10), (43, 0, 43), (90, 60, 90)])
+  func theMinuteAtTheEndOfTheTimelineIsTheOneJustWatched(total: Double, start: Double, end: Double) {
+    let minute = TrimRules.currentMinuteRange(currentSeconds: total, totalDuration: total)
+    #expect(abs(minute.start - start) < 1e-9 && abs(minute.end - end) < 1e-9)
+  }
+
+  @Test func theEndAsItIsShownIsAcceptedWhereItRoundsUp() {
+    let total = 119.966
+    let shown = parseHMS(formatPreciseHMS(total))!
+    #expect(shown > total)
+    #expect(TrimRules.validate(start: 10, end: shown, totalDuration: total) == .accepted(start: 10, end: total))
+    #expect(TrimRules.validate(start: 10, end: 119.98, totalDuration: total) == .rejected(.pastEnd(limit: total)))
   }
 
   // MARK: Same six seconds three ways
@@ -176,14 +189,14 @@ struct TrimAlignmentTests {
     #expect(store.trimStartSeconds == 0 && store.trimEndSeconds == 60)
   }
 
-  @Test func recentPresetsOnTheStoreAreExact() {
+  @Test func presetsOnTheStoreAreExact() {
     var store = TimelineStore()
     store.load(sets: [ClipSet(timestamp: "long", date: anchor, duration: 1234.5, files: [:])])
-    store.setRecentRange(minutes: 5)
+    store.setRangeAroundPlayhead(minutes: 5, currentSeconds: 600)
+    #expect(store.trimStartSeconds == 450 && store.trimEndSeconds == 750)
+    store.setRangeAroundPlayhead(minutes: 5, currentSeconds: 1234.5)
     #expect(abs(store.selectedTrimDuration - 300) < 1e-9)
     #expect(store.trimEndSeconds == 1234.5)
-    store.setTestExportRange(minutes: 3, currentSeconds: 600)
-    #expect(abs(store.selectedTrimDuration - 180) < 1e-9)
     store.setFullRange()
     #expect(store.trimStartSeconds == 0 && store.trimEndSeconds == 1234.5)
   }

@@ -1130,18 +1130,18 @@ struct EvidenceFilesTests {
 
   @Test func stopTextsFollowWhatAStopWouldKeep() {
     var job = snapshot(output: URL(fileURLWithPath: "/tmp/never.mp4"), phase: .renderingParts, isTerminal: false)
-    #expect(job.presentation.detail.contains("as a partial movie"))
+    #expect(job.presentation.detail.contains("as a partial video"))
     #expect(job.presentation.detail.contains("No evidence files are written if you stop."))
     job.evidenceUnreadableClips = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
     #expect(job.presentation.detail.contains("no hash for: a.mp4, b.mp4, c.mp4 and 1 more."))
 
     job.phase = .finishing
     job.movieIsComplete = true
-    #expect(job.presentation.detail.contains("The movie is complete. Stopping now leaves it without evidence files."))
+    #expect(job.presentation.detail.contains("The video is complete. Stopping now leaves it without evidence files."))
     #expect(!job.presentation.detail.contains("partial"))
 
     let rendering = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40, queuedCount: 0, writesEvidence: true)
-    #expect(rendering.message.contains("as a partial movie"))
+    #expect(rendering.message.contains("as a partial video"))
     #expect(rendering.message.contains("No evidence files are written if you stop."))
     let evidence = ExportQuitPrompt.make(
       phaseLabel: "Checking source clips", progressPercent: 95, queuedCount: 0, writesEvidence: true, movieIsComplete: true
@@ -1164,7 +1164,7 @@ struct EvidenceFilesTests {
     try FileManager.default.removeItem(at: movie)
     for placement in [ExportResultPlacement.chosenDestination, .temporaryStorage] {
       let view = job.presentation(placement: placement, transfer: nil)
-      #expect(view.title == "Movie Not Found")
+      #expect(view.title == "Video Not Found")
       #expect(view.detail.contains("Only these files are left: movie.mp4.manifest.json"))
     }
   }

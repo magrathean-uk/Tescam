@@ -34,7 +34,7 @@ struct ExportFollowUpTests {
 
     #expect(prompt.title == "Stop the export and quit?")
     #expect(prompt.message.contains("rendering timeline, 40%"))
-    #expect(prompt.message.contains("keeps the footage rendered so far as a partial movie"))
+    #expect(prompt.message.contains("keeps the footage rendered so far as a partial video"))
     #expect(prompt.message.contains("If nothing has been rendered yet, nothing is saved"))
     #expect(prompt.message.contains("quits once the export has stopped"))
     #expect(!prompt.message.contains("queued"))

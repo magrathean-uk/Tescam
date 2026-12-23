@@ -1751,7 +1751,7 @@ struct TescamTests {
     state.rebuildTimelineForTesting()
     state.currentSeconds = 60
 
-    state.setTestExportRange(minutes: 3)
+    state.setRangeAroundPlayhead(minutes: 3)
 
     #expect(abs(state.trimStartSeconds - 0) < 0.001)
     #expect(abs(state.trimEndSeconds - 180) < 0.001)
