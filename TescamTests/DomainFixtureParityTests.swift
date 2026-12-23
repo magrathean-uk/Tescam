@@ -101,6 +101,24 @@ struct DomainFixtureParityTests {
     let duration: Double
   }
 
+  private struct GridCases: Decodable {
+    let cases: [GridCase]
+  }
+
+  private struct GridCase: Decodable {
+    let name: String
+    let sets: [SizesOfSet]
+    let timelineRange: [Double]
+    let kind: String
+    let canvas: [Double]
+    let cells: [String: [Double]]
+  }
+
+  private struct SizesOfSet: Decodable {
+    let timestamp: String
+    let sizes: [String: [Double]]
+  }
+
   /// `[timestamp, first second, last second]`
   private struct Stretch: Decodable, Equatable {
     let timestamp: String
@@ -286,6 +304,54 @@ struct DomainFixtureParityTests {
       #expect(actual == item.appSelected, "\(item.name)")
       let seconds = SelectedClipInterval.totalDuration(store.selectedIntervals)
       #expect(ExportFrameCount.frames(seconds: seconds, fps: ranges.fps) == item.appFrames, "\(item.name)")
+    }
+  }
+
+  /// A range of the timeline, planned the way the export button does it.
+  @Test func theGridFollowsTheSelectedClipSets() throws {
+    let url = Self.fixtures.appendingPathComponent("selected_grid.json")
+    let grids = try decoder().decode(GridCases.self, from: Data(contentsOf: url))
+    let wallTimes = ClipClock.wallTimeParser()
+    for item in grids.cases {
+      let sets = try item.sets.map { set -> ClipSet in
+        var files: [Camera: URL] = [:]
+        var sizes: [Camera: CGSize] = [:]
+        for (name, size) in set.sizes {
+          let camera = try #require(Camera(rawValue: name))
+          files[camera] = URL(fileURLWithPath: "/tmp/\(set.timestamp)-\(name).mp4")
+          sizes[camera] = CGSize(width: size[0], height: size[1])
+        }
+        return ClipSet(
+          timestamp: set.timestamp, date: try #require(wallTimes.date(from: set.timestamp)),
+          duration: 60, files: files, naturalSizes: sizes
+        )
+      }
+      var store = TimelineStore()
+      store.load(sets: sets)
+      store.setTrimRange(startSeconds: item.timelineRange[0], endSeconds: item.timelineRange[1])
+      let request = try #require(ExportStore().makeRequest(
+        sets: store.selectedSetsForExport,
+        chosenURL: URL(fileURLWithPath: "/tmp/grid.mp4"),
+        preset: .maxQualityHEVC,
+        enabledCameras: Set(sets.flatMap { $0.files.keys }),
+        trimStartSeconds: store.trimStartSeconds,
+        trimEndSeconds: store.trimEndSeconds,
+        trimStartDate: store.trimStartDate,
+        trimEndDate: store.trimEndDate,
+        intervals: store.selectedIntervals,
+        selectedRangeText: "range",
+        partialClipCount: 0
+      ))
+      let plan = try ExportPlan(request: request)
+      #expect((plan.useSixCam ? "6up" : "4up") == item.kind, "\(item.name)")
+      #expect([Double(plan.canvasSize.width), Double(plan.canvasSize.height)] == item.canvas, "\(item.name)")
+      var cells: [String: [Double]] = [:]
+      for (camera, bounds) in plan.boundsByCamera {
+        // The plan counts from the lower left corner.
+        let top = plan.canvasSize.height - bounds.maxY
+        cells[camera.rawValue] = [bounds.minX, top, bounds.width, bounds.height].map { Double($0) }
+      }
+      #expect(cells == item.cells, "\(item.name)")
     }
   }
 
