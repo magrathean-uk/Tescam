@@ -86,7 +86,6 @@ struct ExportCodecTests {
 
     let output = root.url.appendingPathComponent("whole.mp4")
     let whole = try TestExport(sets: [set], cameras: cameras, from: 0.5, to: 1.5, preset: preset, output: output)
-    whole.controller.exportFaults.allowSoftwareEncoder = true
     let job = try await whole.run()
     #expect(job.phase == .completed, "\(job.failureReason ?? "")")
     #expect(job.presentation.title == "Export Complete")
@@ -98,7 +97,6 @@ struct ExportCodecTests {
     let chosen = root.url.appendingPathComponent("stopped.mp4")
     let stopped = try TestExport(sets: [set], cameras: cameras, from: 0.5, to: 1.5, preset: preset, output: chosen)
     let controller = stopped.controller
-    controller.exportFaults.allowSoftwareEncoder = true
     controller.exportFaults.writerNotReadyAfterFrames = 10
     controller.exportTestHook = { stage in
       if stage == "writerWaiting" { DispatchQueue.main.sync { controller.cancelExport() } }
@@ -136,6 +134,7 @@ struct ExportCodecTests {
     let export = try TestExport(
       sets: [set], cameras: Set(Camera.hw3ClassicOrder), from: 0.5, to: 1, preset: preset, output: output
     )
+    export.controller.exportFaults.allowSoftwareEncoder = false
     let job = try await export.run()
     #expect(job.phase == .completed, "\(job.failureReason ?? "")")
     let length = try await MovieReader.seconds(of: output)

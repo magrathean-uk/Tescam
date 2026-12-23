@@ -9,7 +9,7 @@ struct ExportCancelPartialTests {
   @Test func cancelWhileTheWriterIsBusyKeepsThePartialLikeACancelAtTheLoopTop() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     // The writer stops accepting frames after the first one; the cancel lands
     // while append is waiting for it.
     controller.exportFaults.writerNotReadyAfterFrames = 1
@@ -35,7 +35,7 @@ struct ExportCancelPartialTests {
   @Test func cancelWhileWaitingForAFrameBufferStopsPromptly() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.withholdPoolBuffers = true
     controller.exportFaults.onPoolWait = { DispatchQueue.main.sync { controller.cancelExport() } }
     let started = ContinuousClock.now
@@ -54,7 +54,7 @@ struct ExportCancelPartialTests {
   @Test func aPartialThatCannotBeSavedIsReportedAsACancelWithoutAPartial() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "afterFirstFrame" { DispatchQueue.main.sync { controller.cancelExport() } }
       if stage == "beforePublish" { throw NSError(domain: "TescamTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "rename refused"]) }
@@ -64,7 +64,6 @@ struct ExportCancelPartialTests {
 
     let job = try #require(controller.currentJob)
     #expect(job.phase == .cancelled)
-    #expect(job.failureCategory == .cancelled)
     #expect(job.failureReason?.contains("could not be saved") == true)
     #expect(job.failureReason?.contains("rename refused") == true)
     #expect(!job.canRevealOutput)
@@ -76,7 +75,7 @@ struct ExportCancelPartialTests {
   @Test func anErrorWhileRenderingKeepsWhatWasRendered() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "afterFirstFrame" {
         throw NSError(domain: "TescamTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "no frame buffer"])
@@ -86,7 +85,7 @@ struct ExportCancelPartialTests {
     #expect(await waitForTerminalExport(controller))
 
     let job = try #require(controller.currentJob)
-    #expect(job.phase == .failed && !job.isCancelled)
+    #expect(job.phase == .failed && job.canRetry)
     let partial = try #require(job.savedOutputURLs.first)
     #expect(partial.lastPathComponent.contains("partial"))
     #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
@@ -98,7 +97,7 @@ struct ExportCancelPartialTests {
   @Test func aFailureThatSavesNothingSaysSo() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "afterWriter" { throw NSError(domain: "TescamTests", code: 5) }
     }
@@ -115,7 +114,7 @@ struct ExportCancelPartialTests {
     let removed = ExportMemoryTests.Fixture.cameras.map {
       fixture.root.url.appendingPathComponent("synthetic_1-\($0.rawValue).mov")
     }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       guard stage == "afterFirstFrame" else { return }
       for file in removed { try FileManager.default.removeItem(at: file) }
@@ -144,18 +143,18 @@ struct ExportCancelPartialTests {
     }
     #expect(name("tescam_2023-11-14_22-13-20_to_2023-11-14_22-43-20_evidence_hevc.mp4")
       == "tescam_2023-11-14_22-13-20_to_2023-11-14_22-25-20_evidence_hevc_partial.mp4")
-    #expect(name("crash.mov") == "crash_partial_2023-11-14_22-13-20_to_2023-11-14_22-25-20.mov")
+    #expect(name("crash.mp4") == "crash_partial_2023-11-14_22-13-20_to_2023-11-14_22-25-20.mp4")
   }
 
   @Test func aFolderThatTakesOnlyTheChosenNameKeepsThePartialThere() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let chosen = root.url.appendingPathComponent("chosen.mov")
+    let chosen = root.url.appendingPathComponent("chosen.mp4")
     let staging = try NativeMovieStaging(destination: chosen, exclusiveRename: { source, target in
-      URL(fileURLWithPath: target).lastPathComponent == "chosen.mov" ? ExclusiveMove.kernelRename(source, target) : EPERM
+      URL(fileURLWithPath: target).lastPathComponent == "chosen.mp4" ? ExclusiveMove.kernelRename(source, target) : EPERM
     })
     try Data("movie".utf8).write(to: staging.movieURL)
-    let result = staging.publishPartial(named: "chosen_partial.mov")
+    let result = staging.publishPartial(named: "chosen_partial.mp4")
     staging.cleanup()
     #expect(result.url == chosen)
     #expect(!result.isNamed)
@@ -165,13 +164,13 @@ struct ExportCancelPartialTests {
   @Test func aPartialNeverReplacesTheChosenFileAndIsNotLost() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let chosen = root.url.appendingPathComponent("chosen.mov")
+    let chosen = root.url.appendingPathComponent("chosen.mp4")
     try Data("old movie".utf8).write(to: chosen)
     let staging = try NativeMovieStaging(destination: chosen, exclusiveRename: { source, target in
-      URL(fileURLWithPath: target).lastPathComponent == "chosen.mov" ? ExclusiveMove.kernelRename(source, target) : EPERM
+      URL(fileURLWithPath: target).lastPathComponent == "chosen.mp4" ? ExclusiveMove.kernelRename(source, target) : EPERM
     })
     try Data("movie".utf8).write(to: staging.movieURL)
-    let result = staging.publishPartial(named: "chosen_partial.mov")
+    let result = staging.publishPartial(named: "chosen_partial.mp4")
     staging.cleanup()
     #expect(!result.isNamed)
     #expect(try Data(contentsOf: result.url) == Data("movie".utf8))

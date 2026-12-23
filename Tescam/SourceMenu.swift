@@ -27,13 +27,6 @@ nonisolated struct SourceMenuState: Equatable {
     return nil
   }
 
-  var returnFromDemoUnavailableReason: String? {
-    guard isDemo else { return "Demo is not showing." }
-    if isExporting { return "Unavailable while an export is running." }
-    if isIndexing { return "Unavailable while a scan is running." }
-    return nil
-  }
-
   /// The menu's own title: what is loaded, in a few words.
   static func title(isDemo: Bool, folderName: String?, sourceCount: Int) -> String {
     if isDemo { return "Demo" }

@@ -193,7 +193,7 @@ struct EngravedTelemetryTests {
     let set = ClipSet(
       timestamp: "a", date: start, duration: 2, files: [.front: clip], cameraDurations: [.front: 2], naturalSizes: [.front: size]
     )
-    let output = root.url.appendingPathComponent("out.mov")
+    let output = root.url.appendingPathComponent("out.mp4")
     let export = try TestExport(
       sets: [set], cameras: [.front], from: 0, to: 2, output: output,
       overlay: ExportOverlayOptions(telemetryHUD: true, telemetryHUDMode: .detailed, speedUnit: .kilometersPerHour),

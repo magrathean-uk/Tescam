@@ -28,23 +28,18 @@ struct ExportResultPlacementTests {
     phase: ExportJobPhase = .completed,
     reason: String? = nil,
     evidence: Bool = false,
-    privacy: Bool = false,
     savedDuration: Double? = nil
   ) -> ExportJobSnapshot {
-    var overlay = ExportOverlayOptions()
-    overlay.privacyMask = privacy
     let request = ExportRequest(
-      sets: [], outputURL: output, useSixCam: false, preset: .maxQualityHEVC, enabledCameras: [.front],
-      overlayOptions: overlay,
+      sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: base, trimEndDate: base.addingTimeInterval(10),
       selectedRangeText: "range", partialClipCount: 0, evidenceFiles: evidence, evidenceTelemetry: evidence
     )
     var snapshot = ExportJobSnapshot(
       id: UUID(), request: request, phase: phase, progress: 1, phaseLabel: "Export complete", startedAt: base,
       finishedAt: base, outputURL: output, logFileURL: URL(fileURLWithPath: "/tmp/log.txt"),
-      workingDirectoryURL: nil, failureCategory: nil, failureReason: reason, completedParts: 1, totalParts: 1,
-      completedDuration: 10, totalDuration: 10, isIndeterminate: false, isTerminal: true, canRevealOutput: true,
-      canRevealWorkingFiles: false, canRetry: true, isCancelled: phase == .cancelled
+      failureReason: reason, completedParts: 1, totalParts: 1,
+      completedDuration: 10, totalDuration: 10, isTerminal: true, canRevealOutput: true
     )
     snapshot.evidenceFileURLs = companions
     snapshot.savedDuration = savedDuration
@@ -166,16 +161,14 @@ struct ExportResultPlacementTests {
     let csv = url("m.telemetry.csv")
     let gpx = url("m.gpx")
 
-    #expect(ExportEvidenceNotes.omissions(requested: false, privacyMask: false, files: []).isEmpty)
-    #expect(ExportEvidenceNotes.omissions(requested: true, privacyMask: false, files: [manifest, csv, gpx]).isEmpty)
-    #expect(ExportEvidenceNotes.omissions(requested: true, privacyMask: false, files: [manifest, csv])
+    #expect(ExportEvidenceNotes.omissions(requested: false, files: []).isEmpty)
+    #expect(ExportEvidenceNotes.omissions(requested: true, files: [manifest, csv, gpx]).isEmpty)
+    #expect(ExportEvidenceNotes.omissions(requested: true, files: [manifest, csv])
       == ["No GPX track was written: the telemetry in this range has no GPS position."])
-    let none = ExportEvidenceNotes.omissions(requested: true, privacyMask: false, files: [manifest])
+    let none = ExportEvidenceNotes.omissions(requested: true, files: [manifest])
     #expect(none.count == 1 && none[0].contains("none of the selected clips has telemetry samples"))
-    #expect(ExportEvidenceNotes.omissions(requested: true, privacyMask: true, files: [manifest])
-      == ["No telemetry CSV or GPX track was written because privacy mode is on."])
     // No manifest means the evidence step itself failed, which has its own message.
-    #expect(ExportEvidenceNotes.omissions(requested: true, privacyMask: false, files: []).isEmpty)
+    #expect(ExportEvidenceNotes.omissions(requested: true, files: []).isEmpty)
   }
 
   @Test func resultShowsWhyTheCsvAndGpxAreMissingOnBothPlatforms() throws {

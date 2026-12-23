@@ -27,7 +27,7 @@ struct EventFileTests {
   private func scan(_ root: URL) async throws -> ClipIndex {
     let zone = newYork
     return try await Task.detached {
-      try ClipIndexer.index(inputURLs: [root], timeZone: zone) { _ in }
+      try ClipIndexer.index(inputURLs: [root], timeZone: zone)
     }.value
   }
 

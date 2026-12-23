@@ -226,9 +226,8 @@ struct ExportCoverageTests {
     let base = clip.date
     let request = ExportRequest(
       sets: [clip],
-      outputURL: URL(fileURLWithPath: "/tmp/never-written.mov"),
-      useSixCam: true,
-      preset: .editFriendlyProRes,
+      outputURL: URL(fileURLWithPath: "/tmp/never-written.mp4"),
+      preset: .maxQualityH264,
       enabledCameras: Set(clip.files.keys),
       trimStartSeconds: 0,
       trimEndSeconds: 10,
@@ -273,9 +272,8 @@ struct ExportCoverageTests {
       )
       let request = ExportRequest(
         sets: [clip],
-        outputURL: root.url.appendingPathComponent("out.mov"),
-        useSixCam: true,
-        preset: .editFriendlyProRes,
+        outputURL: root.url.appendingPathComponent("out.mp4"),
+        preset: .maxQualityH264,
         enabledCameras: Set(Camera.hw4SixCamOrder),
         trimStartSeconds: 0,
         trimEndSeconds: 2,
@@ -333,7 +331,7 @@ struct ExportCoverageTests {
   private func assertEndpoints(forceCPU: Bool) async throws {
     let fixture = try await EndpointFixture.make()
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = forceCPU
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
@@ -434,11 +432,11 @@ struct ExportCoverageTests {
       cameraDurations: [.front: 2, .back: 2], naturalSizes: [.front: size, .back: size]
     )
     let request = ExportRequest(
-      sets: [clip], outputURL: root.url.appendingPathComponent("out.mov"), useSixCam: false,
-      preset: .editFriendlyProRes, enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 2,
+      sets: [clip], outputURL: root.url.appendingPathComponent("out.mp4"),
+      preset: .maxQualityH264, enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 2,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(2), selectedRangeText: "synthetic", partialClipCount: 0
     )
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
     _ = await waitForTerminalExport(controller)
 

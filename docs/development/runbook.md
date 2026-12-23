@@ -19,7 +19,7 @@ Planning and rendering need `ffmpeg` and `ffprobe` on `PATH`, or explicit `--ffm
 ./tescam-cli /path/to/Tescam --dry-run-json manifest.json
 ```
 
-This scans and writes a plan without rendering. The CLI defaults to `evidence-hevc`. Native Original passthrough, camera-track cuts and telemetry engraving remain app features.
+This scans and writes a plan without rendering. The CLI defaults to `evidence-hevc`. Telemetry engraving is an app feature.
 
 ## Validation
 
@@ -64,7 +64,7 @@ Native tests that need something the computer lacks are shown as skipped, with t
 TEST_RUNNER_TESCAM_REAL_FOOTAGE_SOURCE=/path/to/recordings TEST_RUNNER_TESCAM_REAL_FOOTAGE_NATIVE_EXPORT=1 script/test_native.sh
 ```
 
-The folder alone scans it. `TESCAM_REAL_FOOTAGE_NATIVE_EXPORT=1` also exports up to 10 seconds, as original tracks and as H.265. `TESCAM_REAL_FOOTAGE_SCALE_EXPORT=1` exports 12 clip sets as original tracks; `TESCAM_REAL_FOOTAGE_SCALE_SET_LIMIT` changes that number (6 to 60). Each of them needs the same prefix.
+The folder alone scans it. `TESCAM_REAL_FOOTAGE_NATIVE_EXPORT=1` also exports up to 10 seconds as H.265. `TESCAM_REAL_FOOTAGE_SCALE_EXPORT=1` renders 12 clip sets, about 12 minutes of footage, which takes a while; `TESCAM_REAL_FOOTAGE_SCALE_SET_LIMIT` changes that number (6 to 60). Each of them needs the same prefix.
 
 Both native scripts source `TESCAM_BUILD_ENV` when set, and stop if that file does not exist. Otherwise they source `.cache/build-env.sh` in the checkout when it exists; Git ignores that folder. Build output goes to `TESCAM_DERIVED_DATA`, then a folder inside `XCODE_DERIVED_DATA_PATH`, then a folder inside `build/`, which Git ignores.
 

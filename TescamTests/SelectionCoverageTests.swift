@@ -31,7 +31,7 @@ struct SelectionCoverageTests {
   }
 
   private func planWarnings(of state: AppState) throws -> [String] {
-    let request = try #require(state.prepareExport(previewOnly: false))
+    let request = try #require(state.prepareExport())
     state.exporter.releaseSourceAccess(for: request)
     return ExportPreflight().summary(for: try ExportPlan(request: request)).warnings.map(\.message)
   }
@@ -68,14 +68,5 @@ struct SelectionCoverageTests {
     let state = AppState()
     state.loadDemoTimeline()
     #expect(state.partialSelectedSetCount == 0)
-  }
-
-  @Test func theHealthSummaryCountsIncompleteMinutesAndNamesTheirCameras() {
-    let summary = TelemetryProcessor.buildHealthSummary(from: clips(), layoutProfile: .hw3FourCam)
-    #expect(summary.partialSetCount == 1)
-    #expect(summary.missingCameraCounts == [.back: 1])
-    let complete = TelemetryProcessor.buildHealthSummary(from: [clips()[0]], layoutProfile: .hw3FourCam)
-    #expect(complete.partialSetCount == 0)
-    #expect(complete.missingCameraCounts.isEmpty)
   }
 }

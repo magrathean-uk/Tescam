@@ -143,9 +143,8 @@ struct DomainFixtureParityTests {
     .deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("fixtures/domain", isDirectory: true)
 
-  private static let policies: [(name: String, policy: DuplicateClipPolicy)] = [
-    ("merge-by-time", .mergeByTime), ("prefer-newest", .preferNewest), ("keep-all", .keepAll)
-  ]
+  /// The one duplicate policy of the app; the command line has two more.
+  private static let policy = "merge-by-time"
 
   private func decoder() -> JSONDecoder {
     let decoder = JSONDecoder()
@@ -194,48 +193,43 @@ struct DomainFixtureParityTests {
   }
 
   /// Scans the case. The lengths come from the case, because its files hold no media.
-  private func scan(_ item: Case, at root: URL, policy: DuplicateClipPolicy) throws -> ClipIndex {
+  private func scan(_ item: Case, at root: URL) throws -> ClipIndex {
     var probes: [String: ClipAssetProbe] = [:]
     for file in item.files {
       probes[root.appendingPathComponent(file.path).standardizedFileURL.path] = ClipAssetProbe(
         duration: file.duration ?? 60,
         naturalSize: CGSize(width: 1280, height: 960),
         frameRate: 36.027,
-        codec: .hevc,
         isReadable: file.readable ?? true
       )
     }
     let answers = probes
     return try ClipIndexer.index(
       inputURLs: [root],
-      duplicatePolicy: policy,
       timeZone: try zone(of: item),
-      probe: { answers[$0.standardizedFileURL.path] ?? .unreadable },
-      progress: { _ in }
+      probe: { answers[$0.standardizedFileURL.path] ?? .unreadable }
     )
   }
 
-  @Test func scansMatchForEveryDuplicatePolicy() throws {
+  @Test func scansMatch() throws {
     try forEachCase { item, root in
-      for (name, policy) in Self.policies {
-        let index = try scan(item, at: root, policy: policy)
-        let manifest = index.domainScanManifest(relativeTo: root)
-        let actual = Scan(
-          clipSetCount: manifest.clipSetCount,
-          duplicateFileCount: manifest.duplicateFileCount,
-          duplicateTimestampCount: manifest.duplicateTimestampCount,
-          damagedCopyCount: index.notes.damagedCopyCount,
-          unreadableItemCount: index.notes.unreadableItems.count,
-          rejectedNameCount: index.notes.rejectedNameCount,
-          repeatedTimeCount: index.notes.repeatedTimeSetIDs.count,
-          skippedTimeCount: index.notes.skippedTimeCount,
-          cameras: manifest.cameras,
-          clipSets: manifest.clipSets.map {
-            ScannedSet(timestamp: $0.timestamp, startTime: $0.startTime, cameras: $0.cameras, files: $0.files)
-          }
-        )
-        #expect(actual == item.expectedScan[name], "\(item.name), \(name)")
-      }
+      let index = try scan(item, at: root)
+      let manifest = index.domainScanManifest(relativeTo: root)
+      let actual = Scan(
+        clipSetCount: manifest.clipSetCount,
+        duplicateFileCount: manifest.duplicateFileCount,
+        duplicateTimestampCount: manifest.duplicateTimestampCount,
+        damagedCopyCount: index.notes.damagedCopyCount,
+        unreadableItemCount: index.notes.unreadableItems.count,
+        rejectedNameCount: index.notes.rejectedNameCount,
+        repeatedTimeCount: index.notes.repeatedTimeSetIDs.count,
+        skippedTimeCount: index.notes.skippedTimeCount,
+        cameras: manifest.cameras,
+        clipSets: manifest.clipSets.map {
+          ScannedSet(timestamp: $0.timestamp, startTime: $0.startTime, cameras: $0.cameras, files: $0.files)
+        }
+      )
+      #expect(actual == item.expectedScan[Self.policy], "\(item.name)")
     }
   }
 
@@ -245,7 +239,7 @@ struct DomainFixtureParityTests {
       guard let expected = item.expectedTime else { return }
       checked += 1
       let formatter = ISO8601DateFormatter()
-      let starts = try scan(item, at: root, policy: .mergeByTime).sets.map { formatter.string(from: $0.date) }
+      let starts = try scan(item, at: root).sets.map { formatter.string(from: $0.date) }
       #expect(starts == expected.startUtc, "\(item.name)")
     }
     #expect(checked >= 3)
@@ -254,33 +248,31 @@ struct DomainFixtureParityTests {
   /// The whole timeline, selected through the store that the export uses.
   @Test func selectingEverythingGivesTheSameClipSets() throws {
     try forEachCase { item, root in
-      for (name, policy) in Self.policies {
-        let index = try scan(item, at: root, policy: policy)
-        let scanned = index.domainScanManifest(relativeTo: root).clipSets
-        let byID = Dictionary(uniqueKeysWithValues: zip(index.sets.map(\.id), zip(index.sets, scanned)))
-        var store = TimelineStore()
-        store.load(sets: index.sets)
-        store.setFullRange()
-        let selected = try store.selectedIntervals.map { interval -> SelectedSet in
-          let (set, manifest) = try #require(byID[interval.clipID])
-          return SelectedSet(
-            timestamp: set.timestamp,
-            startTime: manifest.startTime,
-            duration: rounded(set.duration),
-            trimStart: rounded(interval.localStart),
-            trimEnd: rounded(interval.localEnd),
-            renderedDuration: rounded(interval.duration),
-            cameras: manifest.cameras,
-            files: manifest.files
-          )
-        }
-        let actual = Selection(
-          clipSetCount: selected.count,
-          renderedDuration: rounded(selected.reduce(0) { $0 + $1.renderedDuration }),
-          clipSets: selected
+      let index = try scan(item, at: root)
+      let scanned = index.domainScanManifest(relativeTo: root).clipSets
+      let byID = Dictionary(uniqueKeysWithValues: zip(index.sets.map(\.id), zip(index.sets, scanned)))
+      var store = TimelineStore()
+      store.load(sets: index.sets)
+      store.setFullRange()
+      let selected = try store.selectedIntervals.map { interval -> SelectedSet in
+        let (set, manifest) = try #require(byID[interval.clipID])
+        return SelectedSet(
+          timestamp: set.timestamp,
+          startTime: manifest.startTime,
+          duration: rounded(set.duration),
+          trimStart: rounded(interval.localStart),
+          trimEnd: rounded(interval.localEnd),
+          renderedDuration: rounded(interval.duration),
+          cameras: manifest.cameras,
+          files: manifest.files
         )
-        #expect(actual == item.expectedSelection[name], "\(item.name), \(name)")
       }
+      let actual = Selection(
+        clipSetCount: selected.count,
+        renderedDuration: rounded(selected.reduce(0) { $0 + $1.renderedDuration }),
+        clipSets: selected
+      )
+      #expect(actual == item.expectedSelection[Self.policy], "\(item.name)")
     }
   }
 
@@ -358,7 +350,7 @@ struct DomainFixtureParityTests {
   @Test func defaultExportNameAndSuffixMatch() throws {
     let exportStore = ExportStore()
     try forEachCase { item, root in
-      let index = try scan(item, at: root, policy: .mergeByTime)
+      let index = try scan(item, at: root)
       var store = TimelineStore()
       store.load(sets: index.sets)
       store.setFullRange()
@@ -386,7 +378,7 @@ struct DomainFixtureParityTests {
     try forEachCase { item, root in
       guard let expected = item.expectedEvents else { return }
       checked += 1
-      let index = try scan(item, at: root, policy: .mergeByTime)
+      let index = try scan(item, at: root)
       let events = index.events
       let formatter = DateFormatter()
       formatter.locale = Locale(identifier: "en_US_POSIX")

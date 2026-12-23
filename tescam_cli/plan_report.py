@@ -24,10 +24,7 @@ GAP_TOLERANCE_SECONDS = 1.0
 
 # What the CLI does not do. The native app burns telemetry overlays; the CLI
 # never reads SEI telemetry.
-OVERLAY_NOTE = (
-    "none. Speed/GPS/autopilot HUD, privacy masking and camera-track cuts "
-    "are native-app features."
-)
+OVERLAY_NOTE = "none. The speed, GPS and autopilot overlay is one of the native-app features."
 
 
 def clock_text(seconds: float) -> str:

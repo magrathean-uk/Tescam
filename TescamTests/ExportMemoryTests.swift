@@ -65,7 +65,7 @@ struct ExportMemoryTests {
   func gpuFailureFramesAreRedrawnOnCPUAndExportCompletes() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.failGPUFrames = [0, 1]
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
@@ -81,7 +81,7 @@ struct ExportMemoryTests {
   func gpuFailureWithoutCPUFallbackFailsExportAndLeavesNoOutput() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.failGPUFrames = [0]
     controller.exportFaults.failCPUFallback = true
     controller.export(request: fixture.request)
@@ -95,7 +95,7 @@ struct ExportMemoryTests {
   @Test func cancelDuringRenderDrainsPendingGPUWorkAndCleansUp() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "afterFirstFrame" { Task { @MainActor in controller.cancelExport() } }
     }
@@ -125,7 +125,7 @@ struct ExportMemoryTests {
   @Test func cpuOnlyCompositionCompletesAndCountsFrames() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = true
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
@@ -141,7 +141,7 @@ struct ExportMemoryTests {
   func camerasAreDecodedOneAtATime() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
     #expect(controller.currentJob?.phase == .completed)
@@ -153,7 +153,7 @@ struct ExportMemoryTests {
   @Test func retainedImagesStayBoundedByCameraCountAcrossManyClips() async throws {
     let fixture = try await Fixture.make(sets: 4, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = true
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
@@ -168,7 +168,7 @@ struct ExportMemoryTests {
   func unreadableSourceKeepsGridOnGPUAndIsReportedOnce() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1, corrupt: [.left_repeater])
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
     #expect(controller.currentJob?.phase == .completed)
@@ -188,7 +188,7 @@ struct ExportMemoryTests {
   @Test func anExportWithoutAnyReadablePictureNamesEveryCamera() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1, corrupt: Set(Fixture.cameras))
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: fixture.request)
     #expect(await waitForTerminalExport(controller))
     let job = try #require(controller.currentJob)
@@ -267,13 +267,12 @@ struct ExportMemoryTests {
           naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
         ))
       }
-      let outputURL = root.url.appendingPathComponent("out.mov")
+      let outputURL = root.url.appendingPathComponent("out.mp4")
       let end = base.addingTimeInterval(Double(count - 1) * 60 + seconds)
       let request = ExportRequest(
         sets: sets,
         outputURL: outputURL,
-        useSixCam: true,
-        preset: .editFriendlyProRes,
+        preset: .maxQualityH264,
         enabledCameras: Set(cameras),
         trimStartSeconds: 0,
         trimEndSeconds: end.timeIntervalSince(base),

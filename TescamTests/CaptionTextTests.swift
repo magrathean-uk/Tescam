@@ -3,16 +3,14 @@ import Testing
 
 struct CaptionTextTests {
   @Test func recordingClockSplitsDateAndTime() {
-    let parts = RecordingClock.parts(overlayText: "2026-12-19 14:03:22", privacyMode: false)
+    let parts = RecordingClock.parts(overlayText: "2026-12-19 14:03:22")
     #expect(parts == RecordingClock.Parts(date: "2026-12-19", time: "14:03:22"))
     #expect(parts.line == "2026-12-19 14:03:22")
   }
 
-  @Test func recordingClockHasSafeFallbacksAndHidesInPrivacyMode() {
-    #expect(RecordingClock.parts(overlayText: "", privacyMode: false) == RecordingClock.Parts(date: "Loaded", time: "00:00:00"))
-    #expect(RecordingClock.parts(overlayText: "2026-12-19", privacyMode: false).time == "00:00:00")
-    let hidden = RecordingClock.parts(overlayText: "2026-12-19 14:03:22", privacyMode: true)
-    #expect(hidden.date == "Privacy" && hidden.time == "Hidden")
+  @Test func recordingClockHasSafeFallbacks() {
+    #expect(RecordingClock.parts(overlayText: "") == RecordingClock.Parts(date: "Loaded", time: "00:00:00"))
+    #expect(RecordingClock.parts(overlayText: "2026-12-19").time == "00:00:00")
   }
 
   @Test func completeCoverageSaysSoInWords() {

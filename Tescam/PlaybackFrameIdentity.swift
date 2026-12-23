@@ -151,7 +151,7 @@ nonisolated final class InFlightWorkGate: @unchecked Sendable {
 
 /// Something that runs a block once the GPU has finished a submission
 /// (`MTLCommandBuffer.addCompletedHandler`).
-protocol CompletionRegistering {
+nonisolated protocol CompletionRegistering {
   func registerCompletion(_ block: @escaping @Sendable () -> Void)
 }
 

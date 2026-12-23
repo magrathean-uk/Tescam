@@ -74,54 +74,6 @@ struct CameraFittingTests {
     #expect(top.minY == 360)
   }
 
-  // MARK: Route sampling
-
-  private func frame(_ ms: Double, lat: Double, lon: Double, speed: Float = 0, heading: Double = 0) -> TelemetryFrame {
-    var sei = SeiMetadata()
-    sei.latitudeDeg = lat
-    sei.longitudeDeg = lon
-    sei.vehicleSpeedMps = speed
-    sei.headingDeg = heading
-    return TelemetryFrame(timestampMs: ms, sei: sei)
-  }
-
-  @Test func routeSamplingDropsDuplicatesMissingCoordinatesAndSameSecondFrames() {
-    let timeline = TelemetryTimeline(frames: [
-      frame(0, lat: 0, lon: 0),              // missing coordinate: dropped, second 0 consumed
-      frame(500, lat: 51.5, lon: -0.1),      // same whole second as the first: dropped
-      frame(1000, lat: 51.5, lon: -0.1, speed: 10, heading: 90), // first usable point
-      frame(2000, lat: 51.5, lon: -0.1),     // same coordinate: dropped
-      frame(3000, lat: 0, lon: 0),           // missing again: dropped
-      frame(4000, lat: 51.5, lon: -0.1),     // same as last kept: dropped
-      frame(5000, lat: 51.6, lon: -0.2, speed: 20)
-    ])
-    let route = CameraFitting.routePoints(from: timeline)
-    #expect(route.count == 2)
-    #expect(route[0].id == 0 && route[0].seconds == 1.0)
-    #expect(route[0].coordinate == TelemetryCoordinate(latitude: 51.5, longitude: -0.1))
-    #expect(abs(route[0].speedKmh - 36) < 1e-4)
-    #expect(route[0].headingDeg == 90)
-    #expect(route[1].id == 1 && route[1].seconds == 5.0)
-  }
-
-  @Test func routeSamplingTreatsWholeSecondBoundariesAsClipBoundaries() {
-    let timeline = TelemetryTimeline(frames: [
-      frame(999, lat: 10, lon: 10),    // second 0
-      frame(1000, lat: 11, lon: 11),   // second 1 starts exactly at 1000 ms
-      frame(1999.9, lat: 12, lon: 12), // still second 1: dropped
-      frame(2000, lat: 12, lon: 12)    // second 2
-    ])
-    let route = CameraFitting.routePoints(from: timeline)
-    #expect(route.map(\.seconds) == [0.999, 1.0, 2.0])
-    #expect(route.map(\.id) == [0, 1, 2])
-  }
-
-  @Test func routeSamplingOfEmptyOrUnusableTimelinesIsEmpty() {
-    #expect(CameraFitting.routePoints(from: TelemetryTimeline(frames: [])).isEmpty)
-    let none = TelemetryTimeline(frames: [frame(0, lat: 0, lon: 0), frame(2000, lat: 0, lon: 0)])
-    #expect(CameraFitting.routePoints(from: none).isEmpty)
-  }
-
   // MARK: Shader library
 
   @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))

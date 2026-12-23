@@ -10,16 +10,15 @@ struct ExportResultListTests {
 
   private func job(_ output: URL, phase: ExportJobPhase = .completed) -> ExportJobSnapshot {
     let request = ExportRequest(
-      sets: [], outputURL: output, useSixCam: false, preset: .maxQualityHEVC, enabledCameras: [.front],
+      sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: base, trimEndDate: base.addingTimeInterval(10),
       selectedRangeText: "range", partialClipCount: 0
     )
     return ExportJobSnapshot(
       id: UUID(), request: request, phase: phase, progress: 1, phaseLabel: "Export complete", startedAt: base,
       finishedAt: base, outputURL: output, logFileURL: URL(fileURLWithPath: "/tmp/log.txt"),
-      workingDirectoryURL: nil, failureCategory: nil, failureReason: nil, completedParts: 1, totalParts: 1,
-      completedDuration: 10, totalDuration: 10, isIndeterminate: false, isTerminal: true, canRevealOutput: true,
-      canRevealWorkingFiles: false, canRetry: true, isCancelled: phase == .cancelled
+      failureReason: nil, completedParts: 1, totalParts: 1,
+      completedDuration: 10, totalDuration: 10, isTerminal: true, canRevealOutput: true
     )
   }
 

@@ -209,12 +209,10 @@ struct CameraControlPlanTests {
     let state = AppState()
     state.camerasDetected = [.front, .back, .left_repeater, .right_repeater]
     state.selectedExportCameras = [.front, .back]
-    state.focusedCamera = .back
     state.currentSeconds = 12
     state.playbackRate = 2
     let selectedBefore = state.selectedExportCameras
     let activeBefore = state.activeExportCameras
-    let trackBefore = state.cameraTrack
 
     for camera in state.camerasDetected {
       state.inspectCamera(camera)
@@ -223,8 +221,6 @@ struct CameraControlPlanTests {
       #expect(state.playbackRate == 2)
       #expect(state.selectedExportCameras == selectedBefore)
       #expect(state.activeExportCameras == activeBefore)
-      #expect(state.focusedCamera == .back)
-      #expect(state.cameraTrack == trackBefore)
       #expect(state.gridPreviewCameras == Camera.hw3ClassicOrder)
       state.showAllCameras()
       #expect(state.inspectedCamera == nil)
@@ -256,17 +252,6 @@ struct CameraControlPlanTests {
     #expect(state.gridPreviewCameras == Camera.hw3ClassicOrder)
   }
 
-  @Test func aSixCameraMinuteWithoutOnePillarMissesOnlyThatCamera() {
-    let cameras = six.subtracting([.right_pillar])
-    let set = ClipSet(
-      timestamp: "a", date: Date(timeIntervalSince1970: 0), duration: 60,
-      files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\($0.rawValue).mp4")) })
-    )
-    let summary = TelemetryProcessor.buildHealthSummary(from: [set], layoutProfile: .hw4SixCam)
-    #expect(summary.sixCameraSetCount == 1 && summary.fourCameraSetCount == 0)
-    #expect(summary.missingCameraCounts == [.right_pillar: 1])
-  }
-
   // MARK: The selected range decides
 
   /// One minute of a four-camera car and, ten minutes later, one of an older six-camera folder.
@@ -291,7 +276,7 @@ struct CameraControlPlanTests {
   }
 
   @MainActor private func exportPlan(of state: AppState) throws -> ExportPlan {
-    let request = try #require(state.prepareExport(previewOnly: false))
+    let request = try #require(state.prepareExport())
     state.exporter.releaseSourceAccess(for: request)
     return try ExportPlan(request: request)
   }

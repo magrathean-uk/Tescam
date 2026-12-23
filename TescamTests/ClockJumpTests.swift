@@ -74,13 +74,12 @@ struct ClockJumpTests {
     #expect(ClockCoverage(sets: sets) == ClockCoverage(sets: demoSets))
   }
 
-  @Test func healthSummaryCountsJumpsNotNeighbourDifferences() {
+  @Test func aClipThatFollowsALongerOneMakesNoJump() {
     let overlapping = [clip("a", at: 0, length: 100), clip("b", at: 10, length: 10), clip("c", at: 100, length: 10)]
-    let summary = TelemetryProcessor.buildHealthSummary(from: overlapping, layoutProfile: .hw4SixCam)
-    #expect(summary.gapCount == 0)
+    #expect(ClockCoverage(sets: overlapping).jumps.isEmpty)
 
-    let demo = TelemetryProcessor.buildHealthSummary(from: demoSets, layoutProfile: .hw4SixCam)
-    #expect(demo.gapCount == 2)
+    let demo = ClockCoverage(sets: demoSets)
+    #expect(demo.jumps.count == 2)
     #expect(demo.recordedSeconds == 30)
     #expect(demo.clockSpanSeconds == 130)
   }
@@ -176,7 +175,7 @@ struct ClockJumpTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
-    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in finish(.success(index)) })
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in finish(.success(index)) })
     defer { state.shutdownForTermination() }
     state.indexSources([root.url])
     await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
@@ -189,7 +188,7 @@ struct ClockJumpTests {
     // Over the preview, for the range and in the export, which engraves with this zone.
     #expect(state.overlayText == clock(start, zone))
     #expect(state.selectedRangeDescription == "\(clock(start, zone))  ->  \(clock(set.endDate, zone))")
-    let request = try #require(state.prepareExport(previewOnly: false))
+    let request = try #require(state.prepareExport())
     state.exporter.releaseSourceAccess(for: request)
     #expect(try ExportPlan(request: request).evidenceTimeZone == zone)
   }

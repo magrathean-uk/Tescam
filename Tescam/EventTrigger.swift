@@ -144,16 +144,6 @@ nonisolated enum EventNavigation {
     }
     return timed.last { $0.1 < playhead - 0.5 }?.0
   }
-
-  static func canMove(
-    visible: [TescamEventSummary],
-    triggers: EventTriggerTable,
-    current: TescamEventSummary?,
-    playhead: Double,
-    direction: Int
-  ) -> Bool {
-    target(visible: visible, triggers: triggers, current: current, playhead: playhead, direction: direction) != nil
-  }
 }
 
 /// Row time text. Minutes alone read the same for two days or two events a few

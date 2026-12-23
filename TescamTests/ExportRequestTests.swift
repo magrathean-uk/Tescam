@@ -37,7 +37,7 @@ struct ExportRequestTests {
       userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
       startSecurityScopedAccess: { _ in true }, stopSecurityScopedAccess: { _ in }
     )
-    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in finish(.success(index)) })
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in finish(.success(index)) })
     state.indexSources([folder])
     await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
     try #require(state.clipSets.count == sets.count)
@@ -46,7 +46,7 @@ struct ExportRequestTests {
 
   /// The request with evidence files switched on. The two switches are remembered
   /// between launches, so they are put back before anything else runs.
-  private func evidenceRequest(of state: AppState, previewOnly: Bool = false) throws -> ExportRequest {
+  private func evidenceRequest(of state: AppState) throws -> ExportRequest {
     let files = state.evidenceFilesEnabled
     let telemetry = state.evidenceTelemetryEnabled
     defer {
@@ -55,7 +55,7 @@ struct ExportRequestTests {
     }
     state.evidenceFilesEnabled = true
     state.evidenceTelemetryEnabled = true
-    return try #require(state.prepareExport(previewOnly: previewOnly))
+    return try #require(state.prepareExport())
   }
 
   @Test func theRequestHoldsWhatIsChosenOnScreen() async throws {
@@ -77,10 +77,8 @@ struct ExportRequestTests {
     defer { state.shutdownForTermination() }
     #expect(state.applyTrimEdit(startSeconds: 1, endSeconds: 3))
     state.toggleExportCamera(.back, isEnabled: false)
-    state.setExportPreset(.maxQualityH264)
-    state.layoutRequest = .legacy4
+    state.exportPreset = .maxQualityH264
     state.exportOverlayOptions.telemetryHUD = true
-    state.addCameraTrackCut(camera: .right_repeater)
 
     let request = try evidenceRequest(of: state)
     state.exporter.releaseSourceAccess(for: request)
@@ -97,13 +95,8 @@ struct ExportRequestTests {
     #expect(request.outputURL.lastPathComponent == "tescam_2026-07-01_12-00-01_to_2026-07-01_12-01-01_evidence_h264.mp4")
     #expect(request.enabledCameras == [.front, .left_repeater, .right_repeater])
     #expect(request.partialClipCount == 1)
-    #expect(!request.useSixCam)
-    #expect(request.layoutRequest == .legacy4)
     #expect(request.preset == .maxQualityH264)
     #expect(request.overlayOptions.telemetryHUD)
-    #expect(!request.overlayOptions.privacyMask)
-    #expect(request.cameraTrack.camera(at: 0) == .right_repeater)
-    #expect(!request.isPreviewSample)
     #expect(request.evidenceFiles)
     #expect(request.evidenceTelemetry)
     #expect(request.evidenceSourceRoots == state.sourceURLs)
@@ -111,15 +104,6 @@ struct ExportRequestTests {
     #expect(request.evidenceTimeZone == zone)
     // The clips outside the range are protected from being replaced as well.
     #expect(Set(request.protectedRecordings) == Set(sets.flatMap { $0.files.values }))
-
-    // A preview sample is not evidence, and privacy mode keeps the telemetry out.
-    state.privacyMode = true
-    let sample = try evidenceRequest(of: state, previewOnly: true)
-    state.exporter.releaseSourceAccess(for: sample)
-    #expect(sample.isPreviewSample)
-    #expect(!sample.evidenceFiles)
-    #expect(!sample.overlayOptions.telemetryHUD)
-    #expect(sample.overlayOptions.privacyMask)
   }
 
   @Test func theMovieAndItsManifestFollowTheChoices() async throws {
@@ -141,10 +125,11 @@ struct ExportRequestTests {
     defer { state.shutdownForTermination() }
     #expect(state.applyTrimEdit(startSeconds: 0.5, endSeconds: 1.5))
     state.toggleExportCamera(.back, isEnabled: false)
-    state.setExportPreset(.editFriendlyProRes)
+    state.exportPreset = .maxQualityH264
+    state.exporter.exportFaults.allowSoftwareEncoder = true
     let request = try evidenceRequest(of: state)
-    let output = root.url.appendingPathComponent("movie.mov")
-    state.startPreparedExport(request, at: output, inFolder: false, queued: false)
+    let output = root.url.appendingPathComponent("movie.mp4")
+    state.startPreparedExport(request, at: output, inFolder: false)
     #expect(await waitForTerminalExport(state.exporter, timeout: 90))
     #expect(state.exporter.currentJob?.phase == .completed)
 

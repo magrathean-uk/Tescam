@@ -174,7 +174,7 @@ nonisolated enum TelemetryClock {
   }
 }
 
-extension TelemetryPanelRow {
+nonisolated extension TelemetryPanelRow {
   /// The rows engraved for one instant. Every row names what it shows, so the
   /// panel needs no icon column on either platform. Estimated and stale values
   /// are flagged on the clock row so they never read as exact.

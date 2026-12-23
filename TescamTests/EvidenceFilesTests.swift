@@ -36,15 +36,15 @@ private let london = TimeZone(identifier: "Europe/London")!
 
 private func evidenceInput(
   output: URL, sets: [ClipSet], cameras: [Camera], root: URL, start: Date, seconds: Double = 5,
-  privacy: Bool = false
+  telemetryFiles: Bool = true
 ) -> EvidenceExportInput {
   EvidenceExportInput(
     outputURL: output, sets: sets, cameras: cameras, sourceRoots: [root],
     trimStartDate: start, trimEndDate: start.addingTimeInterval(seconds),
     trimStartSeconds: 0, trimEndSeconds: seconds, rangeText: "range", layout: "auto", useSixCam: false,
     canvasWidth: 640, canvasHeight: 480, preset: "maxQualityHEVC", presetName: "Evidence HEVC",
-    codec: "hevc", cameraCutCount: 0, overlays: ExportOverlayOptions(),
-    includeTelemetryFiles: !privacy, timeZone: london
+    codec: "hevc", overlays: ExportOverlayOptions(),
+    includeTelemetryFiles: telemetryFiles, timeZone: london
   )
 }
 
@@ -166,7 +166,6 @@ struct EvidenceFilesTests {
         preset: "maxQualityHEVC",
         presetName: "Evidence HEVC",
         codec: "hevc",
-        cameraCutCount: 0,
         overlays: ExportOverlayOptions(),
         sources: [EvidenceSourceRecord(
           path: "RecentClips/clip-front.mp4",
@@ -190,6 +189,12 @@ struct EvidenceFilesTests {
       "app", "cameras", "cameras_in_movie", "cameras_left_out_by_layout", "cameras_switched_off", "clock_jumps",
       "companion_files", "export", "exported_at", "manifest_version", "missing_footage", "output", "passages", "range",
       "source_clips", "telemetry", "time_basis", "unreadable_clips"
+    ])
+    // Programs that read version 2 still find the keys of features that are gone.
+    let export = try #require(json["export"] as? [String: Any])
+    #expect(export["camera_cuts"] as? Int == 0)
+    #expect(export["overlays"] as? [String: Bool] == [
+      "telemetry_hud": false, "route_map": false, "privacy_mask": false, "report": false, "screenshot": false
     ])
     let sources = try #require(json["source_clips"] as? [[String: Any]])
     #expect(sources.first?["sha256"] as? String == abc)
@@ -219,7 +224,7 @@ struct EvidenceFilesTests {
     var sei = SeiMetadata()
     sei.vehicleSpeedMps = 10
     try makeMp4WithTeslaSei(metadata: sei).write(to: clip)
-    let index = try ClipIndexer.index(inputURLs: [root.url], timeZone: london) { _ in }
+    let index = try ClipIndexer.index(inputURLs: [root.url], timeZone: london)
     let set = try #require(index.sets.first)
     #expect(set.timestamp == "2026-07-01_12-00-00")
     #expect(EvidenceFormat.iso8601(set.date, fractional: true) == "2026-07-01T11:00:00.000Z")
@@ -262,7 +267,7 @@ struct EvidenceFilesTests {
     let after = root.url.appendingPathComponent("2026-03-29_02-00-00-front.mp4")
     try Data("synthetic".utf8).write(to: before)
     try Data("synthetic".utf8).write(to: after)
-    let boundary = try ClipIndexer.index(inputURLs: [before, after], timeZone: london) { _ in }
+    let boundary = try ClipIndexer.index(inputURLs: [before, after], timeZone: london)
     let first = try #require(boundary.sets.first)
     let last = try #require(boundary.sets.last)
     #expect(last.date.timeIntervalSince(first.date) == 1)
@@ -333,12 +338,12 @@ struct EvidenceFilesTests {
     try Data("not a telemetry clip".utf8).write(to: withoutTelemetry)
     let start = Date(timeIntervalSince1970: 1_775_650_200)
 
-    func run(clip: URL, name: String, privacy: Bool = false) throws -> [URL] {
+    func run(clip: URL, name: String, telemetryFiles: Bool = true) throws -> [URL] {
       let output = root.url.appendingPathComponent(name)
       try Data("video bytes".utf8).write(to: output)
       let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
       return try writeEvidence(
-        evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: privacy),
+        evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, telemetryFiles: telemetryFiles),
         used: [(clip, .front, start)]
       )
     }
@@ -362,7 +367,7 @@ struct EvidenceFilesTests {
     #expect(csvLines[1].components(separatedBy: ",")[10] == "1")
 
     #expect(try run(clip: withoutTelemetry, name: "plain.mp4").map(\.lastPathComponent) == ["plain.mp4.manifest.json"])
-    #expect(try run(clip: withTelemetry, name: "private.mp4", privacy: true).map(\.lastPathComponent) == ["private.mp4.manifest.json"])
+    #expect(try run(clip: withTelemetry, name: "hashes.mp4", telemetryFiles: false).map(\.lastPathComponent) == ["hashes.mp4.manifest.json"])
   }
 
   /// 200 untimed readings are 5.5 seconds at the nominal rate, and the clip is taken as 5 seconds long.
@@ -501,7 +506,7 @@ struct EvidenceFilesTests {
     let unrelated = root.url.appendingPathComponent("unrelated")
     try Data("keep".utf8).write(to: unrelated)
     let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
-    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: true)
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, telemetryFiles: false)
     let usage = EvidenceSourceUsage()
     usage.record(url: clip, camera: .front, clipStart: start)
     let prepared = try EvidenceExporter.prepare(input)
@@ -531,8 +536,8 @@ struct EvidenceFilesTests {
     let movie = Data("movie".utf8)
     try movie.write(to: output)
     let set = ClipSet(timestamp: "t", date: date, duration: 5, files: [.front: front, .back: rear])
-    var input = evidenceInput(output: output, sets: [set], cameras: [.back], root: root.url, start: date, privacy: true)
-    input.overlays = ExportOverlayOptions(telemetryHUD: true, privacyMask: true)
+    var input = evidenceInput(output: output, sets: [set], cameras: [.back], root: root.url, start: date, telemetryFiles: false)
+    input.overlays = ExportOverlayOptions(telemetryHUD: true)
     let usage = EvidenceSourceUsage()
     usage.record(url: rear, camera: .back, clipStart: date)
     let prepared = try EvidenceExporter.prepare(input)
@@ -567,7 +572,7 @@ struct EvidenceFilesTests {
     let unrelated = root.url.appendingPathComponent("unrelated")
     try Data("keep".utf8).write(to: unrelated)
     let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
-    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: true)
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, telemetryFiles: false)
     let usage = EvidenceSourceUsage()
     usage.record(url: clip, camera: .front, clipStart: start)
     let prepared = try EvidenceExporter.prepare(input)
@@ -773,7 +778,7 @@ struct EvidenceFilesTests {
     let size = CGSize(width: 160, height: 120)
     let clip = recordings.appendingPathComponent("\(timestamp)-front.mov")
     try await makeVideo(at: clip, duration: 1, size: size, fill: 90)
-    let outputURL = root.url.appendingPathComponent("evidence.mov")
+    let outputURL = root.url.appendingPathComponent("evidence.mp4")
 
     func request(evidence: Bool, output: URL) -> ExportRequest {
       ExportRequest(
@@ -782,8 +787,7 @@ struct EvidenceFilesTests {
           cameraDurations: [.front: 1], naturalSizes: [.front: size]
         )],
         outputURL: output,
-        useSixCam: false,
-        preset: .editFriendlyProRes,
+        preset: .maxQualityH264,
         enabledCameras: [.front],
         trimStartSeconds: 0,
         trimEndSeconds: 1,
@@ -796,7 +800,7 @@ struct EvidenceFilesTests {
       )
     }
 
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request(evidence: true, output: outputURL))
     _ = await waitForTerminalExport(controller, timeout: 90)
 
@@ -806,7 +810,7 @@ struct EvidenceFilesTests {
     let manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
     let output = try #require(manifest["output"] as? [String: Any])
     let outputPrint = try FileHasher.fingerprint(of: outputURL)
-    #expect(output["name"] as? String == "evidence.mov")
+    #expect(output["name"] as? String == "evidence.mp4")
     #expect(output["sha256"] as? String == outputPrint.sha256)
     #expect(output["bytes"] as? Int == Int(outputPrint.byteCount))
     let sources = try #require(manifest["source_clips"] as? [[String: Any]])
@@ -817,7 +821,7 @@ struct EvidenceFilesTests {
     #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.gpxURL(for: outputURL).path))
 
     // Option off: no evidence files, same flow as before.
-    let plainURL = root.url.appendingPathComponent("plain.mov")
+    let plainURL = root.url.appendingPathComponent("plain.mp4")
     controller.dismissStatus()
     controller.export(request: request(evidence: false, output: plainURL))
     _ = await waitForTerminalExport(controller, timeout: 90)
@@ -825,7 +829,7 @@ struct EvidenceFilesTests {
     #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: plainURL).path))
   }
 
-  @Test func manifestListsOnlyTheClipsThePassthroughExportInserted() async throws {
+  @Test func manifestListsOnlyTheClipsThatTheExportRead() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let recordings = root.url.appendingPathComponent("recordings", isDirectory: true)
@@ -846,16 +850,16 @@ struct EvidenceFilesTests {
         cameraDurations: [.front: 1, .back: 1], naturalSizes: [.front: size, .back: size]
       ))
     }
-    let outputURL = root.url.appendingPathComponent("passthrough.mov")
-    // The trim starts where the first set ends, so the muxer skips the whole first set.
+    let outputURL = root.url.appendingPathComponent("second.mp4")
+    // The trim starts where the first set ends, so nothing of it is read.
     let request = ExportRequest(
-      sets: sets, outputURL: outputURL, useSixCam: false, preset: .originalTracksMOV,
+      sets: sets, outputURL: outputURL, preset: .maxQualityH264,
       enabledCameras: [.front, .back], trimStartSeconds: 1, trimEndSeconds: 2,
       trimStartDate: secondDate, trimEndDate: secondDate.addingTimeInterval(1),
       selectedRangeText: "second clip", partialClipCount: 0,
       evidenceFiles: true, evidenceSourceRoots: [recordings]
     )
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
     _ = await waitForTerminalExport(controller, timeout: 90)
     #expect(controller.currentJob?.phase == .completed)
@@ -931,9 +935,9 @@ struct EvidenceFilesTests {
         cameraDurations: [.front: 4, .back: 4], naturalSizes: [.front: size, .back: size]
       ))
     }
-    let output = root.url.appendingPathComponent("cut.mov")
+    let output = root.url.appendingPathComponent("cut.mp4")
     let request = ExportRequest(
-      sets: sets, outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [.back],
+      sets: sets, outputURL: output, preset: .maxQualityH264, enabledCameras: [.back],
       trimStartSeconds: 2, trimEndSeconds: 5, trimStartDate: start.addingTimeInterval(2),
       trimEndDate: start.addingTimeInterval(4),
       intervals: [
@@ -943,7 +947,7 @@ struct EvidenceFilesTests {
       selectedRangeText: "cut", partialClipCount: 0,
       evidenceFiles: true, evidenceTelemetry: true, evidenceSourceRoots: [recordings], evidenceTimeZone: london
     )
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
     _ = await waitForTerminalExport(controller, timeout: 90)
     #expect(controller.currentJob?.phase == .completed)
@@ -1014,10 +1018,9 @@ struct EvidenceFilesTests {
     try Data("video".utf8).write(to: output)
     let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: clips)]
     var input = evidenceInput(
-      output: output, sets: sets, cameras: recorded.filter { $0 != .back }, root: root.url, start: start, privacy: true
+      output: output, sets: sets, cameras: recorded.filter { $0 != .back }, root: root.url, start: start, telemetryFiles: false
     )
-    input.layoutCameras = [.front, .back, .left_pillar, .right_pillar]
-    input.cutCameras = [.right_repeater] // a camera cut shows it although it has no cell
+    input.layoutCameras = [.front, .back, .right_repeater, .left_pillar, .right_pillar]
 
     let prepared = try EvidenceExporter.prepare(input)
     let shown: [Camera] = [.front, .left_pillar, .right_pillar, .right_repeater]
@@ -1031,10 +1034,6 @@ struct EvidenceFilesTests {
     #expect(manifest["cameras_left_out_by_layout"] as? [String] == ["left_repeater"])
     #expect(manifest["cameras_switched_off"] as? [String] == ["back"])
     #expect((manifest["telemetry"] as? [String: Any])?["files"] as? String == "left_out_by_choice")
-
-    // Original tracks have no layout: every enabled camera is a track.
-    input.layoutCameras = nil
-    #expect(try EvidenceExporter.prepare(input).sources.count == 5)
   }
 
   // MARK: Unreadable clips, progress and late changes
@@ -1076,7 +1075,7 @@ struct EvidenceFilesTests {
       try Data(repeating: UInt8(index), count: 300).write(to: clip)
       return ClipSet(timestamp: "\(index)", date: start.addingTimeInterval(Double(index)), duration: 1, files: [.front: clip])
     }
-    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: true)
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, telemetryFiles: false)
     let usage = EvidenceSourceUsage()
     for set in sets { usage.record(url: try #require(set.files[.front]), camera: .front, clipStart: set.date) }
     let prepared = try EvidenceExporter.prepare(input)
@@ -1102,7 +1101,7 @@ struct EvidenceFilesTests {
     try Data("source".utf8).write(to: clip)
     let output = root.url.appendingPathComponent("out.mp4")
     let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
-    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: true)
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, telemetryFiles: false)
     let usage = EvidenceSourceUsage()
     usage.record(url: clip, camera: .front, clipStart: start)
     let prepared = try EvidenceExporter.prepare(input)
@@ -1136,7 +1135,7 @@ struct EvidenceFilesTests {
     let output = root.url.appendingPathComponent("out.mp4")
     try Data("video".utf8).write(to: output)
     let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
-    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, privacy: true)
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, telemetryFiles: false)
     let usage = EvidenceSourceUsage()
     usage.record(url: clip, camera: .front, clipStart: start)
     let prepared = try EvidenceExporter.prepare(input)
@@ -1164,16 +1163,15 @@ struct EvidenceFilesTests {
   private func snapshot(output: URL, phase: ExportJobPhase, isTerminal: Bool) -> ExportJobSnapshot {
     let start = Date(timeIntervalSince1970: 1_775_650_200)
     let request = ExportRequest(
-      sets: [], outputURL: output, useSixCam: false, preset: .maxQualityHEVC, enabledCameras: [.front],
+      sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: start, trimEndDate: start.addingTimeInterval(10),
       selectedRangeText: "range", partialClipCount: 0, evidenceFiles: true
     )
     return ExportJobSnapshot(
       id: UUID(), request: request, phase: phase, progress: 0.9, phaseLabel: "Checking source clips", startedAt: start,
-      finishedAt: nil, outputURL: output, logFileURL: URL(fileURLWithPath: "/tmp/log.txt"), workingDirectoryURL: nil,
-      failureCategory: nil, failureReason: nil, completedParts: 1, totalParts: 1, completedDuration: 10,
-      totalDuration: 10, isIndeterminate: false, isTerminal: isTerminal, canRevealOutput: isTerminal,
-      canRevealWorkingFiles: false, canRetry: false, isCancelled: false
+      finishedAt: nil, outputURL: output, logFileURL: URL(fileURLWithPath: "/tmp/log.txt"),
+      failureReason: nil, completedParts: 1, totalParts: 1, completedDuration: 10,
+      totalDuration: 10, isTerminal: isTerminal, canRevealOutput: isTerminal
     )
   }
 
@@ -1189,11 +1187,11 @@ struct EvidenceFilesTests {
     #expect(job.presentation.detail.contains("The video is complete. Stopping now leaves it without evidence files."))
     #expect(!job.presentation.detail.contains("partial"))
 
-    let rendering = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40, queuedCount: 0, writesEvidence: true)
+    let rendering = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40, writesEvidence: true)
     #expect(rendering.message.contains("as a partial video"))
     #expect(rendering.message.contains("No evidence files are written if you stop."))
     let evidence = ExportQuitPrompt.make(
-      phaseLabel: "Checking source clips", progressPercent: 95, queuedCount: 0, writesEvidence: true, movieIsComplete: true
+      phaseLabel: "Checking source clips", progressPercent: 95, writesEvidence: true, movieIsComplete: true
     )
     #expect(evidence.message.contains("Stopping now leaves it without evidence files."))
     #expect(!evidence.message.contains("partial"))

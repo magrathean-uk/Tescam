@@ -169,26 +169,26 @@ struct ExportLeftoverTests {
   @Test func aFolderMadeForAnExportGoesWhenNothingWasSavedInIt() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
 
     func request(in name: String, made: Bool) throws -> ExportRequest {
       let place = try folder(name, in: fixture.root)
       var request = fixture.request
-      request.outputURL = place.appendingPathComponent("movie.mov")
+      request.outputURL = place.appendingPathComponent("movie.mp4")
       request.createdOutputFolder = made
       return request
     }
 
     let stopped = try request(in: "stopped", made: true)
-    let queued = try request(in: "queued", made: true)
+    let refused = try request(in: "refused", made: true)
     controller.exportTestHook = { stage in
       if stage == "afterWriter" { DispatchQueue.main.sync { controller.cancelExport() } }
     }
     controller.export(request: stopped)
-    controller.enqueue(request: queued)
+    controller.export(request: refused)
     #expect(await waitForTerminalExport(controller))
     #expect(!exists(stopped.outputURL.deletingLastPathComponent()))
-    #expect(!exists(queued.outputURL.deletingLastPathComponent()))
+    #expect(!exists(refused.outputURL.deletingLastPathComponent()))
 
     // The user's own folder stays, empty or not.
     let chosen = try request(in: "chosen", made: false)
@@ -218,7 +218,7 @@ struct ExportLeftoverTests {
       [.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: whole.path
     )
 
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.restoreTemporaryResults(in: results)
     controller.restoreTemporaryResults(in: results)
     #expect(controller.exportHistory.map(\.outputURL.lastPathComponent) == ["tescam_b_partial.mp4", "tescam_a.mp4"])

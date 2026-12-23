@@ -184,9 +184,6 @@ struct TrimAlignmentTests {
     var store = twoMinuteStore()
     store.setTrimRange(startSeconds: 12, endSeconds: 18)
     #expect(store.trimStartSeconds == 12 && store.trimEndSeconds == 18)
-    // The snap remains available when a caller asks for it deliberately.
-    store.setTrimRange(startSeconds: 12, endSeconds: 18, snapToMinute: true)
-    #expect(store.trimStartSeconds == 0 && store.trimEndSeconds == 60)
   }
 
   @Test func presetsOnTheStoreAreExact() {

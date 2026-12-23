@@ -33,7 +33,7 @@ struct SavedSessionTests {
     let store = SourceStore(
       bookmarkKey: key, userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: []
     )
-    let state = AppState(sourceStore: store, scanRunner: { urls, _, _, finish in
+    let state = AppState(sourceStore: store, scanRunner: { urls, finish in
       finish(.success(self.index(urls[0], clips: clips)))
     })
     if let folder { state.indexSources([folder]) } else { state.retryRestoration() }
@@ -55,7 +55,7 @@ struct SavedSessionTests {
     let state = await launch(defaults, clips: ["0", "1", "2"], open: folder)
     #expect(state.applyTrimEdit(startSeconds: 70, endSeconds: 140))
     state.toggleExportCamera(.back, isEnabled: false)
-    state.setExportPreset(.maxQualityH264)
+    state.exportPreset = .maxQualityH264
     state.exportOverlayOptions.telemetryHUD = true
     state.stepPlayback(by: 90)
     state.leaveForeground()

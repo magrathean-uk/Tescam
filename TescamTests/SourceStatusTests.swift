@@ -65,7 +65,7 @@ struct ScanProgressTests {
     let lock = NSLock()
     _ = try? ClipIndexer.index(inputURLs: [root.url], phase: { progress in
       lock.lock(); phases.append(progress); lock.unlock()
-    }, progress: { _ in })
+    })
     lock.lock(); let seen = phases; lock.unlock()
     #expect(!seen.isEmpty)
     #expect(seen.map(\.phase) == seen.map(\.phase).sorted())             // discovery, probing, matching
@@ -87,7 +87,7 @@ struct ScanProgressTests {
       _ = try ClipIndexer.index(inputURLs: [root.url], phase: { progress in
         phases.append(progress.phase)
         if progress.phase == .probing { scan.cancel() }
-      }, isCancelled: { scan.isCancelled }, progress: { _ in })
+      }, isCancelled: { scan.isCancelled })
     }
     #expect(phases == [.probing])
   }
@@ -95,7 +95,7 @@ struct ScanProgressTests {
 
 struct ClipDetailsCacheTests {
   private let probe = ClipAssetProbe(
-    duration: 12, naturalSize: CGSize(width: 1448, height: 938), frameRate: 36, codec: .hevc
+    duration: 12, naturalSize: CGSize(width: 1448, height: 938), frameRate: 36
   )
 
   private func clip(in folder: URL, _ second: Int = 0) throws -> URL {
@@ -119,13 +119,13 @@ struct ClipDetailsCacheTests {
     #expect(!written.contains("drive"))
 
     // The file itself cannot be read as a movie, so its length can only come from the cache.
-    let index = try ClipIndexer.index(inputURLs: [folder], clipDetails: ClipDetailsCache(fileURL: file), progress: { _ in })
+    let index = try ClipIndexer.index(inputURLs: [folder], clipDetails: ClipDetailsCache(fileURL: file))
     #expect(index.sets.first?.cameraDurations == [.front: 12])
     #expect(index.sets.first?.naturalSizes == [.front: CGSize(width: 1448, height: 938)])
     #expect(index.sets.first?.unreadableCameras == [])
 
     try Data("a longer clip".utf8).write(to: url)
-    let changed = try ClipIndexer.index(inputURLs: [folder], clipDetails: ClipDetailsCache(fileURL: file), progress: { _ in })
+    let changed = try ClipIndexer.index(inputURLs: [folder], clipDetails: ClipDetailsCache(fileURL: file))
     #expect(changed.sets.first?.unreadableCameras == [.front])
   }
 
@@ -266,7 +266,7 @@ struct SourceRestorationAndReplacementTests {
         !unplugged.names.contains((path as NSString).lastPathComponent) && FileManager.default.fileExists(atPath: path)
       }
     )
-    let state = AppState(sourceStore: store, scanRunner: { urls, _, _, finish in
+    let state = AppState(sourceStore: store, scanRunner: { urls, finish in
       runs.urls.append(urls); runs.completions.append(finish)
     })
     return (state, store)
@@ -644,7 +644,7 @@ struct SourceRestorationAndReplacementTests {
     // The renewed entry leads to the folder without any help.
     drives.defaults.set([saved[0]], forKey: drives.key)
     let plain = SourceStore(bookmarkKey: drives.key, userDefaults: drives.defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
-    #expect(plain.restoreBookmarkedURLs().map(\.lastPathComponent) == ["front-drive"])
+    #expect(plain.restoreBookmarks().urls.map(\.lastPathComponent) == ["front-drive"])
   }
 
   @Test func demoNeverStartsAnExportThroughAnyEntryPoint() {
@@ -654,8 +654,6 @@ struct SourceRestorationAndReplacementTests {
     #expect(state.isDemo)
     #expect(!state.canExport)
     state.exportRange()
-    state.queueExportRange()
-    state.exportPreviewSample()
     #expect(!state.exporter.isExporting)
     #expect(state.exporter.currentJob == nil)
     #expect(state.exportAvailability.unavailableReason?.contains("Demo") == true)

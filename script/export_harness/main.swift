@@ -2,11 +2,11 @@ import AVFoundation
 import Foundation
 
 // Standalone driver for the real NativeExportController (measurement only, never shipped).
-// usage: export_harness export <out.mov> <metal|cpu> <preset> <seconds> cam=path ...
+// usage: export_harness export <out.mp4> <metal|cpu> <preset> <seconds> cam=path ...
 @MainActor func readerProbe(_ path: String) async -> Int32 {
   let asset = AVURLAsset(url: URL(fileURLWithPath: path))
   guard let track = try? await asset.loadTracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { return 1 }
-  let out = PreviewOrientation.makeReaderOutput(track: track, settings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
+  let out = PreviewOrientation.makeReaderOutput(track: track, settings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]).output
   reader.add(out); reader.startReading()
   guard let s = out.copyNextSampleBuffer(), let pb = CMSampleBufferGetImageBuffer(s) else { print("no frame"); return 1 }
   CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -26,7 +26,7 @@ import Foundation
   guard args.count >= 6, args[0] == "export" else { print("usage"); return 2 }
   let out = URL(fileURLWithPath: args[1])
   let forceCPU = args[2] == "cpu"
-  let preset = ExportPreset(rawValue: args[3]) ?? .editFriendlyProRes
+  let preset = ExportPreset(rawValue: args[3]) ?? .maxQualityHEVC
   let seconds = Double(args[4]) ?? 1
   var files: [Camera: URL] = [:]
   var sizes: [Camera: CGSize] = [:]
@@ -47,7 +47,7 @@ import Foundation
                      cameraDurations: files.mapValues { _ in 2.0 }, naturalSizes: sizes)
   try? FileManager.default.removeItem(at: out)
   let request = ExportRequest(
-    sets: [clip], outputURL: out, useSixCam: files.count > 4, preset: preset,
+    sets: [clip], outputURL: out, preset: preset,
     enabledCameras: Set(files.keys), trimStartSeconds: 0, trimEndSeconds: seconds,
     trimStartDate: base, trimEndDate: base.addingTimeInterval(seconds),
     selectedRangeText: "synthetic", partialClipCount: 0)

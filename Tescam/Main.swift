@@ -127,7 +127,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     let prompt = ExportQuitPrompt.make(
       phaseLabel: job?.phaseLabel ?? "exporting",
       progressPercent: Int(((job?.progress ?? 0) * 100).rounded()),
-      queuedCount: state.exporter.queuedRequests.count,
       writesEvidence: job?.request.evidenceFiles ?? false,
       movieIsComplete: job?.movieIsComplete ?? false
     )

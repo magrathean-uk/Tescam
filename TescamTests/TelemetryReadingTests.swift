@@ -208,16 +208,16 @@ struct TelemetryReadingTests {
     #expect(TelemetryPanelDefaults.mode(in: defaults) == .minimal)
   }
 
-  @Test func caveatsLeadTheFormattedLine() {
+  @Test func onlyAnExactReadingComesWithoutACaveat() {
     let stale = TelemetryReading.resolve(timeline: timeline([0, 30]), source: nil, localSeconds: 15)
-    #expect(TelemetryProcessor.formatTelemetryDetailed(stale).hasPrefix("[Stale"))
+    #expect(stale.caveat?.hasPrefix("Stale") == true)
     #expect(stale.speedLabel(unit: .kilometersPerHour).hasSuffix("(stale)"))
     let estimated = TelemetryReading.resolve(timeline: timeline([0], estimated: true), source: nil, localSeconds: 0)
     #expect(estimated.speedLabel(unit: .kilometersPerHour).hasSuffix("(est.)"))
     let exact = TelemetryReading.resolve(timeline: timeline([0]), source: nil, localSeconds: 0)
-    #expect(TelemetryProcessor.formatTelemetryDetailed(exact).hasPrefix("Speed:"))
+    #expect(exact.model != nil && exact.caveat == nil)
     let pending = TelemetryReading.pending(source: nil, requestedSeconds: 0)
-    #expect(TelemetryProcessor.formatTelemetryDetailed(pending) == "Telemetry loading")
+    #expect(pending.model == nil && pending.caveat == "Telemetry loading")
   }
 
   // MARK: Clock

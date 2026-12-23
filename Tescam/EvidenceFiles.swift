@@ -40,10 +40,6 @@ nonisolated struct FileFingerprint: Equatable {
 nonisolated enum FileHasher {
   static let defaultChunkSize = 1 << 20
 
-  static func sha256Hex(of data: Data) -> String {
-    hex(SHA256.hash(data: data))
-  }
-
   /// Streams the file through SHA-256 in `chunkSize` pieces so a multi-gigabyte
   /// export never has to fit in memory. `onBytes` receives each chunk's size;
   /// `shouldCancel` is checked between chunks.
@@ -635,7 +631,6 @@ nonisolated struct EvidenceManifestInput {
   var preset: String
   var presetName: String
   var codec: String
-  var cameraCutCount: Int
   var overlays: ExportOverlayOptions
   var sources: [EvidenceSourceRecord]
   var output: EvidenceFileRecord
@@ -661,7 +656,7 @@ nonisolated struct EvidenceManifestInput {
   var camerasSwitchedOff: [String] = []
   var passages: [EvidencePassage] = []
   var unreadableClips: [EvidenceUnreadableRecord] = []
-  /// `written`, `none_in_range`, `left_out_by_choice` or `left_out_by_privacy_mode`.
+  /// `written`, `none_in_range` or `left_out_by_choice`.
   var telemetryFiles = "none_in_range"
 }
 
@@ -745,7 +740,6 @@ nonisolated enum EvidenceManifest {
     } else {
       timing = "mixed"
     }
-    let overlays = input.overlays
     let root: [String: Any] = [
       "manifest_version": formatVersion,
       "app": ["name": input.appName, "version": input.appVersion, "build": input.appBuild],
@@ -780,13 +774,14 @@ nonisolated enum EvidenceManifest {
         "layout": input.layout,
         "six_camera_grid": input.useSixCam,
         "canvas": ["width": input.canvasWidth, "height": input.canvasHeight],
-        "camera_cuts": input.cameraCutCount,
+        // Features that no longer exist. The keys stay for programs that read them.
+        "camera_cuts": 0,
         "overlays": [
-          "telemetry_hud": overlays.telemetryHUD,
-          "route_map": overlays.routeMap,
-          "privacy_mask": overlays.privacyMask,
-          "report": overlays.includeReport,
-          "screenshot": overlays.includeScreenshot
+          "telemetry_hud": input.overlays.telemetryHUD,
+          "route_map": false,
+          "privacy_mask": false,
+          "report": false,
+          "screenshot": false
         ]
       ] as [String: Any],
       "source_clips": clips(input.sources),
@@ -842,18 +837,13 @@ nonisolated struct EvidenceExportInput {
   var preset: String
   var presetName: String
   var codec: String
-  var cameraCutCount: Int
   var overlays: ExportOverlayOptions
-  /// False unless the user asked for the route and driving data, and always
-  /// false when privacy masking is on: the manifest is still written, but no
-  /// telemetry or GPS leaves the app.
+  /// False unless the user asked for the route and driving data: the manifest is
+  /// still written, but no telemetry or GPS leaves the app.
   var includeTelemetryFiles: Bool
   var timeZone = TimeZone.current
-  /// Cameras the layout has a cell for; nil when the export has no layout and
-  /// keeps every enabled camera (original tracks).
+  /// Cameras the layout has a cell for; nil keeps every enabled camera.
   var layoutCameras: [Camera]?
-  /// Cameras that camera cuts show full frame, also without a cell of their own.
-  var cutCameras: [Camera] = []
   var missingFootage: [EvidenceMissingFootage] = []
   /// Clips whose telemetry failed while the panel was engraved.
   var telemetryProblems: [TelemetryProblem] = []
@@ -861,7 +851,7 @@ nonisolated struct EvidenceExportInput {
   /// Enabled cameras that can appear in the movie; their clips are hashed.
   var renderedCameras: [Camera] {
     guard let layoutCameras else { return cameras }
-    return cameras.filter { layoutCameras.contains($0) || cutCameras.contains($0) }
+    return cameras.filter { layoutCameras.contains($0) }
   }
 
   var resolvedIntervals: [ResolvedClipInterval] {
@@ -872,17 +862,12 @@ nonisolated struct EvidenceExportInput {
   }
 }
 
-extension ExportPlan {
-  /// Whether the telemetry CSV and GPX track are written with the manifest.
-  var writesEvidenceTelemetry: Bool { evidenceTelemetry && !overlayOptions.privacyMask }
-
+nonisolated extension ExportPlan {
   var evidenceInput: EvidenceExportInput {
     let codec: String
     switch preset {
-    case .originalTracksMOV: codec = "passthrough"
-    case .maxQualityHEVC, .fastHEVC, .socialShareHEVC, .proxyHEVC: codec = "hevc"
+    case .maxQualityHEVC: codec = "hevc"
     case .maxQualityH264: codec = "h264"
-    case .editFriendlyProRes: codec = "prores_422_hq"
     }
     return EvidenceExportInput(
       outputURL: outputURL,
@@ -895,19 +880,17 @@ extension ExportPlan {
       trimEndSeconds: trimEndSeconds,
       intervals: intervals,
       rangeText: EvidenceFormat.rangeDescription(start: trimStartDate, end: trimEndDate, timeZone: evidenceTimeZone),
-      layout: layoutRequest.rawValue,
+      layout: CameraLayoutRequest.auto.rawValue,
       useSixCam: useSixCam,
       canvasWidth: Int(canvasSize.width.rounded()),
       canvasHeight: Int(canvasSize.height.rounded()),
       preset: preset.rawValue,
       presetName: preset.displayName,
       codec: codec,
-      cameraCutCount: cameraTrack.keyframes.count,
       overlays: overlayOptions,
-      includeTelemetryFiles: writesEvidenceTelemetry,
+      includeTelemetryFiles: evidenceTelemetry,
       timeZone: evidenceTimeZone,
-      layoutCameras: preset == .originalTracksMOV ? nil : cameraOrder,
-      cutCameras: cameraTrack.keyframes.map(\.camera)
+      layoutCameras: cameraOrder
     )
   }
 }
@@ -954,8 +937,8 @@ nonisolated private struct EvidenceFileIdentity: Equatable {
   }
 }
 
-/// Records the clips and tracks the export really read or inserted (renderer
-/// requests, muxer insertions), so the manifest lists what is in the video.
+/// Records the clips that the renderer really read, so the manifest lists what is
+/// in the video.
 nonisolated final class EvidenceSourceUsage: @unchecked Sendable {
   struct Entry {
     var url: URL
@@ -1089,7 +1072,7 @@ nonisolated enum EvidenceExporter {
     var seen = Set<String>()
     for set in input.sets {
       var candidates = input.renderedCameras.compactMap { set.file(for: $0) }
-      if (input.includeTelemetryFiles || input.overlays.needsTelemetry), let url = telemetrySourceURL(for: set) { candidates.append(url) }
+      if (input.includeTelemetryFiles || input.overlays.telemetryHUD), let url = telemetrySourceURL(for: set) { candidates.append(url) }
       for url in candidates where seen.insert(url.path).inserted { urls.append(url) }
     }
     let totalBytes = max(1, urls.reduce(Int64(0)) { $0 + max(0, stamp($1).size) })
@@ -1357,7 +1340,7 @@ nonisolated enum EvidenceExporter {
       if input.includeTelemetryFiles {
         telemetryFiles = telemetry.sampleCount > 0 ? "written" : "none_in_range"
       } else {
-        telemetryFiles = input.overlays.privacyMask ? "left_out_by_privacy_mode" : "left_out_by_choice"
+        telemetryFiles = "left_out_by_choice"
       }
 
       var telemetryProblems: [EvidenceUnreadableRecord] = []
@@ -1387,7 +1370,6 @@ nonisolated enum EvidenceExporter {
         preset: input.preset,
         presetName: input.presetName,
         codec: input.codec,
-        cameraCutCount: input.cameraCutCount,
         overlays: input.overlays,
         sources: sources,
         output: EvidenceFileRecord(
@@ -1750,37 +1732,6 @@ nonisolated final class EvidenceWorkFolder {
   /// when that fails, for example because the drive is gone.
   func remove() {
     if rmdir(url.path) == 0 { note?.remove() } else { note?.keepForNextLaunch() }
-  }
-}
-
-// MARK: - Sidecar files (poster, report)
-
-/// Writes one file through a hidden temp name next to its final name and moves
-/// it into place without replacing anything, like the movie and the evidence
-/// files: an earlier run's file is never overwritten and a failed write never
-/// leaves a truncated file under the final name.
-nonisolated enum ExportSidecarFile {
-  struct Conflict: LocalizedError {
-    let name: String
-    var errorDescription: String? { "\(name) already exists and was not replaced." }
-  }
-
-  static func write(to finalURL: URL, _ body: (URL) throws -> Void) throws {
-    let tempURL = finalURL.deletingLastPathComponent()
-      .appendingPathComponent(".\(finalURL.lastPathComponent).\(UUID().uuidString).tmp")
-    // Refuse early so a slow render is not wasted on a name that is taken.
-    if FileManager.default.fileExists(atPath: finalURL.path) { throw Conflict(name: finalURL.lastPathComponent) }
-    do {
-      try body(tempURL)
-      let code = ExclusiveMove.move(from: tempURL, to: finalURL)
-      guard code == 0 else {
-        if code == EEXIST { throw Conflict(name: finalURL.lastPathComponent) }
-        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-      }
-    } catch {
-      try? FileManager.default.removeItem(at: tempURL)
-      throw error
-    }
   }
 }
 

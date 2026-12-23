@@ -6,7 +6,6 @@ import Testing
 @testable import Tescam
 
 /// A playback reader without a file: it delivers the frame asked for, or nothing.
-@MainActor
 private final class FakeReader: SequentialDecoding {
   private let texture: MTLTexture
   private(set) var currentURL: URL?
@@ -34,7 +33,6 @@ private final class FakeReader: SequentialDecoding {
   func tearDown() { currentURL = nil }
 }
 
-@MainActor
 private final class RecordingCache: PreviewFrameCaching {
   struct Release: Equatable { let keepingShown: Bool; let keepingReaders: Bool }
   private(set) var releases: [Release] = []
