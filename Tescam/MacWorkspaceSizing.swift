@@ -59,10 +59,15 @@ nonisolated enum MacPlayerSizing {
 }
 
 /// Which window frame to open at: the remembered one if enough of it is still on a
-/// screen, resized to the window's limits; otherwise the default, centred.
+/// screen, resized to the window's limits; otherwise the default, centred. Never
+/// larger than the visible part of the screen.
 nonisolated enum MacWindowGeometry {
   static let defaultSize = CGSize(width: 1440, height: 900)
-  static let minimumSize = CGSize(width: 1100, height: 760)
+  /// The smallest window content, also the limit while the window is resized. It
+  /// fits beside another window on a laptop screen set to larger text.
+  static let minimumSize = CGSize(width: 860, height: 600)
+  /// Below this width the event browser gives its column to the footage.
+  static let eventBrowserMinimumWidth: CGFloat = 1100
   /// How much of a remembered frame must still be on a screen to be worth using.
   static let minimumVisible = CGSize(width: 200, height: 120)
 
@@ -77,8 +82,8 @@ nonisolated enum MacWindowGeometry {
     }
     if let saved, saved.width.isFinite, saved.height.isFinite, saved.minX.isFinite, saved.minY.isFinite,
        let screen = bestScreen(for: saved, in: screens) {
-      let width = min(max(saved.width, minimumSize.width), max(screen.width, minimumSize.width))
-      let height = min(max(saved.height, minimumSize.height), max(screen.height, minimumSize.height))
+      let width = min(max(saved.width, minimumSize.width), screen.width)
+      let height = min(max(saved.height, minimumSize.height), screen.height)
       var frame = CGRect(x: saved.minX, y: saved.maxY - height, width: width, height: height)
       // Keep the title bar (the top edge) reachable and the window inside the screen.
       frame.origin.x = min(max(frame.minX, screen.minX), max(screen.minX, screen.maxX - width))
@@ -86,8 +91,8 @@ nonisolated enum MacWindowGeometry {
       return frame
     }
     let size = CGSize(
-      width: min(defaultSize.width, max(primary.width, minimumSize.width)),
-      height: min(defaultSize.height, max(primary.height, minimumSize.height))
+      width: min(defaultSize.width, primary.width),
+      height: min(defaultSize.height, primary.height)
     )
     return CGRect(
       x: primary.midX - size.width / 2,

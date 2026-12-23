@@ -9,10 +9,13 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Collection, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .composer import CoverageGap
+from .clip_clock import WALL_CLOCK, ClipClock, Stretch
 from .frame_rate import DEFAULT_EXPORT_FPS, ResolvedFrameRate
-from .models import Camera, EncoderPlan, LayoutSpec, SelectedSet
+from .layouts import MAX_CANVAS_SIDE
+from .models import Camera, EncoderPlan, LayoutSpec, ScanResult, SelectedSet
 
 # Clock distance between consecutive clip sets that counts as a gap. Clips are
 # nominally a minute long and their container durations differ by fractions of
@@ -42,68 +45,112 @@ def clock_text(seconds: float) -> str:
 class ClockGap:
     start: datetime
     end: datetime
+    clock: ClipClock = WALL_CLOCK
 
     @property
     def seconds(self) -> float:
-        return (self.end - self.start).total_seconds()
+        return (self.clock.instant(self.end) - self.clock.instant(self.start)).total_seconds()
 
 
 @dataclass(frozen=True)
 class CameraCoverage:
-    included: List[Tuple[Camera, int]]  # camera, number of selected sets that have it
+    included: List[Tuple[Camera, int]]  # camera, number of selected sets with a clip that can be read
     missing: List[Camera]  # in the layout, but no selected set has a clip
     hidden: List[Camera]  # present in the sources, outside the layout profile
     set_count: int
+    unreadable: List[Tuple[Camera, int]]  # camera, number of its clips that cannot be read
 
 
 def recorded_seconds(selected_sets: Iterable[SelectedSet]) -> float:
     return sum(item.rendered_duration for item in selected_sets)
 
 
-def clock_gaps(selected_sets: Iterable[SelectedSet], tolerance: float = GAP_TOLERANCE_SECONDS) -> List[ClockGap]:
-    """Stretches of the clock inside the selection that no clip set covers.
+def _clock(selected_sets: Sequence[SelectedSet]) -> ClipClock:
+    return selected_sets[0].clip_set.clock if selected_sets else WALL_CLOCK
 
-    The movie plays parts back to back, so these stretches are absent from it.
-    """
-    spans = sorted(
+
+def _spans(selected_sets: Iterable[SelectedSet]) -> List[Tuple[datetime, datetime]]:
+    """The selected stretch of each clip set in real time, first to last."""
+    return sorted(
         (
-            item.clip_set.start_time + timedelta(seconds=item.trim_start),
-            item.clip_set.start_time + timedelta(seconds=item.trim_end),
+            item.clip_set.instant + timedelta(seconds=item.trim_start),
+            item.clip_set.instant + timedelta(seconds=item.trim_end),
         )
         for item in selected_sets
     )
+
+
+def clock_gaps(
+    selected_sets: Iterable[SelectedSet],
+    tolerance: float = GAP_TOLERANCE_SECONDS,
+    windows: Optional[Sequence[Stretch]] = None,
+) -> List[ClockGap]:
+    """Stretches of real time inside the selection that no clip set covers.
+
+    The movie plays parts back to back, so these stretches are absent from it.
+    ``windows`` is the range that was asked for; time between two of them is no gap.
+    """
+    selected_sets = list(selected_sets)
+    clock = _clock(selected_sets)
     gaps: List[ClockGap] = []
-    covered_until: Optional[datetime] = None
-    for start, end in spans:
-        if covered_until is not None and (start - covered_until).total_seconds() > tolerance:
-            gaps.append(ClockGap(covered_until, start))
-        covered_until = end if covered_until is None else max(covered_until, end)
+    spans = _spans(selected_sets)
+    if not spans:
+        return gaps
+    first, last = spans[0][0], max(end for _, end in spans)
+    for window_start, window_end in windows or [(first, last)]:
+        covered_until, window_end = max(window_start, first), min(window_end, last)
+        for start, end in [span for span in spans if span[0] < window_end] + [(window_end, window_end)]:
+            if (start - covered_until).total_seconds() > tolerance:
+                gaps.append(ClockGap(clock.wall(covered_until), clock.wall(start), clock))
+            covered_until = max(covered_until, end)
     return gaps
 
 
-def footage_span(selected_sets: Iterable[SelectedSet]) -> Tuple[datetime, datetime]:
-    """The first and the last recorded moment of the selection."""
-    items = list(selected_sets)
-    return (
-        min(item.clip_set.start_time + timedelta(seconds=item.trim_start) for item in items),
-        max(item.clip_set.start_time + timedelta(seconds=item.trim_end) for item in items),
-    )
-
-
-def camera_coverage(selected_sets: Sequence[SelectedSet], layout: LayoutSpec) -> CameraCoverage:
+def camera_coverage(
+    selected_sets: Sequence[SelectedSet], layout: LayoutSpec, unreadable_clips: Collection[Path] = ()
+) -> CameraCoverage:
     counts = {camera: 0 for camera in layout.cameras}
+    unreadable = {camera: 0 for camera in layout.cameras}
     for item in selected_sets:
         for camera, path in item.clip_set.files.items():
             if camera in counts and path.exists():
-                counts[camera] += 1
+                (unreadable if path in unreadable_clips else counts)[camera] += 1
     included = [(camera, counts[camera]) for camera in layout.cameras if counts[camera] > 0]
-    missing = [camera for camera in layout.cameras if counts[camera] == 0]
+    missing = [camera for camera in layout.cameras if counts[camera] == 0 and unreadable[camera] == 0]
     return CameraCoverage(
         included=included,
         missing=missing,
         hidden=list(layout.hidden_cameras or []),
         set_count=len(selected_sets),
+        unreadable=[(camera, unreadable[camera]) for camera in layout.cameras if unreadable[camera] > 0],
     )
+
+
+def scan_note_lines(scan_result: ScanResult, selected_sets: Sequence[SelectedSet]) -> List[str]:
+    """What the scan left out, and which times of the selection are uncertain."""
+    lines: List[str] = []
+    if scan_result.damaged_copy_count:
+        lines.append(
+            f"  Copies: {scan_result.damaged_copy_count} damaged file(s) left out; "
+            "another copy of the same clip can be read and is used"
+        )
+    if scan_result.rejected_name_count:
+        lines.append(
+            f"  Names:  {scan_result.rejected_name_count} dated video(s) left out: "
+            "impossible date or unknown camera in the name"
+        )
+    repeated = sum(item.clip_set.clock.is_repeated(item.clip_set.start_time) for item in selected_sets)
+    if repeated:
+        lines.append(
+            f"  Clock:  {repeated} clip set(s) are from an hour that came twice when the "
+            "clocks went back; their order and their times can be an hour off"
+        )
+    if scan_result.skipped_time_count:
+        lines.append(
+            f"  Clock:  {scan_result.skipped_time_count} clip set(s) have a time that was skipped when the clocks "
+            "changed here; all times are taken as the camera's own clock, without a change"
+        )
+    return lines
 
 
 def frame_rate_text(fps: float, frame_rate: Optional[ResolvedFrameRate]) -> str:
@@ -141,27 +188,46 @@ def encoding_notes(encoder: EncoderPlan) -> List[str]:
     ]
 
 
+BLACK_INTERVALS_SHOWN = 5
+
+
+def coverage_lines(gaps: Sequence[CoverageGap]) -> List[str]:
+    """The intervals in which a camera that has a clip shows black all the same."""
+    shown = [gap for gap in gaps if gap.reason != "absent"]
+    if not shown:
+        return []
+    lines = [f"  Black:  {len(shown)} interval(s) in which a clip cannot be read, starts late or ends early"]
+    lines.extend(f"          - {gap.describe()}" for gap in shown[:BLACK_INTERVALS_SHOWN])
+    if len(shown) > BLACK_INTERVALS_SHOWN:
+        lines.append(f"          ... {len(shown) - BLACK_INTERVALS_SHOWN} more")
+    return lines
+
+
 def _camera_list(cameras: Iterable[Camera]) -> str:
     return ", ".join(camera.value for camera in cameras) or "none"
 
 
 def plan_lines(
     *,
-    start_time: datetime,
-    end_time: datetime,
+    windows: Sequence[Stretch],
     selected_sets: Sequence[SelectedSet],
     layout: LayoutSpec,
     fps: float,
     frame_rate: Optional[ResolvedFrameRate],
     encoder: EncoderPlan,
+    black_intervals: Sequence[CoverageGap] = (),
+    unreadable_clips: Collection[Path] = (),
 ) -> List[str]:
-    """The detail lines added to the plan summary."""
+    """The detail lines added to the plan summary. ``windows`` is the requested range in real time."""
     recorded = recorded_seconds(selected_sets)
-    clock = (end_time - start_time).total_seconds()
-    gaps = clock_gaps(selected_sets)
-    first, last = footage_span(selected_sets)
-    before = max(0.0, (first - start_time).total_seconds())
-    after = max(0.0, (end_time - last).total_seconds())
+    clip_clock = _clock(selected_sets)
+    clock = sum((end - start).total_seconds() for start, end in windows)
+    gaps = clock_gaps(selected_sets, windows=windows)
+    spans = _spans(selected_sets)
+    first, last = spans[0][0], max(end for _, end in spans)
+    before = sum(max(0.0, (min(end, first) - start).total_seconds()) for start, end in windows)
+    after = sum(max(0.0, (end - max(start, last)).total_seconds()) for start, end in windows)
+    first, last = clip_clock.wall(first), clip_clock.wall(last)
     unexplained = clock - recorded - before - after
     lines = [f"  Length: {clock_text(recorded)} of footage will play (clock range {clock_text(clock)})"]
     if gaps:
@@ -189,9 +255,13 @@ def plan_lines(
             f"{clock_text(before)} before the first footage and {clock_text(after)} after the last"
         )
         lines.append(f"           footage runs from {first:%Y-%m-%d %H:%M:%S} to {last:%Y-%m-%d %H:%M:%S}")
-    lines.append(f"  Canvas: {layout.canvas_width}x{layout.canvas_height} ({layout.kind.value})")
+    scaled = (
+        f", scaled down from {layout.full_canvas.to_size()} to stay within the {MAX_CANVAS_SIDE} px encoder limit"
+        if layout.full_canvas else ""
+    )
+    lines.append(f"  Canvas: {layout.canvas_width}x{layout.canvas_height} ({layout.kind.value}{scaled})")
     lines.append(f"  Rate:   {frame_rate_text(fps, frame_rate)}")
-    coverage = camera_coverage(selected_sets, layout)
+    coverage = camera_coverage(selected_sets, layout, unreadable_clips)
     included = ", ".join(
         camera.value + ("" if count == coverage.set_count else f" ({count} of {coverage.set_count} clips)")
         for camera, count in coverage.included
@@ -199,14 +269,19 @@ def plan_lines(
     lines.append(f"  Cameras: included {included}")
     if coverage.missing:
         lines.append(f"           missing {_camera_list(coverage.missing)} (their cells render black)")
+    if coverage.unreadable:
+        cameras = ", ".join(f"{camera.value} ({count} clip(s))" for camera, count in coverage.unreadable)
+        lines.append(f"           unreadable {cameras} (their cells render black)")
     if coverage.hidden:
         lines.append(
             f"           hidden {_camera_list(coverage.hidden)} "
             f"(in the sources but outside the {layout.kind.value} layout, not exported)"
         )
+    lines.extend(coverage_lines(black_intervals))
     notes = encoding_notes(encoder)
     lines.append(f"  Encode: {notes[0]}")
     lines.extend(f"          {note}" for note in notes[1:])
+    lines.append(f"  Encoder: {encoder.encoder_name}" + (f" ({encoder.note})" if encoder.note else ""))
     lines.append(f"  Overlays: {OVERLAY_NOTE}")
     return lines
 
@@ -225,6 +300,11 @@ def reason_cell(reason: str, full: bool) -> str:
 
 
 # MARK: Run outcome
+
+
+def progress_text(index: int, total: int, fraction: float, speed: float, remaining_seconds: float) -> str:
+    left = clock_text(remaining_seconds).rpartition(".")[0]
+    return f"[{index}/{total}] {int(fraction * 100)}% done, {speed:.{1 if speed >= 1 else 2}f}x speed, about {left} left"
 
 
 @dataclass(frozen=True)

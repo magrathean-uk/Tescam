@@ -5,6 +5,8 @@ struct MacLoadedWorkspace: View {
   @ObservedObject var state: AppState
   @ObservedObject var playback: MultiCamPlaybackController
   @ObservedObject var playbackUI: PlaybackUIState
+  /// The window became too narrow while the event browser was open.
+  @State private var reopensEventBrowser = false
 
   private var columnVisibility: Binding<NavigationSplitViewVisibility> {
     Binding(
@@ -30,18 +32,21 @@ struct MacLoadedWorkspace: View {
         ToolbarItem {
           SourceMenuButton(state: state)
         }
-        ToolbarItem {
-          Button {
-            state.isEventBrowserVisible.toggle()
-          } label: {
-            Label("Toggle event browser", systemImage: "sidebar.left")
-          }
-          // Shortcut and menu title live in View > Show/Hide Event Browser.
-          .accessibilityIdentifier("toggle-event-browser")
-        }
       }
     }
-    .toolbar(removing: .sidebarToggle)
+    // In a narrow window the footage and its controls need the browser's column.
+    // It can still be opened there, and comes back by itself when there is room.
+    .onGeometryChange(for: Bool.self) { proxy in
+      proxy.size.width < MacWindowGeometry.eventBrowserMinimumWidth
+    } action: { isNarrow in
+      if isNarrow {
+        reopensEventBrowser = state.isEventBrowserVisible
+        state.isEventBrowserVisible = false
+      } else if reopensEventBrowser {
+        reopensEventBrowser = false
+        state.isEventBrowserVisible = true
+      }
+    }
   }
 }
 
@@ -91,10 +96,17 @@ struct MacPlayerDockLayout: Layout {
 
 struct MacEventSidebar: View {
   @ObservedObject var state: AppState
+  @FocusState private var isSearchFocused: Bool
 
   var body: some View {
     EventBrowserList(state: state, showsSource: true)
       .searchable(text: $state.eventSearchText, prompt: "Search Events")
+      .searchFocused($isSearchFocused)
+      .onChange(of: state.isEventSearchRequested, initial: true) { _, isRequested in
+        guard isRequested else { return }
+        state.isEventSearchRequested = false
+        isSearchFocused = true
+      }
   }
 }
 #endif

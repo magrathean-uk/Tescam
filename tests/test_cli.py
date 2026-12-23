@@ -37,6 +37,12 @@ class FakeMediaProbe:
     def duration(self, _ffprobe, _media_path):
         return 60.0
 
+    def file_start(self, _ffprobe, _media_path):
+        return 0.0
+
+    def first_picture(self, _ffprobe, _media_path):
+        return 0.0
+
     def dimensions(self, _ffprobe, _media_path):
         return Dimensions(width=160, height=90)
 
@@ -49,13 +55,22 @@ class FakeMediaProbe:
     def has_video_stream(self, _ffprobe, _media_path):
         return True
 
+    def has_colour_matrix(self, _ffprobe, _media_path):
+        return True
+
+    def picture_holes(self, _ffprobe, _media_path):
+        return ()
+
+    def decoded_holes(self, _ffprobe, _media_path):
+        return ()
+
     def lost_pictures(self, _ffprobe, _media_path):
         return False
 
     def frame_count(self, _ffprobe, _media_path):
         return None
 
-    def choose_encoder(self, _ffmpeg, mode, _x265_preset):
+    def choose_encoder(self, _ffmpeg, mode, _x265_preset, _canvas=None):
         return EncoderPlan(mode=mode, args=["-c:v", "libx265"], output_extension="mp4", label=f"{mode}_fake")
 
 
@@ -130,6 +145,28 @@ class CliPathTests(unittest.TestCase):
         self.assertEqual(resolved.parent, destination.resolve())
         self.assertTrue(resolved.name.startswith("tescam_lossless_"))
         self.assertEqual(resolved.suffix, ".mp4")
+
+    def test_output_name_keeps_everything_that_is_not_a_movie_ending(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir).resolve()
+            start = datetime(2026, 1, 1, 0, 0, 0)
+            end = datetime(2026, 1, 1, 0, 1, 0)
+            default_name = "tescam_share_2026-01-01_00-00-00_to_2026-01-01_00-01-00.mp4"
+            for name, expected in {
+                "trip": "trip.mp4",
+                "trip.v2": "trip.v2.mp4",
+                "2026.12.22_front": "2026.12.22_front.mp4",
+                "trip.MP4": "trip.MP4",
+                "trip.mov": "trip.mp4",
+                "exports/": f"exports/{default_name}",
+            }.items():
+                with self.subTest(name=name):
+                    resolved = resolve_output_path(root, f"{root}/{name}", "share", start, end)
+                    self.assertEqual(resolved, root / expected)
+            self.assertEqual(list(root.iterdir()), [])
+            (root / "taken").write_bytes(b"x")
+            with self.assertRaisesRegex(RuntimeError, "is a file"):
+                resolve_output_path(root, f"{root}/taken/", "share", start, end)
 
     def test_default_output_path_does_not_create_output_directory(self):
         with TemporaryDirectory() as temp_dir:

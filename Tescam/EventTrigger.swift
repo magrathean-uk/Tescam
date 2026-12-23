@@ -6,27 +6,58 @@ import Foundation
 nonisolated enum EventTrigger {
   struct Resolution: Equatable {
     var seconds: Double
-    /// True when the recorded trigger could not be used and the folder start stands in.
+    /// True when the event's clips do not show the recorded trigger (or none was
+    /// recorded), so this is only the nearest moment they do show.
     var usedFallback: Bool
   }
 
-  /// The recorded trigger moment (event.json timestamp) when the event has one and
-  /// it falls on the timeline; otherwise the start of the event's clip folder.
-  /// Tesla writes about 70 s of pre-roll before the trigger, so the folder start
-  /// buries the incident and is only the fallback.
-  static func resolve(
-    triggerSeconds: Double,
-    hasRecordedTrigger: Bool,
-    folderStart: Double,
-    totalDuration: Double
-  ) -> Resolution {
-    guard hasRecordedTrigger,
-          triggerSeconds.isFinite,
-          triggerSeconds >= folderStart - 0.5,
-          triggerSeconds < totalDuration else {
-      return Resolution(seconds: folderStart, usedFallback: true)
+  /// One clip set of the event's own folder: its place on the timeline and in clock time.
+  struct Clip {
+    var timelineStart: Double
+    var date: Date
+    var duration: Double
+  }
+
+  /// How far outside the clips a trigger may lie and still count as shown.
+  static let tolerance = 0.5
+  private static let lastFrame = 1.0 / 30.0
+
+  /// The recorded trigger moment (event.json timestamp) inside the event's own
+  /// clips, never in another recording that covers the same clock time. A trigger
+  /// that the clips do not cover lands on their nearest moment. Without a trigger
+  /// the start of the folder stands in: it is about a minute before the incident,
+  /// so it is only the fallback.
+  /// - clips: in timeline order.
+  static func resolve(trigger: Date?, clips: [Clip]) -> Resolution {
+    guard let first = clips.first else { return Resolution(seconds: 0, usedFallback: true) }
+    var best = Resolution(seconds: first.timelineStart, usedFallback: true)
+    guard let trigger else { return best }
+    var smallestDistance = Double.infinity
+    for clip in clips {
+      let local = trigger.timeIntervalSince(clip.date)
+      let nearest = min(max(0, local), max(0, clip.duration - lastFrame))
+      let distance = abs(local - nearest)
+      if distance < smallestDistance {
+        smallestDistance = distance
+        best = Resolution(seconds: clip.timelineStart + nearest, usedFallback: distance > tolerance)
+      }
     }
-    return Resolution(seconds: max(triggerSeconds, folderStart), usedFallback: false)
+    return best
+  }
+
+  /// Seconds before and after the trigger that selecting an event puts in the export range.
+  static let exportMargin = 30.0
+
+  /// The export range around a trigger. It stops where the clock jumps, because the
+  /// footage on the other side of a jump belongs to another moment.
+  static func exportRange(
+    around seconds: Double,
+    totalDuration: Double,
+    jumps: [ClockJump]
+  ) -> (start: Double, end: Double) {
+    let earliest = jumps.last { $0.timelineSeconds <= seconds }?.timelineSeconds ?? 0
+    let latest = jumps.first { $0.timelineSeconds > seconds }?.timelineSeconds ?? totalDuration
+    return (max(earliest, seconds - exportMargin), min(latest, seconds + exportMargin))
   }
 }
 
@@ -42,7 +73,7 @@ nonisolated struct EventTriggerTable {
 
   /// Ascending by trigger seconds; equal triggers keep the events' own order.
   let entries: [Entry]
-  private let secondsByID: [String: Double]
+  private let entriesByID: [String: Entry]
 
   init(entries: [Entry]) {
     self.entries = entries
@@ -50,30 +81,27 @@ nonisolated struct EventTriggerTable {
       .sorted { $0.element.seconds == $1.element.seconds ? $0.offset < $1.offset : $0.element.seconds < $1.element.seconds }
       .map(\.element)
     // Duplicate ids keep the first entry.
-    var seconds: [String: Double] = [:]
-    for entry in entries where seconds[entry.event.id] == nil { seconds[entry.event.id] = entry.seconds }
-    secondsByID = seconds
+    entriesByID = Dictionary(entries.map { ($0.event.id, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
-  static func build(
-    events: [TescamEventSummary],
-    totalDuration: Double,
-    folderStart: (Int) -> Double,
-    seconds secondsForDate: (Date) -> Double
-  ) -> EventTriggerTable {
+  /// - clip: the clip set at an index of the loaded sets.
+  static func build(events: [TescamEventSummary], clip: (Int) -> EventTrigger.Clip?) -> EventTriggerTable {
     EventTriggerTable(entries: events.map { event in
-      let start = folderStart(event.clipIndex)
+      let indices = event.clipIndices.isEmpty ? [event.clipIndex] : event.clipIndices
       let resolution = EventTrigger.resolve(
-        triggerSeconds: secondsForDate(event.timestamp),
-        hasRecordedTrigger: event.hasRecordedTrigger,
-        folderStart: start,
-        totalDuration: totalDuration
+        trigger: event.hasRecordedTrigger ? event.timestamp : nil,
+        clips: indices.compactMap { clip($0) }
       )
       return Entry(event: event, seconds: resolution.seconds, usedFallback: resolution.usedFallback)
     })
   }
 
-  func seconds(for event: TescamEventSummary) -> Double? { secondsByID[event.id] }
+  func seconds(for event: TescamEventSummary) -> Double? { entriesByID[event.id]?.seconds }
+
+  /// The event has a recorded time, but its own clips do not show that moment.
+  func isOutsideClips(_ event: TescamEventSummary) -> Bool {
+    event.hasRecordedTrigger && entriesByID[event.id]?.usedFallback == true
+  }
 
   /// The last event whose trigger the playhead has reached (within half a second).
   func event(at seconds: Double) -> TescamEventSummary? {
@@ -134,7 +162,7 @@ nonisolated enum EventNavigation {
 nonisolated enum EventTimeLabels {
   static func labels(
     for events: [TescamEventSummary],
-    timeZone: TimeZone = .current
+    timeZone: TimeZone
   ) -> [String: String] {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = timeZone

@@ -66,30 +66,66 @@ nonisolated enum PreviewOrientation {
   ///
   /// Blocks while the track properties load: call it from a decode thread.
   static func makeReaderOutput(track: AVAssetTrack, settings: [String: Any]) -> AVAssetReaderOutput {
+    makeScaledReaderOutput(track: track, settings: settings, bound: .zero).output
+  }
+
+  /// The same output with its frames reduced to cover no more than `bound`
+  /// (`.zero` keeps the native size). `reduced` tells whether they are smaller
+  /// than the presentation size.
+  static func makeScaledReaderOutput(
+    track: AVAssetTrack,
+    settings: [String: Any],
+    bound: CGSize
+  ) -> (output: AVAssetReaderOutput, reduced: Bool) {
     guard let geometry = loadGeometry(track) else {
-      return AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+      return (AVAssetReaderTrackOutput(track: track, outputSettings: settings), false)
     }
+    let native = presentationSize(natural: geometry.natural, transform: geometry.transform)
+    let size = reducedSize(native: native, bound: bound)
+    let reduced = size != native
     let stretch = pixelAspectScale(stored: geometry.stored, natural: geometry.natural)
     guard !isUpright(geometry.transform) || !stretch.isIdentity else {
-      return AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+      var settings = settings
+      if reduced {
+        settings[kCVPixelBufferWidthKey as String] = Int(size.width)
+        settings[kCVPixelBufferHeightKey as String] = Int(size.height)
+      }
+      return (AVAssetReaderTrackOutput(track: track, outputSettings: settings), reduced)
     }
-    let composition = AVMutableVideoComposition()
-    composition.renderSize = presentationSize(natural: geometry.natural, transform: geometry.transform)
-    composition.frameDuration = geometry.minFrameDuration.isValid && geometry.minFrameDuration.seconds > 0
-      ? geometry.minFrameDuration
-      : CMTime(value: 1, timescale: 30)
-    let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+    var layer = AVVideoCompositionLayerInstruction.Configuration(assetTrack: track)
     // The compositor already works in natural-size space (pixel aspect applied;
     // measured: scaling by the stretch here as well doubled the width), so only the
     // track transform is needed; the composition is what squares the pixels.
-    layer.setTransform(normalizedTransform(natural: geometry.natural, transform: geometry.transform), at: .zero)
-    let instruction = AVMutableVideoCompositionInstruction()
-    instruction.timeRange = geometry.timeRange
-    instruction.layerInstructions = [layer]
-    composition.instructions = [instruction]
+    let upright = normalizedTransform(natural: geometry.natural, transform: geometry.transform)
+    let scale = CGAffineTransform(scaleX: size.width / native.width, y: size.height / native.height)
+    layer.setTransform(reduced ? upright.concatenating(scale) : upright, at: .zero)
+    let instruction = AVVideoCompositionInstruction.Configuration(
+      layerInstructions: [AVVideoCompositionLayerInstruction(configuration: layer)],
+      timeRange: geometry.timeRange
+    )
+    let composition = AVVideoComposition.Configuration(
+      frameDuration: geometry.minFrameDuration.isValid && geometry.minFrameDuration.seconds > 0
+        ? geometry.minFrameDuration
+        : CMTime(value: 1, timescale: 30),
+      instructions: [AVVideoCompositionInstruction(configuration: instruction)],
+      renderSize: size
+    )
     let output = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: settings)
-    output.videoComposition = composition
-    return output
+    output.videoComposition = AVVideoComposition(configuration: composition)
+    return (output, reduced)
+  }
+
+  /// Largest size with the shape of `native` that fits `bound`, in whole even
+  /// pixels and never above `native`; `.zero` means no bound.
+  static func reducedSize(native: CGSize, bound: CGSize) -> CGSize {
+    guard bound.width > 0, bound.height > 0, native.width > 0, native.height > 0 else { return native }
+    let scale = min(bound.width / native.width, bound.height / native.height)
+    guard scale < 1 else { return native }
+    func even(_ value: Double, _ limit: Double) -> Double { min(limit, max(2, (value / 2 - 1e-6).rounded(.up) * 2)) }
+    return CGSize(
+      width: even(native.width * scale, native.width),
+      height: even(native.height * scale, native.height)
+    )
   }
 
   private static func loadGeometry(_ track: AVAssetTrack) -> (stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)? {

@@ -6,6 +6,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from .clip_clock import WALL_CLOCK, ClipClock
+
 
 class Camera(str, Enum):
     FRONT = "front"
@@ -41,15 +43,18 @@ HW3_CAMERA_ORDER = [
 HW4_CAMERA_ORDER = [
     Camera.FRONT,
     Camera.BACK,
-    Camera.LEFT,
-    Camera.RIGHT,
+    Camera.LEFT_REPEATER,
+    Camera.RIGHT_REPEATER,
     Camera.LEFT_PILLAR,
     Camera.RIGHT_PILLAR,
 ]
 
 MIXED_CAMERA_ORDER = [
     *HW3_CAMERA_ORDER,
-    *HW4_CAMERA_ORDER,
+    Camera.LEFT,
+    Camera.RIGHT,
+    Camera.LEFT_PILLAR,
+    Camera.RIGHT_PILLAR,
 ]
 
 
@@ -91,6 +96,12 @@ class ClipSet:
     timestamp: str
     start_time: datetime
     files: Dict[Camera, Path]
+    clock: ClipClock = WALL_CLOCK
+
+    @property
+    def instant(self) -> datetime:
+        """When the clip set starts, in UTC. Lengths and order use this, never ``start_time``."""
+        return self.clock.instant(self.start_time)
 
 
 @dataclass(frozen=True)
@@ -108,6 +119,7 @@ class SelectedSet:
     duration: float
     trim_start: float
     trim_end: float
+    duration_assumed: bool = False  # no camera of the set has a readable length
 
     @property
     def rendered_duration(self) -> float:
@@ -132,6 +144,8 @@ class LayoutSpec:
     profile: str = "auto"
     expected_cameras: Optional[List[Camera]] = None
     hidden_cameras: Optional[List[Camera]] = None
+    # Canvas before it was scaled down to the encoder limit; None when it was not.
+    full_canvas: Optional[Dimensions] = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +154,11 @@ class EncoderPlan:
     args: List[str]
     output_extension: str
     label: str
+    note: str = ""  # why another encoder than the preferred one is used
+
+    @property
+    def encoder_name(self) -> str:
+        return self.args[self.args.index("-c:v") + 1] if "-c:v" in self.args[:-1] else self.label
 
 
 @dataclass(frozen=True)
@@ -167,6 +186,11 @@ class ScanResult:
     cameras: Set[Camera]
     duplicate_file_count: int
     duplicate_timestamp_count: int
+    damaged_copy_count: int = 0  # left out because another copy of the same clip can be read
+    unreadable_item_count: int = 0  # folders and files that could not be read during the scan
+    rejected_name_count: int = 0  # dated videos with an impossible date or an unknown camera
+    repeated_time_count: int = 0  # clip sets from an hour that the clock showed twice
+    skipped_time_count: int = 0  # clip sets named with a time that the clock skipped
 
     @property
     def has_conflicts(self) -> bool:

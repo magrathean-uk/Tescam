@@ -1,8 +1,14 @@
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tescam_cli.models import Camera, DuplicatePolicy
+from tescam_cli.clip_clock import ClipClock
+from tescam_cli.models import Camera, DuplicatePolicy, SelectedSet
+from tescam_cli.plan_report import clock_gaps
 from tescam_cli.scanner import normalize_camera, scan_clips, scan_source
 
 
@@ -69,8 +75,6 @@ class ScannerTests(unittest.TestCase):
             (root / "2026-01-01_00-00-00-rear.mp4").write_bytes(b"rear")
             older.write_bytes(b"older")
             newer.write_bytes(b"newer")
-            import os
-
             older_mtime = 1_700_000_000
             newer_mtime = 1_700_000_100
             os.utime(older, (older_mtime, older_mtime))
@@ -156,6 +160,116 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(len(result.clip_sets), 1)
         self.assertNotIn(Camera.FRONT, result.clip_sets[0].files)
         self.assertIn(Camera.BACK, result.clip_sets[0].files)
+
+    def test_a_file_whose_kind_cannot_be_read_is_reported(self):
+        class Entry:
+            def __init__(self, entry):
+                self.name, self.path = entry.name, entry.path
+
+            def is_symlink(self):
+                raise OSError(5, "Input/output error")
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "2026-01-01_00-00-00-front.mp4").write_bytes(b"x")
+            (root / "2026-01-01_00-01-00-front.mp4").write_bytes(b"x")
+            real = os.scandir
+
+            def scandir(path="."):
+                return [Entry(entry) if "00-01-00" in entry.name else entry for entry in real(path)]
+
+            reported = []
+            with patch("tescam_cli.scanner.require_source_folder"), patch("tescam_cli.scanner.os.scandir", scandir):
+                result = scan_source(root, on_unreadable_file=lambda path, error: reported.append(path.name))
+        self.assertEqual(reported, ["2026-01-01_00-01-00-front.mp4"])
+        self.assertEqual((len(result.clip_sets), result.unreadable_item_count), (1, 1))
+
+
+class CopyChoiceTests(unittest.TestCase):
+    NAME = "2026-01-01_00-00-00-front.mp4"
+
+    def choose(self, copies, policy=DuplicatePolicy.MERGE_BY_TIME):
+        """``copies``: folder to (length or None, modification time). Gives the folder that is used."""
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir).resolve()
+            lengths = {}
+            for folder, (length, changed) in copies.items():
+                path = root / folder / self.NAME
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"x")
+                os.utime(path, (changed, changed))
+                lengths[path] = length
+            result = scan_source(
+                root, duplicate_policy=policy, copy_lengths=lambda paths: {path: lengths[path] for path in paths}
+            )
+            chosen = result.clip_sets[0].files[Camera.FRONT].parent.relative_to(root).as_posix()
+        return chosen, result.damaged_copy_count
+
+    def test_merge_by_time_keeps_the_first_path_of_equal_copies(self):
+        self.assertEqual(self.choose({"b": (60.0, 1), "a": (60.0, 1), "c": (60.0, 9)}), ("a", 0))
+        self.assertEqual(self.choose({"Cam2": (60.0, 1), "Cam": (60.0, 1)}), ("Cam", 0))
+
+    def test_a_readable_copy_wins_then_a_longer_one(self):
+        self.assertEqual(self.choose({"a": (None, 9), "b": (60.0, 1)}), ("b", 1))
+        self.assertEqual(self.choose({"a": (20.0, 9), "b": (60.0, 1)}), ("b", 0))
+        self.assertEqual(self.choose({"a": (59.98, 1), "b": (60.03, 1)}), ("a", 0))
+        self.assertEqual(self.choose({"a": (None, 1), "b": (None, 9)}), ("a", 0))
+
+    def test_prefer_newest_takes_the_newest_readable_copy(self):
+        newest = DuplicatePolicy.PREFER_NEWEST
+        self.assertEqual(self.choose({"a": (60.0, 1), "b": (60.0, 5), "c": (None, 9)}, newest), ("b", 1))
+        self.assertEqual(self.choose({"b": (60.0, 5), "a": (60.0, 5)}, newest), ("a", 0))
+
+
+class ClockChangeTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.london = ZoneInfo("Europe/London")
+        except ZoneInfoNotFoundError:
+            self.skipTest("no time zone data")
+
+    def scan(self, names):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for name, written in names.items():
+                (root / name).write_bytes(b"x")
+                if written is not None:
+                    os.utime(root / name, (written.timestamp(), written.timestamp()))
+            return scan_source(root, zone=self.london)
+
+    def test_spring_change_is_not_a_gap(self):
+        result = self.scan({"2026-03-29_00-59-00-front.mp4": None, "2026-03-29_02-00-00-front.mp4": None})
+        self.assertEqual(clock_gaps([SelectedSet(item, 60.0, 0.0, 60.0) for item in result.clip_sets]), [])
+
+    def test_repeated_hour_is_played_pass_by_pass(self):
+        def written(hour, minute):
+            return datetime(2026, 10, 25, hour, minute, tzinfo=timezone.utc)
+
+        result = self.scan({
+            "2026-10-25_01-10-00-front.mp4": written(0, 11),
+            "2026-10-25_01-10-30-front.mp4": written(1, 12),
+            "2026-10-25_01-20-00-front.mp4": written(0, 21),
+        })
+        self.assertEqual(
+            [item.timestamp[-8:] for item in result.clip_sets], ["01-10-00", "01-20-00", "01-10-30"]
+        )
+        self.assertEqual(result.repeated_time_count, 3)
+
+    def test_a_range_in_the_repeated_hour_covers_both_passes(self):
+        clock = ClipClock(zone=self.london)
+        start, end = datetime(2026, 10, 25, 1, 10), datetime(2026, 10, 25, 1, 20)
+        self.assertEqual(clock.windows(start, end), [
+            (datetime(2026, 10, 25, 0, 10), datetime(2026, 10, 25, 0, 20)),
+            (datetime(2026, 10, 25, 1, 10), datetime(2026, 10, 25, 1, 20)),
+        ])
+        self.assertEqual(clock.windows(end, start), [])
+
+    def test_times_survive_the_way_through_real_time(self):
+        clock = ClipClock(zone=self.london)
+        for wall in (datetime(2026, 7, 1, 12), datetime(2026, 10, 25, 1, 30), datetime(2026, 10, 25, 1, 30, fold=1)):
+            back = clock.wall(clock.instant(wall))
+            self.assertEqual((back, back.fold), (wall, wall.fold))
+        self.assertEqual(ClipClock(fixed_offset=timedelta(hours=2)).instant(datetime(2026, 1, 1)), datetime(2025, 12, 31, 22))
 
 
 if __name__ == "__main__":

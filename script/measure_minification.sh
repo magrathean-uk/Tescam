@@ -4,7 +4,7 @@
 # usage: script/measure_minification.sh [frames]   (about 20 s; needs a Metal device, no footage)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-work="${TESCAM_HARNESS_BUILD:-$HOME/dev/cache/tescam-harness}"
+work="${TESCAM_HARNESS_BUILD:-$root/build/harness}"
 mkdir -p "$work"
 swiftc -O -disable-sandbox "$root/script/minification_harness/main.swift" -o "$work/minification_harness"
 exec "$work/minification_harness" "$root/Tescam/MetalShaders.metal" "${1:-48}"

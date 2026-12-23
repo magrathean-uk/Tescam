@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Tescam
@@ -72,6 +73,108 @@ struct ScanProgressTests {
     #expect(probing.first?.total == 3)
     #expect(probing.last?.completed == 3)                               // the probe completion is reported
   }
+
+  @Test func aCancelledScanStopsBeforeItMatchesClips() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    for second in 0..<3 {
+      let name = String(format: "2024-01-01_10-00-%02d-front.mp4", second)
+      try Data().write(to: root.url.appendingPathComponent(name))
+    }
+    let scan = SourceScan()
+    var phases: [ScanPhase] = []
+    #expect(throws: CancellationError.self) {
+      _ = try ClipIndexer.index(inputURLs: [root.url], phase: { progress in
+        phases.append(progress.phase)
+        if progress.phase == .probing { scan.cancel() }
+      }, isCancelled: { scan.isCancelled }, progress: { _ in })
+    }
+    #expect(phases == [.probing])
+  }
+}
+
+struct ClipDetailsCacheTests {
+  private let probe = ClipAssetProbe(
+    duration: 12, naturalSize: CGSize(width: 1448, height: 938), frameRate: 36, codec: .hevc
+  )
+
+  private func clip(in folder: URL, _ second: Int = 0) throws -> URL {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appendingPathComponent(String(format: "2024-01-01_10-00-%02d-front.mp4", second))
+    try Data("clip".utf8).write(to: url)
+    return url
+  }
+
+  @Test func aSecondScanTakesTheDetailsOfAnUnchangedClipFromTheLastOne() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let file = root.url.appendingPathComponent("caches/details.json")
+    let folder = root.url.standardizedFileURL.appendingPathComponent("drive", isDirectory: true)
+    let url = try clip(in: folder).standardizedFileURL
+    let first = ClipDetailsCache(fileURL: file)
+    first.keep(probe, for: try #require(ClipDetailsCache.Key(url)))
+    first.save()
+    let written = try String(contentsOf: file, encoding: .utf8)
+    #expect(!written.contains("2024-01-01"))
+    #expect(!written.contains("drive"))
+
+    // The file itself cannot be read as a movie, so its length can only come from the cache.
+    let index = try ClipIndexer.index(inputURLs: [folder], clipDetails: ClipDetailsCache(fileURL: file), progress: { _ in })
+    #expect(index.sets.first?.cameraDurations == [.front: 12])
+    #expect(index.sets.first?.naturalSizes == [.front: CGSize(width: 1448, height: 938)])
+    #expect(index.sets.first?.unreadableCameras == [])
+
+    try Data("a longer clip".utf8).write(to: url)
+    let changed = try ClipIndexer.index(inputURLs: [folder], clipDetails: ClipDetailsCache(fileURL: file), progress: { _ in })
+    #expect(changed.sets.first?.unreadableCameras == [.front])
+  }
+
+  @Test func unreadableClipsAndClipsThatNoScanAskedForAreNotKept() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let file = root.url.appendingPathComponent("details.json")
+    let old = try clip(in: root.url.appendingPathComponent("drive"))
+    let new = try clip(in: root.url.appendingPathComponent("drive 2"))
+    let damaged = try clip(in: root.url.appendingPathComponent("drive 2"), 1)
+    let cache = ClipDetailsCache(fileURL: file)
+    for url in [old, new] { cache.keep(probe, for: try #require(ClipDetailsCache.Key(url))) }
+    var unreadable = probe
+    unreadable.isReadable = false
+    cache.keep(unreadable, for: try #require(ClipDetailsCache.Key(damaged)))
+    #expect(cache.probe(for: damaged) == nil)
+    cache.save()
+
+    let nextLaunch = ClipDetailsCache(fileURL: file)
+    #expect(nextLaunch.probe(for: new) != nil)
+    nextLaunch.keepOnlyUsed()
+    #expect(nextLaunch.probe(for: old) == nil)
+    #expect(nextLaunch.probe(for: new) != nil)
+  }
+
+  @Test func theFileHoldsNoMoreThanItsLimit() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let file = root.url.appendingPathComponent("details.json")
+    let clips = try (0..<3).map { try clip(in: root.url, $0) }
+    let cache = ClipDetailsCache(fileURL: file, entryLimit: 2)
+    for url in clips { cache.keep(probe, for: try #require(ClipDetailsCache.Key(url))) }
+    cache.save()
+    let reread = ClipDetailsCache(fileURL: file)
+    #expect(clips.filter { reread.probe(for: $0) != nil }.count == 2)
+  }
+}
+
+struct SourceFailureTests {
+  @Test func aFolderWithoutRecordingsIsNotCalledAConnectionProblem() {
+    let wrongFolder = SourceFailure(ClipIndexError.noClipsFound).message(names: ["Holiday"])
+    #expect(wrongFolder.contains("“Holiday”"))
+    #expect(wrongFolder.contains("RecentClips"))
+    #expect(wrongFolder.contains("standalone dash cams"))
+    #expect(!wrongFolder.contains("connected"))
+    let gone = SourceFailure(SourceFailure.disappeared).message(names: ["Drive"])
+    #expect(gone.contains("“Drive” is no longer available"))
+    #expect(gone.contains("connected"))
+  }
 }
 
 struct RestorationReportTests {
@@ -137,7 +240,7 @@ struct SourceRestorationAndReplacementTests {
     let set = ClipSet(timestamp: url.lastPathComponent, date: start, duration: 60, files: [.front: url.appendingPathComponent("synthetic.mp4")])
     return ClipIndex(sets: [set], minDate: start, maxDate: set.endDate, totalDuration: 60,
                      camerasFound: [.front], layoutProfile: .mixedUnknown,
-                     duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0))
+                     duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0))
   }
 
   private func settle() async {
@@ -149,8 +252,20 @@ struct SourceRestorationAndReplacementTests {
     var completions: [(Result<ClipIndex, Error>) -> Void] = []
   }
 
-  private func makeState(_ runs: Runs, defaults: UserDefaults, key: String) -> (AppState, SourceStore) {
-    let store = SourceStore(bookmarkKey: key, userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+  /// Names of folders whose drive is unplugged.
+  private final class Unplugged {
+    var names: Set<String> = []
+  }
+
+  private func makeState(
+    _ runs: Runs, defaults: UserDefaults, key: String, unplugged: Unplugged = Unplugged()
+  ) -> (AppState, SourceStore) {
+    let store = SourceStore(
+      bookmarkKey: key, userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+      fileExists: { path in
+        !unplugged.names.contains((path as NSString).lastPathComponent) && FileManager.default.fileExists(atPath: path)
+      }
+    )
     let state = AppState(sourceStore: store, scanRunner: { urls, _, _, finish in
       runs.urls.append(urls); runs.completions.append(finish)
     })
@@ -176,14 +291,13 @@ struct SourceRestorationAndReplacementTests {
     state.retryRestoration()
     #expect(runs.urls.count == 1)
     #expect(runs.urls[0].map(\.lastPathComponent) == ["front-drive"])
-    #expect(state.restorationReport?.missingNames == ["rear-drive"])
-    #expect(state.restorationReport?.isPartial == true)
 
     runs.completions[0](.success(index(kept, date: 100)))
     await settle()
     defer { state.playback.stop() }
     #expect(!state.clipSets.isEmpty)
-    #expect(state.restorationReport != nil)                           // stays until recovered or replaced
+    #expect(state.restorationReport?.missingNames == ["rear-drive"])  // stays until recovered or replaced
+    #expect(state.restorationReport?.isPartial == true)
     #expect((defaults.array(forKey: key) as? [Data]) == blobBefore)   // the missing folder is still remembered
 
     // Choosing a new source remains possible and replaces the remembered list and the report.
@@ -246,8 +360,291 @@ struct SourceRestorationAndReplacementTests {
     #expect(state.showError)
     #expect(state.errorMessage.contains("current timeline is unchanged"))
     #expect(!state.isIndexing)
-    #expect(state.scanProgress == nil)
+    #expect(state.scanStatus.progress == nil)
     #expect(state.sourceMenuState.canChooseSource)
+  }
+
+  /// Two folders and a state that has them remembered; nothing is open yet.
+  private struct TwoDrives {
+    let root: TemporaryDirectory
+    let front: URL
+    let rear: URL
+    let defaults: UserDefaults
+    let suite: String
+    let key = "two-drives-under-test"
+
+    var remembered: [Data]? { defaults.array(forKey: key) as? [Data] }
+
+    func remove() {
+      try? root.remove()
+      defaults.removePersistentDomain(forName: suite)
+    }
+  }
+
+  private func twoRememberedDrives() throws -> TwoDrives {
+    let root = try TemporaryDirectory.make()
+    let suite = "TescamTests.drives.\(UUID().uuidString)"
+    let drives = TwoDrives(
+      root: root, front: try folder(root.url, "front-drive"), rear: try folder(root.url, "rear-drive"),
+      defaults: try #require(UserDefaults(suiteName: suite)), suite: suite
+    )
+    SourceStore(bookmarkKey: drives.key, userDefaults: drives.defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+      .rememberBookmarks(for: [drives.front, drives.rear])
+    return drives
+  }
+
+  @Test func reloadNamesAnUnpluggedFolderAndOpensItAgainOnceItIsBack() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let unplugged = Unplugged()
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key, unplugged: unplugged)
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    let remembered = drives.remembered
+    #expect(state.restorationReport == nil)
+
+    unplugged.names = ["rear-drive"]
+    state.reloadSources()
+    #expect(runs.urls[1].map(\.lastPathComponent) == ["front-drive"])
+    runs.completions[1](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.missingNames == ["rear-drive"])
+    #expect(drives.remembered == remembered)
+
+    // Also after the notice was dismissed, the folder is looked for again.
+    state.dismissRestorationReport()
+    unplugged.names = []
+    state.reloadSources()
+    #expect(runs.urls[2].map(\.lastPathComponent) == ["front-drive", "rear-drive"])
+    runs.completions[2](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.sourceURLs.count == 2)
+    #expect(state.restorationReport == nil)
+    #expect(drives.remembered == remembered)
+  }
+
+  @Test func reloadAfterAPartialRestoreKeepsTheNoticeAndTheMissingFolder() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let remembered = drives.remembered
+    let runs = Runs()
+    let unplugged = Unplugged()
+    unplugged.names = ["rear-drive"]
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key, unplugged: unplugged)
+    defer { state.playback.stop() }
+    state.restoreLastSourcesAtLaunch()
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+
+    state.reloadSources()
+    runs.completions[1](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.title == "Reopened 1 of 2 folders")
+    #expect(drives.remembered == remembered)
+  }
+
+  @Test func tryAgainLeavesTheSessionAloneUntilAFolderIsBack() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let unplugged = Unplugged()
+    unplugged.names = ["rear-drive"]
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key, unplugged: unplugged)
+    defer { state.playback.stop() }
+    state.restoreLastSourcesAtLaunch()
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    state.applyTrimEdit(startSeconds: 10, endSeconds: 20)
+
+    state.retryRestoration()
+    #expect(runs.urls.count == 1)
+    #expect(!state.isIndexing)
+    #expect(state.trimStartSeconds == 10)
+    #expect(state.restorationReport?.missingNames == ["rear-drive"])
+
+    unplugged.names = []
+    state.retryRestoration()
+    #expect(runs.urls.count == 2)
+    #expect(runs.urls.last?.map(\.lastPathComponent) == ["front-drive", "rear-drive"])
+  }
+
+  @Test func aFailedRestoreSaysWhatWasFoundAndNeverClaimsThatItReopened() async throws {
+    for missing in [[], ["rear-drive"]] as [Set<String>] {
+      let drives = try twoRememberedDrives()
+      defer { drives.remove() }
+      let runs = Runs()
+      let unplugged = Unplugged()
+      unplugged.names = missing
+      let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key, unplugged: unplugged)
+      state.restoreLastSourcesAtLaunch()
+      runs.completions[0](.failure(ClipIndexError.noClipsFound))
+      await settle()
+      let report = try #require(state.restorationReport)
+      #expect(state.clipSets.isEmpty)
+      #expect(!state.showError)
+      #expect(report.unloadedNames.contains("front-drive"))
+      #expect(report.missingNames == Array(missing))
+      #expect(!report.isPartial)
+      #expect(report.title == "The previous folders could not be loaded")
+      #expect(!report.message.contains("only what was reopened"))
+    }
+  }
+
+  @Test func foldersThatStoppedTheAppAreOfferedInsteadOfOpened() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (crashed, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    crashed.restoreLastSourcesAtLaunch()
+    #expect(runs.urls.count == 1)
+
+    // The next launch finds the opening unfinished.
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    defer { state.playback.stop() }
+    state.restoreLastSourcesAtLaunch()
+    #expect(runs.urls.count == 1)
+    #expect(state.restorationReport?.cause == .stoppedWhileOpening)
+    #expect(state.restorationReport?.missingNames == ["front-drive", "rear-drive"])
+    state.shutdownForTermination()
+    #expect(makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
+
+    // Trying again and giving up opens nothing, so the folders still do not count as safe.
+    state.retryRestoration()
+    state.cancelScan()
+    #expect(makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
+
+    // Opened by hand, the first clip and its telemetry are read and the folders count as safe.
+    state.retryRestoration()
+    runs.completions[2](.success(index(drives.front, date: 100)))
+    var isUnfinished = true
+    for _ in 0..<100 where isUnfinished {
+      try await Task.sleep(for: .milliseconds(100))
+      isUnfinished = makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening
+    }
+    #expect(!isUnfinished)
+    #expect(state.restorationReport == nil)
+  }
+
+  @Test func anAppThatEndsInTheBackgroundDidNotStopWhileOpening() throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    state.restoreLastSourcesAtLaunch()
+    state.sceneMoved(toBackground: true)
+    #expect(!makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
+    state.sceneMoved(toBackground: false)
+    #expect(makeState(runs, defaults: drives.defaults, key: drives.key).1.stoppedWhileOpening)
+    state.cancelScan()
+  }
+
+  @Test func aCancelledOrReplacedScanReachesNobody() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    defer { state.playback.stop() }
+    state.indexSources([drives.front])
+    let first = try #require(state.activeScan)
+    state.indexSources([drives.rear])
+    let second = try #require(state.activeScan)
+    #expect(first.isCancelled)
+    #expect(!second.isCancelled)
+    second.send(ScanProgress(phase: .probing, completed: 1, total: 10))
+    first.send(ScanProgress(phase: .probing, completed: 9, total: 10))
+    await settle()
+    #expect(state.scanStatus.progress?.completed == 1)
+
+    state.cancelScan()
+    #expect(second.isCancelled)
+    #expect(!state.isIndexing)
+    #expect(state.scanStatus.progress == nil)
+    runs.completions[1](.success(index(drives.rear, date: 100)))
+    await settle()
+    #expect(state.clipSets.isEmpty)
+    #expect(!state.showError)
+  }
+
+  @Test func scanProgressDoesNotRedrawTheWorkspace() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let (state, _) = makeState(Runs(), defaults: drives.defaults, key: drives.key)
+    state.indexSources([drives.front])
+    var changes = 0
+    let observer = state.objectWillChange.sink { _ in changes += 1 }
+    defer { observer.cancel() }
+    let progress = ScanProgress(phase: .probing, completed: 5, total: 10)
+    state.activeScan?.send(progress)
+    await settle()
+    #expect(state.scanStatus.progress == progress)
+    #expect(changes == 0)
+  }
+
+  @Test func anUnusableDropLeavesTheRunningScanAlone() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let document = drives.root.url.appendingPathComponent("letter.pdf")
+    try Data("text".utf8).write(to: document)
+    let runs = Runs()
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    defer { state.playback.stop() }
+    state.indexSources([drives.front])
+    let selection = try #require(state.reserveSourceSelection())
+    state.ingestDroppedURLs([document], selection: selection)
+    #expect(runs.urls.count == 1)
+    #expect(state.showError)
+    #expect(state.errorMessage.contains("“letter.pdf”"))
+    #expect(state.isIndexing)
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.sourceURLs.map(\.lastPathComponent) == ["front-drive"])
+  }
+
+  @Test func itemsThatDidNotArriveAreNamedBesideTheTimeline() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    defer { state.playback.stop() }
+    let selection = try #require(state.reserveSourceSelection())
+    let gone = drives.root.url.appendingPathComponent("gone", isDirectory: true)
+    state.ingestDroppedURLs([drives.front, gone], selection: selection, unavailableNames: ["", "third"])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    let report = try #require(state.restorationReport)
+    #expect(report.title == "Opened 1 of 4 items")
+    #expect(report.message.hasPrefix("An item, “third”, “gone” could not be opened."))
+    #expect(!report.canTryAgain)
+    #expect(drives.remembered?.count == 1)
+  }
+
+  @Test func anOutdatedBookmarkIsRenewedAndAMissingFolderKeepsItsOwn() throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let outdated = Data("outdated".utf8)
+    let unplugged = Data("unplugged".utf8)
+    drives.defaults.set([outdated, unplugged], forKey: drives.key)
+    let store = SourceStore(
+      bookmarkKey: drives.key, userDefaults: drives.defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+      resolveBookmark: { bookmark in
+        bookmark == outdated ? (drives.front, true) : (drives.root.url.appendingPathComponent("ejected"), false)
+      }
+    )
+    let restoration = store.restoreBookmarks()
+    #expect(restoration.urls == [drives.front])
+    #expect(restoration.missingNames == ["ejected"])
+    #expect(restoration.failedRefreshCount == 0)
+    let saved = try #require(drives.remembered)
+    #expect(saved.count == 2)
+    #expect(saved[1] == unplugged)
+
+    // The renewed entry leads to the folder without any help.
+    drives.defaults.set([saved[0]], forKey: drives.key)
+    let plain = SourceStore(bookmarkKey: drives.key, userDefaults: drives.defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+    #expect(plain.restoreBookmarkedURLs().map(\.lastPathComponent) == ["front-drive"])
   }
 
   @Test func demoNeverStartsAnExportThroughAnyEntryPoint() {

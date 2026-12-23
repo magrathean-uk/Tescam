@@ -3,7 +3,7 @@
 // jobs, main-thread upload time and peak retained bytes.
 //
 // usage: scrub_harness <folder with six .mp4 files> [drag seconds]
-// build + run: script/measure_scrub.sh <folder> (see that script)
+// build + run: script/measure_scrub.sh (see that script for what it needs)
 import Foundation
 import Metal
 import MetalKit

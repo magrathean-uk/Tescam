@@ -19,7 +19,8 @@ struct EventBrowserList: View {
       reason: state.eventReasonFilter
     )
 
-    let times = EventTimeLabels.labels(for: events)
+    let times = EventTimeLabels.labels(for: events, timeZone: state.indexTimeZone)
+    let triggers = state.eventTriggers
 
     ScrollViewReader { proxy in
       List(selection: selection(in: events)) {
@@ -27,36 +28,27 @@ struct EventBrowserList: View {
           sourceSection
         }
 
-        Section {
-          Picker("Sort", selection: $state.eventSortMode) {
-            ForEach(TescamEventSortMode.allCases) { mode in
-              Text(mode.displayName).tag(mode)
-            }
-          }
-
-          Picker("Type", selection: Binding(
-            get: { state.eventReasonFilter == "all" ? "All" : state.eventReasonFilter },
-            set: { state.eventReasonFilter = $0 == "All" ? "all" : $0 }
-          )) {
-            ForEach(state.eventReasonOptions, id: \.self) { reason in
-              Text(reason).tag(reason)
-            }
-          }
-        } header: {
-          Text("Events")
-        } footer: {
-          Text("\(events.count) matching event\(events.count == 1 ? "" : "s")")
+        if emptyState != .noEvents {
+          filterSection(visibleCount: events.count)
         }
-        .selectionDisabled()
 
         Section {
-          if emptyState == .hasRows {
+          switch emptyState {
+          case .hasRows:
             ForEach(events) { event in
-              EventBrowserRow(event: event, timeText: times[event.id] ?? "")
-                .tag(event.id)
-                .id(event.id)
+              EventBrowserRow(
+                event: event,
+                timeText: times[event.id] ?? "",
+                timeZone: state.indexTimeZone,
+                isOutsideClips: triggers.isOutsideClips(event)
+              )
+              .tag(event.id)
+              .id(event.id)
             }
-          } else {
+          case .noEvents:
+            ContentUnavailableView("No events", systemImage: "calendar", description: Text(emptyState.message))
+              .selectionDisabled()
+          case .noMatches:
             Label {
               Text(emptyState.message)
                 .foregroundStyle(.secondary)
@@ -80,8 +72,14 @@ struct EventBrowserList: View {
       #endif
       // Return or a double click on the selected row seeks again, so an event the
       // playhead has already passed can be returned to.
-      .contextMenu(forSelectionType: String.self) { _ in
-        EmptyView()
+      .contextMenu(forSelectionType: String.self) { ids in
+        if let id = ids.first, let event = events.first(where: { $0.id == id }) {
+          Button("Select event for export", systemImage: "scissors") {
+            state.jumpToEvent(event)
+            state.selectEventRange(event)
+            onActivate()
+          }
+        }
       } primaryAction: { ids in
         guard let id = ids.first, let event = events.first(where: { $0.id == id }) else { return }
         state.jumpToEvent(event)
@@ -93,13 +91,41 @@ struct EventBrowserList: View {
     .accessibilityIdentifier("event-browser")
   }
 
+  private func filterSection(visibleCount: Int) -> some View {
+    Section {
+      Picker("Sort", selection: $state.eventSortMode) {
+        ForEach(TescamEventSortMode.allCases) { mode in
+          Text(mode.displayName).tag(mode)
+        }
+      }
+
+      Picker("Type", selection: Binding(
+        get: { state.eventReasonFilter == "all" ? "All" : state.eventReasonFilter },
+        set: { state.eventReasonFilter = $0 == "All" ? "all" : $0 }
+      )) {
+        ForEach(state.eventReasonOptions, id: \.self) { reason in
+          Text(reason).tag(reason)
+        }
+      }
+
+      #if os(macOS)
+      SelectEventButton(state: state)
+      #endif
+    } header: {
+      Text("Events")
+    } footer: {
+      Text(EventListText.count(visibleCount, query: state.eventSearchText, reason: state.eventReasonFilter))
+    }
+    .selectionDisabled()
+  }
+
   private var sourceSection: some View {
     Section("Source") {
       Label {
         VStack(alignment: .leading, spacing: 2) {
           Text(state.isDemo ? "Demo" : (state.rootURL?.lastPathComponent ?? "Tescam"))
             .lineLimit(1)
-          Text("\(state.clipSets.count) spans, \(state.totalMergedFileCount) clips")
+          Text(SourceText.counts(spans: state.clipSets.count, clips: state.totalMergedFileCount))
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -146,20 +172,85 @@ struct EventBrowserRow: View {
   let event: TescamEventSummary
   /// Minutes, with the date or seconds added where minutes alone would collide.
   let timeText: String
+  let timeZone: TimeZone
+  /// The event's own footage does not show its recorded time.
+  let isOutsideClips: Bool
+
+  @State private var picture: CGImage? = nil
+  @State private var isPictureUnreadable = false
+
+  private static let pictureSize = CGSize(width: 56, height: 42)
 
   var body: some View {
-    VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
-      Text(event.locationTitle)
-        .lineLimit(1)
-      Text("\(timeText) · \(event.reasonTitle)")
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
+    HStack(spacing: TescamTheme.Spacing.s) {
+      if event.thumbnailURL != nil, !isPictureUnreadable {
+        pictureFrame
+      }
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        Text(event.locationTitle)
+          .lineLimit(1)
+        Text("\(EventListText.time(timeText, of: event)) · \(event.reasonTitle)")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        if let note = EventListText.note(for: event, isOutsideClips: isOutsideClips) {
+          Text(note)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    .task(id: event.thumbnailURL) { await loadPicture() }
     // Pointer help carries the full text the row clips.
-    .help("\(event.locationTitle), \(TescamFormatters.fullDateTime.string(from: event.timestamp)), \(event.reasonTitle)")
+    .help("\(event.locationTitle), \(EventListText.fullTime(of: event, timeZone: timeZone)), \(event.reasonTitle)")
     .accessibilityIdentifier("event-row")
+  }
+
+  private var pictureFrame: some View {
+    Rectangle()
+      .fill(.quaternary)
+      .overlay {
+        if let picture {
+          Image(decorative: picture, scale: 1)
+            .resizable()
+            .scaledToFill()
+        }
+      }
+      .frame(width: Self.pictureSize.width, height: Self.pictureSize.height)
+      .clipShape(RoundedRectangle(cornerRadius: 4))
+      .accessibilityHidden(true)
+  }
+
+  /// Reads and decodes the picture away from the main thread. One that cannot be
+  /// read leaves the row as it is without a picture.
+  private func loadPicture() async {
+    guard let file = event.thumbnailURL else { return }
+    let maxPixels = Int(Self.pictureSize.width) * 3
+    let loaded = await Task.detached(priority: .utility) {
+      TelemetryProcessor.eventPicture(at: file, maxPixels: maxPixels)
+    }.value
+    guard !Task.isCancelled else { return }
+    picture = loaded
+    isPictureUnreadable = loaded == nil
+  }
+}
+
+/// Puts the footage around the current event in the export range. Hidden for a
+/// source without events.
+struct SelectEventButton: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    if !state.eventSummaries.isEmpty {
+      Button("Select event for export", systemImage: "scissors") {
+        state.selectEventRange(state.currentEvent)
+      }
+      .disabled(state.currentEvent == nil)
+      .help("Sets the export range from 30 seconds before the current event to 30 seconds after it")
+      .accessibilityHint("Sets the export range from 30 seconds before the current event to 30 seconds after it")
+      .accessibilityIdentifier("range-event")
+    }
   }
 }
 
@@ -221,6 +312,8 @@ struct SourceMenuButton: View {
         Divider()
         Text(reason)
       }
+      Divider()
+      AppHelpLinks(state: state)
     } label: {
       Label(title, systemImage: state.isDemo ? "play.rectangle" : "externaldrive")
         .lineLimit(1)

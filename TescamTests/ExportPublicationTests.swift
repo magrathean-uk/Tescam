@@ -126,8 +126,9 @@ struct ExportPublicationTests {
 
     #expect(controller.currentJob?.phase == .cancelled)
     #expect(try Data(contentsOf: output) == old)
-    #expect(controller.currentJob?.savedOutputURLs.map(\.lastPathComponent) == ["movie-2.mov"])
-    #expect(try names(in: root.url) == ["movie-2.mov", "movie.mov"])
+    let partial = try #require(controller.currentJob?.savedOutputURLs.first?.lastPathComponent)
+    #expect(partial.hasPrefix("movie_partial_"))
+    #expect(try names(in: root.url) == ["movie.mov", partial])
   }
 
   // MARK: Keep the movie
@@ -247,7 +248,7 @@ struct ExportPublicationTests {
       )],
       minDate: date, maxDate: date.addingTimeInterval(1), totalDuration: 1, camerasFound: [.front],
       layoutProfile: .mixedUnknown,
-      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0)
+      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0)
     )
   }
 

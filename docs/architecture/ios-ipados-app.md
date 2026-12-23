@@ -8,8 +8,8 @@ Read first:
 - `Tescam/ContentView.swift`: the whole cross-platform view tree.
 - `Tescam/Utils.swift`: `TescamTheme` design tokens + `TescamSceneBackground`.
 - `Tescam/IPadMain.swift`: the iOS `@main` scene.
-- `Tescam/Main.swift`: the macOS AppKit entry (unchanged).
-- `Tescam/Tescam_iPad_Info.plist` + `Tescam.xcodeproj/project.pbxproj`: orientation.
+- `Tescam/Main.swift`: the macOS AppKit entry.
+- `Tescam/Tescam_iPad_Info.plist`: orientation and the other properties of the app.
 
 ## Shape
 
@@ -27,17 +27,34 @@ share the engine, not the view tree.
 ## iOS layout: one adaptive workspace
 
 `IOSContentView` routes: indexing → `IndexingScreen`, empty → `OnboardingScreen`, else the
-single adaptive **`IOSWorkspace`**. `isWide = proxy.size.width > proxy.size.height` picks:
+single adaptive **`IOSWorkspace`**. `IOSWorkspaceSizing.decide` chooses the arrangement by the
+size of the picture each one leaves, not by size class or orientation. It uses the shape of the
+whole camera grid, so opening one camera refits the picture but never swaps the arrangement, and it
+leaves the keyboard out, so the workspace keeps its shape while a time is typed.
 
-- **`compactBody` (portrait / narrow)**: the system navigation bar carries the title and a
-  cameras · duration subtitle. Below it the player card (aspect-sized) and the transport row stay
-  put, and a grouped `Form` scrolls under them: Timeline → Export range → Cameras → Export.
-  The **Export video** button sits in a system bottom bar above the home indicator via
-  `.safeAreaBar(edge: .bottom)`, so the form scrolls under it with the scroll edge effect.
-- **`wideBody` (landscape / iPad)**: an `HStack`: a **filling player** on the left (all cameras,
-  biggest possible) and a **control column** on the right (transport pinned at the top, the same
-  grouped `Form` below, Export in the column's bottom bar). The navigation bar is hidden here so
-  the footage grid keeps the whole height.
+- **Stacked**: the system navigation bar carries the title and a cameras · duration subtitle.
+  Below it the player card (sized to the picture) and the transport row stay put, and a grouped
+  `Form` scrolls under them: Timeline → Export range → Cameras → Export. **Export video** and the
+  line that sums up the plan sit in a system bottom bar above the home indicator via
+  `.safeAreaBar(edge: .bottom)`.
+- **Side column**: a filling player on the left and the same form as a **control column** on the
+  right, with the source menu, the events button and the transport pinned at its top and Export in
+  its bottom bar. The navigation bar is hidden here so the picture keeps the whole height.
+
+Both arrangements are one view tree with one form, so its scroll position and a field that is being
+edited survive a change of window size.
+
+- **Full screen**: the picture over everything else on black. A phone held sideways starts this way;
+  the button beside the transport opens it everywhere else. A tap shows or hides the bars with the
+  camera menu, position, transport and the way out (**Controls** on a phone held sideways, **Done**
+  elsewhere). During playback the bars hide by themselves after five seconds, except with VoiceOver.
+- **Typing a time**: the player and the Export bar step aside in the stacked arrangement, and every
+  pinned control does on a phone held sideways. The row being typed in scrolls into view, and
+  **Done** above the keyboard brings everything back.
+- **Events** open in a sheet. They become a sidebar only in a window so wide that the picture beside
+  it is still at least 700 points wide, which no iPad screen reaches in landscape.
+- **Notices** about a partial restore or a running scan are the first section of the form, and are
+  repeated between the bars in full screen.
 
 The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorkspaceMetrics` /
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
@@ -46,10 +63,10 @@ Export button off-screen and left dead space.
 
 ## Safe area / Dynamic Island
 
-- `IOSContentView` is `GeometryReader { … }.background(TescamSceneBackground())` with **no**
-  `ignoresSafeArea` on the reader. `proxy.size` is therefore already the usable, island-free size;
-  hand it straight to the workspace. The scene background bleeds under the Island via its **own**
-  `ignoresSafeArea`.
+- `IOSContentView` lays the workspace out in a `GeometryReader` with **no** `ignoresSafeArea`, so
+  `proxy.size` is already the usable, island-free size. Only the scene background and the
+  full-screen player leave the safe area, each with its **own** `ignoresSafeArea`. The full-screen
+  picture still keeps clear of the sensor housing at the sides, which would cover part of a camera.
 - Do **not** put the bleeding background as a `ZStack` sibling: a `ZStack` containing an
   `ignoresSafeArea()` child grows to full-screen and drags any `maxWidth/maxHeight: .infinity`
   content edge-to-edge, under the Island. And do **not** put `ignoresSafeArea()` on the
@@ -68,12 +85,17 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
 - Navigation bar title and subtitle, grouped `Form` sections with system headers and footers,
   `Toggle` switches, a menu `Picker` for the codec, `.bordered` / `.borderedProminent` buttons and
   `.button`-style camera toggles. Controls in the content layer use standard styles; Liquid Glass is
-  left to the bars, sheets and the floating Export button (`.glassProminent` in the bottom bar),
-  as the HIG asks.
+  left to the bars, sheets, the floating Export button (`.glassProminent` in the bottom bar) and the
+  buttons over the footage, as the HIG asks.
 - Empty and loading states use `ContentUnavailableView` and `ProgressView`. Labels over the
-  footage use `.regularMaterial`.
+  footage have a dark backing of their own, and so has **All cameras**, so both stay readable over
+  bright frames.
 - Export progress and its result are one system sheet (`exportStatusSheet`) on both platforms. It
-  cannot be swiped away; its own Cancel / Done / Share (iOS) or Reveal File (macOS) buttons close it.
+  cannot be swiped away; its own buttons close it. On iPhone and iPad **Stop Export** stands below
+  the progress and asks once before it stops.
+- The line under **Export video** says in words what blocks the export or what it warns about, and
+  otherwise sums up the movie. It opens the whole plan in a sheet, and it stays, dimmed, while a new
+  plan is worked out, so the button does not move.
 - `TescamTheme` (Utils.swift) keeps the shared tokens: system grouped surfaces, the accent, the
   10pt card radius used by the player card, and spacing. There are no custom `ButtonStyle`s;
   `tests/test_codebase_invariants.py` keeps it that way. The project references sources
@@ -82,13 +104,18 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
 
 ## Preview grid
 
-`PreviewPanelCard` always uses `previewLayoutMode = .grid`; the arrangement comes from
-`CameraLayoutPlan.build(...)` (Models.swift), the **same plan the export uses**, so preview matches
-the exported file:
+`PreviewPanelCard` shows the grid until one camera is opened with a tap; a second tap or
+**All cameras** goes back. The grid comes from `CameraLayoutPlan.build(...)` (Models.swift), the
+**same plan the export uses**, so preview matches the exported file:
 - HW3 / 4 cameras → **2×2** (front, back / left-repeater, right-repeater).
 - HW4 / 6 cameras → **3×2** (front, back, left / right, left-pillar, right-pillar).
 
-The demo placeholder (no footage) mirrors this: `columns = count > 4 ? 3 : 2`.
+Every tile carries its camera's name. On a tile under 200 points wide it is the name alone, small,
+with a crossed-out camera when the export leaves that camera out. The names fade out during playback
+and return on pause.
+
+The Demo has no footage: its tiles are placeholders, in the same grid, with the same names, and they
+open in the same way.
 
 ## Export controls + HUD
 
@@ -99,20 +126,27 @@ The demo placeholder (no footage) mirrors this: `columns = count > 4 ? 3 : 2`.
 - **Export HUD flip fix:** the engraved telemetry HUD text rendered upside-down only on iOS.
   `ExportOverlayDrawing.drawText` had an iOS-only branch that flipped the CoreText coordinate system
   (`translateBy(y: canvasHeight)` + `scaleBy(1,-1)`). The pixel-buffer context is already y-up: the
-  same space as the panel fill and the macOS AppKit path: so the flip was removed. (Known minor gap:
-  `drawSymbol` still has no iOS branch, so HUD icons are absent on iOS export.)
+  same space as the panel fill and the macOS AppKit path: so the flip was removed.
 
 ## Orientation
 
-Portrait is unlocked in `Tescam_iPad_Info.plist` (`UISupportedInterfaceOrientations` +
-`~ipad`) **and** the `INFOPLIST_KEY_UISupportedInterfaceOrientations` in both pbxproj build
-configs. They must agree.
+`Tescam_iPad_Info.plist` holds the orientations (`UISupportedInterfaceOrientations` + `~ipad`):
+portrait and both landscape ones, on iPad also upside-down portrait. The target does not generate a
+property list, so an `INFOPLIST_KEY_` build setting would have no effect. The iPad window can be
+resized; the layout follows its size.
+
+## About and Support
+
+The source menu, the start screen and the iPad Help menu open one sheet with the version and build,
+the support address, the website, the privacy notice, the licence texts and the log of the last
+export. The log is shown before it can be shared, because it holds file names and recording times.
 
 ## Guardrails
 
 - No core edits: the iOS UI binds only to existing `AppState` API.
 - Keep the manual codec picker and the engrave-telemetry toggle; don't revert to an automatic-only design.
 - Register new Swift files in `project.pbxproj` for both `Tescam` (mac) and `Tescam iPad` targets.
-- `tests/test_codebase_invariants.py` pins the iOS layout facts (single adaptive `IOSWorkspace`,
-  split-column wide layout, portrait-first orientation, 2×2 preview, safe-area discipline, upright
-  HUD). Update those invariants in the same change when the layout legitimately changes.
+- `TescamTests/IOSWorkspaceSizingTests.swift` checks the choice of arrangement, and
+  `tests/test_codebase_invariants.py` pins the supported orientations, the folder document types and
+  the absence of custom `ButtonStyle`s and forced colour schemes. Neither looks at the screen: do
+  that after a layout change.

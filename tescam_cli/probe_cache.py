@@ -43,7 +43,9 @@ class RunProbeCache:
         if key in self._values:
             return self._values[key]  # type: ignore[return-value]
         value = compute()
-        self._values[key] = value
+        if value:
+            # An empty answer means that the question failed, so it is asked again next time.
+            self._values[key] = value
         return value
 
     def clear(self) -> None:

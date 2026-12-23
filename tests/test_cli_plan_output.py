@@ -132,6 +132,39 @@ class MixedSourceDryRunTests(unittest.TestCase):
         self.assertFalse(manifest["telemetry"]["cli_render_overlay"])
 
 
+class UnreadableAndShortClipTests(unittest.TestCase):
+    class Probe(FakeMediaProbe):
+        def has_video_stream(self, _ffprobe, path):
+            return "back" not in path.name
+
+        def duration(self, _ffprobe, path):
+            return 20.0 if "left_repeater" in path.name else 60.0
+
+    def test_dry_run_names_cameras_that_will_be_black(self):
+        with TemporaryDirectory() as root:
+            for camera in ["front", "back", "left_repeater"]:
+                make_clip(Path(root), "2026-01-01_00-00-00", camera)
+            code, out, err = run_cli([root, "--dry-run", "--profile", "legacy4"], probe=self.Probe())
+            _, manifest, _ = run_cli([root, "--dry-run-json", "--profile", "legacy4"], probe=self.Probe())
+        self.assertEqual(code, 0, err)
+        self.assertIn("Cameras: included front, left_repeater\n", out)
+        self.assertIn("missing right_repeater (their cells render black)", out)
+        self.assertIn("unreadable back (1 clip(s)) (their cells render black)", out)
+        self.assertIn("back camera could not be read (clip 2026-01-01_00-00-00): black from 0:00.0 to 1:00.0.", out)
+        self.assertIn("left_repeater camera ended early", out)
+        self.assertIn("black from 0:20.3 to 1:00.0.", out)
+        coverage = json.loads(manifest)["coverage"]
+        self.assertEqual(coverage["unreadable_clips"], ["2026-01-01_00-00-00-back.mp4"])
+        self.assertEqual(
+            {(item["camera"], item["reason"], item["start"], item["end"]) for item in coverage["black_intervals"]},
+            {
+                ("back", "unreadable", 0.0, 60.0),
+                ("right_repeater", "absent", 0.0, 60.0),
+                ("left_repeater", "ended", 20.25, 60.0),
+            },
+        )
+
+
 class EventReasonTests(unittest.TestCase):
     LONG = "sentry_aware_object_detection_then_user_interaction_dashcam_panic"
 
@@ -237,6 +270,34 @@ class RunOutcomeTests(unittest.TestCase):
             self.assertIn(f"Done: {root / 'out-2.mp4'}", out)
             self.assertIn(f"Note: {planned} was planned but is taken", out)
             self.assertEqual(planned.read_bytes(), b"someone else")
+
+    def test_a_name_that_becomes_free_is_not_called_taken(self):
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            source = self.setup_source(root)
+            requested = root / "out.mp4"
+            requested.write_bytes(b"moved away during the run")
+            code, out, err = run_cli(
+                [str(source), "-o", str(requested), "--profile", "legacy4"],
+                runner_factory=self.runner(on_concat=lambda _command: requested.unlink()),
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn(f"Done: {requested}\n", out)
+            self.assertIn(f"Note: {root / 'out-2.mp4'} was planned, but {requested} had become free", out)
+            self.assertNotIn("is taken", out)
+            self.assertNotIn("replaced", out)
+
+    def test_a_file_that_appears_during_an_overwrite_run_is_reported_as_replaced(self):
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            source = self.setup_source(root)
+            final = root / "out.mp4"
+            code, out, err = run_cli(
+                [str(source), "-o", str(final), "--profile", "legacy4", "--output-conflict", "overwrite"],
+                runner_factory=self.runner(on_concat=lambda _command: final.write_bytes(b"someone else")),
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn(f"Note: replaced the file that was already at {final}.", out)
 
     def test_overwrite_success_says_it_replaced_the_existing_file(self):
         with TemporaryDirectory() as root:

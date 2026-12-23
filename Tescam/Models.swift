@@ -25,11 +25,30 @@ nonisolated enum Camera: String, CaseIterable, Hashable, Codable {
   static let hw4SixCamOrder: [Camera] = [
     .front,
     .back,
-    .left,
-    .right,
+    .left_repeater,
+    .right_repeater,
     .left_pillar,
     .right_pillar
   ]
+
+  /// The cameras of the six-camera grid in cell order. Six-camera cars write
+  /// repeater files; Left and Right take the side cells only where the footage
+  /// has them and not the repeater.
+  static func sixCamOrder(present: Set<Camera>) -> [Camera] {
+    let withoutRepeaters = present.isDisjoint(with: [.left_repeater, .right_repeater])
+    let hasPlainSide = !present.isDisjoint(with: [.left, .right])
+    func side(_ repeater: Camera, _ plain: Camera) -> Camera {
+      let takesPlain = present.contains(plain) || (hasPlainSide && withoutRepeaters)
+      return !present.contains(repeater) && takesPlain ? plain : repeater
+    }
+    return hw4SixCamOrder.map { camera in
+      switch camera {
+      case .left_repeater: return side(.left_repeater, .left)
+      case .right_repeater: return side(.right_repeater, .right)
+      default: return camera
+      }
+    }
+  }
 
   static let mixedOrder: [Camera] = [
     .front,
@@ -77,7 +96,7 @@ nonisolated enum Camera: String, CaseIterable, Hashable, Codable {
 nonisolated enum CameraPreviewState: Equatable {
   /// The camera has footage covering this time.
   case live
-  /// The set has no clip for this camera (or the timeline is in a gap).
+  /// The set has no clip for this camera.
   case absent
   /// The clip is shorter than the set and has finished (or its stream ran out early).
   case ended
@@ -248,18 +267,33 @@ nonisolated struct CameraLayoutPlan {
   let hiddenCameras: [Camera]
   let canvasSize: CGSize
   let cellByCamera: [Camera: CGRect]
+  /// The canvas before it was scaled down to `maximumSide`; nil when it was not.
+  let fullCanvasSize: CGSize?
 
+  /// `maximumSide` is the longest side the encoder takes. A larger canvas is
+  /// scaled down evenly, with the same whole-number arithmetic as the CLI
+  /// (fixtures/domain/canvas_limit.json).
   static func build(
     requestedProfile: CameraLayoutRequest,
     detectedCameras: Set<Camera>,
     enabledCameras: Set<Camera>,
-    naturalSizes: [Camera: CGSize]
+    naturalSizes: [Camera: CGSize],
+    maximumSide: Int? = nil
   ) -> CameraLayoutPlan {
     let available = detectedCameras.union(enabledCameras)
     let kind = layoutKind(requestedProfile: requestedProfile, cameras: available)
-    let expected = expectedCameras(for: kind)
+    let expected = expectedCameras(for: kind, present: available)
     let sizes = filledSizes(for: expected, naturalSizes: naturalSizes)
-    let cells = buildCells(kind: kind, sizes: sizes)
+    var columns = columnWidths(kind: kind, cameras: expected, sizes: sizes)
+    var rows = rowHeights(kind: kind, cameras: expected, sizes: sizes)
+    var fullCanvas: CGSize?
+    let canvas = CGSize(width: columns.reduce(0, +), height: rows.reduce(0, +))
+    if let maximumSide, let scaled = scaleDown(canvas, to: maximumSide) {
+      fullCanvas = canvas
+      columns = columns.map(scaled)
+      rows = rows.map(scaled)
+    }
+    let cells = buildCells(cameras: expected, columns: columns, rows: rows)
     let maxX = cells.values.map(\.maxX).max() ?? 1280
     let maxY = cells.values.map(\.maxY).max() ?? 960
     let hidden = available.subtracting(expected).sortedByContractOrder()
@@ -270,7 +304,8 @@ nonisolated struct CameraLayoutPlan {
       renderOrder: expected,
       hiddenCameras: hidden,
       canvasSize: CGSize(width: maxX, height: maxY),
-      cellByCamera: cells
+      cellByCamera: cells,
+      fullCanvasSize: fullCanvas
     )
   }
 
@@ -304,7 +339,9 @@ nonisolated struct CameraLayoutPlan {
     )
   }
 
-  private static func layoutKind(
+  /// The grid for `cameras`: the one rule behind the movie, the plan text, the
+  /// camera switches and the preview.
+  static func layoutKind(
     requestedProfile: CameraLayoutRequest,
     cameras: Set<Camera>
   ) -> CameraLayoutKind {
@@ -314,17 +351,20 @@ nonisolated struct CameraLayoutPlan {
     case .sixcam:
       return .sixUp
     case .auto:
-      let hw4Markers: Set<Camera> = [.left, .right, .left_pillar, .right_pillar]
-      return cameras.isDisjoint(with: hw4Markers) ? .fourUp : .sixUp
+      if !cameras.isDisjoint(with: [.left_pillar, .right_pillar]) { return .sixUp }
+      // Left and Right without their repeater need the six-camera grid's side cells.
+      let needsSideCell = (cameras.contains(.left) && !cameras.contains(.left_repeater))
+        || (cameras.contains(.right) && !cameras.contains(.right_repeater))
+      return needsSideCell ? .sixUp : .fourUp
     }
   }
 
-  private static func expectedCameras(for kind: CameraLayoutKind) -> [Camera] {
+  private static func expectedCameras(for kind: CameraLayoutKind, present: Set<Camera>) -> [Camera] {
     switch kind {
     case .fourUp:
       return Camera.hw3ClassicOrder
     case .sixUp:
-      return Camera.hw4SixCamOrder
+      return Camera.sixCamOrder(present: present)
     }
   }
 
@@ -342,55 +382,50 @@ nonisolated struct CameraLayoutPlan {
     })
   }
 
-  private static func buildCells(
-    kind: CameraLayoutKind,
-    sizes: [Camera: CGSize]
-  ) -> [Camera: CGRect] {
-    switch kind {
-    case .sixUp:
-      let tileWidth = sizes.values.map(\.width).max() ?? 1280
-      let tileHeight = sizes.values.map(\.height).max() ?? 960
-      let grid: [Camera: (row: Int, col: Int)] = [
-        .front: (0, 0),
-        .back: (0, 1),
-        .left: (0, 2),
-        .right: (1, 0),
-        .left_pillar: (1, 1),
-        .right_pillar: (1, 2)
-      ]
-      return grid.mapValues { position in
-        CGRect(
-          x: CGFloat(position.col) * tileWidth,
-          y: CGFloat(position.row) * tileHeight,
-          width: tileWidth,
-          height: tileHeight
-        )
-      }
-    case .fourUp:
-      let grid: [Camera: (row: Int, col: Int)] = [
-        .front: (0, 0),
-        .back: (0, 1),
-        .left_repeater: (1, 0),
-        .right_repeater: (1, 1)
-      ]
-      var rowHeights = [CGFloat](repeating: 0, count: 2)
-      var colWidths = [CGFloat](repeating: 0, count: 2)
-      for (camera, position) in grid {
-        let size = sizes[camera] ?? CGSize(width: 1280, height: 960)
-        rowHeights[position.row] = max(rowHeights[position.row], size.height)
-        colWidths[position.col] = max(colWidths[position.col], size.width)
-      }
-      let xOffsets: [CGFloat] = [0, colWidths[0]]
-      let yOffsets: [CGFloat] = [0, rowHeights[0]]
-      return grid.mapValues { position in
-        CGRect(
-          x: xOffsets[position.col],
-          y: yOffsets[position.row],
-          width: colWidths[position.col],
-          height: rowHeights[position.row]
-        )
-      }
+  private static func columnCount(_ kind: CameraLayoutKind) -> Int {
+    kind == .sixUp ? 3 : 2
+  }
+
+  /// Six cells share one size; the four-camera grid fits each column to its cameras.
+  private static func columnWidths(kind: CameraLayoutKind, cameras: [Camera], sizes: [Camera: CGSize]) -> [CGFloat] {
+    let count = columnCount(kind)
+    let widths = cameras.map { sizes[$0]?.width ?? 1280 }
+    if kind == .sixUp { return [CGFloat](repeating: widths.max() ?? 1280, count: count) }
+    return (0..<count).map { column in
+      widths.enumerated().filter { $0.offset % count == column }.map(\.element).max() ?? 1280
     }
+  }
+
+  private static func rowHeights(kind: CameraLayoutKind, cameras: [Camera], sizes: [Camera: CGSize]) -> [CGFloat] {
+    let count = columnCount(kind)
+    let heights = cameras.map { sizes[$0]?.height ?? 960 }
+    let rows = cameras.count / count
+    if kind == .sixUp { return [CGFloat](repeating: heights.max() ?? 960, count: rows) }
+    return (0..<rows).map { row in
+      heights.enumerated().filter { $0.offset / count == row }.map(\.element).max() ?? 960
+    }
+  }
+
+  /// Turns a column width or row height into its size on the scaled canvas,
+  /// rounded down to an even number; nil when `canvas` is within the limit.
+  private static func scaleDown(_ canvas: CGSize, to maximumSide: Int) -> ((CGFloat) -> CGFloat)? {
+    let longest = max(canvas.width, canvas.height)
+    guard longest.isFinite, longest > CGFloat(maximumSide), longest < 1e9 else { return nil }
+    let whole = Int(longest.rounded())
+    return { length in CGFloat(max(2, Int(length.rounded()) * maximumSide / whole / 2 * 2)) }
+  }
+
+  /// Fills the grid row by row with `cameras`, in their order.
+  private static func buildCells(cameras: [Camera], columns: [CGFloat], rows: [CGFloat]) -> [Camera: CGRect] {
+    Dictionary(uniqueKeysWithValues: cameras.enumerated().map { index, camera in
+      let (row, column) = index.quotientAndRemainder(dividingBy: columns.count)
+      return (camera, CGRect(
+        x: columns[..<column].reduce(0, +),
+        y: rows[..<row].reduce(0, +),
+        width: columns[column],
+        height: rows[row]
+      ))
+    })
   }
 }
 
@@ -514,7 +549,8 @@ nonisolated struct CameraControlPlan: Equatable {
   /// stays on instead of silently switching a different one on.
   func selection(afterSetting camera: Camera, enabled: Bool, from selected: Set<Camera>) -> Set<Camera> {
     guard let control = control(for: camera), control.isRecorded else { return selected }
-    var next = selected
+    // Without a selected camera in the grid every recorded one shows as on.
+    var next = selected.isDisjoint(with: exported) ? selected.union(exported) : selected
     if enabled {
       next.insert(camera)
     } else {
@@ -610,8 +646,8 @@ nonisolated enum CameraInspection {
 
 /// Source video codec detected from a clip's video track. Tesla hardware
 /// generations differ: older cars (HW2/2.5/3) record H.264, HW4 records HEVC
-/// (H.265). The export pipeline adopts this codec so H.264 footage is never
-/// needlessly transcoded to HEVC.
+/// (H.265). It describes the recording only: a movie is always encoded again, in
+/// the codec chosen for the export.
 nonisolated enum VideoCodec: String, Hashable, Codable {
   case hevc
   case h264
@@ -854,6 +890,7 @@ struct ExportRequest: Identifiable {
   let sets: [ClipSet]
   /// Set again once the save panel has returned; everything else is fixed.
   var outputURL: URL
+  /// For the usage count only: `ExportPlan` works the grid out from `sets`.
   let useSixCam: Bool
   let preset: ExportPreset
   let enabledCameras: Set<Camera>
@@ -870,8 +907,10 @@ struct ExportRequest: Identifiable {
   let partialClipCount: Int
   let cameraTrack: CameraTrack
   let isPreviewSample: Bool
-  /// Write the manifest, telemetry CSV and GPX next to the video.
+  /// Write the manifest next to the video.
   let evidenceFiles: Bool
+  /// With the manifest, also write the telemetry CSV and GPX: route and driving data.
+  let evidenceTelemetry: Bool
   /// Folders the user chose; source clip paths in the manifest are relative to them.
   let evidenceSourceRoots: [URL]
   let evidenceTimeZone: TimeZone
@@ -899,6 +938,7 @@ struct ExportRequest: Identifiable {
     cameraTrack: CameraTrack = .empty,
     isPreviewSample: Bool = false,
     evidenceFiles: Bool = false,
+    evidenceTelemetry: Bool = false,
     evidenceSourceRoots: [URL] = [],
     evidenceTimeZone: TimeZone = .current
   ) {
@@ -919,6 +959,7 @@ struct ExportRequest: Identifiable {
     self.cameraTrack = cameraTrack.normalized
     self.isPreviewSample = isPreviewSample
     self.evidenceFiles = evidenceFiles
+    self.evidenceTelemetry = evidenceTelemetry
     self.evidenceSourceRoots = evidenceSourceRoots
     self.evidenceTimeZone = evidenceTimeZone
   }
@@ -966,6 +1007,7 @@ nonisolated struct ExportPlanKey: Equatable {
   var preset: ExportPreset
   var overlay: ExportOverlayOptions
   var evidence: Bool
+  var evidenceTelemetry = false
   var layout: CameraLayoutRequest
   var hasCameraTrack: Bool
 }
@@ -1021,6 +1063,31 @@ nonisolated enum TelemetrySpeedUnit: String, Codable, CaseIterable, Identifiable
     case .milesPerHour:
       return speedKmh * 0.621371
     }
+  }
+
+  /// The unit of the road signs where the device is set to live.
+  static func regional(_ locale: Locale = .current) -> TelemetrySpeedUnit {
+    let system = locale.measurementSystem
+    return system == .uk || system == .us ? .milesPerHour : .kilometersPerHour
+  }
+}
+
+/// The panel choices people made last. Nothing is stored until they choose.
+nonisolated enum TelemetryPanelDefaults {
+  private static let modeKey = "tescam.telemetryPanelMode"
+  private static let unitKey = "tescam.telemetrySpeedUnit"
+
+  static func mode(in defaults: UserDefaults = .standard) -> ExportTelemetryHUDMode {
+    defaults.string(forKey: modeKey).flatMap(ExportTelemetryHUDMode.init(rawValue:)) ?? .detailed
+  }
+
+  static func speedUnit(in defaults: UserDefaults = .standard, locale: Locale = .current) -> TelemetrySpeedUnit {
+    defaults.string(forKey: unitKey).flatMap(TelemetrySpeedUnit.init(rawValue:)) ?? .regional(locale)
+  }
+
+  static func store(_ options: ExportOverlayOptions, replacing old: ExportOverlayOptions, in defaults: UserDefaults = .standard) {
+    if options.telemetryHUDMode != old.telemetryHUDMode { defaults.set(options.telemetryHUDMode.rawValue, forKey: modeKey) }
+    if options.speedUnit != old.speedUnit { defaults.set(options.speedUnit.rawValue, forKey: unitKey) }
   }
 }
 
@@ -1203,7 +1270,7 @@ struct TelemetryEventMarker: Equatable, Hashable, Identifiable {
         (sei.linearAccelX * sei.linearAccelX)
         + (sei.linearAccelY * sei.linearAccelY)
         + (sei.linearAccelZ * sei.linearAccelZ)
-      )
+      ) / TelemetryDisplayModel.standardGravity
       if g >= 0.7 {
         append(second: seconds, kind: .gForce, intensity: min(1, g / 2.0))
       }
@@ -1290,13 +1357,18 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
   let brakeApplied: Bool
   let blinkerLeft: Bool
   let blinkerRight: Bool
+  /// Missing without a usable position: a heading the file left out reads as 0, which is north.
   let headingDeg: Double?
   let coordinate: TelemetryCoordinate?
+  /// Acceleration in g. The file stores metres per second squared.
   let accelX: Double?
   let accelY: Double?
   let accelZ: Double?
 
   private static func finite(_ value: Double) -> Double? { value.isFinite ? value : nil }
+
+  /// Metres per second squared in one g.
+  static let standardGravity = 9.80665
 
   /// Placeholder for an unreadable value in text.
   static let missingValueText = "--"
@@ -1310,22 +1382,24 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
     case .drive: gear = "D"
     case .reverse: gear = "R"
     case .neutral: gear = "N"
+    case .unknown: gear = "Unknown"
     }
     switch sei.autopilotState {
     case .none: autopilot = "Off"
     case .selfDriving: autopilot = "Self-driving"
     case .autosteer: autopilot = "Steering"
     case .tacc: autopilot = "Cruise"
+    case .unknown: autopilot = "Unknown"
     }
     brakeApplied = sei.brakeApplied
     blinkerLeft = sei.blinkerLeft
     blinkerRight = sei.blinkerRight
-    headingDeg = Self.finite(sei.headingDeg)
     let coordinate = TelemetryCoordinate(latitude: sei.latitudeDeg, longitude: sei.longitudeDeg)
     self.coordinate = coordinate.isUsable ? coordinate : nil
-    accelX = Self.finite(sei.linearAccelX)
-    accelY = Self.finite(sei.linearAccelY)
-    accelZ = Self.finite(sei.linearAccelZ)
+    headingDeg = coordinate.isUsable ? Self.finite(sei.headingDeg) : nil
+    accelX = Self.finite(sei.linearAccelX / Self.standardGravity)
+    accelY = Self.finite(sei.linearAccelY / Self.standardGravity)
+    accelZ = Self.finite(sei.linearAccelZ / Self.standardGravity)
   }
 
   var speedText: String {
@@ -1381,7 +1455,7 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
   }
 }
 
-struct TescamEventSummary: Identifiable, Hashable {
+nonisolated struct TescamEventSummary: Identifiable, Hashable {
   let id: String
   let clipIndex: Int
   let timestamp: Date
@@ -1395,6 +1469,11 @@ struct TescamEventSummary: Identifiable, Hashable {
   /// False when the event has no readable trigger timestamp and `timestamp` is only
   /// the clip's own start, so playback falls back to the folder start.
   var hasRecordedTrigger: Bool = true
+  /// Every clip set that covers a minute of the event's folder, in timeline order,
+  /// also where the loaded copy lies in another folder. Empty means `clipIndex` alone.
+  var clipIndices: [Int] = []
+  /// There is an event.json, but nothing could be read from it.
+  var isEventFileUnreadable: Bool = false
 
   var locationTitle: String {
     let trimmedStreet = street.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1402,8 +1481,8 @@ struct TescamEventSummary: Identifiable, Hashable {
     if !trimmedStreet.isEmpty, !trimmedCity.isEmpty {
       return "\(trimmedStreet), \(trimmedCity)"
     }
-    if !trimmedCity.isEmpty {
-      return trimmedCity
+    if !trimmedStreet.isEmpty || !trimmedCity.isEmpty {
+      return trimmedStreet + trimmedCity
     }
     return coordinate?.isUsable == true ? "GPS Event" : "Event"
   }
@@ -1413,16 +1492,6 @@ struct TescamEventSummary: Identifiable, Hashable {
       .replacingOccurrences(of: "_", with: " ")
       .capitalized
   }
-}
-
-/// Whether the loaded clip carries usable per-frame telemetry. Drives an
-/// explicit "no telemetry" UI state instead of a silently empty map/HUD.
-/// Telemetry presence is per-clip, not per-car: on a typical HW3 dump the
-/// SavedClips carry it (all cameras) while SentryClips/RecentClips do not.
-enum TelemetryAvailability {
-  case unknown      // nothing loaded yet
-  case available    // usable route/telemetry present
-  case unavailable  // clip loaded but carries no telemetry
 }
 
 enum TescamEventSortMode: String, CaseIterable, Identifiable {
@@ -1457,6 +1526,8 @@ final class PlaybackUIState: ObservableObject {
   @Published var telemetryText: String = ""
   @Published var telemetryModel: TelemetryDisplayModel?
   @Published var telemetryReading = TelemetryReading.unavailable(source: nil, requestedSeconds: 0)
+  /// What each camera's cell in the preview shows, or why it is black.
+  @Published var cameraStates: [Camera: CameraPreviewState] = [:]
 }
 
 struct DebugEvent: Identifiable, Hashable {
@@ -1599,12 +1670,9 @@ nonisolated struct ResolvedClipInterval {
   }
 }
 
+/// Lays the recorded clips end to end in clock order: unrecorded time takes no
+/// place on the timeline, so every position belongs to a clip.
 struct TimelineCoverageMap {
-  enum Scale: Equatable {
-    case wallClock
-    case recordedClips
-  }
-
   let anchorDate: Date?
   let totalDuration: Double
 
@@ -1617,9 +1685,8 @@ struct TimelineCoverageMap {
   private let sortedEndOffsets: [Double]
   private let sourceStartDates: [Date]
   private let sourceEndDates: [Date]
-  private let scale: Scale
 
-  init(sets: [ClipSet], scale: Scale = .wallClock) {
+  init(sets: [ClipSet]) {
     guard !sets.isEmpty else {
       anchorDate = nil
       totalDuration = 0
@@ -1632,7 +1699,6 @@ struct TimelineCoverageMap {
       sortedEndOffsets = []
       sourceStartDates = []
       sourceEndDates = []
-      self.scale = scale
       return
     }
 
@@ -1646,8 +1712,7 @@ struct TimelineCoverageMap {
       return lhs.element.date < rhs.element.date
     }
 
-    let anchor = ordered[0].element.date
-    anchorDate = anchor
+    anchorDate = ordered[0].element.date
 
     var sortedOriginalIndices: [Int] = []
     var originalToSortedIndices = Array(repeating: -1, count: sets.count)
@@ -1668,15 +1733,9 @@ struct TimelineCoverageMap {
       let originalIndex = item.offset
       let set = item.element
       let duration = max(1.0 / 30.0, set.duration)
-      let start: Double
-      switch scale {
-      case .wallClock:
-        start = max(0, set.date.timeIntervalSince(anchor))
-      case .recordedClips:
-        start = recordedOffset
-        recordedOffset += duration
-      }
+      let start = recordedOffset
       let end = start + duration
+      recordedOffset = end
 
       sortedOriginalIndices.append(originalIndex)
       originalToSortedIndices[originalIndex] = sortedIndex
@@ -1704,46 +1763,37 @@ struct TimelineCoverageMap {
     self.sortedEndOffsets = sortedEndOffsets.sorted()
     self.sourceStartDates = sourceStartDates
     self.sourceEndDates = sourceEndDates
-    self.scale = scale
     self.totalDuration = max(1.0 / 30.0, endOffsets.max() ?? 0)
   }
 
   func date(forGlobalSeconds seconds: Double) -> Date? {
     guard let anchorDate else { return nil }
     let clamped = max(0, min(seconds, totalDuration))
-    if scale == .recordedClips {
-      guard !startOffsets.isEmpty else { return anchorDate }
-      if clamped >= totalDuration, let last = sourceEndDates.last {
-        return last
-      }
-      let index = max(0, min(startOffsets.count - 1, upperBound(in: startOffsets, for: clamped) - 1))
-      let local = max(0, min(clamped - startOffsets[index], endOffsets[index] - startOffsets[index]))
-      return sourceStartDates[index].addingTimeInterval(local)
+    guard !startOffsets.isEmpty else { return anchorDate }
+    if clamped >= totalDuration, let last = sourceEndDates.last {
+      return last
     }
-    return anchorDate.addingTimeInterval(clamped)
+    let index = max(0, min(startOffsets.count - 1, upperBound(in: startOffsets, for: clamped) - 1))
+    let local = max(0, min(clamped - startOffsets[index], endOffsets[index] - startOffsets[index]))
+    return sourceStartDates[index].addingTimeInterval(local)
   }
 
   func globalSeconds(for date: Date) -> Double {
-    guard let anchorDate else { return 0 }
-    if scale == .recordedClips {
-      guard !sourceStartDates.isEmpty else { return 0 }
-      if date <= sourceStartDates[0] {
-        return 0
-      }
-      for index in sourceStartDates.indices {
-        if date >= sourceStartDates[index], date <= sourceEndDates[index] {
-          return max(0, min(totalDuration, startOffsets[index] + date.timeIntervalSince(sourceStartDates[index])))
-        }
-        if index + 1 < sourceStartDates.count,
-           date > sourceEndDates[index],
-           date < sourceStartDates[index + 1] {
-          return startOffsets[index + 1]
-        }
-      }
-      return totalDuration
+    guard !sourceStartDates.isEmpty else { return 0 }
+    if date <= sourceStartDates[0] {
+      return 0
     }
-    let seconds = date.timeIntervalSince(anchorDate)
-    return max(0, min(seconds, totalDuration))
+    for index in sourceStartDates.indices {
+      if date >= sourceStartDates[index], date <= sourceEndDates[index] {
+        return max(0, min(totalDuration, startOffsets[index] + date.timeIntervalSince(sourceStartDates[index])))
+      }
+      if index + 1 < sourceStartDates.count,
+         date > sourceEndDates[index],
+         date < sourceStartDates[index + 1] {
+        return startOffsets[index + 1]
+      }
+    }
+    return totalDuration
   }
 
   func clipStartOffset(at index: Int) -> Double {
@@ -1794,26 +1844,14 @@ struct TimelineCoverageMap {
     }
 
     let clamped = max(0, min(globalSeconds, totalDuration))
-    if let clipIndex = activeClipIndex(at: clamped, tolerance: tolerance) {
-      let sortedIndex = originalToSortedIndices[clipIndex]
-      let start = startOffsets[sortedIndex]
-      let end = endOffsets[sortedIndex]
-      return TimelinePlaybackSegment(
-        clipIndex: clipIndex,
-        startSeconds: start,
-        duration: max(minimumDuration, end - start)
-      )
-    }
-
-    let insertion = upperBound(in: startOffsets, for: clamped)
-    let previousCoveredEnd = insertion > 0 ? prefixMaxEndOffsets[insertion - 1] : 0
-    let nextStart = insertion < startOffsets.count ? startOffsets[insertion] : totalDuration
-    let startSeconds = min(max(previousCoveredEnd, 0), totalDuration)
-    let endSeconds = max(startSeconds + minimumDuration, min(nextStart, totalDuration))
+    let clipIndex = activeClipIndex(at: clamped, tolerance: tolerance) ?? nearestClipIndex(to: clamped)
+    let sortedIndex = originalToSortedIndices[clipIndex]
+    let start = startOffsets[sortedIndex]
+    let end = endOffsets[sortedIndex]
     return TimelinePlaybackSegment(
-      clipIndex: nil,
-      startSeconds: startSeconds,
-      duration: endSeconds - startSeconds
+      clipIndex: clipIndex,
+      startSeconds: start,
+      duration: max(minimumDuration, end - start)
     )
   }
 
@@ -1832,7 +1870,7 @@ struct TimelineCoverageMap {
     // after the selection end can contribute.
     let limit = upperBound(in: startOffsets, for: endSeconds)
     // Recorded-clip offsets are contiguous, so earlier clips end before the selection starts.
-    let first = scale == .recordedClips ? max(0, upperBound(in: startOffsets, for: startSeconds) - 1) : 0
+    let first = max(0, upperBound(in: startOffsets, for: startSeconds) - 1)
     for index in first..<max(first, limit) {
       let clipStart = startOffsets[index]
       let from = max(startSeconds, clipStart)
@@ -1854,37 +1892,12 @@ struct TimelineCoverageMap {
     return upperBound(in: sortedEndOffsets, for: clamped)
   }
 
-  func gapRanges(minimumDuration: Double = 1) -> [TimelineGapRange] {
-    guard scale == .wallClock else { return [] }
-    guard !startOffsets.isEmpty else { return [] }
-
-    var gaps: [TimelineGapRange] = []
-    var coveredEnd = endOffsets[0]
-
-    for index in 1..<startOffsets.count {
-      let nextStart = startOffsets[index]
-      let uncovered = nextStart - coveredEnd
-      if uncovered > minimumDuration {
-        gaps.append(
-          TimelineGapRange(
-            startSeconds: max(0, coveredEnd),
-            endSeconds: max(0, nextStart)
-          )
-        )
-      }
-      coveredEnd = max(coveredEnd, endOffsets[index])
-    }
-
-    return gaps
-  }
-
   /// Where playback skips unrecorded clock time. Derived from the covered source
   /// intervals, not from neighbouring clips: a clip that starts inside time an
   /// earlier (longer) clip already covers, or exactly where it ends, is not a
-  /// jump. Only meaningful on the recorded-clips scale, where the joins are
-  /// compressed away; the wall-clock scale shows those gaps as blank track.
+  /// jump.
   func clockJumps(minimumSkip: Double = 1) -> [ClockJump] {
-    guard scale == .recordedClips, startOffsets.count > 1 else { return [] }
+    guard startOffsets.count > 1 else { return [] }
     var jumps: [ClockJump] = []
     var coveredEnd = sourceEndDates[0]
     for index in 1..<startOffsets.count {
@@ -1926,23 +1939,6 @@ struct TimelineCoverageMap {
   }
 }
 
-struct TimelineGapRange: Equatable, Hashable {
-  let startSeconds: Double
-  let endSeconds: Double
-
-  var duration: Double {
-    max(0, endSeconds - startSeconds)
-  }
-
-  func contains(_ seconds: Double) -> Bool {
-    seconds >= startSeconds && seconds < endSeconds
-  }
-
-  static func ranges(for sets: [ClipSet], minimumDuration: Double = 1) -> [TimelineGapRange] {
-    TimelineCoverageMap(sets: sets).gapRanges(minimumDuration: minimumDuration)
-  }
-}
-
 /// One join on the compressed (recorded) timeline where the clock skips
 /// unrecorded time: playback goes straight from `lastCoveredDate` to
 /// `nextStartDate`, `skippedSeconds` of clock later.
@@ -1952,6 +1948,34 @@ nonisolated struct ClockJump: Equatable, Hashable {
   let skippedSeconds: Double
   let lastCoveredDate: Date
   let nextStartDate: Date
+}
+
+/// One join in a movie where the clock goes back: recordings that overlap are
+/// shown one after the other, each in full.
+nonisolated struct ClockRewind: Equatable, Hashable {
+  /// Position of the join in the movie.
+  let movieSeconds: Double
+  let seconds: Double
+
+  var message: String {
+    "The clock goes back \(ClockText.duration(seconds)) at \(ExportCoverageGap.clock(movieSeconds)) in the movie."
+  }
+
+  /// The joins of `intervals` in movie order, with the tolerance of `clockJumps`.
+  static func all(in intervals: [ResolvedClipInterval], minimumSeconds: Double = 1) -> [ClockRewind] {
+    var result: [ClockRewind] = []
+    var position = 0.0
+    var shownUntil: Date?
+    for item in intervals {
+      let start = item.set.date.addingTimeInterval(item.localStart)
+      if let shownUntil, shownUntil.timeIntervalSince(start) > minimumSeconds {
+        result.append(ClockRewind(movieSeconds: position, seconds: shownUntil.timeIntervalSince(start)))
+      }
+      shownUntil = item.set.date.addingTimeInterval(item.localEnd)
+      position += item.duration
+    }
+    return result
+  }
 }
 
 /// Recorded footage versus clock time, for onboarding, coverage and export text.
@@ -1977,7 +2001,7 @@ nonisolated struct ClockCoverage: Equatable {
   }
 
   init(sets: [ClipSet], minimumSkip: Double = 1) {
-    let map = TimelineCoverageMap(sets: sets, scale: .recordedClips)
+    let map = TimelineCoverageMap(sets: sets)
     guard let extent = map.clockExtent else {
       self = .empty
       return
@@ -2071,7 +2095,7 @@ nonisolated enum ClockText {
     if !jumpsInside.isEmpty {
       let skipped = jumpsInside.reduce(0) { $0 + $1.skippedSeconds }
       line += " · \(jumpsInside.count) clock \(jumpsInside.count == 1 ? "jump" : "jumps") (\(duration(skipped)) skipped)"
-    } else if elapsed - footageSeconds > 1 {
+    } else if abs(elapsed - footageSeconds) > 1 {
       line += " · \(duration(elapsed)) on the clock"
     }
     return line
@@ -2103,6 +2127,10 @@ struct ExportJobSnapshot: Identifiable {
   var isCancelled: Bool
   /// Evidence files written next to `outputURL`, if the option was on.
   var evidenceFileURLs: [URL] = []
+  /// Source clips that could not be read to the end, so they have no hash.
+  var evidenceUnreadableClips: [String] = []
+  /// The whole movie is at its destination; only its evidence files are missing.
+  var movieIsComplete: Bool = false
   /// A stop was requested and the job has not settled yet. The phase stays the
   /// real work phase; the destination decides the outcome.
   var cancelRequested: Bool = false
@@ -2113,6 +2141,11 @@ struct ExportJobSnapshot: Identifiable {
   /// Exports that were waiting in the queue when this one was stopped; stopping
   /// removes them so the next one does not start by itself.
   var discardedQueuedCount: Int = 0
+  /// The name a partial movie should have, when it had to take the name chosen
+  /// for the whole one.
+  var suggestedPartialName: String?
+  /// Black stretches found while rendering, one line for each camera and stretch.
+  var missingFootage: [String] = []
 
   var elapsedTime: TimeInterval {
     (finishedAt ?? Date()).timeIntervalSince(startedAt)
@@ -2140,10 +2173,19 @@ nonisolated struct ExportQuitPrompt: Equatable {
   let stopLabel: String
   let keepLabel: String
 
-  static func make(phaseLabel: String, progressPercent: Int, queuedCount: Int) -> ExportQuitPrompt {
+  static func make(
+    phaseLabel: String, progressPercent: Int, queuedCount: Int,
+    writesEvidence: Bool = false, movieIsComplete: Bool = false
+  ) -> ExportQuitPrompt {
     var message = "An export is still running (\(phaseLabel.lowercased()), \(progressPercent)%). "
-      + "Stopping keeps the footage rendered so far as a partial movie at the place you chose. "
-      + "If nothing has been rendered yet, nothing is saved. Tescam quits once the export has stopped."
+    if movieIsComplete {
+      message += ExportEvidenceNotes.stopKeepsWholeMovie
+    } else {
+      message += "Stopping keeps the footage rendered so far as a partial movie at the place you chose. "
+        + "If nothing has been rendered yet, nothing is saved."
+      if writesEvidence { message += " " + ExportEvidenceNotes.stopWritesNone }
+    }
+    message += " Tescam quits once the export has stopped."
     if queuedCount > 0 {
       message += " \(queuedCount) queued \(queuedCount == 1 ? "export" : "exports") will not run."
     }
@@ -2200,6 +2242,15 @@ nonisolated enum ExportTransferOutcome: Equatable {
 }
 
 nonisolated enum ExportEvidenceNotes {
+  static let stopKeepsWholeMovie = "The movie is complete. Stopping now leaves it without evidence files."
+  static let stopWritesNone = "No evidence files are written if you stop."
+
+  /// "a.mp4, b.mp4, c.mp4 and 2 more".
+  static func clipList(_ names: [String]) -> String {
+    let shown = names.prefix(3).joined(separator: ", ")
+    return names.count > 3 ? "\(shown) and \(names.count - 3) more" : shown
+  }
+
   /// "Manifest", "Telemetry CSV", "GPS track" or a generic name for a companion file.
   static func role(ofCompanion url: URL) -> String {
     let name = url.lastPathComponent.lowercased()
@@ -2253,16 +2304,33 @@ extension ExportJobSnapshot {
 
   /// Companion files that were asked for and are missing, with the reason.
   var evidenceOmissionNotes: [String] {
+    if savedDuration != nil, request.evidenceFiles {
+      return ["No evidence files were written, because the movie is partial."]
+    }
     guard phase == .completed, failureReason == nil else { return [] }
-    return ExportEvidenceNotes.omissions(
-      requested: request.evidenceFiles,
+    let files = evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+    var notes = ExportEvidenceNotes.omissions(
+      requested: request.evidenceFiles && request.evidenceTelemetry,
       privacyMask: request.overlayOptions.privacyMask,
-      files: evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+      files: files
     )
+    if !files.isEmpty, !evidenceUnreadableClips.isEmpty {
+      notes.append("Could not be read to the end, so the manifest lists no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).")
+    }
+    return notes
   }
 
   var presentation: ExportStatusPresentation {
     presentation(placement: .current, transfer: nil)
+  }
+
+  /// The black stretches found while rendering, the first ones in full.
+  private var missingFootageLines: [String] {
+    guard !missingFootage.isEmpty else { return [] }
+    let shown = missingFootage.prefix(6)
+    let more = missingFootage.count - shown.count
+    let rest = "\(more) more\(request.evidenceFiles && phase == .completed ? ", all listed in the manifest" : "")."
+    return ["Missing from this movie:"] + shown + (more > 0 ? [rest] : [])
   }
 
   /// What a result file is, for the list of files in a result.
@@ -2285,12 +2353,22 @@ extension ExportJobSnapshot {
     func withSaved(_ text: String) -> String {
       var lines = [text]
       if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
-      if saved { lines += evidenceOmissionNotes }
+      if saved { lines += missingFootageLines + evidenceOmissionNotes }
       if temporary, saved, let note = Self.transferNote(transfer) { lines.append(note) }
       return lines.joined(separator: "\n")
     }
     var queueNote: String {
       discardedQueuedCount == 0 ? "" : "\n\(discardedQueuedCount) queued \(discardedQueuedCount == 1 ? "export was" : "exports were") removed and will not start; queue \(discardedQueuedCount == 1 ? "it" : "them") again if you still want \(discardedQueuedCount == 1 ? "it" : "them")."
+    }
+    var partialNote: String {
+      guard let savedDuration else { return "" }
+      var note = " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
+      if suggestedPartialName != nil {
+        note += outputURL.deletingLastPathComponent().path == request.outputURL.deletingLastPathComponent().path
+          ? " Its name still gives the whole selection, so rename it before you pass it on."
+          : " There was no free name for it at the chosen place, so it is in a temporary folder. Move it to keep it."
+      }
+      return note
     }
     let confirmedInFiles: Bool = {
       if case .savedToFiles = transfer { return true }
@@ -2301,13 +2379,27 @@ extension ExportJobSnapshot {
       if cancelRequested {
         return ExportStatusPresentation(
           title: "Stopping Export",
-          detail: "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.\(queueNote)",
+          detail: movieIsComplete
+            ? "The movie is complete. Waiting for the evidence files to stop.\(queueNote)"
+            : "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.\(queueNote)",
           bar: .indeterminate, showsCancel: true, cancelEnabled: false
         )
       }
+      var lines = [detailText]
+      if !evidenceUnreadableClips.isEmpty {
+        lines.append("Could not be read to the end, so the evidence files will have no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).\(movieIsComplete ? "" : " Cancel the export if you need it.")")
+      }
+      if movieIsComplete {
+        lines.append(ExportEvidenceNotes.stopKeepsWholeMovie)
+      } else {
+        var stop = "Stopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved."
+        if request.evidenceFiles { stop += " " + ExportEvidenceNotes.stopWritesNone }
+        lines.append(stop)
+      }
+      if temporary { lines.append("Keep Tescam open and on screen until the export has finished.") }
       return ExportStatusPresentation(
         title: "Exporting Video",
-        detail: "\(detailText)\nStopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved.\(temporary ? "\nKeep Tescam open and on screen until the export has finished." : "")",
+        detail: lines.joined(separator: "\n"),
         bar: .determinate(max(0, min(progress, 1))), showsCancel: true, cancelEnabled: true
       )
     }
@@ -2322,12 +2414,15 @@ extension ExportJobSnapshot {
 
     switch phase {
     case .completed:
-      if !saved {
+      if !savedOutputURLs.contains(outputURL) {
+        var missing = temporary
+          ? "The export finished, but \(outputURL.lastPathComponent) is no longer in temporary storage. Export again to get a new copy."
+          : "The export finished, but \(outputURL.lastPathComponent) is no longer where it was saved."
+        if let failureReason { missing += "\n\(failureReason)" }
+        if saved { missing += "\nOnly these files are left: \(names.joined(separator: ", "))" }
         return ExportStatusPresentation(
           title: "Movie Not Found",
-          detail: temporary
-            ? "The export finished, but \(outputURL.lastPathComponent) is no longer in temporary storage. Export again to get a new copy."
-            : "The export finished, but \(outputURL.lastPathComponent) is no longer where it was saved.",
+          detail: missing,
           bar: .none, showsCancel: false, cancelEnabled: false
         )
       }
@@ -2338,26 +2433,34 @@ extension ExportJobSnapshot {
       if temporary, !confirmedInFiles {
         detail += "\nThe video is in temporary storage on this device. Choose Save to Files or Share to keep it."
       }
+      let complete = missingFootage.isEmpty
       let title: String
       if temporary {
-        title = confirmedInFiles ? "Saved to Files" : "Video ready to save"
+        title = (confirmedInFiles ? "Saved to Files" : "Video ready to save") + (complete ? "" : ", footage missing")
+      } else if failureReason == nil {
+        title = complete ? "Export Complete" : "Exported with Missing Footage"
       } else {
-        title = failureReason == nil ? "Export Complete" : "Video saved"
+        title = complete ? "Video saved" : "Video saved, footage missing"
       }
       return ExportStatusPresentation(
         title: title, detail: withSaved(detail), bar: .determinate(1), showsCancel: false, cancelEnabled: false
       )
     case .failed:
+      var detail = failureReason ?? detailText
+      if savedDuration != nil, saved {
+        detail += "\nThe footage rendered before that was \(temporary ? "kept in temporary storage" : "saved") as a partial movie.\(partialNote)"
+        if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
+      } else if !canRevealOutput {
+        detail += "\nNo movie was saved."
+      }
       return ExportStatusPresentation(
-        title: "Export Failed", detail: withSaved(failureReason ?? detailText),
+        title: savedDuration != nil && saved ? "Export Failed, Partial Movie Kept" : "Export Failed", detail: withSaved(detail),
         bar: .none, showsCancel: false, cancelEnabled: false
       )
     case .cancelled:
       if saved {
         var detail = "Export stopped. A partial video was \(temporary ? "kept in temporary storage" : "saved")."
-        if let savedDuration {
-          detail += " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
-        }
+        detail += partialNote
         if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
         detail += queueNote
         return ExportStatusPresentation(
@@ -2423,10 +2526,14 @@ struct MutableExportSession {
   var canRetry: Bool
   var isCancelled: Bool
   var evidenceFileURLs: [URL] = []
+  var evidenceUnreadableClips: [String] = []
+  var movieIsComplete: Bool = false
   var cancelRequested: Bool = false
   var isBlocked: Bool = false
   var savedDuration: Double?
   var discardedQueuedCount: Int = 0
+  var suggestedPartialName: String?
+  var missingFootage: [String] = []
 
   func snapshot(fileManager: FileManager) -> ExportJobSnapshot {
     ExportJobSnapshot(
@@ -2453,10 +2560,14 @@ struct MutableExportSession {
       canRetry: canRetry,
       isCancelled: isCancelled,
       evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) },
+      evidenceUnreadableClips: evidenceUnreadableClips,
+      movieIsComplete: movieIsComplete,
       cancelRequested: cancelRequested,
       isBlocked: isBlocked,
       savedDuration: savedDuration,
-      discardedQueuedCount: discardedQueuedCount
+      discardedQueuedCount: discardedQueuedCount,
+      suggestedPartialName: suggestedPartialName,
+      missingFootage: missingFootage
     )
   }
 }
@@ -2607,10 +2718,11 @@ nonisolated struct ClipSet: Identifiable, Hashable {
 nonisolated struct DuplicateResolutionSummary: Hashable {
   let duplicateFileCount: Int
   let duplicateTimestampCount: Int
-  let overlapMinuteCount: Int
+  /// How much time was recorded more than once, in seconds.
+  let overlapSeconds: Double
 
   var hasConflicts: Bool {
-    duplicateFileCount > 0 || overlapMinuteCount > 0
+    duplicateFileCount > 0 || overlapSeconds > 0
   }
 }
 
@@ -2622,7 +2734,11 @@ nonisolated struct ClipIndex {
   let camerasFound: Set<Camera>
   let layoutProfile: CameraLayoutProfile
   let duplicateSummary: DuplicateResolutionSummary
+  /// The zone of the times in the clip names. A fixed offset when the names show that
+  /// the camera did not follow the clock changes of the scan's zone.
   var timeZone: TimeZone = .current
+  var events: [TescamEventSummary] = []
+  var notes = ScanNotes()
 
   var duplicateFileCount: Int {
     duplicateSummary.duplicateFileCount
@@ -2723,15 +2839,8 @@ extension ClipIndex {
   }
 }
 
-// Domain contract types live in `Tescam/DomainContract.swift`:
-//   DomainSelectedClipSetManifest, DomainSelectionManifest,
-//   [ClipSet].domainSelectionManifest(...)
-//   OutputConflictPolicy, OutputAlreadyExistsError,
-//   DomainOutputContract, DomainOutputErrorEntry, DomainOutputManifest,
-//   DomainContractPath
-//
-// Kept separate so this file stays focused on the core domain model
-// (Camera, ClipSet, layouts, scan manifest, ExportRequest, etc.).
+// The rules shared with the command line that the scan applies (recording time,
+// copies of one clip) live in `Tescam/DomainContract.swift`.
 
 struct ExportHealthSummary {
   let totalMinutes: Int

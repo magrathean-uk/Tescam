@@ -37,7 +37,7 @@ struct ExportResultPlacementTests {
       sets: [], outputURL: output, useSixCam: false, preset: .maxQualityHEVC, enabledCameras: [.front],
       overlayOptions: overlay,
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: base, trimEndDate: base.addingTimeInterval(10),
-      selectedRangeText: "range", partialClipCount: 0, evidenceFiles: evidence
+      selectedRangeText: "range", partialClipCount: 0, evidenceFiles: evidence, evidenceTelemetry: evidence
     )
     var snapshot = ExportJobSnapshot(
       id: UUID(), request: request, phase: phase, progress: 1, phaseLabel: "Export complete", startedAt: base,

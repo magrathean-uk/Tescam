@@ -21,7 +21,8 @@ struct MacCommandAvailabilityTests {
 
   @Test func aLoadedRecordingEnablesTheWholeWorkflow() {
     for command in [MacCommand.openFolder, .reload, .exportRange, .togglePlay, .stepBack, .stepForward,
-                    .previousEvent, .nextEvent, .restart, .toggleEventBrowser, .showLogs] {
+                    .previousEvent, .nextEvent, .restart, .setRangeStart, .setRangeEnd, .chooseRange,
+                    .toggleEventBrowser, .findEvents, .chooseCamera, .showLogs] {
       #expect(enabled(command, loaded), "\(command)")
     }
     #expect(!enabled(.leaveDemo, loaded))
@@ -49,15 +50,33 @@ struct MacCommandAvailabilityTests {
     #expect(enabled(.cancelExport, running))
   }
 
+  @Test func playbackAndTheRangeRestWhileAnExportRuns() {
+    var running = loaded
+    running.isExporting = true
+    for command in [MacCommand.togglePlay, .stepBack, .stepForward, .previousEvent, .nextEvent, .restart,
+                    .setRangeStart, .setRangeEnd, .chooseRange] {
+      #expect(!enabled(command, running), "\(command)")
+    }
+  }
+
+  @Test func aBlockedPlanCannotBeExportedFromTheMenu() {
+    var blocked = loaded
+    blocked.isExportBlocked = true
+    #expect(!enabled(.exportRange, blocked))
+    #expect(enabled(.togglePlay, blocked))
+  }
+
   @Test func transportYieldsToTextEditing() {
     var editing = loaded
     editing.isTextEditing = true
-    for command in [MacCommand.togglePlay, .stepBack, .stepForward, .previousEvent, .nextEvent, .restart] {
+    for command in [MacCommand.togglePlay, .stepBack, .stepForward, .previousEvent, .nextEvent, .restart,
+                    .setRangeStart, .setRangeEnd] {
       #expect(!enabled(command, editing), "\(command)")
     }
     // Everything that is not a bare key stays available while typing.
     #expect(enabled(.openFolder, editing))
     #expect(enabled(.exportRange, editing))
+    #expect(enabled(.findEvents, editing))
   }
 
   @Test func transportYieldsToSheetsAndOtherWindows() {
@@ -67,6 +86,7 @@ struct MacCommandAvailabilityTests {
     #expect(!enabled(.openFolder, sheet))
     #expect(!enabled(.exportRange, sheet))
     #expect(!enabled(.toggleEventBrowser, sheet))
+    #expect(!enabled(.findEvents, sheet))
     var otherWindow = loaded
     otherWindow.isMainWindowKey = false
     #expect(!enabled(.togglePlay, otherWindow))

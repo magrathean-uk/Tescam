@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from tescam_cli.cli import resolve_event_window
+from tescam_cli.cli import EventWindow, resolve_event_window
 from tescam_cli.events import scan_events
 from tescam_cli.ffmpeg_tools import ToolResolutionError, choose_encoder
 
@@ -59,6 +60,43 @@ class ScanEventsTests(unittest.TestCase):
             (bad / "event.json").write_text("{not valid", encoding="utf-8")
             self.assertEqual(scan_events(root), [])
 
+    def test_finds_events_wherever_the_clip_scan_looks(self):
+        with TemporaryDirectory() as temp_dir:
+            drive = Path(temp_dir)
+            event = drive / "TeslaCam" / "SentryClips" / "2026-04-18_14-09-29"
+            _write_event(event, {"timestamp": "2026-04-18T14:08:30"})
+            _write_event(drive / ".Trashes" / "SavedClips" / "e", {"timestamp": "2026-04-18T14:08:30"})
+            for source in (drive, drive / "TeslaCam", event.parent, event):
+                with self.subTest(source=source.name):
+                    self.assertEqual([(e.folder, e.category) for e in scan_events(source)], [(event, "SentryClips")])
+
+    def test_a_copied_event_folder_gets_its_kind_from_the_reason(self):
+        with TemporaryDirectory() as temp_dir:
+            _write_event(Path(temp_dir) / "a", {"timestamp": "2026-04-18T14:08:30", "reason": "sentry_aware_accel"})
+            _write_event(Path(temp_dir) / "b", {"timestamp": "2026-04-18T15:08:30", "reason": "user_interaction_honk"})
+            self.assertEqual([e.category for e in scan_events(Path(temp_dir))], ["SentryClips", "SavedClips"])
+
+    def test_one_bad_event_file_is_reported_and_the_rest_is_listed(self):
+        with TemporaryDirectory() as temp_dir:
+            saved = Path(temp_dir) / "SavedClips"
+            contents = {
+                "damaged": b"{not valid",
+                "list": b"[]",
+                "nested": b"[" * 30_000,
+                "not text": b"\xff\xfe\x00",
+                "too large": b'{"reason": "' + b"x" * 70_000 + b'"}',
+                "byte order mark": b'\xef\xbb\xbf{"timestamp": "2026-04-18T14:08:30"}',
+                "huge number": b'{"timestamp": "2026-04-18T15:08:30", "est_lat": 1' + b"0" * 400 + b"}",
+            }
+            for name, content in contents.items():
+                (saved / name).mkdir(parents=True)
+                (saved / name / "event.json").write_bytes(content)
+            unreadable = []
+            events = scan_events(Path(temp_dir), on_unreadable=lambda path, reason: unreadable.append(path.parent.name))
+        self.assertEqual([event.folder.name for event in events], ["byte order mark", "huge number"])
+        self.assertIsNone(events[1].latitude)
+        self.assertEqual(sorted(unreadable), ["damaged", "list", "nested", "not text", "too large"])
+
     def test_resolve_event_window_centres_on_trigger(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -67,9 +105,10 @@ class ScanEventsTests(unittest.TestCase):
                 {"timestamp": "2026-04-18T14:08:30", "reason": "x"},
             )
             events = scan_events(root)
-            start, end = resolve_event_window(events, 1, pre_seconds=30.0, post_seconds=20.0)
-            self.assertEqual(start, datetime(2026, 4, 18, 14, 8, 0))
-            self.assertEqual(end, datetime(2026, 4, 18, 14, 8, 50))
+            self.assertEqual(
+                resolve_event_window(events, 1, pre_seconds=30.0, post_seconds=20.0),
+                EventWindow(datetime(2026, 4, 18, 14, 8, 30), timedelta(seconds=30), timedelta(seconds=20)),
+            )
 
     def test_resolve_event_window_rejects_out_of_range(self):
         with TemporaryDirectory() as temp_dir:
@@ -88,15 +127,10 @@ class DeliveryPresetTests(unittest.TestCase):
     Patches the encoders-text probe so the test never shells out to ffmpeg.
     """
 
-    def _choose(self, mode: str, encoders_text: str):
-        import tescam_cli.ffmpeg_tools as ft
-
-        original = ft._encoders_text
-        ft._encoders_text = lambda *_a, **_k: encoders_text
-        try:
-            return choose_encoder(Path("/usr/bin/ffmpeg"), mode, "medium")
-        finally:
-            ft._encoders_text = original
+    def _choose(self, mode: str, encoders_text: str, starts: bool = True, canvas=(2560, 1920)):
+        with patch("tescam_cli.ffmpeg_tools._encoders_text", return_value=encoders_text), \
+             patch("tescam_cli.ffmpeg_tools._encoder_starts", return_value=starts):
+            return choose_encoder(Path("/usr/bin/ffmpeg"), mode, "medium", canvas=canvas)
 
     def test_review_prefers_videotoolbox_when_available(self):
         plan = self._choose("review", "hevc_videotoolbox\nlibx265\n")
@@ -108,6 +142,17 @@ class DeliveryPresetTests(unittest.TestCase):
         plan = self._choose("review", "hevc_videotoolbox\n")
         self.assertEqual(plan.label, "hevc_review")
         self.assertIn("hevc_videotoolbox", plan.args)
+
+    def test_hardware_encoder_that_cannot_do_the_movie_is_replaced_with_a_note(self):
+        both = "hevc_videotoolbox\nlibx265\n"
+        for text, options in (("8688x3752", {"canvas": (8688, 3752)}), ("does not start", {"starts": False})):
+            with self.subTest(text):
+                plan = self._choose("review", both, **options)
+                self.assertEqual(plan.encoder_name, "libx265")
+                self.assertIn(text, plan.note)
+                with self.assertRaisesRegex(ToolResolutionError, text):
+                    self._choose("review", "hevc_videotoolbox\n", **options)
+        self.assertEqual(self._choose("review", both, canvas=(8192, 3752)).encoder_name, "hevc_videotoolbox")
 
     def test_evidence_hevc_matches_app_style_quality_mode(self):
         plan = self._choose("evidence-hevc", "libx265\n")

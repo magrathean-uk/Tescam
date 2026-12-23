@@ -4,9 +4,10 @@ These instructions are for maintainers authorised to work on Tescam under the [r
 
 ## Python CLI
 
-Use Python 3.9 or newer. The package declares no runtime Python dependencies. Install into an active virtual environment when package installation is needed:
+Use Python 3.11 or newer. Python 3.9 and 3.10 can still run the CLI, but they no longer get security fixes; hosted runs test 3.10, 3.12 and 3.14. The package declares no runtime Python dependencies. Install into an active virtual environment when package installation is needed. An editable install needs pip 21.3 or newer:
 
 ```sh
+python3 -m pip install --upgrade pip
 python3 -m pip install -e .
 ```
 
@@ -32,18 +33,19 @@ Choose the smallest existing check for the changed boundary. If a batch needs an
 | Changed app interaction | One direct check on the affected platform or one named UI test. |
 | Documentation or whitespace | `git diff --check` for unstaged edits, `git diff --cached --check` for staged work, `git diff --check origin/main...HEAD` for commits. |
 
-Integration tests require FFmpeg and FFprobe; tests with missing tools can be skipped. Real-footage tests have additional source and render opt-ins described in `tests/test_integration.py`. Check the test output before claiming that a lane passed.
+Integration tests require FFmpeg and FFprobe; without them the rendering tests are skipped and the run still ends with OK. Set `TESCAM_REQUIRE_FFMPEG=1` for a run that is meant to cover rendering: `tests.test_required_tools` then fails when FFmpeg, FFprobe, `libx264` or `libx265` is missing. The hosted Linux run sets it. Real-footage tests read only the folder named in `TESCAM_REAL_FOOTAGE_SOURCE`; rendering has a further opt-in described in `tests/test_integration.py`. Check the test output before claiming that a lane passed.
 
 There is no dedicated lint, formatter or Python typecheck configuration. Use the existing checks instead of inventing a canonical lint command.
 
-Shared changes must update [the domain contract](../architecture/domain-contract.md), fixtures in `fixtures/domain/cases/`, and Python and Swift coverage. Regenerate fixture expectations with:
+Shared changes must update [the domain contract](../architecture/domain-contract.md), fixtures in `fixtures/domain/cases/`, and Python and Swift coverage. Show the differences first, then store them:
 
 ```sh
 PYTHONPATH=. python3 script/regen_fixtures.py
+PYTHONPATH=. python3 script/regen_fixtures.py --write
 python3 -m unittest tests.test_domain_contract
 ```
 
-Inspect the resulting fixture changes. Fixture parity, native tests and a successful build do not establish ordinary-user or device acceptance.
+The script stores whatever the Python code gives, so check each difference against the contract before `--write`. Fixture parity, native tests and a successful build do not establish ordinary-user or device acceptance.
 
 ## Native app
 
@@ -56,13 +58,15 @@ TESCAM_NO_SIGNING=1 script/build_and_run.sh
 
 `TESCAM_NO_SIGNING=1` turns signing off with the same build settings as the native workflow. Leave it out to sign with the project's team. An unsigned build has no sandbox entitlements, so it does not establish signed-app behaviour.
 
-Both native scripts source `TESCAM_BUILD_ENV` when set, and stop if that file does not exist. Otherwise they source a `build-env.sh` from the maintainers' own locations when one exists. Build output goes to `TESCAM_DERIVED_DATA`, then a folder inside `XCODE_DERIVED_DATA_PATH`, then a folder inside `build/`, which Git ignores.
+Both native scripts source `TESCAM_BUILD_ENV` when set, and stop if that file does not exist. Otherwise they source `.cache/build-env.sh` in the checkout when it exists; Git ignores that folder. Build output goes to `TESCAM_DERIVED_DATA`, then a folder inside `XCODE_DERIVED_DATA_PATH`, then a folder inside `build/`, which Git ignores.
 
 The test script invokes Xcode once and defaults to `TescamTests`. Supply a selector to run only a test or target. For example, `script/test_native.sh TescamUITests/TescamUITests/testSampleMacEventBrowserNavigates` runs the named Mac interaction test. The run script stops an existing Tescam process, builds the macOS app and launches it.
 
 The project contains `Tescam` and `Tescam iPad` schemes. The local scripts above target macOS. For mobile UI boundaries and source registration, see [the iOS/iPadOS guide](../architecture/ios-ipados-app.md).
 
-Native export is the app's shipping export path. Keep export plans, preflight, preview layouts and camera controls aligned. The 4-camera grid has two columns and two rows; the 6-camera grid has three columns and two rows. Missing cameras use black placeholders.
+Native export is the app's shipping export path. Keep export plans, preflight, preview layouts and camera controls aligned. The 4-camera grid has two columns and two rows; the 6-camera grid has three columns and two rows. The cameras of the selected range choose the grid. Missing cameras use black placeholders.
+
+After a change to scrubbing or to the preview's frame cache, compare the numbers before and after on a Mac: build the app once, make six synthetic clips with `script/measure_scrub.sh --make <new folder outside Git>`, then run `TESCAM_PRODUCTS=<DerivedData>/Build/Products/Debug script/measure_scrub.sh <folder>`. It drags a playhead across all six and prints the pending decodes, the time spent on the main thread, the memory held and how long the final picture took. `TESCAM_HARNESS_RENDERER` measures another version of `MetalRenderer.swift` against the same sources.
 
 ## Debugging and acceptance
 
@@ -70,7 +74,7 @@ Native export is the app's shipping export path. Keep export plans, preflight, p
 
 App Store sets use synthetic road footage, never real recordings: `python3 script/make_store_demo_footage.py <new folder outside Git>` draws six camera views of an empty three-lane road with FFmpeg (no people, plates, places or brands). Capture the five scenes with `TESCAM_DEBUG_SOURCE` pointing at that folder and `TESCAM_SCREENSHOT_SCENE` set, as opaque PNGs into `marketing/screenshots/raw/{iphone,ipad,mac}`: the iPhone 17 Pro Max simulator gives 1320x2868 and the iPad Pro 13-inch 2064x2752, with the footage copied into the app's Documents folder. On the Mac, build Debug with `CODE_SIGN_ENTITLEMENTS= ENABLE_APP_SANDBOX=NO` so the capture build can read the folder, launch it with `-AppleAccentColor 4 -AppleAquaColorVariant 1` so a Graphite system accent still renders the active window in colour, and take the window by its ID with `screencapture -o -l`, so other windows on the screen never enter the image. Then frame and check them with the shared `asc-screens` tool: `asc-screens --config marketing/screenshots/asc-screens.json` and `asc-screens --check marketing/screenshots/asc_out/en-GB/<family>`. Captions live in `marketing/screenshots/copy.json` and name no third-party brand.
 
-Debug builds accept `TESCAM_DEBUG_SOURCE` for a local source folder. `TESCAM_UI_TEST_MODE=blank` exercises onboarding; `TESCAM_UI_TEST_MODE=sample` supplies the sample timeline. Keep diagnostics local and use the app's Show Log action after a failed or cancelled export.
+Debug builds accept `TESCAM_DEBUG_SOURCE` for a local source folder. `TESCAM_UI_TEST_MODE=blank` exercises onboarding; `TESCAM_UI_TEST_MODE=sample` supplies the sample timeline. Keep diagnostics local. After a failed or cancelled export read the export log: on the Mac in View > Application Logs, where **Reveal Export Log** shows the file in Finder; on iPhone and iPad under Support > Export Log, in the source menu and on the start screen, where it can be shared. The file is `Tescam/native-export.log` in the app's caches folder and holds the last export only.
 
 For moving, shareable acceptance footage, install FFmpeg with `libx264` and run:
 
@@ -84,7 +88,11 @@ For playback, layout or export changes, verify the affected step with representa
 
 ## Existing CI
 
-The Python workflow runs the full unittest suite on Python 3.10 and 3.12 after installing FFmpeg and the package. The native workflow builds on `macos-26` with signing disabled and runs `TescamTests`. It does not run the local UI test lane.
+The Python workflow runs the full unittest suite on Linux with Python 3.10, 3.12 and 3.14 after installing FFmpeg and the package. On macOS and Windows it runs only the quick modules for publishing a movie, scanning and the shared rules, without FFmpeg, and starts the launcher once with `--help`. Rendering on those two systems is not tested.
+
+The native workflow runs `TescamTests` on `macos-26` with signing disabled, tests the telemetry parser package, and builds the iPhone and iPad app in Release. It names its Xcode version in `DEVELOPER_DIR`. When the unit tests fail, the run keeps their result bundle for 14 days as `TescamTests-xcresult`. It does not run the UI tests. Those cover the Mac app only; no automated test runs the iPhone and iPad app.
+
+Dependabot proposes updates for the workflow actions and the Python build tools once a month. It does not cover the Swift packages, see [Releases](#releases).
 
 These descriptions refer to [.github/workflows/python-tests.yml](../../.github/workflows/python-tests.yml) and [.github/workflows/native-tests.yml](../../.github/workflows/native-tests.yml). Do not treat a workflow description as evidence of a current green run.
 
@@ -94,6 +102,28 @@ Keep release records in [docs/development/](.). Compare the Xcode project's vers
 
 Signing, uploads, publication and production access require their existing authority. Keep platform bundle identifiers, screenshots and App Store Connect operations separate. Do not replace owner holds with historical instructions.
 
+Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs still use Xcode 26.6, so run `script/test_native.sh` once with the release Xcode for each version and note the result in the release record. Move `DEVELOPER_DIR` in the native workflow to the release Xcode once the hosted image has it.
+
+The version of sentry-cocoa that the apps contain is recorded in `Tescam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. To raise it, choose File > Packages > Update to Latest Package Versions in Xcode, read the changes of the new version, and commit the file on its own.
+
+1. Merge the version, the build number and the `CHANGELOG.md` heading `## <version> (build <build>)` to `main`, and wait for both workflows to finish.
+2. `script/release.sh check` stops unless the tree is clean, the commit is on `main`, both workflows are green for exactly this commit, the changelog names the version, the package versions are tracked and the release Xcode is selected.
+3. `script/release.sh archive` repeats the check, then archives and exports both apps into `build/release/<version>-<build>/` with `script/ExportOptions.plist`. It uploads nothing.
+4. With approval, upload the two exported packages and submit them. For an update, choose the phased release in App Store Connect. For a change that touches exports, times or stored settings, also choose the manual release, so that approval alone does not publish it.
+5. `script/release.sh finish` sends the crash symbols of both archives and creates the tag locally. Pushing the tag is a separate, approved step.
+6. Update the release record. One day after the version is available, look at the new crash groups of the iPhone and iPad app and at the Mac crashes in Xcode's Organizer. The Mac app cannot send crash reports itself, because it has no network access. The person who submitted the version does this.
+
+### When a released version is bad
+
+The App Store cannot return people to an older version. Stop the spread first, then ship a higher version.
+
+- **Not released yet:** remove the version from review in App Store Connect, or do not release it if it is approved and waits for a manual release.
+- **Phased release running:** pause it on the version's page. A pause can last 30 days in total. It stops only automatic updates: anybody can still get the version from the App Store page. A phased release reaches all automatic updates after seven days.
+- **Wrong times or pictures in exports, lost files, or a crash at launch:** take the app off sale under Pricing and Availability until the corrected version is approved. People who already have the app keep it.
+- **Corrected version:** find the last good tag, compare it with `git diff <tag> -- Tescam Packages tescam_cli`, and take the bad change back on `main`. Raise the version and the build number; both must be higher than in the bad version. The corrected version must read settings and folder bookmarks that the bad one wrote. Then follow the steps above.
+- **Faster review:** after submitting, ask Apple for an [expedited review](https://developer.apple.com/contact/app-store/?topic=expedite) and name the fault and how to reproduce it.
+- **People who used the bad version:** if exports can be wrong, say in What's New which versions and exports are affected and that they should be made again from the original recordings.
+
 ## Optional local hook
 
-`script/pre-commit.example.sh` (repository root) offers a Python test lane, staged whitespace check and a DerivedData cache tripwire. Hook installation is opt-in. It does not replace the native lane and is not installed automatically by the project.
+`script/pre-commit.example.sh` runs the Python tests and a whitespace check of the staged changes. Hook installation is opt-in. It does not replace the native lane and is not installed automatically by the project.

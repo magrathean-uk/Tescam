@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.12']
+        python-version: ['3.10', '3.12', '3.14']
     steps:
       - uses: actions/checkout@v7
 
@@ -41,5 +41,51 @@ jobs:
       - name: Install package
         run: pip install -e .
 
+      # With the variable set, a missing tool fails the run instead of skipping the rendering tests.
       - name: Run unittest suite
+        env:
+          TESCAM_REQUIRE_FFMPEG: '1'
         run: python -m unittest discover tests
+
+  # Publishing a movie, running other programs and reading folders differ between
+  # systems, so the modules that cover them also run on macOS and Windows. Rendering
+  # is tested on Linux only.
+  other-systems:
+    name: quick modules (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      # Windows has no time zone database of its own that Python can read.
+      - name: Install the time zones for the tests
+        if: runner.os == 'Windows'
+        run: python -m pip install tzdata
+
+      - name: Run the quick modules
+        run: >-
+          python -m unittest
+          tests.test_process_and_output_safety
+          tests.test_scanner
+          tests.test_scanner_security
+          tests.test_domain_contract
+          tests.test_layouts
+          tests.test_timing
+
+      - name: Start the launcher
+        if: runner.os != 'Windows'
+        run: ./tescam-cli --help
+
+      - name: Start the Windows launcher
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call tescam-cli.bat --help

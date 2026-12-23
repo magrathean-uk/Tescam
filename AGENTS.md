@@ -11,8 +11,8 @@ Tescam reads multi-camera dashcam footage. The SwiftUI app for macOS, iPhone and
 - `tescam_cli/` and `tests/`: the CLI and its tests. `tescam-cli`, `tescam.py`, `tescam.sh` and `tescam-cli.bat` all start the same module.
 - `docs/architecture/domain-contract.md` and `fixtures/domain/`: the rules both implementations follow, and the cases that pin them.
 - `fuzz/`: the fuzzing harness for the telemetry parser, with its seeds and recorded crashes.
-- `script/`: generators for synthetic footage, measurement harnesses and build wrappers. `scripts/` uploads the crash symbols of a release and `tools/` holds the overlay generator.
-- `marketing/`: App Store screenshots and previews with their sources. `_legacy/`: reference only; nothing shipped may use it.
+- `script/`: generators for synthetic footage, measurement harnesses, build wrappers and the release steps (`release.sh`).
+- `marketing/`: App Store screenshots and previews with their sources. `branding/`: the icon master.
 
 ## Commands
 
@@ -22,14 +22,14 @@ Run them from the repository root.
 - Shared rules, in seconds: `python3 -m unittest tests.test_domain_contract`. Frame rate, the end of a camera and picture size and colour have their own modules: `tests.test_frame_rate`, `tests.test_export_endpoints` and `tests.test_orientation_colour` (these render, so they need FFmpeg).
 - After any change to Swift source, a property list or the project file: `python3 -m unittest tests.test_codebase_invariants`. It reads the source as text, takes seconds, needs neither Xcode nor FFmpeg, and hosted runs apply it to every change.
 - One Python module: `python3 -m unittest tests.test_scanner`
-- The whole Python suite: `python3 -m unittest discover tests`. Tests that need FFmpeg are skipped without it, so read the skip count before you call it a pass.
+- The whole Python suite: `python3 -m unittest discover tests`. Tests that need FFmpeg are skipped without it, so read the skip count before you call it a pass, or set `TESCAM_REQUIRE_FFMPEG=1` to make a missing FFmpeg fail.
 - Native tests: `TESCAM_NO_SIGNING=1 script/test_native.sh`, with the same build settings as CI. Name a suite or a test for a small change, for example `script/test_native.sh TescamTests/TrimAlignmentTests`.
 - The telemetry parser alone, on macOS or Linux: `swift test --package-path Packages/TescamTelemetry`.
 - iPhone and iPad, compile only: `xcodebuild -project Tescam.xcodeproj -scheme 'Tescam iPad' -derivedDataPath build -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`. CI only compiles this target, and it has no tests of its own.
-- After a change to the shared rules: `PYTHONPATH=. python3 script/regen_fixtures.py`, then read the fixture diff before you accept it. Without the path the script stops on a clean checkout, or uses an installed copy of the package instead of this one.
+- After a change to the shared rules: `PYTHONPATH=. python3 script/regen_fixtures.py` shows what differs from the fixtures. Check it against the contract, then store it with `--write`. Without the path the script stops on a clean checkout, or uses an installed copy of the package instead of this one.
 - There is no linter or formatter. `git diff --check origin/main...HEAD` checks committed work for whitespace errors and `git diff --cached --check` staged work; plain `git diff --check` sees only unstaged edits.
 
-Do not run `script/build_and_run.sh` while someone is using the app: it stops every running copy first. Do not run the Ruby scripts in `script/`: they are finished one-off migrations that rewrite the Xcode project in place.
+Do not run `script/build_and_run.sh` while someone is using the app: it stops every running copy first.
 
 ## What must stay true
 
@@ -40,7 +40,7 @@ Do not run `script/build_and_run.sh` while someone is using the app: it stops ev
 - An unfinished export never looks finished. Publish the movie only when it is complete, and the evidence manifest after everything it describes.
 - Telemetry carries its status. A missing value stays missing and is never shown as zero; a stale or estimated one says so.
 - Clips are untrusted input. Check every size and offset read from a file, and return an error instead of trapping.
-- Location leaves the app only when the user asks for it: the engraved telemetry and the evidence files stay off by default. System logs and usage events carry no path, file name, time of recording or position; the export log, which does, stays on the device.
+- Location leaves the app only when the user asks for it: the engraved telemetry and the evidence files stay off by default. System logs and usage events carry no path, file name, time of recording or position; the export log, which does, stays on the device unless the user shares it.
 - The app keeps the manual codec choice and the telemetry switch.
 - Everything shipped must be compatible with GPL-3.0-only. Keep licences with the resources they cover. Use no other company's marks in names, subtitles or promotional text.
 
@@ -52,14 +52,14 @@ Use generated clips with known timestamps. `python3 script/make_incident_sample.
 
 Building and testing do not authorise any of these; ask first and name the action:
 
-- signing, uploading or submitting a build, and any change in App Store Connect;
+- signing (`script/release.sh archive` does), uploading or submitting a build, and any change in App Store Connect;
 - tags, GitHub releases, merges to `main` and symbol uploads;
 - a change to entitlements, the privacy manifest, network behaviour or what usage events carry, because the published privacy statements depend on them.
 
 ## Where decisions and state live
 
 - Version and build number: the Xcode project. Released changes: `CHANGELOG.md`.
-- Release record: `docs/development/current-asc-platform-version.md`. It is a snapshot, not a live App Store query.
+- Release record: `docs/development/current-asc-platform-version.md`. It is a snapshot, not a live App Store query. Release steps and what to do when a version is bad: `docs/development/runbook.md`.
 - Behaviour shared by both implementations: the domain contract. Evidence file format: `docs/architecture/evidence-files.md`. Mobile layout: `docs/architecture/ios-ipados-app.md`.
 - Open work: GitHub issues.
 

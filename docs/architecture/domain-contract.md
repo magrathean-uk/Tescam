@@ -1,6 +1,6 @@
 # Tescam Domain Contract
 
-This contract pins the behavior that must stay aligned between the native macOS app and the Python CLI. The app remains the shipping macOS export path. The CLI remains portable and dependency-light.
+This contract pins the behavior that must stay aligned between the native app (macOS, iPhone and iPad) and the Python CLI. The app remains the shipping export path on those platforms. The CLI remains portable and dependency-light.
 
 ## Camera vocabulary
 
@@ -20,15 +20,32 @@ Source inputs are treated as untrusted media trees. Recursive scans consider reg
 YYYY-MM-DD_HH-MM-SS-CAMERA.(mp4|mov)
 ```
 
-The timestamp is parsed with `yyyy-MM-dd_HH-mm-ss` / `%Y-%m-%d_%H-%M-%S` in the local timezone used by the process. The `CAMERA` token is normalized using the rules in **Camera vocabulary** above. Files with malformed timestamps, unknown camera tokens, unsupported extensions, or hidden path components are ignored. Hidden path components are any relative path segment beginning with `.`.
+The timestamp is parsed with `yyyy-MM-dd_HH-mm-ss` / `%Y-%m-%d_%H-%M-%S`; **Recording time** below says which instant it means. The `CAMERA` token is normalized using the rules in **Camera vocabulary** above. Files with unsupported extensions, hidden path components or other names are ignored. Hidden path components are any relative path segment beginning with `.`. A video whose name has the form above but an impossible date or an unknown camera is left out and counted (`rejected_name_count`).
+
+A folder or file that cannot be read does not stop the scan. It is reported with the reason (in the app's coverage list and log, on the command line's standard error) and counted (`unreadable_item_count`). As long as there is one, the app does not call missing time "not recorded", because it may be recorded there.
+
+A file is listed once, also when one chosen source lies inside another.
+
+Paths are compared byte by byte in UTF-8, in the spelling the file system returns, with `/` between the parts on every platform. Wherever this contract says "earliest path", it means this order.
+
+## Recording time
+
+A clip name holds a wall-clock time without an offset. It is read in the time zone of the process that scans, or in the zone the caller names. Order, lengths, gaps and overlaps are measured between instants, never between wall-clock times: at the change to summer time a clip at 01:59 and the next at 03:00 follow each other without a gap.
+
+- **A time that was skipped** when the clocks went forward is kept. Such a name shows that the camera did not follow the zone. Every name in the scan is then read with one fixed offset, the one in force just before the earliest skipped time found, so all times are shown exactly as in the names. The clip sets with such a name are counted (`skipped_time_count`) and the app and the command line say so.
+- **A time that came twice** when the clocks went back can mean two instants. A file last changed between the first instant and the second was written in the first pass, and one changed within the same length of time after the second instant in the second pass. A file whose date proves neither, for example after a copy, joins the pass that the other files with its timestamp prove; if they prove none or both, it counts as the second. The first pass is placed before the second, and the same timestamp in both passes makes two clip sets, not a duplicate. File dates can be wrong, so every clip set from such an hour is counted (`repeated_time_count`) and shown with the warning that its time can be an hour off.
+
+Command line only, because the app selects on its timeline: a range covers all footage recorded while the clock showed those times, and nothing else. Where one of its times lies in a repeated hour, the range is cut at the clock change into two stretches, the first pass before the second. A time in a skipped hour counts as the clock change itself. Without `--start` or `--end` the range runs from the first recording or to the last one in real time. A window around an event (`--event`) is measured in real time from the trigger; a trigger in a repeated hour gives one window for each of its two instants.
 
 ## Duplicate policy
 
 A duplicate file is a file with the same timestamp and normalized camera as another indexed file.
 
-`merge-by-time` / `mergeByTime` produces one clip set per timestamp and keeps the lexicographically earliest path for duplicate timestamp-camera pairs.
+`merge-by-time` / `mergeByTime` produces one clip set per timestamp. Of the copies of a timestamp-camera pair it keeps a readable one before one that cannot be read, then the longest, then the earliest path. Copies within 0.25 s of the longest count as equally long.
 
-`prefer-newest` / `preferNewest` produces one clip set per timestamp and keeps the file with the greatest modification time for duplicate timestamp-camera pairs. Modification-time ties fall back to the lexicographically earliest path.
+`prefer-newest` / `preferNewest` produces one clip set per timestamp. It also keeps a readable copy before one that cannot be read, then the one with the greatest modification time, then the earliest path.
+
+A copy is readable when it has a video track and a length. The app reads every clip during the scan; the command line asks FFprobe only about clips that exist more than once. The command line goes one step further: when copies differ in size, it also counts the pictures, and a copy that holds fewer than it declares counts as unreadable as long as another copy is complete. The files left out because another copy can be read are counted (`damaged_copy_count`).
 
 `keep-all` / `keepAll` keeps the first timestamp set as the primary set. If a later file has a camera that is missing from the primary set, it is added to the primary set. If a later file duplicates an existing timestamp-camera pair, it creates an additional one-camera clip set for that duplicate file.
 
@@ -36,7 +53,29 @@ Duplicate timestamp count is the number of timestamps with at least one duplicat
 
 ## Clip grouping and sort order
 
-Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. When no camera has a length, both the app and the CLI assume 60 s. The CLI scan manifest does not probe durations.
+Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. The command line takes the length of the video track, and that of the file only when the track has none; the app takes the length of the file, which sound can make longer. When no camera has a length, both the app and the CLI assume 60 s. The CLI names such sets in its plan and marks them with `duration_assumed` in the dry-run manifest.
+
+Clips are about one minute long. The CLI treats a declared length of more than 10 minutes (`MAX_CLIP_SECONDS`) as unreadable and says so, because one damaged clip would otherwise decide the length of the movie. It therefore reads no lengths of clip sets that start 10 minutes or more before the requested range.
+
+The app reads every length during the scan. The command line reads them while it plans, also for `--dry-run` and `--dry-run-json`; there is no plan without FFprobe. A clip that FFprobe gives no answer for, as opposed to one it rejects, stops the run when its clip set is in the requested range.
+
+The app reports time recorded more than once as the measured overlap of the clip sets. An overlap of up to one second is ordinary and not reported, because names hold whole seconds and a clip often lasts a little longer than its minute. The same second is the limit below which neither side reports a gap.
+
+## Selection
+
+Pinned by `fixtures/domain/selection.json`. A selected clip set carries the seconds from its own start at which the selection begins and ends in it (`trim_start`, `trim_end`). Time between clip sets that no clip covers is not in the movie, in the app as on the command line.
+
+Intentional adapter difference: the app selects on its timeline, where clip sets follow each other in the order above without gaps. The command line selects a range of clock time. The two give the same movie for the same moments unless clip sets overlap. Where they do, each second of the app's timeline belongs to one clip set, so 20 s selected are 20 s of movie; a clock range takes that range from every clip set that covers it, one after the other, so 20 s covered twice are 40 s of movie.
+
+## Events
+
+An event is a folder below the source that holds an `event.json`, found with the rules for hidden folders and links from **Clip file discovery**. `RecentClips` holds rolling footage and is not an event. The app also lists a folder directly inside `SentryClips` or `SavedClips` that holds recordings but no `event.json`. Intentional adapter difference: the app opens an event in its footage, so it lists only folders with at least one recording; the command line lists the others too. An `event.json` that is a link, is not a regular file, is larger than 64 KB or cannot be parsed gives no trigger time.
+
+- `timestamp` is the trigger time, as `YYYY-MM-DDTHH:MM:SS`, `YYYY-MM-DD_HH-MM-SS` or `YYYY-MM-DDTHH:MM`, on the same clock as the clip names. `reason`, `city` and `street` are text; `est_lat` and `est_lon` are numbers or text that holds a number.
+- An event without a trigger time stays in the list. The app opens it at the start of its first clip; the command line refuses to centre a range on it (`--event`).
+- Events with a trigger time are sorted by it. The command line puts the others last.
+
+`expected_events` in a shared case lists the folder, trigger time and reason of each recorded event. Both implementations must give these; what else a list shows is its own.
 
 ## Layout selection
 
@@ -44,15 +83,21 @@ Layouts use the canonical camera order from **Camera vocabulary**. The three pro
 
 `legacy4` / forced 4-camera uses `front, back, left_repeater, right_repeater` in a two-by-two layout.
 
-`sixcam` / forced 6-camera uses `front, back, left, right, left_pillar, right_pillar` in a two-by-three layout.
+`sixcam` / forced 6-camera uses `front, back, left side, right side, left_pillar, right_pillar` in a two-by-three layout, filled row by row. Six-camera cars write `left_repeater` and `right_repeater`, so these are the side cameras. Where the footage has `left` or `right` and not the repeater of that side, as in some older folders, that camera takes the side cell. With neither, the side cell belongs to the repeater, or to `left`/`right` when only the other one of the pair was recorded.
 
-`auto` chooses the 6-camera layout when any of `left`, `right`, `left_pillar`, or `right_pillar` are present. Otherwise it chooses the 4-camera layout.
+`auto` chooses the 6-camera layout when `left_pillar` or `right_pillar` is present, or when `left` or `right` is present without the repeater of its side. Otherwise it chooses the 4-camera layout.
 
-Layout plans expose a requested profile, expected cameras, render order, hidden cameras, canvas size, and cell rectangles. Missing expected cameras render as black placeholders. Present cameras outside the selected profile are listed as hidden cameras instead of silently changing the grid. For mixed HW3/HW4 inputs, `auto` uses the 6-camera layout and records classic repeater cameras as hidden.
+"Present" means a file in at least one of the **selected** clip sets, not anywhere in the source: a four-camera range of a library that also holds six-camera recordings gets the 4-camera layout with both repeaters. Cameras that are switched off in the app still count, so the grid does not change with the switches. The app decides the layout once, in `CameraLayoutPlan`; the movie, the export plan, the camera switches and the preview all follow it.
+
+Layout plans expose a requested profile, expected cameras, render order, hidden cameras, canvas size, and cell rectangles. Missing expected cameras render as black placeholders. Present cameras outside the selected profile are listed as hidden cameras instead of silently changing the grid. When a selection has both `left` and `left_repeater`, the repeater is shown and `left` is recorded as hidden; the right side follows the same rule.
+
+Cell sizes come from the largest width and height of each camera over all selected clips. A clip that cannot be read has no size; without any size a camera takes the largest known one, and 1280 x 960 applies only when no clip gives a size.
+
+Hardware encoders take at most 8192 pixels per side. A canvas with a longer side is scaled down as a whole: every column width and row height becomes `size * 8192 / longest side` in whole numbers, rounded down to an even one. The export plan of both implementations names the size before scaling. ProRes and the original tracks in the app have no such limit. Pinned by `fixtures/domain/canvas_limit.json`.
 
 Native preview/export can layer camera-track cuts over this base layout. A camera-track cut is a timeline second plus camera id; during native export, the latest cut at or before the render second focuses that camera full-frame. Without cuts, export uses the base grid layout above. The portable CLI does not currently apply camera-track cuts.
 
-Native export presets are intent labels over native codecs: Original passthrough, Evidence HEVC, Fast Review HEVC, Social 25 MB HEVC, Proxy HEVC, and Master ProRes. The portable CLI exposes `evidence-hevc` as the app-style default plus its existing ffmpeg adapters (`lossless`, `quality`, `review`, `share`) unless a fixture explicitly expands the shared contract. Original passthrough muxing is native-only.
+Native export presets are intent labels over native codecs: Original passthrough, Evidence HEVC, Evidence H.264, Fast Review HEVC, Social 25 MB HEVC, Proxy HEVC, and Master ProRes. The app lets people choose between Evidence HEVC (shown as H.265) and Evidence H.264. The portable CLI exposes `evidence-hevc` as the app-style default plus its existing ffmpeg adapters (`lossless`, `quality`, `review`, `share`) unless a fixture explicitly expands the shared contract. Original passthrough muxing is native-only.
 
 ## Export frame rate
 
@@ -64,15 +109,20 @@ Both renderers resolve one constant export rate for the whole movie with the sam
 - With no accepted rate the export uses 36.027 fps, the Tesla nominal rate. The app no longer falls back to 30.
 - The CLI dry-run manifest keeps `fps` and adds a `frame_rate` object (`fps`, `source` of `metadata` or `default`, `mixed`, `accepted_rates`, `ignored_sources`, `policy`). Schema version stays 1.
 
-Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path.
+Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path. The app rounds the length of the whole movie up to a whole frame, the CLI rounds it half up: 10 s at 36.027 fps are 361 frames in the app and 360 on the command line.
 
 ## Camera endpoints
 
 No renderer may show a camera's last picture indefinitely after that camera's footage ends, is absent, unreadable or fails. A camera is covered from the start of its clip to the end of its last sample plus the **normal end grace of 0.25 s** (`grace_seconds` in `fixtures/domain/end_grace.json`); beyond that its cell is black while the other cameras keep playing and the movie keeps its full duration. Warnings name the camera and the interval on the movie's clock.
 
+Start of a clip (app): when the first sample comes up to 0.25 s after the first requested time, it is shown from the start, so an ordinary offset is no black flash. A later start is black until the first sample and is reported.
+
 Normal end grace: real clip sets routinely differ per camera by tens of milliseconds (for example 60.03 s front, 59.98 s repeater), and a black frame at every clip boundary would be a visible regression. A stream that ends early therefore holds its last valid sample for 0.25 s past its own end as an ordinary sample hold, which is not reported as a gap. Past the grace the cell is black and the interval (starting at end + 0.25 s) is reported. Truncated or unreadable streams follow the same rule from the point where decoding actually stopped. A camera 0.05 s short is held to the end; one 1.0 s short is black from 0.25 s after its end.
 
-- App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`). The planner stops requesting a camera 0.25 s after its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than the 0.25 s grace) are reported in preflight and the export log; endings found while decoding (truncated media) are reported in the log after the render.
+- App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`), and never longer than a picture normally lasts in that clip. The planner stops requesting a camera 0.25 s after its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than the 0.25 s grace) are reported in preflight and the export log; losses found while decoding (truncated or damaged media, a late start, a picture that cannot be used) are reported in the log after the render, in the result of the export and, with the planned gaps, in the evidence manifest. The log gives the end of the last sample, without the grace.
+- Start of a clip (CLI): the pictures come at the time the file gives them, also when the whole file starts late. The first picture fills up to 0.25 s before it. A later start is black until the first picture and is reported, in the plan too when the index states it.
+- App, source gone: a clip that fails and is no longer on disk stops the export instead of rendering black to the end. The footage rendered before is kept as a partial movie and the result says that the recording can no longer be found. A clip that is present but damaged stays a black cell.
+- CLI holes: when the pictures of a clip stop and go on later, the camera holds the last picture for its usual length plus the grace, is black until the next picture and is reported like the other gaps. The same holds after the last picture, whatever length the file states for that picture or for the track. The CLI finds holes by the times of the stored pictures and, in a clip that logs errors, by the pictures that decode.
 - CLI tail policy (`SHORT_STREAM_TAIL_POLICY = "black-after-eof"`): each readable camera is overlaid on a black source of exactly the part duration with `overlay eof_action=pass`, after resampling to the part rate and padding the clip with `tpad=stop_mode=clone:stop_duration=0.25` (the grace). Missing or unreadable cameras are black inputs. The run prints the same warnings.
 
 ## Orientation, pixel aspect and colour
@@ -80,11 +130,11 @@ Normal end grace: real clip sets routinely differ per camera by tens of millisec
 Pinned by `fixtures/domain/presentation_size.json`, `tests/test_orientation_colour.py`, `PresentationSizeTests` and `ExportOrientationColourTests`; numbers in [orientation-colour-measurements.md](orientation-colour-measurements.md).
 
 - **Orientation is applied once.** A clip's display matrix (rotation by whole quarter turns, with or without mirroring) is applied exactly once between the stored pixels and every picture the viewer sees or the exporter writes. The stored orientation is never shown. App: the seek image (`AVAssetImageGenerator`), the playback reader and both export decoders (Metal and CPU) deliver the same upright image through `PreviewOrientation.makeReaderOutput`. CLI: FFmpeg's autorotate on each input. Original passthrough does not render: it copies the track and its transform.
-- **Pixels are square.** The displayed size is the stored size with the sample aspect ratio applied (a ratio above 1:1 widens, below 1:1 heightens), then turned by the rotation; mirroring never changes it. Both adapters apply it before fitting.
+- **Pixels are square.** The displayed size is the stored size with the sample aspect ratio applied (a ratio above 1:1 widens, below 1:1 heightens), then turned by the rotation; mirroring never changes it. Both adapters apply it before fitting. The CLI ignores a pixel shape that would make a side longer than 8192 pixels, and leaves the size of such a clip out of the layout.
 - **Planning uses the displayed size.** Cell and canvas sizes come from the displayed size of the picture, not the stored size. The CLI used the stored width and height, so a rotated clip got a cell of the wrong shape; it now probes rotation and sample aspect ratio (`presentation_dimensions`).
 - **Full-frame fit is unchanged.** Each picture is aspect-fitted into its cell without cropping, centred, with black padding; cell layout and camera order are unchanged. Captions, overlays and masks use the cell rectangle and so follow the displayed picture. No shared layout fixture changed.
 - **Output colour is limited-range BT.709 SDR.** Primaries, transfer and matrix BT.709, video range (black Y=16, white Y=235 in the file), 8-bit 4:2:0 in HEVC/H.264 and 10-bit 4:2:2 in ProRes, all tagged. Every source is converted to it from its own tags: BT.601 and full-range sources are converted, a source with no tags is taken as BT.709 (what players assume for HD). Transfer is not converted, so the policy covers SDR only; HDR (PQ/HLG) and BT.2020 sources are unsupported and unmeasured.
-- **Deliberate differences.** Native decoding of YUV to RGB uses AVFoundation and its resolution of the file's tags; the CLI converts in FFmpeg's scaler (the two agree within 3/255 on the measured patches). Native frames are composited in 8-bit BGRA (the CPU path draws in sRGB-labelled memory, which is an identity on the values); the CLI stays in YUV. ProRes output is 10-bit and reads 1 higher in luma at the top of the range. The CLI resamples with Lanczos and the native exporter with bilinear sampling (see the #37 report). The CLI output is only guaranteed correct for FFmpeg builds that behave as 9.1 does for untagged sources.
+- **Deliberate differences.** Native decoding of YUV to RGB uses AVFoundation and its resolution of the file's tags; the CLI converts in FFmpeg's scaler (the two agree within 3/255 on the measured patches). Native frames are composited in 8-bit BGRA (the CPU path draws in sRGB-labelled memory, which is an identity on the values); the CLI stays in YUV. ProRes output is 10-bit and reads 1 higher in luma at the top of the range. The CLI resamples with Lanczos and the native exporter with bilinear sampling (see the #37 report). FFmpeg releases take different matrices for a source without tags (6.1 takes BT.601), so the CLI labels such a source BT.709 before anything converts it.
 
 ## Telemetry readings (app only)
 
@@ -92,9 +142,9 @@ The preview, the native HUD and the evidence files read telemetry through one ru
 
 - Source: the clip of the first camera in the order front, back, left_repeater, right_repeater, left, right, left_pillar, right_pillar. Cameras whose clip failed to probe are used only when nothing readable remains. Dictionary order never decides.
 - Instant: a reading is looked up at the seconds from the clip's start on the source clock; the sample's date is the clip date plus the sample's own time, shown in the zone the footage was indexed in (the evidence time zone), not the device's current zone.
-- Status: `pending` (still reading), `unavailable` (no source, unreadable file, no samples), `current` (timed by the file, nearest sample within 1.0 s), `estimated` (the file had no sample timing; spacing is nominal) and `stale` (nearest sample more than 1.0 s away). Only `current` is shown without a caveat.
-- Validity: non-finite numbers are missing, never 0; a genuine 0 stays 0. A coordinate at 0,0 or out of range is "No GPS". Speed is stored in m/s by the file, shown as km/h or mph (x 0.621371).
-- Evidence files list only real samples with their own timestamps, so gaps stay visible as gaps; estimated timing is flagged per row and counted in the manifest.
+- Status: `pending` (still reading), `unavailable` (no source, no samples), `unreadable` (the app cannot read telemetry from this file: H.265 video or a damaged file), `current` (timed by the file, nearest sample within 1.0 s), `estimated` (the file has no time for this sample; spacing is nominal, one picture at 36.027 fps) and `stale` (nearest sample more than 1.0 s away). Only `current` is shown without a caveat.
+- Validity: non-finite numbers are missing, never 0; a genuine 0 stays 0. A coordinate at 0,0 or out of range is "No GPS", and a heading without a usable coordinate is missing. A gear or driver-assistance number the app does not know is "Unknown", never Park or off. Speed is stored in m/s by the file, shown as km/h or mph (x 0.621371); the first unit follows the region of the device. Acceleration is stored in m/s² and shown in g (divided by 9.80665).
+- Evidence files list only real samples with their own timestamps, so gaps stay visible as gaps; estimated timing is flagged per row and counted in the manifest, and so are readings timed after the end of their clip and clips that could not be read.
 
 ## Output naming and conflicts
 
@@ -104,7 +154,9 @@ Default CLI output names use:
 tescam_MODE_START_to_END.mp4
 ```
 
-where `START` and `END` are contract timestamps. A directory output argument receives the default filename. A non-`.mp4` CLI output path is normalized to `.mp4`.
+where `START` and `END` are contract timestamps. A directory output argument receives the default filename. A CLI output path with another movie ending (`.mov`, `.m4v`, `.mkv`, `.avi`, `.webm`, `.mpg`, `.mpeg`) gets `.mp4` instead; any other path that does not end in `.mp4` gets `.mp4` added.
+
+Intentional adapter difference: the app names the codec at the end instead of a mode, `tescam_START_to_END_evidence_hevc.mp4` for the default, and always looks for a free name: `-2`, `-3` and so on up to `-999`, then a random suffix. The policies below belong to the command line.
 
 Output conflicts are handled by policy:
 
@@ -116,7 +168,7 @@ Output conflicts are handled by policy:
 
 ## Dry-run manifest
 
-Dry-run manifests are JSON objects with `schema_version: 1`. They are intended for fixture parity checks and user-visible preflight output. They include scan summary, duplicate counts, selected range, selected clip sets, layout, dimensions, output path, duplicate policy, output conflict policy, and telemetry capability notes.
+Dry-run manifests are JSON objects with `schema_version: 1`. They are intended for fixture parity checks and user-visible preflight output. They include scan summary, duplicate counts, selected range, selected clip sets, layout, dimensions, output path, duplicate policy, output conflict policy, and telemetry capability notes. The additive `coverage` object lists the unreadable clips of the rendered cameras and black camera intervals on the movie's clock, and `tools` names the CLI and FFmpeg versions.
 
 Telemetry notes are explicit because the app and CLI intentionally differ here: the native app can burn timestamp, speed, AP, pedal/brake, steering, heading, and route overlays into exports, while the dependency-light CLI does not inspect SEI metadata or render telemetry overlays.
 
@@ -125,7 +177,7 @@ Both Swift and Python implementations must keep the fixture cases under `fixture
 ## Maintaining fixtures
 
 Fixtures under `fixtures/domain/cases/*.json` are the source of truth.
-Each fixture carries four expected blocks:
+Each fixture carries these expected blocks:
 
 - `expected_scan`; keyed by every duplicate policy
   (`merge-by-time`, `prefer-newest`, `keep-all`); locks `scan_manifest`
@@ -133,9 +185,13 @@ Each fixture carries four expected blocks:
 - `expected_layout`; keyed by every profile (`auto`, `legacy4`,
   `sixcam`); locks `layout_manifest` output for that profile
 - `expected_selection`; keyed by every duplicate policy; locks
-  `selected_sets_manifest` after running `select_clip_sets` over the
-  scanned clip-sets with a stub probe (every clip = 60 s)
-- `expected_output`; locks `apply_output_conflict_policy` against the
+  `selected_sets_manifest` after running `select_in_windows` over the
+  scanned clip-sets
+- `expected_time`; for cases with a `time_zone`: the instant at which each
+  clip set starts
+- `expected_events`; for cases with `event_files`: the recorded events
+- `expected_output`; the app's default filename for the whole case, and
+  locks `apply_output_conflict_policy` against the
   default filename derived from the fixture's natural clip range:
   the three-step `unique` cascade, the `overwrite` resolution, and the
   typed `RuntimeError` raised by the `error` policy
@@ -153,32 +209,37 @@ Authoring a new fixture only requires a minimal skeleton:
 }
 ```
 
+The files hold no media. A file is taken as a readable clip of 60 s unless it
+says otherwise with `"duration": 20.0` or `"readable": false`; `mtime` sets its
+modification time. `"time_zone": "Europe/London"` on the case sets the zone of
+the names, and `event_files` lists each `event.json` with its content.
+
 Drop it under `fixtures/domain/cases/` and run:
 
 ```bash
-python3 script/regen_fixtures.py
+PYTHONPATH=. python3 script/regen_fixtures.py
+PYTHONPATH=. python3 script/regen_fixtures.py --write
 python3 -m unittest tests.test_domain_contract
 ```
 
-`script/regen_fixtures.py` is idempotent; running it on existing
-fixtures produces no diff. Re-run it whenever the contract surfaces
-change (`scan_manifest`, `layout_manifest`, `selected_sets_manifest`,
-or `apply_output_conflict_policy`), then commit the regenerated
-fixtures.
+The first command prints what differs and changes nothing. `--write` stores
+whatever the Python code gives, right or wrong, so check every difference
+against this document before you use it. `fixtures/domain/selection.json` and the
+other files beside `cases/` are written by hand.
 
 The matching parity tests are:
 
-- `test_shared_scan_fixtures_match_python_manifest_for_all_duplicate_policies`
-- `test_shared_layout_fixtures_round_trip_through_scan_then_layout_for_all_profiles`
-- `test_shared_selection_fixtures_round_trip_through_select_clip_sets_for_all_duplicate_policies`
-- `test_shared_output_fixtures_match_apply_output_conflict_policy_for_all_policies`
+- `test_shared_cases_hold_for_the_command_line` (every block)
+- `test_shared_ranges_select_the_same_stretches` (`selection.json`)
 
-Native parity in `TescamTests/TescamTests.swift` covers these surfaces:
+`tests/test_scanner.py` pins the choice between copies and the clock-change
+rules a second time with expectations written by hand.
 
-- `sharedDomainFixturesMatchNativeScanManifestsForAllDuplicatePolicies`
-- `sharedLayoutFixturesMatchNativeLayoutPlan`
-- `sharedSelectionFixturesMatchNativeSelectionManifestForAllDuplicatePolicies`
-- `sharedOutputFixturesMatchNativeOutputContractForEveryPolicy`
+Native parity runs the app's own scan, timeline and export naming:
+
+- `DomainFixtureParityTests` (scan, start instants, selection, `selection.json`,
+  default filename and suffixes, recorded events)
+- `sharedLayoutFixturesMatchNativeLayoutPlan` in `TescamTests/TescamTests.swift`
 
 ## Implementation ownership
 

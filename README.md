@@ -26,13 +26,13 @@ and the legal notes. The [CLI guide](docs/cli.md) has requirements and options;
 lanes. Rules for contributors are in [AGENTS.md](AGENTS.md); see also
 [contributing](.github/CONTRIBUTING.md) and [support](.github/SUPPORT.md).
 
-Getting started with the CLI needs Python 3.9 or newer plus `ffmpeg` and `ffprobe` on
-`PATH`. From the repository root:
+Getting started with the CLI needs Python 3.11 or newer. Planning and rendering also need
+`ffmpeg` and `ffprobe` on `PATH`; listing events does not. From the repository root:
 
 ```sh
 ./tescam-cli
 ./tescam-cli /path/to/Tescam --list-events
-./tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o event.mp4
+./tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o ~/event.mp4
 ```
 
 For the app, install it from the App Store, or open `Tescam.xcodeproj` in Xcode and run
@@ -44,7 +44,7 @@ For the app, install it from the App Store, or open `Tescam.xcodeproj` in Xcode 
 - Tesla legacy four-camera and HW4 six-camera layouts; missing cameras show as black placeholders.
 - Timeline playback, trim range selection, duplicate resolution and codec selection.
 - Native export with optional timestamp, speed, Autopilot, pedal, steering, heading and route overlays when telemetry is present.
-- Optional evidence files with each export: a manifest with SHA-256 hashes, a telemetry CSV and a GPX track ([details](docs/architecture/evidence-files.md)).
+- Optional evidence files with each export: a manifest with SHA-256 hashes and, if you choose, a telemetry CSV and a GPX track ([details](docs/architecture/evidence-files.md)).
 - CLI modes for evidence HEVC, lossless HEVC, review and share output, with event listing, event-centred export, dry runs and JSON manifests.
 - The app sends anonymous usage counts and crash reports to Magrathean's own servers, never footage; see [Privacy](https://magrathean.uk/solutions/tescam/privacy/).
 

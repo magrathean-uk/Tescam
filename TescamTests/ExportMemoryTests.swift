@@ -113,9 +113,10 @@ struct ExportMemoryTests {
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
     // A cancel after frames were written may publish a partial movie (policy:
     // issue #28). Whatever is on disk must be reported as a partial result.
-    if FileManager.default.fileExists(atPath: fixture.outputURL.path) {
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    if let partial = leftovers.first(where: { $0.contains("partial") }) {
       #expect(job.canRevealOutput)
-      #expect(job.savedOutputURLs.contains(fixture.outputURL))
+      #expect(job.savedOutputURLs.map(\.lastPathComponent) == [partial])
       #expect(job.failureReason?.contains("partial video was saved") == true)
     } else {
       #expect(!job.canRevealOutput)
@@ -136,6 +137,21 @@ struct ExportMemoryTests {
     #expect(stats.cpuFrames > 0)
   }
 
+  /// Reading several cameras at once can stall the video decoder on clips with
+  /// irregular timing.
+  @Test func camerasAreDecodedOneAtATime() async throws {
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    let fixture = try await Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+    controller.export(request: fixture.request)
+    _ = await waitForTerminalExport(controller)
+    #expect(controller.currentJob?.phase == .completed)
+    let stats = try await stats(of: controller)
+    #expect(stats.metalFrames > 0)
+    #expect(stats.peakConcurrentDecodes == 1)
+  }
+
   @Test func retainedImagesStayBoundedByCameraCountAcrossManyClips() async throws {
     let fixture = try await Fixture.make(sets: 4, seconds: 1)
     defer { try? fixture.root.remove() }
@@ -152,7 +168,7 @@ struct ExportMemoryTests {
 
   @Test func unreadableSourceKeepsGridOnGPUAndIsReportedOnce() async throws {
     guard MTLCreateSystemDefaultDevice() != nil else { return }
-    let fixture = try await Fixture.make(sets: 1, seconds: 1, corrupt: .left)
+    let fixture = try await Fixture.make(sets: 1, seconds: 1, corrupt: .left_repeater)
     defer { try? fixture.root.remove() }
     let controller = NativeExportController()
     controller.export(request: fixture.request)

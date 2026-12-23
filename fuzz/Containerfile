@@ -1,14 +1,14 @@
-# Build image for the Tescam fuzz targets on aarch64 (AIRR Isambard-AI, Grace Neoverse-V2) or x86_64.
+# Build image for the Tescam fuzz targets on aarch64 or x86_64.
 # swift.org's official multi-arch image swift:6.4.3-noble (Ubuntu 24.04) resolves to linux/arm64 or linux/amd64
-# and ships the libFuzzer and ASan runtimes under /usr/lib/clang/*/lib/linux. The same release is what hostman-build.sh
-# installs on hm-build-2 (x86_64). Nothing here is Tescam specific beyond python3 for the seed and replay scripts.
+# and ships the libFuzzer and ASan runtimes under /usr/lib/clang/*/lib/linux. The same release is what fuzz/build.sh
+# installs on a host without Swift. Nothing here is Tescam specific beyond python3 for the seed and replay scripts.
 #
 #   docker/podman:  podman build -f fuzz/Containerfile -t tescam-fuzz .          (add --platform linux/arm64 to cross-build)
 #   apptainer:      apptainer build tescam-fuzz.sif fuzz/apptainer.def           (same contents, no Docker daemon needed)
 #
 # The image holds tools only; sources and outputs are bind-mounted so one image serves every campaign segment:
 #   apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" tescam-fuzz.sif \
-#       env FZ=/fz HOSTMAN_JOBS=16 bash /src/fuzz/hostman-build.sh             # no network needed: no remote dependencies
+#       env FZ=/fz FUZZ_JOBS=8 bash /src/fuzz/build.sh             # no network needed: no remote dependencies
 #   apptainer exec --bind "$SRC:/src" --bind "$FZ:/fz" tescam-fuzz.sif \
 #       taskset -c 0-3 /fz/bin/mp4_telemetry -max_len=65536 -timeout=10 -rss_limit_mb=2048 \
 #       -dict=/src/fuzz/dicts/mp4_telemetry.dict /fz/corpus/mp4_telemetry /src/fuzz/seeds/mp4_telemetry

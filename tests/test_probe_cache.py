@@ -1,9 +1,16 @@
+from contextlib import redirect_stderr
+from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
 import unittest
+from unittest.mock import patch
 
+from tescam_cli.ffmpeg_tools import MediaProbe
+from tescam_cli.models import Dimensions
 from tescam_cli.probe_cache import RunProbeCache
+from tescam_cli.process_tools import LimitedProcessResult
 
 
 class ProbeCacheTests(unittest.TestCase):
@@ -66,6 +73,69 @@ class ProbeCacheTests(unittest.TestCase):
             self.assertEqual(cache.get_or_compute(ffprobe, media, "duration", compute), 1)
             self.assertEqual(cache.get_or_compute(ffprobe, media, "dimensions", compute), 2)
             self.assertEqual(calls, 2)
+
+
+class ClipMetadataTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.clip = Path(temp.name) / "clip.mp4"
+        self.clip.write_bytes(b"a")
+        self.ffprobe = Path(temp.name) / "ffprobe"
+        self.answer = {}
+        self.exit_code = 0
+        self.calls = 0
+        patcher = patch("tescam_cli.ffmpeg_tools.run_limited_process", side_effect=self.run_ffprobe)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_ffprobe(self, args, **_options):
+        self.calls += 1
+        return LimitedProcessResult(tuple(args), self.exit_code, json.dumps(self.answer), "", False, False)
+
+    @staticmethod
+    def video(duration="60.0", **stream):
+        values = {"codec_type": "video", "width": 1280, "height": 960, "avg_frame_rate": "36/1"}
+        return {"format": {"duration": duration}, "streams": [{**values, **stream}]}
+
+    def ask(self, probe):
+        return (
+            probe.duration(self.ffprobe, self.clip), probe.dimensions(self.ffprobe, self.clip),
+            probe.fps_metadata(self.ffprobe, self.clip), probe.has_video_stream(self.ffprobe, self.clip),
+        )
+
+    def test_one_question_per_clip_until_the_clip_changes(self):
+        self.answer = self.video()
+        probe = MediaProbe()
+        self.assertEqual(self.ask(probe), (60.0, Dimensions(1280, 960), 36.0, True))
+        self.assertEqual(self.calls, 1)
+        self.answer = self.video(duration="20.0")
+        self.clip.write_bytes(b"longer")
+        self.assertEqual(self.ask(probe)[0], 20.0)
+        self.assertEqual(self.calls, 2)
+
+    def test_a_refused_clip_is_asked_again(self):
+        self.exit_code = 1
+        probe = MediaProbe()
+        self.assertEqual(self.ask(probe), (None, None, None, False))
+        self.exit_code, self.answer = 0, self.video()
+        self.assertEqual(self.ask(probe), (60.0, Dimensions(1280, 960), 36.0, True))
+
+    def test_a_length_or_shape_that_no_clip_has_is_left_out_with_a_warning(self):
+        cases = {
+            "a length of 8000000 s": (self.video(duration="8000000"), (None, Dimensions(1280, 960))),
+            "a picture of 128000x960": (self.video(sample_aspect_ratio="100:1"), (60.0, None)),
+        }
+        for text, (answer, expected) in cases.items():
+            with self.subTest(text):
+                self.answer = answer
+                stderr = StringIO()
+                with redirect_stderr(stderr):
+                    duration, size, rate, readable = self.ask(MediaProbe())
+                self.assertEqual((duration, size), expected)
+                self.assertEqual((rate, readable), (36.0, True))
+                self.assertEqual(stderr.getvalue().count(text), 1)
+                self.assertIn(str(self.clip), stderr.getvalue())
 
 
 if __name__ == "__main__":

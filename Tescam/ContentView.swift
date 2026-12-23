@@ -40,7 +40,7 @@ struct ContentView: View {
       } message: {
         Text(state.errorMessage)
       }
-      .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTarget, perform: handleFileDrop(providers:))
+      .onDrop(of: PlatformFileAccess.droppedSourceTypes.map(\.identifier), isTargeted: $isDropTarget, perform: handleFileDrop(providers:))
       .overlay {
         if isDropTarget && !state.exporter.isExporting { DropTargetOverlay() }
       }
@@ -79,29 +79,10 @@ struct ContentView: View {
   private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
     isDropTarget = false
     guard !state.exporter.isExporting else { return false }
-    let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+    let fileProviders = providers.filter { PlatformFileAccess.canOpenDroppedItem($0) }
     guard !fileProviders.isEmpty, let selection = state.reserveSourceSelection() else { return false }
-
-    let group = DispatchGroup()
-    let lock = NSLock()
-    var urls: [URL] = []
-
-    for provider in fileProviders {
-      group.enter()
-      provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
-        defer { group.leave() }
-        guard let data,
-              let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let url = URL(string: raw),
-              url.isFileURL else { return }
-        lock.lock()
-        urls.append(url)
-        lock.unlock()
-      }
-    }
-
-    group.notify(queue: .main) {
-      state.ingestDroppedURLs(urls, selection: selection)
+    PlatformFileAccess.loadDroppedSources(fileProviders) { urls, unavailableNames in
+      state.ingestDroppedURLs(urls, selection: selection, unavailableNames: unavailableNames)
     }
     return true
   }
@@ -147,7 +128,7 @@ private struct MacContentView: View {
 
       Group {
         if state.isIndexing && state.clipSets.isEmpty {
-          IndexingScreen(state: state)
+          IndexingScreen(state: state, scan: state.scanStatus)
         } else if state.clipSets.isEmpty {
           OnboardingScreen(state: state)
         } else {
@@ -157,7 +138,7 @@ private struct MacContentView: View {
       .disabled(state.exporter.isExporting)
       .safeAreaInset(edge: .top, spacing: 0) { LoadedSourceNotices(state: state) }
     }
-    .frame(minWidth: 1100, minHeight: 760)
+    .frame(minWidth: MacWindowGeometry.minimumSize.width, minHeight: MacWindowGeometry.minimumSize.height)
     .exportStatusSheet(state: state)
   }
 
@@ -177,15 +158,20 @@ private struct MacContentView: View {
 private struct IOSContentView: View {
   @ObservedObject var state: AppState
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
+  /// What the user last chose for this orientation; nil follows the orientation.
+  @State private var fullScreenChoice: Bool?
 
   var body: some View {
     // The outer reader sits outside the navigation stack, so its size plus insets
     // is the whole window whether or not the navigation bar is showing. The
     // arrangement is decided from that, so hiding the bar cannot flip the choice.
     GeometryReader { window in
-      let arrangement = arrangement(in: window)
       NavigationStack {
-        loadedContainer(arrangement: arrangement)
+        loadedContainer(
+          decision: decision(in: window),
+          keyboardOverlap: IOSWorkspaceSizing.keyboardOverlap(bottomInset: window.safeAreaInsets.bottom)
+        )
       }
       .exportStatusSheet(state: state)
     }
@@ -196,7 +182,7 @@ private struct IOSContentView: View {
   }
 
   /// Stacked or side column, by the fitted picture each leaves; see `IOSWorkspaceSizing`.
-  private func arrangement(in window: GeometryProxy) -> IOSWorkspaceSizing.Arrangement {
+  private func decision(in window: GeometryProxy) -> IOSWorkspaceSizing.Decision {
     let insets = window.safeAreaInsets
     return IOSWorkspaceSizing.decide(
       window: CGSize(
@@ -206,23 +192,24 @@ private struct IOSContentView: View {
       safeInsets: IOSWorkspaceSizing.Insets(
         top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing
       ),
-      canvasAspect: canvasAspect,
+      canvasAspect: state.gridCanvasAspect,
       pagePadding: pagePadding
-    ).arrangement
+    )
   }
 
-  private var canvasAspect: CGFloat { state.previewCanvasAspect }
+  /// A phone held sideways shows the picture alone until the controls are asked for.
+  private var prefersFullScreen: Bool { fullScreenChoice ?? (verticalSizeClass == .compact) }
 
-  private func loadedContainer(arrangement: IOSWorkspaceSizing.Arrangement) -> some View {
+  private func loadedContainer(decision: IOSWorkspaceSizing.Decision, keyboardOverlap: CGFloat) -> some View {
     GeometryReader { proxy in
       // `proxy` (no ignoresSafeArea) is already the usable size, below the
       // navigation bar and clear of the Dynamic Island. Hand it straight to the
       // workspace and let the scene background bleed behind via `.background()`'s
       // own ignoresSafeArea.
-      let isWide = arrangement.isSideColumn
+      let hidesNavigationBar = decision.arrangement.isSideColumn || prefersFullScreen
       Group {
         if state.isIndexing && state.clipSets.isEmpty {
-          IndexingScreen(state: state)
+          IndexingScreen(state: state, scan: state.scanStatus)
         } else if state.clipSets.isEmpty {
           OnboardingScreen(state: state)
         } else {
@@ -230,19 +217,21 @@ private struct IOSContentView: View {
             state: state,
             playback: state.playback,
             playbackUI: state.playbackUI,
-            size: proxy.size,
-            arrangement: arrangement,
-            canvasAspect: canvasAspect,
-            horizontalSizeClass: horizontalSizeClass
+            // The keyboard covers the controls; it does not shrink the picture.
+            size: CGSize(width: proxy.size.width, height: proxy.size.height + keyboardOverlap),
+            decision: decision,
+            canvasAspect: state.previewCanvasAspect,
+            horizontalSizeClass: horizontalSizeClass,
+            prefersFullScreen: prefersFullScreen,
+            fullScreenChoice: $fullScreenChoice
           )
         }
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
-      .safeAreaInset(edge: .top, spacing: 0) { LoadedSourceNotices(state: state) }
       .disabled(state.exporter.isExporting)
-      // The wide workspace gives the footage grid the whole height; the portrait
-      // workspace and the empty states carry the system navigation bar.
-      .toolbarVisibility(isWide && showsWorkspace ? .hidden : .automatic, for: .navigationBar)
+      // The wide workspace and the full-screen picture take the whole height; the
+      // portrait workspace and the empty states carry the system navigation bar.
+      .toolbarVisibility(hidesNavigationBar && showsWorkspace ? .hidden : .automatic, for: .navigationBar)
     }
     .background(TescamSceneBackground())
     .navigationTitle("Tescam")
@@ -261,36 +250,52 @@ private struct IOSContentView: View {
   }
 }
 
-/// The single adaptive iOS/iPadOS workspace over the shared core. In a compact
-/// (portrait) width the player and transport stay on top and the controls scroll
-/// in a grouped form below, with the export button in a bottom bar above the home
-/// indicator. In a wide (landscape / iPad) width it splits into a filling player
-/// on the left and a control column on the right. Safe areas are handled by the
-/// parent and the system containers: no manual inset math lives here.
+/// The single adaptive iOS/iPadOS workspace over the shared core. In the stacked
+/// arrangement the player and transport stay on top and the controls scroll in a
+/// grouped form below, with the export button in a bottom bar above the home
+/// indicator. In the side arrangement a filling player stands on the left and the
+/// same form is the control column on the right. Either way the picture can take
+/// the whole screen. Safe areas are handled by the parent and the system
+/// containers: no manual inset math lives here.
 private struct IOSWorkspace: View {
   @ObservedObject var state: AppState
   @ObservedObject var playback: MultiCamPlaybackController
   @ObservedObject var playbackUI: PlaybackUIState
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
   let size: CGSize
-  let arrangement: IOSWorkspaceSizing.Arrangement
+  let decision: IOSWorkspaceSizing.Decision
   let canvasAspect: CGFloat
   let horizontalSizeClass: UserInterfaceSizeClass?
+  let prefersFullScreen: Bool
+  @Binding var fullScreenChoice: Bool?
+  @State private var showsFullScreenControls = true
+  @State private var isScrubbing = false
   @State private var trimStartInput = ""
   @State private var trimEndInput = ""
   @FocusState private var focusedTrimField: TrimField?
   @State private var lastFocusedTrimField: TrimField?
   @AccessibilityFocusState private var exportActionFocused: Bool
 
-  private var isWide: Bool { arrangement.isSideColumn }
+  private var isWide: Bool { decision.arrangement.isSideColumn }
+
+  /// Never over a time that is being typed.
+  private var isFullScreen: Bool { prefersFullScreen && focusedTrimField == nil }
+
+  /// A keyboard leaves room for little more than the field on a phone held
+  /// sideways, and the stacked picture never fits above it.
+  private var pinnedControlsStepAside: Bool {
+    focusedTrimField != nil && (!isWide || verticalSizeClass == .compact)
+  }
 
   var body: some View {
     Group {
-      if isWide {
-        wideBody
-      } else {
-        compactBody
-      }
+      workspace
+        .accessibilityHidden(isFullScreen)
+        .overlay {
+          if isFullScreen { fullScreenPlayer }
+        }
     }
     .accessibilityIdentifier("loaded-screen")
     // The navigation bar carries the source menu and the events button; the wide
@@ -299,6 +304,11 @@ private struct IOSWorkspace: View {
       if !isWide {
         ToolbarItem(placement: .topBarLeading) { SourceMenuButton(state: state) }
         ToolbarItem(placement: .topBarTrailing) { eventsButton }
+      }
+      ToolbarItemGroup(placement: .keyboard) {
+        Spacer()
+        Button("Done") { focusedTrimField = nil }
+          .accessibilityIdentifier("finish-time-entry")
       }
     }
     .sheet(isPresented: $state.isEventBrowserPresented) {
@@ -322,59 +332,243 @@ private struct IOSWorkspace: View {
       if lastFocusedTrimField == .end, newValue != .end { commitTrimEndInput() }
       lastFocusedTrimField = newValue
     }
+    // Each orientation starts with its own view; a time being typed stays on screen.
+    .onChange(of: verticalSizeClass) { fullScreenChoice = focusedTrimField == nil ? nil : false }
+    .onChange(of: isFullScreen) { showsFullScreenControls = true }
   }
 
-  // MARK: Compact (portrait) layout
+  // MARK: Layout
 
-  private var compactBody: some View {
-    // The player and transport stay in a top bar and the export button in a bottom
-    // bar; the form scrolls between them under the system scroll edge effect.
-    // While a time field is edited the player and the Export bar step aside, so the
-    // keyboard leaves the form room to show the field.
-    controlsForm
-      .safeAreaBar(edge: .top, spacing: 0) {
+  /// One tree for both arrangements, so the form keeps its place, and a field its
+  /// focus, when the window changes shape.
+  private var workspace: some View {
+    HStack(alignment: .top, spacing: 0) {
+      if showsEventSidebar {
+        EventBrowserSidebar(state: state)
+          .frame(width: IOSWorkspaceSizing.eventSidebarWidth)
+        Divider()
+      }
+
+      if isWide { sidePlayer }
+
+      // The transport, and in the stacked arrangement the player above it, stay in a
+      // top bar and the export button in a bottom bar; the form scrolls between them.
+      controlsForm
+        .safeAreaBar(edge: .top, spacing: 0) { pinnedTopControls }
+        .safeAreaBar(edge: .bottom) {
+          if !pinnedControlsStepAside { exportButton }
+        }
+        .frame(width: isWide ? controlColumnWidth : nil)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+  }
+
+  @ViewBuilder
+  private var pinnedTopControls: some View {
+    if isWide {
+      if !pinnedControlsStepAside {
         VStack(spacing: 0) {
-          if focusedTrimField == nil {
-            PreviewPanelCard(
-              state: state,
-              playbackUI: playbackUI,
-              maxAvailableHeight: stackedCanvas.height,
-              usesCompactPhonePreview: true,
-              fixedHeight: stackedCanvas.height
-            )
+          sourceBar
+          transportSection
+            .padding(.horizontal, TescamTheme.Spacing.m)
+        }
+      }
+    } else {
+      VStack(spacing: 0) {
+        if !pinnedControlsStepAside {
+          workspacePlayer(fixedHeight: stackedCanvas.height)
             .frame(width: stackedCanvas.width)
             .padding(.top, IOSWorkspaceSizing.pictureInset)
-          }
-
-          transportSection
         }
-        .padding(.horizontal, pagePadding)
+
+        transportSection
       }
-      .safeAreaBar(edge: .bottom) {
-        if focusedTrimField == nil { exportButton }
-      }
+      .padding(.horizontal, pagePadding)
+    }
   }
 
-  // MARK: Wide (landscape / iPad) layout
+  /// The player alone fills the whole column, for the biggest possible cameras.
+  /// Sized to the picture's own shape and centred, so a tall column does not
+  /// letterbox the footage inside the card.
+  private var sidePlayer: some View {
+    workspacePlayer(fixedHeight: nil)
+      .aspectRatio(canvasAspect, contentMode: .fit)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .padding(.leading, pagePadding)
+      .padding(.vertical, IOSWorkspaceSizing.pictureInset)
+  }
 
-  private var eventBrowserPlacement: EventBrowserPlacement {
-    EventBrowserPlacement.resolve(isSideColumn: isWide, windowWidth: size.width)
+  /// The player inside the workspace. It keeps its place but draws nothing while
+  /// the full-screen one shows, so the footage is decoded once.
+  @ViewBuilder
+  private func workspacePlayer(fixedHeight: CGFloat?) -> some View {
+    if isFullScreen {
+      Color.clear.frame(height: fixedHeight)
+    } else {
+      PreviewPanelCard(
+        state: state,
+        playbackUI: playbackUI,
+        maxAvailableHeight: fixedHeight ?? 0,
+        fixedHeight: fixedHeight,
+        fillsContainer: fixedHeight == nil,
+        showsCaptions: !playback.isPlaying
+      )
+    }
   }
 
   private var showsEventSidebar: Bool {
-    eventBrowserPlacement == .sidebar && state.isEventBrowserVisible
+    decision.fitsEventSidebar && state.isEventBrowserVisible
   }
+
+  // MARK: Full screen
+
+  /// The picture over everything else, with the controls a tap shows and hides.
+  private var fullScreenPlayer: some View {
+    ZStack {
+      Color.black
+        .ignoresSafeArea()
+        .onTapGesture(perform: toggleFullScreenControls)
+        .accessibilityHidden(true)
+
+      // Clear of the sensor housing at the sides: it would cover part of a camera.
+      PreviewPanelCard(
+        state: state,
+        playbackUI: playbackUI,
+        maxAvailableHeight: 0,
+        fillsContainer: true,
+        showsCaptions: !playback.isPlaying || showsFullScreenControls,
+        onPictureTap: toggleFullScreenControls
+      )
+      .aspectRatio(canvasAspect, contentMode: .fit)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .ignoresSafeArea(edges: .vertical)
+
+      if showsFullScreenControls || voiceOverEnabled {
+        VStack(spacing: 0) {
+          HStack {
+            leaveFullScreenButton
+            Spacer(minLength: TescamTheme.Spacing.s)
+            fullScreenCameraMenu
+          }
+          LoadedSourceNotices(state: state)
+          Spacer(minLength: 0)
+          fullScreenPlaybackBar
+        }
+        .padding(TescamTheme.Spacing.s)
+        .transition(.opacity)
+      }
+    }
+    // Always light controls on the black surround, whatever the system appearance.
+    .environment(\.colorScheme, .dark)
+    .statusBarHidden()
+    .persistentSystemOverlays(showsFullScreenControls ? .automatic : .hidden)
+    .task(id: [playback.isPlaying, showsFullScreenControls, isScrubbing]) {
+      guard playback.isPlaying, showsFullScreenControls, !isScrubbing else { return }
+      try? await Task.sleep(for: .seconds(5))
+      guard !Task.isCancelled else { return }
+      withAnimation { showsFullScreenControls = false }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("full-screen-player")
+  }
+
+  private func toggleFullScreenControls() {
+    withAnimation { showsFullScreenControls.toggle() }
+  }
+
+  private var leaveFullScreenButton: some View {
+    Button {
+      fullScreenChoice = false
+    } label: {
+      // Sideways on a phone there is nothing to go back to: this opens the controls.
+      if verticalSizeClass == .compact {
+        Label("Controls", systemImage: "slider.horizontal.3")
+      } else {
+        Label("Done", systemImage: "xmark")
+      }
+    }
+    .overFootage()
+    .controlSize(.large)
+    .keyboardShortcut(.cancelAction)
+    .accessibilityHint("Shows the timeline, range and export controls.")
+    .accessibilityIdentifier("leave-full-screen")
+  }
+
+  private var fullScreenCameraMenu: some View {
+    Menu {
+      Picker("Camera", selection: inspectedCameraBinding) {
+        Text("All cameras").tag(Camera?.none)
+        ForEach(state.gridPreviewCameras, id: \.self) { camera in
+          Text(camera.displayName).tag(Camera?.some(camera))
+        }
+      }
+    } label: {
+      Label(state.inspectedCamera?.displayName ?? "All cameras", systemImage: "square.grid.2x2")
+    }
+    .menuStyle(.button)
+    .overFootage()
+    .controlSize(.large)
+    .accessibilityIdentifier("full-screen-camera")
+  }
+
+  private var fullScreenPlaybackBar: some View {
+    VStack(spacing: TescamTheme.Spacing.xs) {
+      RecordingClockLabel(state: state, playbackUI: playbackUI)
+      HStack(spacing: TescamTheme.Spacing.s) {
+        Text(formatHMS(playbackUI.currentSeconds))
+        Slider(value: positionBinding, in: 0...max(state.totalDuration, 1)) { editing in
+          isScrubbing = editing
+          if editing { state.beginSeek() } else { state.endSeek() }
+        }
+        .accessibilityLabel("Position")
+        .accessibilityValue(formatHMS(playbackUI.currentSeconds))
+        .accessibilityIdentifier("full-screen-position")
+        Text(formatHMS(state.totalDuration))
+          .foregroundStyle(.secondary)
+      }
+      .font(.caption.monospacedDigit())
+      transportRow
+    }
+    .padding(.horizontal, TescamTheme.Spacing.m)
+    .padding(.top, TescamTheme.Spacing.s)
+    .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.cardCorner))
+    .frame(maxWidth: TescamTheme.Layout.contentMaxWidth)
+  }
+
+  private var inspectedCameraBinding: Binding<Camera?> {
+    Binding(
+      get: { state.inspectedCamera },
+      set: { camera in
+        if let camera { state.inspectCamera(camera) } else { state.showAllCameras() }
+      }
+    )
+  }
+
+  /// Follows a finger on the slider; a single step (VoiceOver) is a whole seek.
+  private var positionBinding: Binding<Double> {
+    Binding(
+      get: { playbackUI.currentSeconds },
+      set: { seconds in
+        if !isScrubbing { state.beginSeek() }
+        playbackUI.currentSeconds = seconds
+        state.liveSeek(to: seconds)
+        if !isScrubbing { state.endSeek() }
+      }
+    )
+  }
+
+  // MARK: Events and source
 
   /// Opens the event sheet, or shows and hides the sidebar where there is one.
   private var eventsButton: some View {
     Button {
-      if eventBrowserPlacement == .sidebar {
+      if decision.fitsEventSidebar {
         state.isEventBrowserVisible.toggle()
       } else {
         state.isEventBrowserPresented = true
       }
     } label: {
-      Label("Events", systemImage: eventBrowserPlacement == .sidebar ? "sidebar.left" : "list.bullet")
+      Label("Events", systemImage: decision.fitsEventSidebar ? "sidebar.left" : "list.bullet")
     }
     .accessibilityIdentifier("toggle-event-browser")
   }
@@ -390,55 +584,16 @@ private struct IOSWorkspace: View {
     .padding(.top, TescamTheme.Spacing.s)
   }
 
-  private var wideBody: some View {
-    HStack(alignment: .top, spacing: 0) {
-      if showsEventSidebar {
-        EventBrowserSidebar(state: state)
-          .frame(width: 280)
-        Divider()
-      }
-
-      // Left: the player alone fills the whole column, for the biggest possible
-      // cameras. All the controls live in the column on the right.
-      // Sized to the camera grid's own shape and centred, so a tall column does not
-      // letterbox the footage inside the card.
-      PreviewPanelCard(
-        state: state,
-        playbackUI: playbackUI,
-        maxAvailableHeight: 0,
-        fillsContainer: true
-      )
-      .aspectRatio(canvasAspect, contentMode: .fit)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .padding(.leading, pagePadding)
-      .padding(.vertical, IOSWorkspaceSizing.pictureInset)
-
-      // Right: transport pinned at the top (always reachable), the grouped controls
-      // scrolling below it and the export button in the bottom bar.
-      controlsForm
-        .safeAreaBar(edge: .top, spacing: 0) {
-          VStack(spacing: 0) {
-            sourceBar
-            transportSection
-              .padding(.horizontal, TescamTheme.Spacing.m)
-          }
-        }
-        .safeAreaBar(edge: .bottom) { exportButton }
-        .frame(width: controlColumnWidth)
-      .frame(maxHeight: .infinity, alignment: .top)
-    }
-  }
-
   // MARK: Controls
 
   private var controlsForm: some View {
     ScrollViewReader { proxy in
       Form {
+        noticeSection
         scrubberSection
         rangeSection
         cameraSection
         exportSection
-        exportPlanSection
       }
       .scrollContentBackground(.hidden)
       // The top bar holds the pinned player and transport, so content scrolling
@@ -447,6 +602,13 @@ private struct IOSWorkspace: View {
       .scrollDismissesKeyboard(.interactively)
       // The plan beside Export follows every setting that changes the movie.
       .task(id: state.exportPlanKey) { await state.refreshExportPlanAfterSettling() }
+      // Once the keyboard is up, the row being typed in is the one on screen.
+      .task(id: focusedTrimField) {
+        guard let field = focusedTrimField else { return }
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        withAnimation { proxy.scrollTo(field, anchor: .center) }
+      }
       .onAppear {
         #if DEBUG
         guard let scene = ProcessInfo.processInfo.environment["TESCAM_SCREENSHOT_SCENE"] else { return }
@@ -466,7 +628,7 @@ private struct IOSWorkspace: View {
   }
 
   private var exportButton: some View {
-    VStack(spacing: TescamTheme.Spacing.xs) {
+    VStack(spacing: 0) {
       Button {
         state.exportRange()
       } label: {
@@ -480,23 +642,37 @@ private struct IOSWorkspace: View {
       .accessibilityIdentifier("export-video")
       .accessibilityFocused($exportActionFocused)
 
-      ExportPlanCaption(state: state)
-
-      // Touch screens have no pointer help: say why Demo cannot be exported.
       if state.isDemo {
+        // Touch screens have no pointer help: say why Demo cannot be exported.
         Text(state.exportAvailability.unavailableReason ?? "")
           .font(.caption)
           .foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
+          .frame(minHeight: TescamTheme.Metrics.touchTarget)
+      } else {
+        ExportPlanCaption(state: state)
       }
     }
     .frame(maxWidth: isWide ? .infinity : contentColumnWidth)
     .frame(maxWidth: .infinity)
     .padding(.horizontal, isWide ? TescamTheme.Spacing.m : pagePadding)
-    .padding(.vertical, TescamTheme.Spacing.s)
+    .padding(.top, TescamTheme.Spacing.s)
   }
 
   // MARK: Sections
+
+  /// Restore and scan notices scroll with the controls, so they never take room
+  /// from the picture, the transport or Export.
+  @ViewBuilder
+  private var noticeSection: some View {
+    if state.restorationReport != nil || state.isIndexing {
+      Section {
+        LoadedSourceNotices(state: state)
+          .listRowInsets(EdgeInsets())
+          .listRowBackground(Color.clear)
+      }
+    }
+  }
 
   private var transportSection: some View {
     VStack(spacing: 0) {
@@ -509,9 +685,17 @@ private struct IOSWorkspace: View {
 
   private var transportRow: some View {
     HStack(spacing: 0) {
-      // Balance the row so the transport cluster is optically centred while the
-      // rate button sits on the trailing edge.
-      Color.clear.frame(width: 64, height: 1)
+      // Both side slots are equally wide, so the transport cluster is centred.
+      Group {
+        if isFullScreen {
+          Color.clear.frame(height: 1)
+        } else {
+          transportButton("arrow.up.left.and.arrow.down.right", label: "Full Screen", id: "enter-full-screen") {
+            fullScreenChoice = true
+          }
+        }
+      }
+      .frame(width: 64)
       Spacer(minLength: 0)
       HStack(spacing: isWide ? TescamTheme.Spacing.m : TescamTheme.Spacing.l) {
         transportButton("gobackward.5", label: "Back 5 seconds", id: "step-back-5") { state.stepPlayback(by: -5) }
@@ -594,6 +778,7 @@ private struct IOSWorkspace: View {
         rangeButton("5m", id: "range-last-5m") { state.setRecentRange(minutes: 5) }
         rangeButton("15m", id: "range-last-15m") { state.setRecentRange(minutes: 15) }
       }
+      SelectEventButton(state: state)
       trimRow("In", text: $trimStartInput, field: .start)
       trimRow("Out", text: $trimEndInput, field: .end)
     } header: {
@@ -633,6 +818,7 @@ private struct IOSWorkspace: View {
       .accessibilityLabel(field == .start ? "Set export start to playhead" : "Set export end to playhead")
       .accessibilityIdentifier(field == .start ? "set-trim-start-at-playhead" : "set-trim-end-at-playhead")
     }
+    .id(field)
   }
 
   private var cameraSection: some View {
@@ -654,7 +840,7 @@ private struct IOSWorkspace: View {
 
       Toggle("Engrave telemetry", isOn: $state.exportOverlayOptions.telemetryHUD)
         .accessibilityIdentifier("engrave-telemetry-toggle")
-        .accessibilityHint("Burns the telemetry HUD into the exported video. Off keeps a lossless, faster muxed copy.")
+        .accessibilityHint("Burns the telemetry HUD into the exported video.")
 
       if state.effectiveExportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
         LabeledContent("Placement") {
@@ -662,10 +848,24 @@ private struct IOSWorkspace: View {
         }
         .accessibilityIdentifier("telemetry-placement")
       }
+      if state.effectiveExportOverlayOptions.telemetryHUD {
+        TelemetryPanelPickers(options: $state.exportOverlayOptions)
+      }
 
       Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
         .accessibilityIdentifier("evidence-files-toggle")
-        .accessibilityHint("Also saves a manifest with SHA-256 hashes, a telemetry CSV and a GPX track next to the video.")
+        .accessibilityHint("Also saves a manifest with SHA-256 hashes next to the video.")
+
+      if state.evidenceFilesEnabled {
+        VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+          Toggle("Include route and driving data", isOn: $state.evidenceTelemetryEnabled)
+            .accessibilityIdentifier("evidence-telemetry-toggle")
+          Text("Adds a telemetry CSV and a GPX track: where the car was, its speed, pedals and steering. \(state.evidenceTimeZoneNote)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
 
       // A finished movie waits in temporary storage until it is saved or shared;
       // closing its sheet must not lose it.
@@ -689,14 +889,6 @@ private struct IOSWorkspace: View {
     } footer: {
       Text(state.exportModeCaption)
         .monospaced()
-    }
-  }
-
-  private var exportPlanSection: some View {
-    Section {
-      ExportPlanDetails(state: state)
-    } header: {
-      Text("Export plan")
     }
   }
 
@@ -780,7 +972,7 @@ private struct IOSWorkspace: View {
   /// Width of the control column in the wide (landscape / iPad) layout. The player
   /// takes all the rest, so keep this as narrow as the controls allow.
   private var controlColumnWidth: CGFloat {
-    if case .sideColumn(let width) = arrangement { return width }
+    if case .sideColumn(let width) = decision.arrangement { return width }
     return IOSWorkspaceSizing.controlColumnWidth(usableWidth: size.width)
   }
 
@@ -847,7 +1039,6 @@ private struct DemoVideoWallPlaceholder: View {
   let cameras: [Camera]
   let layoutRequest: CameraLayoutRequest
   let naturalSizes: [Camera: CGSize]
-  var usesCompactPhonePreview: Bool = false
 
   var body: some View {
     GeometryReader { proxy in
@@ -857,7 +1048,6 @@ private struct DemoVideoWallPlaceholder: View {
       let rows = max(1, Int(ceil(Double(max(displayCameras.count, 1)) / Double(columns))))
       let cellWidth = (size.width - CGFloat(columns - 1) * gap) / CGFloat(columns)
       let cellHeight = (size.height - CGFloat(rows - 1) * gap) / CGFloat(rows)
-      let shouldShowCameraLabels = !usesCompactPhonePreview && size.height >= 260
 
       ZStack {
         Rectangle().fill(Color.black.opacity(0.94))
@@ -873,20 +1063,6 @@ private struct DemoVideoWallPlaceholder: View {
                     .aspectRatio(normalizedAspectRatio(for: camera), contentMode: .fill)
                     .frame(width: cellWidth, height: cellHeight)
                     .clipped()
-                    // The label sits on the visible cell, not on the aspect-filled tile,
-                    // so the crop never cuts it.
-                    .overlay(alignment: .bottom) {
-                      if shouldShowCameraLabels {
-                        HStack {
-                          Label(camera.shortName.uppercased(), systemImage: "video")
-                          Spacer()
-                          Text("DEMO")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(TescamTheme.Spacing.m)
-                      }
-                    }
                 } else {
                   Color.clear
                     .frame(width: cellWidth, height: cellHeight)
@@ -1004,7 +1180,11 @@ private struct OnboardingScreen: View {
       ContentUnavailableView {
         Label("Open dashcam recordings", systemImage: "externaldrive")
       } description: {
+        #if os(iOS)
+        Text("Plug the drive from your car into this device, then choose it in Files. You can also choose a copy of its folder. Tescam reads the RecentClips, SavedClips and SentryClips folders and keeps true clock time.")
+        #else
         Text("Choose the folder from your dashcam drive, or drop it on this window. Tescam reads dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time.")
+        #endif
       } actions: {
         Button("Open Dashcam Recordings…") { state.chooseFolder() }
           .buttonStyle(.borderedProminent)
@@ -1018,25 +1198,38 @@ private struct OnboardingScreen: View {
           .accessibilityIdentifier("load-demo")
       }
       .controlSize(.large)
+
+      HStack(spacing: TescamTheme.Spacing.xl) {
+        AppHelpLinks(state: state, minHeight: TescamTheme.Metrics.touchTarget)
+      }
+      .labelStyle(.titleOnly)
+      .font(.callout)
+      .padding(.bottom, TescamTheme.Spacing.s)
     }
     .accessibilityIdentifier("onboarding-screen")
   }
 }
 
 private struct IndexingScreen: View {
-  @ObservedObject var state: AppState
+  let state: AppState
+  @ObservedObject var scan: ScanStatus
 
   var body: some View {
     ContentUnavailableView {
       Label {
-        Text(state.scanProgress?.title ?? ScanProgress.starting.title)
+        Text(scan.progress?.title ?? ScanProgress.starting.title)
       } icon: {
         ProgressView()
           .controlSize(.large)
           .accessibilityLabel("Scanning recordings")
       }
     } description: {
-      ScanProgressContent(progress: state.scanProgress)
+      ScanProgressContent(progress: scan.progress)
+    } actions: {
+      Button("Cancel", role: .cancel) { state.cancelScan() }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Cancel Scan")
+        .accessibilityIdentifier("cancel-scan")
     }
     .accessibilityIdentifier("indexing-screen")
   }
@@ -1046,13 +1239,18 @@ private struct PreviewPanelCard: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
   let maxAvailableHeight: CGFloat
-  var usesCompactPhonePreview: Bool = false
   /// When set, the card uses exactly this height (portrait, aspect-driven) instead
   /// of the landscape "fill the remaining space" math — avoids letterbox gaps.
   var fixedHeight: CGFloat? = nil
   /// When true, the card fills its container (used by the wide layout's player
   /// column); the video letterboxes inside. Overrides `fixedHeight`/`maxAvailableHeight`.
   var fillsContainer: Bool = false
+  /// The camera names step back from moving footage; the caller says when.
+  var showsCaptions = true
+  /// Takes the tap on the picture instead of opening or closing a camera.
+  var onPictureTap: (() -> Void)?
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     GeometryReader { proxy in
@@ -1064,12 +1262,15 @@ private struct PreviewPanelCard: View {
           .overlay(
             Group {
               if state.isDemo {
-                DemoVideoWallPlaceholder(
-                  cameras: state.gridPreviewCameras,
-                  layoutRequest: state.layoutRequest,
-                  naturalSizes: state.currentPreviewNaturalSizes,
-                  usesCompactPhonePreview: usesCompactPhonePreview
-                )
+                if let camera = state.inspectedCamera {
+                  DemoVideoWallTile(camera: camera)
+                } else {
+                  DemoVideoWallPlaceholder(
+                    cameras: state.gridPreviewCameras,
+                    layoutRequest: state.layoutRequest,
+                    naturalSizes: state.currentPreviewNaturalSizes
+                  )
+                }
               } else {
                 MetalPlayerView(
                   playback: state.playback,
@@ -1082,31 +1283,17 @@ private struct PreviewPanelCard: View {
                 )
               }
             }
+            .growing(from: zoomOrigin, whenChanged: state.inspectedCamera)
             .clipShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous))
           )
 
-        if !state.isDemo {
-          cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
-        }
+        cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
 
         if state.isDemo {
+          // "All cameras" has the trailing corner while one camera is open.
           DemoBadge()
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        }
-
-        if state.currentGapRange != nil {
-          Label {
-            Text("No recording in this span")
-          } icon: {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(TescamTheme.Colors.warning)
-          }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, TescamTheme.Spacing.l)
-            .padding(.vertical, TescamTheme.Spacing.m)
-            .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .allowsHitTesting(false)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: state.inspectedCamera == nil ? .topTrailing : .topLeading)
         }
       }
       .frame(width: proxy.size.width, height: height)
@@ -1140,30 +1327,33 @@ private struct PreviewPanelCard: View {
     if let camera = state.inspectedCamera {
       inspectedOverlay(camera: camera, plan: plan)
     } else {
-      let cameras = state.gridPreviewCameras
-      let layout = CameraLayoutPlan.build(
-        requestedProfile: state.layoutRequest,
-        detectedCameras: Set(cameras),
-        enabledCameras: Set(cameras),
-        naturalSizes: state.currentPreviewNaturalSizes
-      )
+      let layout = gridLayout
       ZStack(alignment: .topLeading) {
-        ForEach(cameras, id: \.self) { camera in
+        ForEach(state.gridPreviewCameras, id: \.self) { camera in
           if let cell = CameraInspection.normalizedCell(for: camera, in: layout) {
+            let isSmall = cell.width * size.width < Self.smallTileWidth
             ZStack(alignment: .bottomLeading) {
               Rectangle()
                 .fill(Color.clear)
                 .contentShape(Rectangle())
-                .onTapGesture { state.inspectCamera(camera) }
+                .onTapGesture {
+                  if let onPictureTap { onPictureTap() } else { state.inspectCamera(camera) }
+                }
               Button {
                 state.inspectCamera(camera)
               } label: {
-                cameraChip(camera, plan: plan, systemImage: "arrow.up.left.and.arrow.down.right")
+                cameraChip(camera, plan: plan, systemImage: "arrow.up.left.and.arrow.down.right", isSmall: isSmall)
+                  .opacity(captionsVisible ? 1 : 0)
+                  .animation(.easeInOut(duration: 0.25), value: captionsVisible)
               }
               .buttonStyle(.plain)
-              .padding(TescamTheme.Spacing.s)
+              .padding(isSmall ? TescamTheme.Spacing.xs : TescamTheme.Spacing.s)
               .help("Expand \(camera.displayName)")
               .accessibilityLabel("Expand \(camera.displayName)")
+              .accessibilityValue(
+                [playbackUI.cameraStates[camera]?.label, isExcluded(camera, in: plan) ? "Not exported" : nil]
+                  .compactMap { $0 }.joined(separator: ", ")
+              )
               .accessibilityIdentifier("expand-camera-\(camera.rawValue)")
             }
             .frame(width: cell.width * size.width, height: cell.height * size.height)
@@ -1179,25 +1369,39 @@ private struct PreviewPanelCard: View {
     // Read the clock so the header follows the camera ending mid-playback.
     _ = playbackUI.currentSeconds
     let snapshot = state.playback.snapshot()
-    let previewState = CameraPreviewState.resolve(
+    // Demo has no files behind it, which says nothing about its cameras.
+    let previewState = state.isDemo ? .live : playbackUI.cameraStates[camera] ?? CameraPreviewState.resolve(
       hasFile: snapshot.files[camera] != nil,
       isUnreadable: snapshot.unreadableCameras.contains(camera),
       seconds: snapshot.itemSeconds,
       duration: snapshot.cameraDurations[camera]
     )
     return ZStack {
+      // The tap that opened the camera also closes it.
+      Color.clear
+        .contentShape(Rectangle())
+        .onTapGesture {
+          if let onPictureTap { onPictureTap() } else { state.showAllCameras() }
+        }
+        .accessibilityHidden(true)
       VStack {
-        HStack {
-          Spacer(minLength: 0)
-          Button {
-            state.showAllCameras()
-          } label: {
-            Label("All cameras", systemImage: "square.grid.2x2")
+        // Full screen has its own camera menu in this place.
+        if onPictureTap == nil {
+          HStack {
+            Spacer(minLength: 0)
+            Button {
+              state.showAllCameras()
+            } label: {
+              Label("All cameras", systemImage: "square.grid.2x2")
+            }
+            .overFootage()
+            #if os(iOS)
+            .controlSize(.large)
+            #endif
+            .keyboardShortcut(.cancelAction)
+            .help("Show every camera again (Esc)")
+            .accessibilityIdentifier("all-cameras")
           }
-          .buttonStyle(.bordered)
-          .keyboardShortcut(.cancelAction)
-          .help("Show every camera again (Esc)")
-          .accessibilityIdentifier("all-cameras")
         }
         Spacer(minLength: 0)
         HStack {
@@ -1207,6 +1411,9 @@ private struct PreviewPanelCard: View {
             systemImage: "viewfinder",
             state: previewState
           )
+          // A reason for a black picture stays on it.
+          .opacity(captionsVisible || previewState != .live ? 1 : 0)
+          .animation(.easeInOut(duration: 0.25), value: captionsVisible)
           Spacer(minLength: 0)
         }
       }
@@ -1214,22 +1421,62 @@ private struct PreviewPanelCard: View {
     }
   }
 
+  /// Below this width a full caption would hide much of the tile.
+  private static let smallTileWidth: CGFloat = 200
+
+  private var captionsVisible: Bool { showsCaptions || voiceOverEnabled }
+
+  private var gridLayout: CameraLayoutPlan {
+    let cameras = Set(state.gridPreviewCameras)
+    return CameraLayoutPlan.build(
+      requestedProfile: state.layoutRequest,
+      detectedCameras: cameras,
+      enabledCameras: cameras,
+      naturalSizes: state.currentPreviewNaturalSizes
+    )
+  }
+
+  /// Where an opened camera starts: at the size and place of its tile. Full size,
+  /// so no movement, for the grid and with Reduce Motion.
+  private var zoomOrigin: (scale: CGFloat, anchor: UnitPoint) {
+    guard !reduceMotion, let camera = state.inspectedCamera,
+          let cell = CameraInspection.normalizedCell(for: camera, in: gridLayout),
+          cell.width > 0, cell.width < 1, cell.height < 1 else { return (1, .center) }
+    return (cell.width, UnitPoint(x: cell.minX / (1 - cell.width), y: cell.minY / (1 - cell.height)))
+  }
+
+  private func isExcluded(_ camera: Camera, in plan: CameraControlPlan) -> Bool {
+    plan.control(for: camera)?.status == .excludedFromExport
+  }
+
+  /// The camera's name on a dark backing. On a small tile only the name, with a
+  /// crossed-out camera when it is left out of the export.
   private func cameraChip(
     _ camera: Camera,
     plan: CameraControlPlan,
     systemImage: String,
+    isSmall: Bool = false,
     state previewState: CameraPreviewState = .live
   ) -> some View {
-    var text = CameraInspection.headerText(camera: camera, state: previewState)
-    if plan.control(for: camera)?.status == .excludedFromExport {
-      text += " · Not exported"
+    let text = CameraInspection.headerText(camera: camera, state: previewState)
+    let excluded = isExcluded(camera, in: plan)
+    return Group {
+      if isSmall {
+        HStack(spacing: 3) {
+          Text(text)
+          if excluded { Image(systemName: "video.slash.fill") }
+        }
+      } else {
+        Label(excluded ? text + " · Not exported" : text, systemImage: systemImage)
+      }
     }
-    return Label(text, systemImage: systemImage)
-      .font(.caption.weight(.semibold))
-      .foregroundStyle(.white)
-      .padding(.horizontal, TescamTheme.Metrics.chipPaddingHorizontal)
-      .padding(.vertical, TescamTheme.Metrics.chipPaddingVertical)
-      .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
+    .font((isSmall ? Font.caption2 : Font.caption).weight(.semibold))
+    .lineLimit(1)
+    .minimumScaleFactor(0.7)
+    .foregroundStyle(.white)
+    .padding(.horizontal, isSmall ? 6 : TescamTheme.Metrics.chipPaddingHorizontal)
+    .padding(.vertical, isSmall ? 3 : TescamTheme.Metrics.chipPaddingVertical)
+    .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
   }
 
   private func previewHeight(for width: CGFloat) -> CGFloat {
@@ -1289,11 +1536,16 @@ private extension AppState {
     CoverageReport.make(
       gapCount: selectedClockJumps.count,
       skippedSeconds: selectedClockJumps.reduce(0) { $0 + $1.skippedSeconds },
+      clockRewinds: selectionSummary.clockRewinds,
       incompleteSpanCount: selectionSummary.partialSetCount,
+      unreadableClipCount: selectionSummary.unreadableClipCount,
+      endedEarlyCount: selectionSummary.endedEarlyCount,
+      repeatedTimeCount: selectionSummary.repeatedTimeCount,
       excludedCameraCount: selectionSummary.hiddenCameraCount,
       duplicateFileCount: duplicateSummary.duplicateFileCount,
       duplicateTimestampCount: duplicateSummary.duplicateTimestampCount,
-      overlapMinuteCount: duplicateSummary.overlapMinuteCount
+      overlapSeconds: duplicateSummary.overlapSeconds,
+      notes: scanNotes
     )
   }
 }
@@ -1500,6 +1752,8 @@ private struct TimelineExportCard: View {
         controlTopRow(timeWidth: 118, exportWidth: 176, layout: .wide)
         controlTopRow(timeWidth: 104, exportWidth: 132, layout: .medium)
         controlTopRow(timeWidth: 88, exportWidth: 112, layout: .compact)
+        // The smallest window with the event browser open.
+        controlTopRow(timeWidth: 80, exportWidth: 96, layout: .narrow)
       }
       .frame(height: TescamTheme.Metrics.compactControlHeight)
 
@@ -1516,16 +1770,44 @@ private struct TimelineExportCard: View {
           TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 26)
             .accessibilityIdentifier("telemetry-placement")
         }
+        if state.effectiveExportOverlayOptions.telemetryHUD {
+          Menu("\(state.exportOverlayOptions.telemetryHUDMode.displayName), \(state.exportOverlayOptions.speedUnit.displayName)") {
+            TelemetryPanelPickers(options: $state.exportOverlayOptions)
+              .pickerStyle(.inline)
+          }
+          .fixedSize()
+          .help("What the engraved telemetry panel shows")
+          .accessibilityLabel("Telemetry panel")
+          .accessibilityValue("\(state.exportOverlayOptions.telemetryHUDMode.displayName), \(state.exportOverlayOptions.speedUnit.displayName)")
+          .accessibilityIdentifier("telemetry-panel-menu")
+        }
 
         Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
           .toggleStyle(.switch)
           .fixedSize()
           .accessibilityIdentifier("evidence-files-toggle")
-          .accessibilityHint("Also saves a manifest with SHA-256 hashes, a telemetry CSV and a GPX track next to the video.")
+          .accessibilityHint("Also saves a manifest with SHA-256 hashes next to the video.")
 
         Spacer(minLength: 0)
 
         planButton
+      }
+
+      if state.evidenceFilesEnabled {
+        HStack(spacing: TescamTheme.Spacing.s) {
+          Toggle("Include route and driving data", isOn: $state.evidenceTelemetryEnabled)
+            .toggleStyle(.switch)
+            .fixedSize()
+            .accessibilityIdentifier("evidence-telemetry-toggle")
+            .accessibilityHint("Adds a telemetry CSV and a GPX track: where the car was, its speed, pedals and steering.")
+            .help("Adds a telemetry CSV and a GPX track: where the car was, its speed, pedals and steering.")
+          Text(state.evidenceTimeZoneNote)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .help(state.evidenceTimeZoneNote)
+        }
       }
 
       selectionLine
@@ -1565,7 +1847,17 @@ private struct TimelineExportCard: View {
 
       Spacer(minLength: 0)
 
-      codecPickerField
+      if layout == .narrow {
+        Picker("Codec", selection: exportPresetBinding) {
+          Text("H.265").tag(ExportPreset.maxQualityHEVC)
+          Text("H.264").tag(ExportPreset.maxQualityH264)
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize()
+      } else {
+        codecPickerField
+      }
 
       Button {
         state.exportRange()
@@ -1722,14 +2014,13 @@ private struct TimelineExportCard: View {
     case wide
     case medium
     case compact
+    case narrow
   }
 }
 
 private struct ClipInformationPanel: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
-
-  @State private var showsVehicle = false
 
   var body: some View {
     GroupBox {
@@ -1756,7 +2047,15 @@ private struct ClipInformationPanel: View {
           .foregroundStyle(.secondary)
 
         // Vehicle readings stay out of the way until asked for.
-        DisclosureGroup("Vehicle", isExpanded: $showsVehicle) {
+        DisclosureGroup("Vehicle", isExpanded: $state.showsVehicleReadings) {
+          // One status for all tiles: each shows the same reading.
+          if !state.privacyMode, let caveat = state.telemetryReading.caveat {
+            Text(caveat)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityIdentifier("vehicle-readings-status")
+          }
           LazyVGrid(columns: infoColumns, alignment: .leading, spacing: TescamTheme.Spacing.xs) {
             ClipInfoTile(title: "Speed", value: speedText)
             ClipInfoTile(title: "GPS", value: gpsText)
@@ -1808,7 +2107,7 @@ private struct ClipInformationPanel: View {
     if state.privacyMode {
       return "Hidden"
     }
-    return telemetryModel?.locationText ?? "No GPS"
+    return state.telemetryReading.locationLabel
   }
 
   private var headingText: String {
@@ -1987,36 +2286,112 @@ extension View {
       ExportStatusSheet(state: state)
     }
   }
+
+  /// A button that stays readable over any frame: white on its own dark backing.
+  fileprivate func overFootage() -> some View {
+    foregroundStyle(.white)
+      .buttonStyle(.glassProminent)
+      .tint(TescamTheme.Colors.captionBacking)
+  }
+
+  /// On iPhone and iPad an opened camera grows out of its own tile.
+  @ViewBuilder
+  fileprivate func growing(from origin: (scale: CGFloat, anchor: UnitPoint), whenChanged camera: Camera?) -> some View {
+    #if os(iOS)
+    keyframeAnimator(initialValue: CGFloat(1), trigger: camera) { content, scale in
+      content.scaleEffect(scale, anchor: origin.anchor)
+    } keyframes: { _ in
+      KeyframeTrack {
+        MoveKeyframe(origin.scale)
+        CubicKeyframe(CGFloat(1), duration: 0.25)
+      }
+    }
+    #else
+    self
+    #endif
+  }
 }
 
-/// The first line of the plan under the iPhone/iPad Export button: the movie in
-/// one line, or why Export is unavailable.
+#if os(iOS)
+/// The plan under the iPhone/iPad Export button in one line: what blocks Export,
+/// the first warning in words, or the movie. It opens the whole plan. The last
+/// line stays, dimmed, while the next plan is worked out, so Export never moves.
 private struct ExportPlanCaption: View {
   @ObservedObject var state: AppState
+  @State private var showsPlan = false
 
   var body: some View {
-    if let blocker = state.exportPlanBlocker {
-      Label(blocker, systemImage: "xmark.octagon.fill")
-        .font(.caption)
-        .foregroundStyle(.red)
-        .multilineTextAlignment(.leading)
-        .accessibilityIdentifier("export-plan-blocker")
-    } else if let plan = state.currentExportPlan {
-      Label {
-        Text(plan.headline)
-      } icon: {
-        if !plan.isClean {
-          Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-        }
+    let plan = state.exportPlan?.summary
+    let isSettled = state.exportPlan?.key == state.exportPlanKey
+    Button {
+      showsPlan = true
+    } label: {
+      HStack(spacing: TescamTheme.Spacing.xs) {
+        line(for: plan, isSettled: isSettled)
+          .multilineTextAlignment(.leading)
+        Image(systemName: "chevron.right")
+          .imageScale(.small)
+          .foregroundStyle(.tertiary)
+          .accessibilityHidden(true)
       }
       .font(.caption)
       .foregroundStyle(.secondary)
-      .lineLimit(2)
-      .multilineTextAlignment(.center)
-      .accessibilityIdentifier("export-plan-headline")
+      .opacity(isSettled ? 1 : 0.5)
+      .frame(maxWidth: .infinity, minHeight: TescamTheme.Metrics.touchTarget)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityHint("Shows what this export will contain.")
+    .accessibilityIdentifier(plan?.isBlocked == true ? "export-plan-blocker" : "export-plan-headline")
+    .sheet(isPresented: $showsPlan) {
+      ExportPlanSheet(state: state)
+    }
+  }
+
+  @ViewBuilder
+  private func line(for plan: ExportPlanSummary?, isSettled: Bool) -> some View {
+    if let plan {
+      if let blocker = plan.blockingNotices.first {
+        Label([blocker.message, blocker.remedy].compactMap { $0 }.joined(separator: " "), systemImage: "xmark.octagon.fill")
+          .foregroundStyle(.red)
+      } else if let warning = plan.warningLine {
+        Label {
+          Text(warning)
+        } icon: {
+          Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+        }
+        .lineLimit(2)
+      } else {
+        Text(plan.headline)
+          .lineLimit(2)
+      }
+    } else {
+      Text(isSettled ? "There is no footage in the selected range." : "Working out the export…")
     }
   }
 }
+
+private struct ExportPlanSheet: View {
+  @ObservedObject var state: AppState
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        ExportPlanDetails(state: state)
+      }
+      .navigationTitle("Export plan")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Done") { dismiss() }
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
+  }
+}
+#endif
 
 /// The resolved export plan: warnings first, each with the correction the
 /// controls offer, then what goes in, what comes out and what will be black.
@@ -2082,6 +2457,22 @@ private struct ExportPlanDetails: View {
   }
 }
 
+/// What the engraved panel shows: all rows or the short form, and the speed unit.
+private struct TelemetryPanelPickers: View {
+  @Binding var options: ExportOverlayOptions
+
+  var body: some View {
+    Picker("Telemetry panel", selection: $options.telemetryHUDMode) {
+      ForEach(ExportTelemetryHUDMode.allCases) { Text($0.displayName).tag($0) }
+    }
+    .accessibilityIdentifier("telemetry-panel-mode-picker")
+    Picker("Speed unit", selection: $options.speedUnit) {
+      ForEach(TelemetrySpeedUnit.allCases) { Text($0.displayName).tag($0) }
+    }
+    .accessibilityIdentifier("telemetry-speed-unit-picker")
+  }
+}
+
 /// Where the engraved telemetry panel will sit on the movie: the #31 indicative
 /// bounds drawn on a miniature of the canvas.
 private struct TelemetryPlacementDiagram: View {
@@ -2144,6 +2535,7 @@ private struct ExportStatusSheet: View {
   #if os(iOS)
   /// The sheet's own view, so Files and the share sheet open over it in its scene.
   @State private var presenter = ExportPresenterBox()
+  @State private var asksToStop = false
   #endif
 
   var body: some View {
@@ -2185,6 +2577,13 @@ private struct ExportStatusSheet: View {
       Form {
         Section {
           progress(for: job)
+        }
+        if !job.isTerminal {
+          Section {
+            Button("Stop Export", role: .destructive) { asksToStop = true }
+              .disabled(!job.presentation.cancelEnabled)
+              .accessibilityIdentifier("stop-export")
+          }
         }
         Section {
           Text(view.detail)
@@ -2240,15 +2639,16 @@ private struct ExportStatusSheet: View {
             }
             .accessibilityIdentifier("dismiss-export-status")
           }
-        } else {
-          ToolbarItem(placement: .cancellationAction) {
-            Button(job.presentation.cancelEnabled ? "Cancel Export" : "Stopping…", systemImage: "xmark", role: .cancel) {
-              state.cancelExport()
-            }
-            .disabled(!job.presentation.cancelEnabled)
-          }
         }
       }
+      .alert("Stop this export?", isPresented: $asksToStop) {
+        Button("Stop and Keep Partial Movie", role: .destructive) { state.cancelExport() }
+        Button("Keep Exporting", role: .cancel) {}
+      } message: {
+        Text("The footage rendered so far is kept as a partial movie. If nothing has been rendered yet, nothing is saved.")
+      }
+      // Nothing is left to stop once the export has ended on its own.
+      .onChange(of: job.isTerminal) { asksToStop = false }
     }
     // Long names and evidence warnings can need the whole screen.
     .presentationDetents([.medium, .large])

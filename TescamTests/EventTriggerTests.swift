@@ -24,24 +24,64 @@ struct EventTriggerTests {
 
   // MARK: resolution
 
-  @Test func aRecordedTriggerWithPreRollWinsOverTheFolderStart() {
-    let resolved = EventTrigger.resolve(triggerSeconds: 130, hasRecordedTrigger: true, folderStart: 60, totalDuration: 300)
-    #expect(resolved == EventTrigger.Resolution(seconds: 130, usedFallback: false))
+  /// 60 s clips of one folder; `clips` holds (timeline start, seconds after `day1`).
+  private func resolve(_ offset: Double?, _ clips: [(start: Double, offset: Double)]) -> EventTrigger.Resolution {
+    EventTrigger.resolve(
+      trigger: offset.map { day1.addingTimeInterval($0) },
+      clips: clips.map { .init(timelineStart: $0.start, date: day1.addingTimeInterval($0.offset), duration: 60) }
+    )
   }
 
-  @Test func aMissingOrUnusableTriggerFallsBackToTheFolderStart() {
-    let missing = EventTrigger.resolve(triggerSeconds: 60, hasRecordedTrigger: false, folderStart: 60, totalDuration: 300)
-    #expect(missing == EventTrigger.Resolution(seconds: 60, usedFallback: true))
-    for bad in [Double.nan, .infinity, 10, 300, 999] {
-      let resolved = EventTrigger.resolve(triggerSeconds: bad, hasRecordedTrigger: true, folderStart: 60, totalDuration: 300)
-      #expect(resolved == EventTrigger.Resolution(seconds: 60, usedFallback: true))
-    }
+  @Test func aRecordedTriggerWithPreRollWinsOverTheFolderStart() {
+    #expect(resolve(130, [(60, 60), (120, 120)]) == .init(seconds: 130, usedFallback: false))
+  }
+
+  @Test func withoutATriggerTheFolderStartStandsIn() {
+    #expect(resolve(nil, [(60, 60), (120, 120)]) == .init(seconds: 60, usedFallback: true))
+    #expect(resolve(10, []) == .init(seconds: 0, usedFallback: true))
   }
 
   @Test func aTriggerJustBeforeTheFolderIsClampedToIt() {
-    let resolved = EventTrigger.resolve(triggerSeconds: 59.7, hasRecordedTrigger: true, folderStart: 60, totalDuration: 300)
-    #expect(resolved.seconds == 60)
-    #expect(!resolved.usedFallback)
+    #expect(resolve(59.7, [(60, 60)]) == .init(seconds: 60, usedFallback: false))
+    #expect(resolve(10, [(60, 60)]) == .init(seconds: 60, usedFallback: true))
+  }
+
+  /// Two recordings run at the same time and share the timeline: A at 0 s and 60 s,
+  /// B (the event's folder) at 20 s and 80 s.
+  @Test func overlappingRecordingsDoNotTakeTheTrigger() {
+    let own: [(start: Double, offset: Double)] = [(60, 20), (180, 80)]
+    #expect(resolve(90, own) == .init(seconds: 190, usedFallback: false))
+    #expect(resolve(30, own) == .init(seconds: 70, usedFallback: false))
+  }
+
+  @Test func aTriggerAfterTheLastClipStaysOnItsLastFrame() {
+    let resolved = resolve(122, [(0, 0), (60, 60)])
+    #expect(abs(resolved.seconds - (120 - 1.0 / 30.0)) < 0.001)
+    #expect(resolved.usedFallback)
+  }
+
+  @Test func aTriggerInAMissingMinuteGoesToTheNearerClip() {
+    let own: [(start: Double, offset: Double)] = [(0, 0), (60, 120)]
+    #expect(resolve(110, own) == .init(seconds: 60, usedFallback: true))
+    #expect(resolve(70, own).seconds < 60)
+  }
+
+  // MARK: export range
+
+  private func jump(at seconds: Double) -> ClockJump {
+    ClockJump(timelineSeconds: seconds, skippedSeconds: 3600, lastCoveredDate: day1, nextStartDate: day2)
+  }
+
+  private func range(around seconds: Double, of total: Double, jumps: [Double] = []) -> [Double] {
+    let range = EventTrigger.exportRange(around: seconds, totalDuration: total, jumps: jumps.map(jump(at:)))
+    return [range.start, range.end]
+  }
+
+  @Test func theEventRangeStopsAtTheTimelineAndAtClockJumps() {
+    #expect(range(around: 100, of: 600) == [70, 130])
+    #expect(range(around: 10, of: 25) == [0, 25])
+    #expect(range(around: 100, of: 600, jumps: [20, 80, 110, 300]) == [80, 110])
+    #expect(range(around: 80, of: 600, jumps: [20, 80, 110, 300]) == [80, 110])
   }
 
   // MARK: table
@@ -55,9 +95,7 @@ struct EventTriggerTests {
     let events = [c, a, b]
     let table = EventTriggerTable.build(
       events: events,
-      totalDuration: 180,
-      folderStart: { Double($0) * 60 },
-      seconds: { $0.timeIntervalSince(self.day1) }
+      clip: { .init(timelineStart: Double($0) * 60, date: self.day1.addingTimeInterval(Double($0) * 60), duration: 60) }
     )
     return (table, events)
   }
@@ -232,8 +270,38 @@ struct EventTriggerAppStateTests {
 
   @Test func theSearchAlsoMatchesTheFullDateAndSeconds() {
     let state = makeState()
-    let stamp = TescamFormatters.fullDateTime.string(from: state.eventSummaries[2].timestamp)
-    state.eventSearchText = stamp
+    state.eventSearchText = ClockText.timeOfDay(state.eventSummaries[2].timestamp, timeZone: state.indexTimeZone, withDate: true)
     #expect(state.filteredEventSummaries.map(\.id) == ["e2"])
+  }
+
+  @Test func selectingAnEventSetsTheRangeAroundItsTrigger() {
+    let state = makeState()
+    defer { state.playback.pause() }
+    state.selectEventRange(state.eventSummaries[2])     // trigger at 150 s
+    #expect(abs(state.trimStartSeconds - 120) < 0.001)
+    #expect(abs(state.trimEndSeconds - 180) < 0.001)
+    state.selectEventRange(state.eventSummaries[0])     // trigger at 20 s
+    #expect(state.trimStartSeconds == 0)
+    #expect(abs(state.trimEndSeconds - 50) < 0.001)
+    state.selectEventRange(nil)
+    #expect(abs(state.trimEndSeconds - 50) < 0.001)
+  }
+
+  /// The first event opens on the last frame of its footage, a moment before the next event.
+  @Test func aPickedEventStaysSelectedBesideTheNextOne() {
+    let state = makeState()
+    defer { state.playback.pause() }
+    state.eventSummaries = [
+      TescamEventSummary(id: "late", clipIndex: 0, timestamp: base.addingTimeInterval(62), folderURL: nil, thumbnailURL: nil,
+                         city: "", street: "", reason: "sentry", camera: "", coordinate: nil, clipIndices: [0]),
+      TescamEventSummary(id: "next", clipIndex: 1, timestamp: base.addingTimeInterval(60), folderURL: nil, thumbnailURL: nil,
+                         city: "", street: "", reason: "sentry", camera: "", coordinate: nil, clipIndices: [1])
+    ]
+    state.jumpToEvent(state.eventSummaries[0])
+    #expect(state.currentSeconds < 60)
+    state.playback.onTimeUpdate?(state.currentSeconds)
+    #expect(state.currentEvent?.id == "late")
+    #expect(state.eventTriggers.isOutsideClips(state.eventSummaries[0]))
+    #expect(!state.eventTriggers.isOutsideClips(state.eventSummaries[1]))
   }
 }

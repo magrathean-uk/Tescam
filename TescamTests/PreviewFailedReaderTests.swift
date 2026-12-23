@@ -33,7 +33,7 @@ private final class ScriptedDecoder: SequentialDecoding {
   // Never more than the end grace behind, so the frame is always recent enough.
   func isUpToDate(at target: Double) -> Bool { false }
 
-  func reposition(url: URL, at seconds: Double) {
+  func reposition(url: URL, at seconds: Double, maxSize: CGSize) {
     currentURL = url
     failure = nil
     repositions.append(seconds)
@@ -152,8 +152,8 @@ struct PreviewFailedReaderTests {
     renderer.previewLayoutMode = .focus
     renderer.cameraOrder = Camera.hw4SixCamOrder
 
-    renderer.focusedCamera = .left_repeater
-    #expect(renderer.previewViewports(in: size).map { $0.0 } == [.left_repeater])
+    renderer.focusedCamera = .left
+    #expect(renderer.previewViewports(in: size).map { $0.0 } == [.left])
     renderer.focusedCamera = .back
     #expect(renderer.previewViewports(in: size).map { $0.0 } == [.back])
     renderer.focusedCamera = nil

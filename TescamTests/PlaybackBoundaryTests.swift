@@ -13,32 +13,23 @@ struct PlaybackBoundaryTests {
     // Clips A [0,60), B [60,120): B owns 60.
     let a = ID(clipIndex: 0, startSeconds: 0)
     let b = ID(clipIndex: 1, startSeconds: 60)
-    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 120, gapEnd: { _ in nil },
+    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 120,
                                      resolve: { $0 >= 60 ? b : a })
     #expect(next == .segment(startSeconds: 60))   // not 60 + 1/30
   }
 
-  @Test func gapsAreSkippedToTheirExactEnd() {
-    let a = ID(clipIndex: 0, startSeconds: 0)
-    let b = ID(clipIndex: 1, startSeconds: 90)
-    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 150,
-                                     gapEnd: { (60..<90).contains($0) ? 90 : nil },
-                                     resolve: { $0 >= 90 ? b : a })
-    #expect(next == .segment(startSeconds: 90))
-  }
-
   @Test func theLastSegmentFinishesInsteadOfAdvancing() {
     let a = ID(clipIndex: 0, startSeconds: 0)
-    #expect(PlaybackBoundary.next(after: a, duration: 60, totalDuration: 60, gapEnd: { _ in nil }, resolve: { _ in a }) == .finished)
+    #expect(PlaybackBoundary.next(after: a, duration: 60, totalDuration: 60, resolve: { _ in a }) == .finished)
     // Floating-point residue below the end is still the end.
-    #expect(PlaybackBoundary.next(after: a, duration: 59.9999999, totalDuration: 60, gapEnd: { _ in nil }, resolve: { _ in a }) == .finished)
+    #expect(PlaybackBoundary.next(after: a, duration: 59.9999999, totalDuration: 60, resolve: { _ in a }) == .finished)
   }
 
   @Test func anEndThatStillResolvesToTheFinishedSegmentStepsPastTheLookupToleranceOnly() {
     // The timeline's search is tolerant: for a moment past the end it still answers "A".
     let a = ID(clipIndex: 0, startSeconds: 0)
     let b = ID(clipIndex: 1, startSeconds: 60.0005)
-    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 120, gapEnd: { _ in nil },
+    let next = PlaybackBoundary.next(after: a, duration: 60, totalDuration: 120,
                                      resolve: { $0 >= 60.0005 && $0 > 60.0005 - 1e-9 ? b : a })
     guard case .segment(let start) = next else { Issue.record("expected a segment"); return }
     #expect(start > 60)
@@ -122,6 +113,49 @@ struct PlaybackBoundaryTests {
     #expect(state.playback.isPlaying)
     #expect(state.currentIndex == 1)
     #expect(abs(state.currentSeconds - 90) < 0.05)
+  }
+
+  @Test func steppingIntoAnotherClipKeepsPlayingAndStaysPausedWhenPaused() {
+    for playing in [true, false] {
+      let state = makeState(withEvents: true)
+      defer { state.playback.pause() }
+      state.stepPlayback(by: 58)
+      if playing { state.togglePlay() }
+      state.stepPlayback(by: 5)          // into clip 1
+      #expect(state.currentIndex == 1)
+      #expect(state.playback.isPlaying == playing)
+      state.jumpToEvent(state.eventSummaries[2])
+      #expect(state.currentIndex == 2)
+      #expect(state.playback.isPlaying == playing)
+      state.restart()
+      #expect(state.currentIndex == 0)
+      #expect(state.playback.isPlaying == playing)
+    }
+  }
+
+  @Test func anotherClipOfTheSameRecordingKeepsWhatWasDecoded() {
+    let state = makeState()
+    state.stepPlayback(by: 10)
+    let first = state.playback.snapshot()
+    state.stepPlayback(by: 60)           // clip 1
+    let second = state.playback.snapshot()
+    #expect(second.files != first.files)
+    #expect(second.loadEpoch == first.loadEpoch)
+    #expect(second.seekGeneration != first.seekGeneration)
+  }
+
+  @Test func theNextClipIsAnnouncedOnlyWhilePlaybackIsAboutToReachIt() {
+    let state = makeState()
+    state.stepPlayback(by: 59)
+    #expect(state.playback.snapshot().upcomingFiles.isEmpty)   // paused
+    state.togglePlay()
+    #expect(state.playback.snapshot().upcomingFiles == state.clipSets[1].files)
+    state.stepPlayback(by: -30)
+    #expect(state.playback.snapshot().upcomingFiles.isEmpty)   // the end is far away
+    state.stepPlayback(by: 150)
+    #expect(state.currentIndex == 2)
+    #expect(state.playback.snapshot().upcomingFiles.isEmpty)   // nothing follows the last clip
+    state.playback.pause()
   }
 
   @Test func playbackTicksAndSeeksDoNotInvalidateTheWholeUI() {

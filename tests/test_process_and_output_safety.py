@@ -3,7 +3,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import errno
 import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
@@ -17,7 +19,7 @@ from tescam_cli.cli import main
 from tescam_cli.concat_safety import UnsafeConcatPath, ffconcat_path, validate_ffconcat_path
 from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy
 from tescam_cli.process_tools import LimitedProcessTimeout, run_limited_process
-from tescam_cli.safe_output import atomic_output_target
+from tescam_cli.safe_output import atomic_output_target, check_destination, find_leftovers
 
 
 class TemporaryDirectory(_TemporaryDirectory):
@@ -59,6 +61,53 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
         self.assertEqual(len(children), 1)
         self.assertIsNotNone(children[0].returncode)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no termination signals")
+    def test_termination_ends_the_child_and_takes_the_way_of_an_interrupt(self):
+        script = (
+            "import sys\n"
+            "from tescam_cli.process_tools import run_limited_process, termination_as_interrupt\n"
+            "with termination_as_interrupt():\n"
+            "    try:\n"
+            "        run_limited_process([sys.executable, '-c', sys.argv[1], sys.argv[2]], timeout_seconds=None)\n"
+            "    except KeyboardInterrupt:\n"
+            "        print('cleaned up')\n"
+        )
+        sleeper = "import os, sys, time; open(sys.argv[1], 'w').write(f'{os.getpid()}\\n'); time.sleep(60)"
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(number) is signal.SIG_IGN:
+                continue  # started with nohup, which the program respects
+            with self.subTest(number), TemporaryDirectory() as temp_dir:
+                note = Path(temp_dir) / "pid"
+                run = subprocess.Popen(
+                    [sys.executable, "-c", script, sleeper, str(note)], stdout=subprocess.PIPE, text=True,
+                    cwd=str(Path(__file__).resolve().parent.parent),
+                )
+                try:
+                    deadline = time.monotonic() + 20
+                    while not (note.exists() and note.read_text().endswith("\n")) and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    child = int(note.read_text())
+                    run.send_signal(number)
+                    output, _ = run.communicate(timeout=20)
+                finally:
+                    run.kill()
+                self.assertEqual((run.returncode, output), (0, "cleaned up\n"))
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child, 0)
+
+    def test_limited_process_hands_over_lines_while_the_program_runs(self):
+        script = "import time; print('frame=1', flush=True); time.sleep(60)"
+
+        def stop(line):
+            raise RuntimeError(line)
+
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, "^frame=1$"):
+            run_limited_process([sys.executable, "-c", script], timeout_seconds=None, on_stdout_line=stop)
+        self.assertLess(time.monotonic() - started, 30)
+        with self.assertRaises(LimitedProcessTimeout):
+            run_limited_process([sys.executable, "-c", script], timeout_seconds=1, on_stdout_line=lambda _line: None)
+
     def test_limited_process_truncates_stdout_in_memory(self):
         result = run_limited_process(
             [sys.executable, "-c", "import sys; sys.stdout.write('x' * 200000)"],
@@ -79,6 +128,41 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
                     raise RuntimeError("render failed")
             self.assertEqual(final.read_bytes(), b"original")
             self.assertEqual([p.name for p in Path(temp_dir).iterdir()], ["out.mp4"])
+
+    def test_a_movie_that_did_not_reach_the_disk_is_not_published(self):
+        with TemporaryDirectory() as temp_dir:
+            final = Path(temp_dir) / "out.mp4"
+            final.write_bytes(b"original")
+            with patch("tescam_cli.safe_output._sync_file", side_effect=OSError(errno.EIO, "failed")):
+                with self.assertRaises(OSError):
+                    with atomic_output_target(final) as temp:
+                        temp.write_bytes(b"new")
+            self.assertEqual(final.read_bytes(), b"original")
+            self.assertEqual([p.name for p in Path(temp_dir).iterdir()], ["out.mp4"])
+
+    def test_destination_check_leaves_only_the_folder(self):
+        for policy in OutputConflictPolicy:
+            with self.subTest(policy), TemporaryDirectory() as temp_dir:
+                final = Path(temp_dir) / "new" / "out.mp4"
+                check_destination(final, policy)
+                self.assertEqual(list(final.parent.iterdir()), [])
+                final.write_bytes(b"original")
+                check_destination(final, policy)
+                self.assertEqual(list(final.parent.iterdir()), [final])
+                self.assertEqual(final.read_bytes(), b"original")
+
+    def test_files_of_a_killed_run_are_found(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            temporary = root / "temporary"
+            work = temporary / "tescam_cli_abc"
+            work.mkdir(parents=True)
+            (temporary / "something else").mkdir()
+            (root / ".out.mp4.hidden").write_bytes(b"x")
+            with atomic_output_target(root / "out.mp4", suffix=".mp4") as temp, \
+                 patch("tempfile.tempdir", str(temporary)):
+                temp.write_bytes(b"partial")
+                self.assertEqual(find_leftovers(root / "out.mp4"), sorted([temp, work]))
 
     def test_late_collision_is_not_overwritten(self):
         with TemporaryDirectory() as temp_dir:

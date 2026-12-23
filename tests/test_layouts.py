@@ -1,10 +1,13 @@
 import unittest
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from tescam_cli.composer import probe_dimensions_for_selection
 from tescam_cli.domain_contract import layout_manifest
-from tescam_cli.layouts import build_camera_layout_plan, build_layout, fill_missing_dimensions
-from tescam_cli.models import Camera, Dimensions, LayoutKind
+from tescam_cli.layouts import MAX_CANVAS_SIDE, build_camera_layout_plan, build_layout, fill_missing_dimensions
+from tescam_cli.models import Camera, ClipSet, Dimensions, LayoutKind, SelectedSet
+from tests.test_cli_plan_output import make_clip, run_cli
 
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases"
@@ -36,7 +39,7 @@ class LayoutTests(unittest.TestCase):
             },
         )
         self.assertEqual(complete[Camera.LEFT_PILLAR].width, 1920)
-        self.assertEqual(complete[Camera.RIGHT].height, 1080)
+        self.assertEqual(complete[Camera.RIGHT_REPEATER].height, 1080)
 
     def test_six_up_canvas_uses_two_by_three_grid(self):
         layout = build_layout(
@@ -57,6 +60,69 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(layout.cell_by_camera[Camera.LEFT].x, 3840)
         self.assertEqual(layout.cell_by_camera[Camera.RIGHT].y, 1080)
         self.assertEqual(layout.cell_by_camera[Camera.LEFT_PILLAR].y, 1080)
+
+    def test_six_camera_car_shows_its_repeaters_and_pillars(self):
+        cameras = [
+            Camera.FRONT, Camera.BACK, Camera.LEFT_REPEATER, Camera.RIGHT_REPEATER,
+            Camera.LEFT_PILLAR, Camera.RIGHT_PILLAR,
+        ]
+        layout = build_camera_layout_plan("auto", cameras, {})
+        self.assertEqual(layout.cameras, cameras)
+        self.assertEqual(layout.hidden_cameras, [])
+
+    def test_side_cells_keep_the_camera_that_was_recorded(self):
+        old = [Camera.FRONT, Camera.BACK, Camera.LEFT, Camera.RIGHT]
+        layout = build_camera_layout_plan("auto", old, {})
+        self.assertEqual(layout.cameras, old + [Camera.LEFT_PILLAR, Camera.RIGHT_PILLAR])
+        one_each = [Camera.LEFT_REPEATER, Camera.RIGHT, Camera.LEFT_PILLAR]
+        layout = build_camera_layout_plan("auto", one_each, {})
+        self.assertEqual(layout.cameras[2:4], [Camera.LEFT_REPEATER, Camera.RIGHT])
+        self.assertEqual(layout.hidden_cameras, [])
+
+    def test_canvas_is_scaled_to_the_encoder_limit(self):
+        fixture = json.loads((FIXTURE_DIR.parent / "canvas_limit.json").read_text(encoding="utf-8"))
+        self.assertEqual(fixture["max_side"], MAX_CANVAS_SIDE)
+        for case in fixture["cases"]:
+            with self.subTest(case["name"]):
+                sizes = {Camera(name): Dimensions(*size) for name, size in case["sizes"].items()}
+                layout = build_camera_layout_plan("auto", sizes, sizes)
+                self.assertEqual([layout.canvas_width, layout.canvas_height], case["canvas"])
+                full = layout.full_canvas
+                self.assertEqual([full.width, full.height] if full else None, case["full_canvas"])
+                for cell in layout.cell_by_camera.values():
+                    self.assertLessEqual(cell.x + cell.width, layout.canvas_width)
+                    self.assertLessEqual(cell.y + cell.height, layout.canvas_height)
+
+    def test_the_largest_clip_of_a_camera_sets_its_size(self):
+        class Probe:
+            def dimensions(self, _ffprobe, path):
+                return Dimensions(1280, 960) if path.name == "0.mp4" else Dimensions(2896, 1876)
+
+        with TemporaryDirectory() as root:
+            selected = []
+            for index in range(2):
+                clip = Path(root) / f"{index}.mp4"
+                clip.write_bytes(b"x")
+                selected.append(SelectedSet(ClipSet(str(index), None, {Camera.FRONT: clip}), 60.0, 0.0, 60.0))
+            sizes = probe_dimensions_for_selection(Path("ffprobe"), selected, media_probe=Probe())
+        self.assertEqual(sizes, {Camera.FRONT: Dimensions(2896, 1876)})
+
+    def test_the_selected_clips_choose_the_grid_and_not_the_whole_folder(self):
+        with TemporaryDirectory() as root:
+            source = Path(root)
+            for camera in ["front", "back", "left_repeater", "right_repeater"]:
+                make_clip(source, "2026-01-01_00-00-00", camera)
+            for camera in ["front", "back", "left", "right", "left_pillar", "right_pillar"]:
+                make_clip(source, "2026-01-01_00-10-00", camera)
+            manifests = []
+            for start, end in [("00:00:00", "00:01:00"), ("00:10:00", "00:11:00")]:
+                code, out, err = run_cli([
+                    str(source), "--dry-run-json", "--start", f"2026-01-01 {start}", "--end", f"2026-01-01 {end}",
+                ])
+                self.assertEqual(code, 0, err)
+                manifests.append(json.loads(out)["layout"])
+        self.assertEqual([item["kind"] for item in manifests], ["4up", "6up"])
+        self.assertEqual([item["hidden_cameras"] for item in manifests], [[], []])
 
     def test_shared_layout_fixtures_match_python_contract_plan(self):
         checked = 0

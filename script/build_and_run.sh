@@ -15,15 +15,10 @@ resolve_build_env() {
     return 1
   fi
 
-  local default_env="${BOLYKI_SOURCE_ROOT:-$HOME/dev/source}/build-env.sh"
-  if [[ -f "$default_env" ]]; then
-    printf '%s\n' "$default_env"
-    return 0
-  fi
-
-  local installed_env="$HOME/dev/machine/bin/build-env.sh"
-  if [[ -f "$installed_env" ]]; then
-    printf '%s\n' "$installed_env"
+  # A build environment of your own, in a folder that Git ignores.
+  local local_env="$ROOT/.cache/build-env.sh"
+  if [[ -f "$local_env" ]]; then
+    printf '%s\n' "$local_env"
   fi
   return 0
 }

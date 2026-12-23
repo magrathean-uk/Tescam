@@ -26,27 +26,16 @@ def _real_footage_render_opted_in() -> bool:
 
 
 def _real_footage_source() -> Path | None:
-    """Return the configured real-footage source folder, or ``None``.
+    """Return the folder named in ``TESCAM_REAL_FOOTAGE_SOURCE``, or ``None``.
 
-    Two ways to opt in:
-    - ``TESCAM_REAL_FOOTAGE_SOURCE=/abs/path`` (preferred, works on
-      any machine and in CI if a runner happens to have a sample).
-    - ``~/Downloads/Tescam`` exists (local convenience for the
-      project owner — same path used in
-      ``docs/improvement/real-footage-baseline-2026-05-09.md``).
-
-    Either way, the test only fires when the path is a directory; CI
-    runs without either path skip the test silently.
+    There is no default folder: recordings are private, so a run reads them
+    only when somebody names them.
     """
     explicit = os.environ.get(REAL_FOOTAGE_ENV)
     if explicit:
         candidate = Path(explicit).expanduser()
         if candidate.is_dir():
             return candidate
-        return None
-    fallback = Path.home() / "Downloads" / "Tescam"
-    if fallback.is_dir():
-        return fallback
     return None
 
 
@@ -290,15 +279,15 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(fields[2], "180")
 
 
-@unittest.skipUnless(_real_footage_source() is not None, f"real-footage source not configured (set {REAL_FOOTAGE_ENV} or place a folder at ~/Downloads/Tescam)")
+@unittest.skipUnless(_real_footage_source() is not None, f"real-footage source not configured (set {REAL_FOOTAGE_ENV})")
 class RealFootageIntegrationTests(unittest.TestCase):
     """Opt-in tests that run against real Tesla recording data.
 
     Skipped on CI and on any machine where the configured source
     folder is missing. When fired, they exercise the planner end-to-
     end against real bytes — that's a different surface from the
-    synthetic IntegrationTests above, which always run on tiny
-    160×90 lavfi clips.
+    synthetic IntegrationTests above, which run on tiny 160×90
+    lavfi clips wherever FFmpeg is available.
 
     These do NOT trigger an actual render — wall-clock + GB output
     would be too heavy for an autonomous loop. Render-side coverage

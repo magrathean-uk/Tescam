@@ -72,7 +72,8 @@ struct TelemetryReadingTests {
     let estimated = TelemetryReading.resolve(timeline: timeline([0, 1, 2], estimated: true), source: choice, localSeconds: 1)
     let stale = TelemetryReading.resolve(timeline: timeline([0, 30]), source: choice, localSeconds: 15)
     let pending = TelemetryReading.resolve(timeline: nil, source: choice, localSeconds: 1, isLoading: true)
-    let missing = TelemetryReading.resolve(timeline: nil, source: choice, localSeconds: 1)
+    let missing = TelemetryReading.resolve(timeline: nil, source: nil, localSeconds: 1)
+    let unreadable = TelemetryReading.resolve(timeline: nil, source: choice, localSeconds: 1)
     let empty = TelemetryReading.resolve(timeline: TelemetryTimeline(frames: []), source: choice, localSeconds: 1)
 
     #expect(current.status == .current)
@@ -80,12 +81,15 @@ struct TelemetryReadingTests {
     #expect(stale.status == .stale)
     #expect(pending.status == .pending)
     #expect(missing.status == .unavailable)
+    #expect(unreadable.status == .unreadable)
     #expect(empty.status == .unavailable)
     #expect(current.caveat == nil)
-    let caveats = [estimated, stale, pending, missing].compactMap(\.caveat)
-    #expect(Set(caveats).count == 4)
+    let caveats = [estimated, stale, pending, missing, unreadable].compactMap(\.caveat)
+    #expect(Set(caveats).count == 5)
     #expect(current.hasValues && estimated.hasValues && stale.hasValues)
-    #expect(!pending.hasValues && !missing.hasValues)
+    #expect(!pending.hasValues && !missing.hasValues && !unreadable.hasValues)
+    #expect(pending.locationLabel == "Loading")
+    #expect(current.locationLabel == "51.50000, -0.12000")
     #expect(current.source?.camera == .left_repeater)
   }
 
@@ -148,12 +152,60 @@ struct TelemetryReadingTests {
     #expect(valid.locationText == "51.50740, -0.12780")
   }
 
+  /// A heading that the file left out reads as 0 and must not be shown as north.
+  @Test func aHeadingWithoutAPositionIsMissing() {
+    var parked = sei(latitude: 0, longitude: 0)
+    parked.headingDeg = 0
+    #expect(TelemetryDisplayModel(sei: parked).headingText == "--")
+    #expect(EvidenceTelemetrySample(sei: parked, date: anchor).headingDeg == nil)
+    #expect(TelemetryDisplayModel(sei: sei()).headingText == "90 deg")
+    #expect(EvidenceTelemetrySample(sei: sei(), date: anchor).headingDeg == 90)
+  }
+
+  @Test func unknownGearAndAssistanceAreNamedAsUnknown() {
+    var newer = sei()
+    newer.gearState = .init(rawValue: 7)
+    newer.autopilotState = .init(rawValue: 9)
+    let model = TelemetryDisplayModel(sei: newer)
+    #expect(model.gear == "Unknown")
+    #expect(model.autopilot == "Unknown")
+    #expect(EvidenceTelemetrySample(sei: newer, date: anchor).autopilotState == "unknown")
+  }
+
+  @Test func accelerationIsShownInG() {
+    var braking = sei()
+    braking.linearAccelX = -4.903325
+    #expect(TelemetryDisplayModel(sei: braking).gForceText == "-0.50/0.00/0.00")
+  }
+
   @Test func speedUnitsConvertFromMetresPerSecond() {
     let model = TelemetryDisplayModel(sei: sei(speedMps: 10))
     #expect(model.speedText(unit: .kilometersPerHour) == "36.0 km/h")
     #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
     let reading = TelemetryReading.resolve(timeline: timeline([0], speedMps: 10), source: nil, localSeconds: 0)
     #expect(reading.speedLabel(unit: .kilometersPerHour) == "36.0 km/h")
+  }
+
+  @Test func theFirstSpeedUnitFollowsTheRegionUntilOneIsChosen() throws {
+    let suite = "telemetry-panel-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func unit(_ region: String) -> TelemetrySpeedUnit {
+      TelemetryPanelDefaults.speedUnit(in: defaults, locale: Locale(identifier: region))
+    }
+    #expect(unit("en_GB") == .milesPerHour)
+    #expect(unit("en_US") == .milesPerHour)
+    #expect(unit("de_DE") == .kilometersPerHour)
+
+    let old = ExportOverlayOptions(speedUnit: .milesPerHour)
+    TelemetryPanelDefaults.store(ExportOverlayOptions(telemetryHUD: true, speedUnit: .milesPerHour), replacing: old, in: defaults)
+    #expect(unit("de_DE") == .kilometersPerHour) // Not a choice of unit.
+
+    TelemetryPanelDefaults.store(
+      ExportOverlayOptions(telemetryHUDMode: .minimal, speedUnit: .kilometersPerHour), replacing: old, in: defaults
+    )
+    #expect(unit("en_GB") == .kilometersPerHour)
+    #expect(TelemetryPanelDefaults.mode(in: defaults) == .minimal)
   }
 
   @Test func caveatsLeadTheFormattedLine() {

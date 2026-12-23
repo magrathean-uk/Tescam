@@ -2,10 +2,13 @@
 import AppKit
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
   private var window: NSWindow?
   private var mainContentController: NSViewController?
   private var logWindow: NSWindow?
+  private var acknowledgementsWindow: NSWindow?
+  /// Filled when it opens, with the cameras of the recording shown then.
+  private let camerasMenu = NSMenu(title: "Cameras")
   private let state = AppState()
   private var didLaunch = false
   private var isTerminatingAfterExport = false
@@ -76,7 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let prompt = ExportQuitPrompt.make(
       phaseLabel: job?.phaseLabel ?? "exporting",
       progressPercent: Int(((job?.progress ?? 0) * 100).rounded()),
-      queuedCount: state.exporter.queuedRequests.count
+      queuedCount: state.exporter.queuedRequests.count,
+      writesEvidence: job?.request.evidenceFiles ?? false,
+      movieIsComplete: job?.movieIsComplete ?? false
     )
     window?.makeKeyAndOrderFront(nil)
     let alert = NSAlert()
@@ -102,9 +107,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       self?.isTerminatingAfterExport = false
       sender.reply(toApplicationShouldTerminate: true)
     }
-    state.exporter.whenSettled(reply)
+    state.exporter.whenSettled { [weak self] in
+      // A partial movie under the name of the whole one is offered its own name first.
+      DispatchQueue.main.async {
+        guard let state = self?.state else { return reply() }
+        state.offerPartialName(for: state.exporter.currentJob, then: reply)
+      }
+    }
     // A writer that never settles must not leave Quit hanging for good.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { reply() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+      if self?.state.exporter.isExporting != false { reply() }
+    }
     return .terminateLater
   }
 
@@ -114,14 +127,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   func application(_ sender: NSApplication, openFiles filenames: [String]) {
     let urls = filenames.map { URL(fileURLWithPath: $0) }
+    let selection = urls.isEmpty ? nil : state.reserveSourceSelection()
     if !urls.isEmpty {
-      if let selection = state.reserveSourceSelection() {
+      if let selection {
         state.ingestDroppedURLs(urls, selection: selection)
       }
       NSApp.activate(ignoringOtherApps: true)
       window?.makeKeyAndOrderFront(nil)
     }
-    sender.reply(toOpenOrPrint: .success)
+    sender.reply(toOpenOrPrint: urls.isEmpty || selection != nil ? .success : .failure)
+    if selection == nil, !urls.isEmpty, let reason = state.sourceMenuState.chooseUnavailableReason {
+      // The export sheet is up, so the window's own alert could not show.
+      let alert = NSAlert()
+      alert.messageText = "Recordings not opened"
+      alert.informativeText = reason
+      alert.runModal()
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -129,14 +150,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    if !flag {
+    // Another window can still be open while the main window is closed. One that
+    // was minimised on purpose stays in the Dock as long as another is visible.
+    let isMainWindowClosed = window.map { !$0.isVisible && !$0.isMiniaturized } ?? false
+    if !flag || isMainWindowClosed {
       showMainWindow()
     }
     return true
   }
 
-  private func showMainWindow() {
+  @objc private func showMainWindow() {
     guard let window else { return }
+    if window.isMiniaturized { window.deminiaturize(nil) }
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
@@ -153,11 +178,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
       item.keyEquivalentModifierMask = key.isEmpty ? [] : modifiers
     }
+    func own(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = []) {
+      let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = modifiers
+      item.target = self
+    }
 
     let appMenuItem = NSMenuItem()
     mainMenu.addItem(appMenuItem)
     let appMenu = NSMenu(title: appName)
     standard(appMenu, "About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+    own(appMenu, "Acknowledgements", #selector(showAcknowledgements))
     appMenu.addItem(NSMenuItem.separator())
     standard(appMenu, "Hide \(appName)", #selector(NSApplication.hide(_:)), "h")
     standard(appMenu, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
@@ -196,6 +227,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     standard(editMenu, "Copy", #selector(NSText.copy(_:)), "c")
     standard(editMenu, "Paste", #selector(NSText.paste(_:)), "v")
     standard(editMenu, "Select All", #selector(NSText.selectAll(_:)), "a")
+    editMenu.addItem(NSMenuItem.separator())
+    own(editMenu, "Find Events…", #selector(findEvents), "f", [.command])
     editMenuItem.submenu = editMenu
 
     let viewMenuItem = NSMenuItem()
@@ -208,6 +241,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     )
     browserItem.keyEquivalentModifierMask = [.command, .control]
     browserItem.target = self
+    let camerasItem = viewMenu.addItem(withTitle: "Cameras", action: nil, keyEquivalent: "")
+    camerasMenu.delegate = self
+    camerasItem.submenu = camerasMenu
     viewMenu.addItem(NSMenuItem.separator())
     let logItem = viewMenu.addItem(withTitle: "Application Logs", action: #selector(showLogWindow), keyEquivalent: "l")
     logItem.target = self
@@ -243,21 +279,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     restartItem.target = self
     playbackMenuItem.submenu = playbackMenu
 
+    let rangeMenuItem = NSMenuItem()
+    mainMenu.addItem(rangeMenuItem)
+    let rangeMenu = NSMenu(title: "Range")
+    own(rangeMenu, "Set In at Playhead", #selector(setRangeStart), "i")
+    own(rangeMenu, "Set Out at Playhead", #selector(setRangeEnd), "o")
+    rangeMenu.addItem(NSMenuItem.separator())
+    own(rangeMenu, "Whole Timeline", #selector(chooseWholeTimeline))
+    own(rangeMenu, "Current Minute", #selector(chooseCurrentMinute))
+    own(rangeMenu, "Last 5 Minutes", #selector(chooseLast5Minutes))
+    own(rangeMenu, "Last 15 Minutes", #selector(chooseLast15Minutes))
+    rangeMenuItem.submenu = rangeMenu
+
     let windowMenuItem = NSMenuItem()
     mainMenu.addItem(windowMenuItem)
     let windowMenu = NSMenu(title: "Window")
     standard(windowMenu, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
     standard(windowMenu, "Zoom", #selector(NSWindow.performZoom(_:)))
     windowMenu.addItem(NSMenuItem.separator())
+    own(windowMenu, "Show Main Window", #selector(showMainWindow))
     standard(windowMenu, "Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
     windowMenuItem.submenu = windowMenu
+
+    let helpMenuItem = NSMenuItem()
+    mainMenu.addItem(helpMenuItem)
+    let helpMenu = NSMenu(title: "Help")
+    own(helpMenu, "Support", #selector(openSupport))
+    own(helpMenu, "Privacy Notice", #selector(openPrivacyNotice))
+    helpMenuItem.submenu = helpMenu
 
     NSApp.mainMenu = mainMenu
     // The system adds and maintains the list of open windows here.
     NSApp.windowsMenu = windowMenu
+    NSApp.helpMenu = helpMenu
+  }
+
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    guard menu === camerasMenu else { return }
+    menu.removeAllItems()
+    let all = menu.addItem(withTitle: "All Cameras", action: #selector(showAllCameras), keyEquivalent: "")
+    all.target = self
+    all.state = state.inspectedCamera == nil ? .on : .off
+    guard !state.clipSets.isEmpty else { return }
+    menu.addItem(NSMenuItem.separator())
+    for camera in state.gridPreviewCameras {
+      let item = menu.addItem(withTitle: camera.displayName, action: #selector(showCamera(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = camera.rawValue
+      item.state = state.inspectedCamera == camera ? .on : .off
+    }
+  }
+
+  @objc private func showAllCameras() {
+    state.showAllCameras()
+  }
+
+  @objc private func showCamera(_ sender: NSMenuItem) {
+    guard let name = sender.representedObject as? String, let camera = Camera(rawValue: name) else { return }
+    state.inspectCamera(camera)
+  }
+
+  @objc private func setRangeStart() {
+    state.setTrimStartAtPlayhead()
+  }
+
+  @objc private func setRangeEnd() {
+    state.setTrimEndAtPlayhead()
+  }
+
+  @objc private func chooseWholeTimeline() {
+    state.setFullRange()
+  }
+
+  @objc private func chooseCurrentMinute() {
+    state.setCurrentMinuteRange()
+  }
+
+  @objc private func chooseLast5Minutes() {
+    state.setRecentRange(minutes: 5)
+  }
+
+  @objc private func chooseLast15Minutes() {
+    state.setRecentRange(minutes: 15)
+  }
+
+  @objc private func findEvents() {
+    showMainWindow()
+    let wasHidden = !state.isEventBrowserVisible
+    state.isEventBrowserVisible = true
+    // The search field takes the cursor only once its column has opened.
+    DispatchQueue.main.asyncAfter(deadline: .now() + (wasHidden ? 0.4 : 0)) { [state] in
+      state.isEventSearchRequested = true
+    }
+  }
+
+  @objc private func openSupport() {
+    NSWorkspace.shared.open(AppHelp.supportURL)
+  }
+
+  @objc private func openPrivacyNotice() {
+    NSWorkspace.shared.open(AppHelp.privacyURL)
   }
 
   @objc private func openFolder() {
+    // The panel belongs to the window that will show the recording.
+    showMainWindow()
     state.chooseFolder()
   }
 
@@ -274,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   @objc private func exportRange() {
+    showMainWindow()
     state.exportRange()
   }
 
@@ -329,6 +456,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     NSApp.activate(ignoringOtherApps: true)
   }
 
+  @objc private func showAcknowledgements() {
+    if acknowledgementsWindow == nil {
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 680, height: 620),
+        styleMask: [.titled, .closable, .resizable, .miniaturizable],
+        backing: .buffered,
+        defer: false
+      )
+      window.title = "Acknowledgements"
+      window.isReleasedWhenClosed = false
+      window.contentView = NSHostingView(rootView: AcknowledgementsView().frame(minWidth: 480, minHeight: 320))
+      window.center()
+      acknowledgementsWindow = window
+    }
+
+    acknowledgementsWindow?.makeKeyAndOrderFront(nil)
+  }
+
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
     if menuItem.action == #selector(toggleEventBrowser) {
       menuItem.title = MacCommandAvailability.eventBrowserTitle(isVisible: state.isEventBrowserVisible)
@@ -353,6 +498,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     case #selector(restartPlayback): return .restart
     case #selector(toggleEventBrowser): return .toggleEventBrowser
     case #selector(showLogWindow): return .showLogs
+    case #selector(setRangeStart): return .setRangeStart
+    case #selector(setRangeEnd): return .setRangeEnd
+    case #selector(chooseWholeTimeline), #selector(chooseCurrentMinute),
+         #selector(chooseLast5Minutes), #selector(chooseLast15Minutes):
+      return .chooseRange
+    case #selector(findEvents): return .findEvents
+    case #selector(showAllCameras), #selector(showCamera(_:)): return .chooseCamera
     default: return nil
     }
   }
@@ -365,6 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       hasSource: !state.sourceURLs.isEmpty,
       isExporting: state.exporter.isExporting,
       isIndexing: state.isIndexing,
+      isExportBlocked: state.exportPlanBlocker != nil,
       hasRevealableExport: state.revealableExport != nil,
       canGoToPreviousEvent: state.canJumpToEvent(direction: -1),
       canGoToNextEvent: state.canJumpToEvent(direction: 1),

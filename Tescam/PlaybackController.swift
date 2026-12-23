@@ -16,19 +16,29 @@ final class MultiCamPlaybackController: ObservableObject {
   private(set) var cameraDurations: [Camera: Double] = [:]
   private(set) var cameraFrameRates: [Camera: Double] = [:]
   private(set) var unreadableCameras: Set<Camera> = []
+  /// Files of the clip playback continues with, so the preview can open them
+  /// shortly before this clip ends. Set after each load, which clears it.
+  var upcomingFiles: [Camera: URL] = [:]
+  /// What each camera's cell shows, as reported by the preview when it changes.
+  var onCameraStates: (([Camera: CameraPreviewState]) -> Void)?
   private(set) var currentDuration: Double = 0
-  /// Changes whenever different footage is adopted (load, gap, stop), even when
-  /// the new files share paths or durations with the old ones.
+  /// Changes whenever another recording is adopted (load, stop), even when the
+  /// new files share paths or durations with the old ones.
   private(set) var loadEpoch: Int = 0
   /// Changes on every seek and every load. Decoded frames are bound to the
   /// request that asked for them, so late completions can be recognised.
   private(set) var seekGeneration: Int = 0
-  var playbackRate: Double = 1.0
+  var playbackRate: Double = 1.0 {
+    // The time that has passed so far belongs to the old rate.
+    willSet { rebaseClock() }
+  }
   private var currentSecondsValue: Double = 0
   private var timer: Timer?
   private var lastTickHostTime: CFTimeInterval = 0
   private let timeProvider: () -> CFTimeInterval
   private let uiUpdateInterval: TimeInterval = 1.0 / 12.0
+  /// How long before the end of a clip, in real time, the next one is opened.
+  private let upcomingLead: TimeInterval = 1.5
 
   init(timeProvider: @escaping () -> CFTimeInterval = CACurrentMediaTime) {
     self.timeProvider = timeProvider
@@ -39,31 +49,33 @@ final class MultiCamPlaybackController: ObservableObject {
   }
 
   func snapshot() -> PlaybackSnapshot {
-    PlaybackSnapshot(
+    let seconds = projectedCurrentSeconds()
+    let isNearEnd = isPlaying && currentDuration - seconds <= upcomingLead * max(0.1, playbackRate)
+    return PlaybackSnapshot(
       loadEpoch: loadEpoch,
       seekGeneration: seekGeneration,
-      itemSeconds: projectedCurrentSeconds(),
+      itemSeconds: seconds,
       isPlaying: isPlaying,
       files: files,
       cameraDurations: cameraDurations,
       cameraFrameRates: cameraFrameRates,
-      unreadableCameras: unreadableCameras
+      unreadableCameras: unreadableCameras,
+      upcomingFiles: isNearEnd ? upcomingFiles : [:]
     )
   }
 
-  func load(set: ClipSet, startSeconds: Double = 0) {
+  /// `sameRecording` is true when `set` is another clip of the recording that is
+  /// already loaded: pictures decoded from its other files then stay valid.
+  func load(set: ClipSet, startSeconds: Double = 0, sameRecording: Bool = false) {
     load(
       files: set.files,
       cameraDurations: set.cameraDurations,
       cameraFrameRates: set.cameraFrameRates,
       unreadableCameras: set.unreadableCameras,
       duration: max(0.1, set.duration),
-      startSeconds: startSeconds
+      startSeconds: startSeconds,
+      sameRecording: sameRecording
     )
-  }
-
-  func loadGap(duration: Double, startSeconds: Double = 0) {
-    load(files: [:], cameraDurations: [:], duration: duration, startSeconds: startSeconds)
   }
 
   func load(
@@ -72,12 +84,14 @@ final class MultiCamPlaybackController: ObservableObject {
     cameraFrameRates: [Camera: Double] = [:],
     unreadableCameras: Set<Camera> = [],
     duration: Double,
-    startSeconds: Double = 0
+    startSeconds: Double = 0,
+    sameRecording: Bool = false
   ) {
     pause()
-    loadEpoch &+= 1
+    if !sameRecording { loadEpoch &+= 1 }
     seekGeneration &+= 1
     self.files = files
+    upcomingFiles.removeAll()
     self.cameraDurations = cameraDurations
     self.cameraFrameRates = cameraFrameRates
     self.unreadableCameras = unreadableCameras
@@ -101,10 +115,7 @@ final class MultiCamPlaybackController: ObservableObject {
   }
 
   func pause() {
-    if isPlaying {
-      currentSecondsValue = projectedCurrentSeconds()
-      lastTickHostTime = timeProvider()
-    }
+    rebaseClock()
     timer?.invalidate()
     timer = nil
     isPlaying = false
@@ -115,6 +126,7 @@ final class MultiCamPlaybackController: ObservableObject {
     loadEpoch &+= 1
     seekGeneration &+= 1
     files.removeAll()
+    upcomingFiles.removeAll()
     cameraDurations.removeAll()
     cameraFrameRates.removeAll()
     unreadableCameras.removeAll()
@@ -131,6 +143,13 @@ final class MultiCamPlaybackController: ObservableObject {
     lastTickHostTime = timeProvider()
     onTimeUpdate?(currentSecondsValue)
     publishRedrawTick()
+  }
+
+  /// Stores the time reached so far, so what follows counts from here.
+  private func rebaseClock() {
+    guard isPlaying else { return }
+    currentSecondsValue = projectedCurrentSeconds()
+    lastTickHostTime = timeProvider()
   }
 
   private func projectedCurrentSeconds() -> Double {

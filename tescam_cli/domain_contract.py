@@ -81,6 +81,11 @@ def scan_manifest(scan_result: ScanResult, source_dir: Path) -> Dict[str, Any]:
         "clip_set_count": len(scan_result.clip_sets),
         "duplicate_file_count": scan_result.duplicate_file_count,
         "duplicate_timestamp_count": scan_result.duplicate_timestamp_count,
+        "damaged_copy_count": scan_result.damaged_copy_count,
+        "unreadable_item_count": scan_result.unreadable_item_count,
+        "rejected_name_count": scan_result.rejected_name_count,
+        "repeated_time_count": scan_result.repeated_time_count,
+        "skipped_time_count": scan_result.skipped_time_count,
         "cameras": camera_values(scan_result.cameras),
         "clip_sets": clip_sets,
     }
@@ -106,6 +111,7 @@ def selected_sets_manifest(selected_sets: Iterable[SelectedSet], source_dir: Pat
                     camera.value: path_for_manifest(clip_set.files[camera], source_dir)
                     for camera in ordered_cameras
                 },
+                **({"duration_assumed": True} if selected.duration_assumed else {}),
             }
         )
     return {

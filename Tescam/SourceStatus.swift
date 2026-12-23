@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 // MARK: Scan progress
 
@@ -95,12 +96,19 @@ nonisolated final class ScanProgressReporter: @unchecked Sendable {
   }
 }
 
-/// Carries the indexer's progress from whichever scan is running to the app state.
-nonisolated final class ScanProgressRelay: @unchecked Sendable {
+/// One scan of the chosen sources: whether its result is still wanted, and where
+/// it reports. A cancelled or replaced scan reaches nobody any more.
+nonisolated final class SourceScan: @unchecked Sendable {
   private let lock = NSLock()
   private var handler: ((ScanProgress) -> Void)?
+  private var cancelled = false
 
-  func setHandler(_ handler: ((ScanProgress) -> Void)?) {
+  var isCancelled: Bool {
+    lock.lock(); defer { lock.unlock() }
+    return cancelled
+  }
+
+  func setHandler(_ handler: @escaping (ScanProgress) -> Void) {
     lock.lock(); self.handler = handler; lock.unlock()
   }
 
@@ -108,36 +116,133 @@ nonisolated final class ScanProgressRelay: @unchecked Sendable {
     lock.lock(); let handler = handler; lock.unlock()
     handler?(progress)
   }
+
+  /// The indexer stops at the next file or clip.
+  func cancel() {
+    lock.lock(); cancelled = true; handler = nil; lock.unlock()
+  }
+}
+
+/// Where the running scan is: discovery, probing or matching, coalesced; nil
+/// without one. Apart from `AppState`, so that a step redraws the progress views
+/// and not the workspace, which stays in use during a replacement scan.
+final class ScanStatus: ObservableObject {
+  @Published var progress: ScanProgress?
+}
+
+// MARK: Failure
+
+/// Why a chosen source did not open, in words for the person who chose it.
+nonisolated enum SourceFailure: Error, Equatable {
+  /// The scan went through and no file is named like a car recording.
+  case noRecordings
+  /// The source was there and is not any more.
+  case disappeared
+  case notLoaded
+
+  init(_ error: Error) {
+    if let failure = error as? SourceFailure {
+      self = failure
+    } else if let indexError = error as? ClipIndexError, case .noClipsFound = indexError {
+      self = .noRecordings
+    } else {
+      self = .notLoaded
+    }
+  }
+
+  func message(names: [String]) -> String {
+    let list = SourceNames.list(names)
+    switch self {
+    case .noRecordings:
+      return "No car recordings found in \(list). Choose the drive itself or the folder that contains RecentClips, SavedClips or SentryClips. Recordings from standalone dash cams are not supported."
+    case .disappeared:
+      return "\(list) \(names.count == 1 ? "is" : "are") no longer available. Check that the drive is connected, then try again."
+    case .notLoaded:
+      return "Couldn't load the recordings in \(list). Check that the drive is connected, then try again."
+    }
+  }
+}
+
+nonisolated enum SourceNames {
+  /// The names in quotes; long lists end with a count.
+  static func list(_ names: [String], unnamed: String = "a previous folder") -> String {
+    let shown = names.count > 4 ? Array(names.prefix(3)) : names
+    var list = shown.map { $0.isEmpty ? unnamed : "“\($0)”" }.joined(separator: ", ")
+    if names.count > shown.count { list += " and \(names.count - shown.count) more" }
+    return list
+  }
 }
 
 // MARK: Restoration
 
-/// What reopening the previous session found, when it was not everything.
+/// What opening several folders found, when it was not everything.
 nonisolated struct RestorationReport: Equatable {
+  nonisolated enum Cause: Equatable {
+    /// The remembered folders were opened again, at launch or on reload.
+    case reopening
+    /// The person chose or dropped these items.
+    case opening
+    /// The app stopped while it opened the remembered folders, so it left them alone.
+    case stoppedWhileOpening
+  }
+
   var restoredNames: [String]
   var missingNames: [String]
+  /// Remembered folders that are there but could not be loaded.
+  var unloadedNames: [String] = []
+  var cause: Cause = .reopening
 
   /// nil when every remembered folder came back (or none was remembered).
-  static func make(restored: [String], missing: [String]) -> RestorationReport? {
-    missing.isEmpty ? nil : RestorationReport(restoredNames: restored, missingNames: missing)
+  static func make(restored: [String], missing: [String], cause: Cause = .reopening) -> RestorationReport? {
+    missing.isEmpty ? nil : RestorationReport(restoredNames: restored, missingNames: missing, cause: cause)
   }
 
   var isPartial: Bool { !restoredNames.isEmpty }
 
+  /// Only remembered folders can be looked for again.
+  var canTryAgain: Bool { cause != .opening }
+
   var title: String {
-    if isPartial {
-      return "Reopened \(restoredNames.count) of \(restoredNames.count + missingNames.count) folders"
+    let total = restoredNames.count + missingNames.count + unloadedNames.count
+    switch cause {
+    case .opening:
+      return "Opened \(restoredNames.count) of \(total) items"
+    case .stoppedWhileOpening:
+      return total == 1 ? "The previous folder was not reopened" : "The previous folders were not reopened"
+    case .reopening:
+      if isPartial { return "Reopened \(restoredNames.count) of \(total) folders" }
+      if !unloadedNames.isEmpty {
+        return total == 1 ? "The previous folder could not be loaded" : "The previous folders could not be loaded"
+      }
+      return total == 1 ? "The previous folder is unavailable" : "The previous folders are unavailable"
     }
-    return missingNames.count == 1 ? "The previous folder is unavailable" : "The previous folders are unavailable"
   }
 
   var message: String {
-    let list = missingNames.map { $0.isEmpty ? "a previous folder" : "“\($0)”" }.joined(separator: ", ")
-    let verb = missingNames.count == 1 ? "was" : "were"
-    let tail = isPartial
-      ? "The timeline shows only what was reopened. Reconnect the drive and try again, or choose a folder."
-      : "Reconnect the drive and try again, or choose a folder."
-    return "\(list) \(verb) not found. \(tail)"
+    switch cause {
+    case .opening:
+      let list = SourceNames.list(missingNames, unnamed: "an item")
+      return Self.sentence("\(list) could not be opened. The timeline shows only what was opened. To see everything, open all the items together again.")
+    case .stoppedWhileOpening:
+      return "Tescam stopped while it was opening \(SourceNames.list(missingNames)). Try again, or choose another folder."
+    case .reopening:
+      var parts: [String] = []
+      if !unloadedNames.isEmpty {
+        let verb = unloadedNames.count == 1 ? "was" : "were"
+        parts.append("\(SourceNames.list(unloadedNames)) \(verb) found, but no recordings could be loaded.")
+      }
+      if !missingNames.isEmpty {
+        let verb = missingNames.count == 1 ? "was" : "were"
+        parts.append("\(SourceNames.list(missingNames)) \(verb) not found.")
+      }
+      if isPartial { parts.append("The timeline shows only what was reopened.") }
+      parts.append("\(missingNames.isEmpty ? "Check" : "Reconnect") the drive and try again, or choose a folder.")
+      return parts.map(Self.sentence).joined(separator: " ")
+    }
+  }
+
+  private static func sentence(_ text: String) -> String {
+    text.prefix(1).uppercased() + text.dropFirst()
   }
 }
 

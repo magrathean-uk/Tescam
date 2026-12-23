@@ -1,12 +1,13 @@
 #!/bin/bash
 # Builds and runs script/scrub_harness against six synthetic clips (see #34).
-# usage: script/measure_scrub.sh <footage folder> [drag seconds]
+# usage: TESCAM_PRODUCTS=<DerivedData>/Build/Products/Debug script/measure_scrub.sh <footage folder> [drag seconds]
 # Generate footage outside the repository first, e.g.
 #   script/measure_scrub.sh --make <new folder> [clip seconds]
+#
+# The Xcode products folder supplies the compiled packages (build the app once first).
+# TESCAM_HARNESS_RENDERER points at another MetalRenderer.swift to compare against.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-sources_dir="$root/Tescam"
-# TESCAM_HARNESS_RENDERER points at another MetalRenderer.swift to compare against.
 if [ "${1:-}" = "--make" ]; then
   out="$2"; secs="${3:-120}"
   [ -e "$out" ] && { echo "$out exists"; exit 1; }
@@ -16,13 +17,22 @@ if [ "${1:-}" = "--make" ]; then
   done
   exit 0
 fi
-work="${TESCAM_HARNESS_BUILD:-$HOME/dev/cache/tescam-harness}"
+products="${TESCAM_PRODUCTS:?set TESCAM_PRODUCTS to the Xcode Build/Products/Debug folder}"
+work="${TESCAM_HARNESS_BUILD:-$root/build/harness}"
 mkdir -p "$work"
-# Models.swift imports the local telemetry package: build it as a module first.
-swiftc -parse-as-library -emit-module -emit-library -static -module-name TescamTelemetry -swift-version 5 \
-  -o "$work/libTescamTelemetry.a" -emit-module-path "$work/TescamTelemetry.swiftmodule" \
-  "$root"/Packages/TescamTelemetry/Sources/TescamTelemetry/*.swift
-swiftc -O -default-isolation MainActor -swift-version 5 -I "$work" -L "$work" -lTescamTelemetry -o "$work/scrub_harness" \
-  "$root/script/scrub_harness/main.swift" "${TESCAM_HARNESS_RENDERER:-$sources_dir/MetalRenderer.swift}" \
-  "$sources_dir/PlaybackFrameIdentity.swift" "$sources_dir/Models.swift"
-exec "$work/scrub_harness" "$@"
+# Every app source except the entry points, so a new file never has to be named here.
+files=("$root/script/scrub_harness/main.swift" "${TESCAM_HARNESS_RENDERER:-$root/Tescam/MetalRenderer.swift}")
+while IFS= read -r file; do
+  case "${file##*/}" in
+    Main.swift|IPadMain.swift|*_iPad.swift|MetalRenderer.swift) ;;
+    *) files+=("$file") ;;
+  esac
+done < <(find "$root/Tescam" -name '*.swift')
+swiftc -O -disable-sandbox -profile-generate -swift-version 5 -default-isolation MainActor \
+  -enable-upcoming-feature MemberImportVisibility -suppress-warnings -module-name Tescam \
+  -I "$products" -F "$products/PackageFrameworks" -F "$products" \
+  -Xlinker -rpath -Xlinker "$products/PackageFrameworks" -Xlinker -rpath -Xlinker "$products" \
+  -o "$work/scrub_harness" "${files[@]}" \
+  "$products/TescamTelemetry.o" "$products/MagratheanStats.o" "$products/MagratheanTelemetry.o" \
+  "$products/SentryCppHelper.o" -framework Sentry
+LLVM_PROFILE_FILE=/dev/null exec "$work/scrub_harness" "$@"

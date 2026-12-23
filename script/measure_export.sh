@@ -10,17 +10,26 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 products="${TESCAM_PRODUCTS:?set TESCAM_PRODUCTS to the Xcode Build/Products/Debug folder}"
-out="${1:-$HOME/dev/cache/tescam-harness/export_harness}"
+out="${1:-$root/build/harness/export_harness}"
 mkdir -p "$(dirname "$out")"
+out="$(cd "$(dirname "$out")" && pwd)/$(basename "$out")"
+# An earlier program must not be measured in place of one that did not build.
+rm -f "$out"
+build_log="$(mktemp)"
+trap 'rm -f "$build_log"' EXIT
 cd "$root"
 files=$(find Tescam -name '*.swift' | grep -v -E '/Main.swift|IPadMain|_iPad')
 # shellcheck disable=SC2086
-swiftc -profile-generate -disable-sandbox -swift-version 5 -default-isolation MainActor \
+if ! swiftc -profile-generate -disable-sandbox -swift-version 5 -default-isolation MainActor \
   -enable-upcoming-feature MemberImportVisibility -Onone -module-name Tescam \
   -I "$products" -F "$products/PackageFrameworks" -F "$products" \
   -Xlinker -rpath -Xlinker "$products/PackageFrameworks" -Xlinker -rpath -Xlinker "$products" \
   -o "$out" $files script/export_harness/main.swift \
   "$products/TescamTelemetry.o" "$products/MagratheanStats.o" "$products/MagratheanTelemetry.o" \
-  "$products/SentryCppHelper.o" -framework Sentry 2>&1 | grep -E ' error' || true
+  "$products/SentryCppHelper.o" -framework Sentry > "$build_log" 2>&1; then
+  cat "$build_log" >&2
+  echo "The harness did not build." >&2
+  exit 1
+fi
 cp Tescam/MetalShaders.metal "$(dirname "$out")/"
 echo "$out"

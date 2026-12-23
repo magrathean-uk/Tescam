@@ -12,16 +12,20 @@ from unittest.mock import patch
 from tests.test_cli import FakeMediaProbe
 from tests.test_cli_render_failures import PartRunner, TemporaryDirectory, make_source, run_main
 from tests.test_domain_contract import _EventCollector, _front_and_back_plan
+from tests.test_export_endpoints import tile_brightness
 from tescam_cli.cli import RunPlanBuilder, dataset_range, prompt_run_options
 from tescam_cli.composer import (
     RenderCoverageGaps,
+    RenderProgress,
+    RenderProgressEnded,
     RenderUnreadableClips,
+    assumed_length_lines,
     clip_set_duration,
     compose,
     select_clip_sets,
 )
 from tescam_cli.ffmpeg_tools import FfmpegRunner, FfmpegRuntimeError, MediaProbe, resolve_tools, run_command
-from tescam_cli.models import Camera, ClipSet, DuplicatePolicy, OutputConflictPolicy
+from tescam_cli.models import Camera, CellSpec, ClipSet, Dimensions, DuplicatePolicy, OutputConflictPolicy
 from tescam_cli.safe_output import _publish_by_reservation
 
 FFMPEG = shutil.which("ffmpeg")
@@ -66,6 +70,7 @@ class RealMovieTests(unittest.TestCase):
             with redirect_stderr(stderr):
                 compose(plan, **options)
         finally:
+            self.events = collector.events
             self.gaps = [
                 (gap.camera, gap.reason, round(gap.start, 2), round(gap.end, 2))
                 for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps
@@ -111,6 +116,50 @@ class RealMovieTests(unittest.TestCase):
                 self.assertEqual(self.unreadable, [back])
                 self.assertEqual(self.gaps, [(Camera.BACK, "unreadable", 4.0, 8.0)])
 
+    def test_a_hole_inside_a_clip_is_black_and_reported(self):
+        back = self.root / "back.mp4"
+        subprocess.run(
+            [FFMPEG, "-loglevel", "error", "-y", "-i", str(self.good), "-vf", "select='lt(t,1)+gte(t,3)'",
+             "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(self.root / "missing.mp4")],
+            check=True,
+        )
+        damaged = self.data[: self.starts[25]] + bytes(self.starts[75] - self.starts[25]) + self.data[self.starts[75]:]
+        cases = {"pictures missing": (self.root / "missing.mp4").read_bytes(), "pictures damaged": damaged}
+        for name, data in cases.items():
+            with self.subTest(name):
+                back.write_bytes(data)
+                (self.root / "out.mp4").unlink(missing_ok=True)
+                self.assertEqual(self.render([(self.good, self.good), (self.good, back)]), 200)
+                self.assertEqual(self.gaps, [(Camera.BACK, "hole", 5.25, 7.0)])
+                cells = CellSpec(64, 48, 0, 0), CellSpec(64, 48, 64, 0)
+                for at, shown in ((5.1, True), (5.4, False), (6.8, False), (7.1, True)):
+                    levels = [tile_brightness(self.root / "out.mp4", at, cell) > 40 for cell in cells]
+                    self.assertEqual(levels, [True, shown], at)
+
+    def test_a_list_of_files_under_a_clip_name_is_not_followed(self):
+        back = self.root / "back.mp4"
+        back.write_text("ffconcat version 1.0\nfile good.mp4\n")
+        self.assertEqual(self.render([(self.good, back)]), 100)
+        self.assertEqual(self.unreadable, [back])
+
+    def test_a_clip_with_sound_in_front_keeps_its_size_and_rate(self):
+        clip = self.root / "sound.mp4"
+        subprocess.run(
+            [FFMPEG, "-loglevel", "error", "-y", "-i", str(self.good), "-f", "lavfi", "-i", "sine=duration=4",
+             "-map", "1:a", "-map", "0:v", "-c:v", "copy", "-c:a", "aac", str(clip)],
+            check=True,
+        )
+        probe = MediaProbe()
+        self.assertEqual(probe.dimensions(Path(FFPROBE), clip), Dimensions(64, 48))
+        self.assertEqual(probe.fps_metadata(Path(FFPROBE), clip), 25.0)
+
+    def test_progress_covers_all_parts(self):
+        self.render([(self.good, self.good)] * 2)
+        progress = [event for event in self.events if isinstance(event, RenderProgress)]
+        self.assertEqual([item.fraction for item in progress], sorted(item.fraction for item in progress))
+        self.assertEqual((progress[-1].index, progress[-1].fraction, progress[-1].remaining_seconds), (2, 1.0, 0.0))
+        self.assertEqual(sum(isinstance(event, RenderProgressEnded) for event in self.events), 2)
+
     def test_other_failures_still_stop_the_run(self):
         class NoEncoder(FfmpegRunner):
             def run(self, args, cwd=None):
@@ -147,6 +196,39 @@ class SetLengthTests(unittest.TestCase):
             sets = self.sets(Path(temp_dir), 2)
             lengths = [clip_set_duration(item, Path("ffprobe"), media_probe=Probe()) for item in sets]
         self.assertEqual(lengths, [20.0, 60.0])
+
+    def test_an_assumed_length_is_marked(self):
+        class Probe:
+            def duration(self, _ffprobe, path):
+                return 20.0 if path.name == "0-front.mp4" else None
+
+        with TemporaryDirectory() as temp_dir:
+            sets = self.sets(Path(temp_dir), 2)
+            chosen = select_clip_sets(sets, self.START, self.START + timedelta(hours=1), Path("ffprobe"), Probe())
+        self.assertEqual([(item.duration, item.duration_assumed) for item in chosen], [(20.0, False), (60.0, True)])
+        line, = assumed_length_lines(chosen)
+        self.assertIn("60 s is assumed: 1", line)
+
+    def test_a_short_range_does_not_read_the_whole_folder(self):
+        class Probe:
+            asked = 0
+
+            def duration(self, _ffprobe, _path):
+                Probe.asked += 1
+                return 60.0
+
+        with TemporaryDirectory() as temp_dir:
+            sets = [
+                ClipSet(str(index), self.START + timedelta(minutes=index), item.files)
+                for index, item in enumerate(self.sets(Path(temp_dir), 100))
+            ]
+            start = self.START + timedelta(minutes=80)
+            chosen = select_clip_sets(sets, start, start + timedelta(seconds=60), Path("ffprobe"), Probe())
+            self.assertEqual([item.clip_set.timestamp for item in chosen], ["80"])
+            self.assertLessEqual(Probe.asked, 2 * 10)
+            Probe.asked = 0
+            self.assertEqual(dataset_range(sets, Path("ffprobe"), Probe())[1], self.START + timedelta(minutes=100))
+            self.assertLessEqual(Probe.asked, 2 * 10)
 
     def test_a_clip_without_an_answer_stops_only_a_run_that_needs_it(self):
         class Probe:
@@ -228,14 +310,15 @@ class SmallerRepairsTests(unittest.TestCase):
             plan = RunPlanBuilder(FakeMediaProbe(), folders_reported=True).build(options)
         self.assertEqual(plan.output_file, root / "out.mp4")
 
-    def test_a_time_outside_the_calendar_is_an_error_message(self):
+    def test_a_clip_whose_end_is_no_date_does_not_stop_the_others(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             source, _clips = make_source(root)
             (source / "9999-12-31_23-59-59-front.mp4").write_bytes(b"x")
-            code, _out, err = run_main([str(source), "-o", str(root / "out.mp4")], PartRunner())
-        self.assertEqual(code, 1)
-        self.assertIn("ERROR: A time lies outside the years 1 to 9999", err)
+            runner = PartRunner()
+            code, _out, err = run_main([str(source), "-o", str(root / "out.mp4")], runner)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(runner.parts, 3)
 
 
 if __name__ == "__main__":
