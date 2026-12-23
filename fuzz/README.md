@@ -46,14 +46,14 @@ Caps: input at most 1 MiB (campaign `max_len` 65536). The parser caps its durati
 - `patches/`: product fixes that are not merged yet; none at present.
 
 ## Build and run
-On Linux with Swift 6.2 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its twin), from the
+On Linux with Swift 6.4 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its twin), from the
 root of the repository:
 ```
 export FZ=<output folder>          # build products, logs and crash files
 bash fuzz/build.sh
 bash fuzz/smoke.sh                 # 60 s, taskset -c 0-1
 ```
-If no Swift 6 compiler is found, the build script installs one under `FUZZ_SWIFT_ROOT`, which needs the network. The build
+If no such compiler is found, the build script installs one under `FUZZ_SWIFT_ROOT`, which needs the network. The build
 itself needs none: the only dependency is the local product package. While `patches/` holds no patch file, the script
 builds the product source as it is and `$FZ/bin/VARIANT` says `product`; see `patches/README.md` for the other case.
 
