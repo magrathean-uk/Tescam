@@ -87,7 +87,7 @@ Layouts use the canonical camera order from **Camera vocabulary**. The three pro
 
 `auto` chooses the 6-camera layout when `left_pillar` or `right_pillar` is present, or when `left` or `right` is present without the repeater of its side. Otherwise it chooses the 4-camera layout.
 
-"Present" means a file in at least one of the **selected** clip sets, not anywhere in the source: a four-camera range of a library that also holds six-camera recordings gets the 4-camera layout with both repeaters. Cameras that are switched off in the app still count, so the grid does not change with the switches. The app decides the layout once, in `CameraLayoutPlan`; the movie, the export plan, the camera switches and the preview all follow it.
+"Present" means a file in at least one of the **selected** clip sets, not anywhere in the source: a four-camera range of a library that also holds six-camera recordings gets the 4-camera layout with both repeaters. Cameras that are switched off in the app still count, so the grid does not change with the switches. The app decides the layout once, in `CameraLayoutPlan`; the movie, the export plan, the camera switches and the preview all follow it. Pinned by `fixtures/domain/selected_grid.json`.
 
 Layout plans expose a requested profile, expected cameras, render order, hidden cameras, canvas size, and cell rectangles. Missing expected cameras render as black placeholders. Present cameras outside the selected profile are listed as hidden cameras instead of silently changing the grid. When a selection has both `left` and `left_repeater`, the repeater is shown and `left` is recorded as hidden; the right side follows the same rule.
 
@@ -230,6 +230,7 @@ The matching parity tests are:
 
 - `test_shared_cases_hold_for_the_command_line` (every block)
 - `test_shared_ranges_select_the_same_stretches` (`selection.json`)
+- `test_the_grid_follows_the_selected_clip_sets` (`selected_grid.json`)
 
 `tests/test_scanner.py` pins the choice between copies and the clock-change
 rules a second time with expectations written by hand.
@@ -237,7 +238,7 @@ rules a second time with expectations written by hand.
 Native parity runs the app's own scan, timeline and export naming:
 
 - `DomainFixtureParityTests` (scan, start instants, selection, `selection.json`,
-  default filename and suffixes, recorded events)
+  `selected_grid.json`, default filename and suffixes, recorded events)
 - `sharedLayoutFixturesMatchNativeLayoutPlan` in `TescamTests/TescamTests.swift`
 
 ## Implementation ownership
