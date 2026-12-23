@@ -6,6 +6,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from .clip_clock import WALL_CLOCK, ClipClock
+
 
 class Camera(str, Enum):
     FRONT = "front"
@@ -91,6 +93,12 @@ class ClipSet:
     timestamp: str
     start_time: datetime
     files: Dict[Camera, Path]
+    clock: ClipClock = WALL_CLOCK
+
+    @property
+    def instant(self) -> datetime:
+        """When the clip set starts, in UTC. Lengths and order use this, never ``start_time``."""
+        return self.clock.instant(self.start_time)
 
 
 @dataclass(frozen=True)
@@ -173,6 +181,11 @@ class ScanResult:
     cameras: Set[Camera]
     duplicate_file_count: int
     duplicate_timestamp_count: int
+    damaged_copy_count: int = 0  # left out because another copy of the same clip can be read
+    unreadable_item_count: int = 0  # folders and files that could not be read during the scan
+    rejected_name_count: int = 0  # dated videos with an impossible date or an unknown camera
+    repeated_time_count: int = 0  # clip sets from an hour that the clock showed twice
+    skipped_time_count: int = 0  # clip sets named with a time that the clock skipped
 
     @property
     def has_conflicts(self) -> bool:

@@ -1,18 +1,16 @@
 from contextlib import redirect_stderr
+import importlib.util
 from io import StringIO
 import json
-import os
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from tescam_cli.cli import (
-    apply_output_conflict_policy,
-    dataset_range,
     default_output_filename,
     unique_output_path,
 )
@@ -22,13 +20,12 @@ from tescam_cli.composer import (
     RenderConcatStarted,
     RenderCoverageGaps,
     compose,
+    part_frame_counts,
     select_clip_sets,
 )
 from tescam_cli.domain_contract import (
     dry_run_manifest,
     manifest_json,
-    scan_manifest,
-    selected_sets_manifest,
 )
 from tescam_cli.ffmpeg_tools import MediaProbe, render_log_args, run_command
 from tescam_cli.layouts import build_camera_layout_plan, build_layout, fill_missing_dimensions
@@ -45,26 +42,25 @@ from tescam_cli.models import (
     OutputConflictPolicy,
     SelectedSet,
 )
-from tescam_cli.scanner import scan_source
+from tescam_cli.scanner import parse_clip_timestamp, scan_source
 
-FIXTURE_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+FIXTURE_DIR = REPO_ROOT / "fixtures" / "domain" / "cases"
 
-# Stand-in ffprobe + duration that mirror ``script/regen_selection_fixtures.py``.
-# Keep the two in lockstep; this parity test is the gate that catches drift.
-_STUB_FFPROBE = Path("/usr/bin/ffprobe")
-_STUB_DURATION_SECONDS = 60.0
+
+def _load_regen_module():
+    """``script/`` is not a package, so the generator is loaded by path."""
+    spec = importlib.util.spec_from_file_location("tescam_regen_fixtures", REPO_ROOT / "script" / "regen_fixtures.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class _StubMediaProbe:
-    """Deterministic probe for fixture-driven selection tests.
-
-    Same shape as ``script/regen_selection_fixtures.py``'s stub. Every clip is
-    60 s, every clip has a video stream, dimensions/fps are unused for
-    selection itself.
-    """
+    """Every clip lasts 60 s and has pictures."""
 
     def duration(self, ffprobe, media_path):
-        return _STUB_DURATION_SECONDS
+        return 60.0
 
     def has_video_stream(self, ffprobe, media_path):
         return True
@@ -80,169 +76,55 @@ class _StubMediaProbe:
 
 
 class DomainFixtureParityTests(unittest.TestCase):
-    def test_shared_scan_fixtures_match_python_manifest_for_all_duplicate_policies(self):
+    def test_shared_cases_hold_for_the_command_line(self):
+        regen = _load_regen_module()
         cases = sorted(FIXTURE_DIR.glob("*.json"))
         self.assertGreaterEqual(len(cases), 4)
         for fixture_path in cases:
-            with self.subTest(fixture=fixture_path.name):
-                case = json.loads(fixture_path.read_text(encoding="utf-8"))
-                with TemporaryDirectory() as temp_dir:
-                    source = Path(temp_dir)
-                    _materialize_case(case, source)
-                    for policy in DuplicatePolicy:
-                        with self.subTest(policy=policy.value):
-                            result = scan_source(source, duplicate_policy=policy)
-                            manifest = scan_manifest(result, source)
-                            manifest.pop("schema_version")
-                            manifest.pop("type")
-                            self.assertEqual(manifest, case["expected_scan"][policy.value])
-
-    def test_shared_layout_fixtures_round_trip_through_scan_then_layout_for_all_profiles(self):
-        from tescam_cli.domain_contract import layout_manifest
-        cases = sorted(FIXTURE_DIR.glob("*.json"))
-        self.assertGreaterEqual(len(cases), 4)
-        for fixture_path in cases:
-            with self.subTest(fixture=fixture_path.name):
-                case = json.loads(fixture_path.read_text(encoding="utf-8"))
-                self.assertIn("expected_layout", case, f"{fixture_path.name} missing expected_layout")
-                self.assertEqual(set(case["expected_layout"]), {"auto", "legacy4", "sixcam"})
-                with TemporaryDirectory() as temp_dir:
-                    source = Path(temp_dir)
-                    _materialize_case(case, source)
-                    scan = scan_source(source, duplicate_policy=DuplicatePolicy.MERGE_BY_TIME)
-                    for profile in ("auto", "legacy4", "sixcam"):
-                        with self.subTest(profile=profile):
-                            layout = build_camera_layout_plan(
-                                profile=profile,
-                                available_cameras=scan.cameras,
-                                probed_dimensions={},
-                            )
-                            self.assertEqual(layout_manifest(layout), case["expected_layout"][profile])
-
-    def test_shared_selection_fixtures_round_trip_through_select_clip_sets_for_all_duplicate_policies(self):
-        cases = sorted(FIXTURE_DIR.glob("*.json"))
-        self.assertGreaterEqual(len(cases), 4)
-        for fixture_path in cases:
-            with self.subTest(fixture=fixture_path.name):
-                case = json.loads(fixture_path.read_text(encoding="utf-8"))
-                self.assertIn(
-                    "expected_selection",
-                    case,
-                    f"{fixture_path.name} missing expected_selection — run script/regen_fixtures.py",
-                )
-                self.assertEqual(
-                    set(case["expected_selection"]),
-                    {policy.value for policy in DuplicatePolicy},
-                    f"{fixture_path.name} expected_selection must cover every duplicate policy",
-                )
-                with TemporaryDirectory() as temp_dir:
-                    source = Path(temp_dir)
-                    _materialize_case(case, source)
-                    for policy in DuplicatePolicy:
-                        with self.subTest(policy=policy.value):
-                            try:
-                                scan = scan_source(source, duplicate_policy=policy)
-                            except RuntimeError:
-                                self.assertEqual(
-                                    case["expected_selection"][policy.value],
-                                    {"clip_set_count": 0, "rendered_duration": 0.0, "clip_sets": []},
-                                )
-                                continue
-                            if not scan.clip_sets:
-                                self.assertEqual(
-                                    case["expected_selection"][policy.value],
-                                    {"clip_set_count": 0, "rendered_duration": 0.0, "clip_sets": []},
-                                )
-                                continue
-                            first = scan.clip_sets[0].start_time
-                            last = scan.clip_sets[-1].start_time + timedelta(seconds=_STUB_DURATION_SECONDS)
-                            selected = select_clip_sets(
-                                scan.clip_sets,
-                                first,
-                                last,
-                                _STUB_FFPROBE,
-                                media_probe=_StubMediaProbe(),
-                            )
-                            self.assertEqual(
-                                selected_sets_manifest(selected, source),
-                                case["expected_selection"][policy.value],
-                            )
-
-    def test_shared_output_fixtures_match_apply_output_conflict_policy_for_all_policies(self):
-        cases = sorted(FIXTURE_DIR.glob("*.json"))
-        self.assertGreaterEqual(len(cases), 4)
-        for fixture_path in cases:
-            with self.subTest(fixture=fixture_path.name):
-                case = json.loads(fixture_path.read_text(encoding="utf-8"))
-                self.assertIn(
-                    "expected_output",
-                    case,
-                    f"{fixture_path.name} missing expected_output — run script/regen_fixtures.py",
-                )
-                expected = case["expected_output"]
-                with TemporaryDirectory() as temp_dir:
-                    source = Path(temp_dir)
-                    _materialize_case(case, source)
-                    try:
-                        scan = scan_source(source, duplicate_policy=DuplicatePolicy.MERGE_BY_TIME)
-                        clip_sets = scan.clip_sets
-                    except RuntimeError:
-                        clip_sets = []
-
-                if not clip_sets:
-                    self.assertTrue(
-                        expected.get("empty_dataset"),
-                        f"{fixture_path.name} produced no clips but expected_output is non-empty",
+            committed = json.loads(fixture_path.read_text(encoding="utf-8"))
+            actual = regen.regenerate({key: value for key, value in committed.items() if not key.startswith("expected_")})
+            self.assertEqual(set(actual), set(committed), fixture_path.name)
+            for block in (key for key in committed if key.startswith("expected_")):
+                with self.subTest(fixture=fixture_path.name, block=block):
+                    self.assertEqual(
+                        actual[block],
+                        committed[block],
+                        "The command line no longer does what this case says. Check the rule in "
+                        "docs/architecture/domain-contract.md first; script/regen_fixtures.py shows the difference.",
                     )
-                    continue
 
-                self.assertNotIn(
-                    "empty_dataset",
-                    expected,
-                    f"{fixture_path.name} expected_output.empty_dataset must not be set when clips exist",
+    def test_shared_ranges_select_the_same_stretches(self):
+        fixture = json.loads((FIXTURE_DIR.parent / "selection.json").read_text(encoding="utf-8"))
+        for case in fixture["cases"]:
+            with self.subTest(case["name"]), TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                lengths = {root / f"{item['timestamp']}-front.mp4": item["duration"] for item in case["sets"]}
+                for path in lengths:
+                    path.write_bytes(b"x")
+                probe = _StubMediaProbe()
+                probe.duration = lambda _ffprobe, path: lengths[path]
+                scan = scan_source(root.resolve())
+                lengths.update({path.resolve(): length for path, length in list(lengths.items())})
+                start, end = (parse_clip_timestamp(value) for value in case["clock_range"])
+                selected = select_clip_sets(scan.clip_sets, start, end, Path("ffprobe"), media_probe=probe)
+                self.assertEqual(
+                    [[item.clip_set.timestamp, item.trim_start, item.trim_end] for item in selected],
+                    case["cli_selected"],
                 )
-                start, end = dataset_range(clip_sets, _STUB_FFPROBE, media_probe=_StubMediaProbe())
-                actual_defaults = {
-                    mode: default_output_filename(mode, start, end)
-                    for mode in ("lossless", "quality")
-                }
-                self.assertEqual(actual_defaults, expected["default_filename_by_mode"])
+                frames = part_frame_counts([item.rendered_duration for item in selected], fixture["fps"])
+                self.assertEqual(sum(frames), case["cli_frames"])
 
-                target_name = actual_defaults["lossless"]
-
-                # `unique` cascade: three calls in a fresh tempdir.
-                with TemporaryDirectory() as out_dir:
-                    target = Path(out_dir) / target_name
-                    actual_unique = []
-                    for _ in range(3):
-                        picked = apply_output_conflict_policy(target, OutputConflictPolicy.UNIQUE)
-                        actual_unique.append(picked.name)
-                        picked.touch()
-                self.assertEqual(actual_unique, expected["unique_resolution"])
-
-                # `overwrite` policy returns the same path even if a file exists.
-                with TemporaryDirectory() as out_dir:
-                    target = Path(out_dir) / target_name
-                    target.touch()
-                    picked = apply_output_conflict_policy(target, OutputConflictPolicy.OVERWRITE)
-                self.assertEqual(picked.name, expected["overwrite_with_conflict"])
-
-                # `error` policy raises with a stable message fragment.
-                expected_error = expected["error_with_conflict"]
-                with TemporaryDirectory() as out_dir:
-                    target = Path(out_dir) / target_name
-                    target.touch()
-                    if expected_error.get("raises"):
-                        with self.assertRaises(RuntimeError) as ctx:
-                            apply_output_conflict_policy(target, OutputConflictPolicy.ERROR)
-                        self.assertEqual(type(ctx.exception).__name__, expected_error["exception_type"])
-                        self.assertIn(expected_error["message_contains"], str(ctx.exception))
-                    else:
-                        # Currently no fixture exercises the no-raise branch
-                        # (existence + ERROR policy always raises). Keep the
-                        # assertion present so future fixtures stay honest.
-                        picked = apply_output_conflict_policy(target, OutputConflictPolicy.ERROR)
-                        self.assertEqual(picked.name, target_name)
+    def test_auto_profile_chooses_the_layout_by_the_cameras(self):
+        classic = {Camera.FRONT, Camera.BACK, Camera.LEFT_REPEATER, Camera.RIGHT_REPEATER}
+        pillars = {Camera.LEFT_PILLAR, Camera.RIGHT_PILLAR}
+        for cameras, expected in (
+            (classic, LayoutKind.FOUR_UP),
+            ({Camera.FRONT}, LayoutKind.FOUR_UP),
+            (classic | pillars, LayoutKind.SIX_UP),
+            (classic | {Camera.RIGHT_PILLAR}, LayoutKind.SIX_UP),
+        ):
+            with self.subTest(cameras=sorted(camera.value for camera in cameras)):
+                self.assertEqual(build_camera_layout_plan("auto", cameras, {}).kind, expected)
 
     def test_default_output_filename_matches_contract_format(self):
         from datetime import datetime
@@ -538,17 +420,6 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
         self.assertAlmostEqual(reported[0].start, stopped + NORMAL_END_GRACE_SECONDS, places=3)
         self.assertAlmostEqual(reported[0].end, 4.0, places=3)
         self.assertIn("part 1/1", stderr.getvalue())
-
-
-def _materialize_case(case: dict, source: Path) -> None:
-    for entry in case["files"]:
-        path = source / entry["path"]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fixture")
-        if "mtime" in entry:
-            os.utime(path, (entry["mtime"], entry["mtime"]))
-
-
 
 
 if __name__ == "__main__":

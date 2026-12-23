@@ -1,0 +1,59 @@
+{
+  "description": "Which stretch of each clip set a requested range selects, and how many frames the movie then has. The command line takes a range of clock time; the app takes a range on its timeline, where the clip sets follow each other without gaps. Both ranges of a case ask for the same moments, and they give the same movie unless clip sets overlap. Each selected stretch is [timestamp, first second, last second] in seconds from the start of its clip set. Hand-authored; no script writes this file. Verified by tests.test_domain_contract and DomainFixtureParityTests.",
+  "schema_version": 1,
+  "fps": 36.027,
+  "cases": [
+    {
+      "name": "range_inside_one_clip",
+      "sets": [
+        {"timestamp": "2026-05-01_12-00-00", "duration": 60.0}
+      ],
+      "clock_range": ["2026-05-01_12-00-10", "2026-05-01_12-00-20"],
+      "cli_selected": [["2026-05-01_12-00-00", 10.0, 20.0]],
+      "cli_frames": 360,
+      "timeline_range": [10.0, 20.0],
+      "app_selected": [["2026-05-01_12-00-00", 10.0, 20.0]],
+      "app_frames": 361
+    },
+    {
+      "name": "range_across_a_gap",
+      "sets": [
+        {"timestamp": "2026-05-01_12-00-00", "duration": 60.0},
+        {"timestamp": "2026-05-01_12-05-00", "duration": 60.0},
+        {"timestamp": "2026-05-01_12-06-00", "duration": 60.0}
+      ],
+      "clock_range": ["2026-05-01_12-00-50", "2026-05-01_12-05-10"],
+      "cli_selected": [["2026-05-01_12-00-00", 50.0, 60.0], ["2026-05-01_12-05-00", 0.0, 10.0]],
+      "cli_frames": 721,
+      "timeline_range": [50.0, 70.0],
+      "app_selected": [["2026-05-01_12-00-00", 50.0, 60.0], ["2026-05-01_12-05-00", 0.0, 10.0]],
+      "app_frames": 721
+    },
+    {
+      "name": "overlapping_sets",
+      "sets": [
+        {"timestamp": "2026-05-01_12-00-00", "duration": 60.0},
+        {"timestamp": "2026-05-01_12-00-40", "duration": 60.0}
+      ],
+      "clock_range": ["2026-05-01_12-00-40", "2026-05-01_12-01-00"],
+      "cli_selected": [["2026-05-01_12-00-00", 40.0, 60.0], ["2026-05-01_12-00-40", 0.0, 20.0]],
+      "cli_frames": 1441,
+      "timeline_range": [50.0, 70.0],
+      "app_selected": [["2026-05-01_12-00-00", 50.0, 60.0], ["2026-05-01_12-00-40", 0.0, 10.0]],
+      "app_frames": 721
+    },
+    {
+      "name": "short_last_set",
+      "sets": [
+        {"timestamp": "2026-05-01_12-00-00", "duration": 60.0},
+        {"timestamp": "2026-05-01_12-01-00", "duration": 12.5}
+      ],
+      "clock_range": ["2026-05-01_12-00-30", "2026-05-01_12-02-00"],
+      "cli_selected": [["2026-05-01_12-00-00", 30.0, 60.0], ["2026-05-01_12-01-00", 0.0, 12.5]],
+      "cli_frames": 1531,
+      "timeline_range": [30.0, 72.5],
+      "app_selected": [["2026-05-01_12-00-00", 30.0, 60.0], ["2026-05-01_12-01-00", 0.0, 12.5]],
+      "app_frames": 1532
+    }
+  ]
+}

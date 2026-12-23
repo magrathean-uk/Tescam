@@ -14,6 +14,11 @@ nonisolated struct SelectionSummary: Equatable {
   var selectedSpanCount = 0
   var partialSetCount = 0
   var hiddenCameraCount = 0
+  /// Selected clips that could not be read, and cameras that stop before their clip set does.
+  var unreadableClipCount = 0
+  var endedEarlyCount = 0
+  /// Selected clip sets from an hour that came twice when the clocks went back.
+  var repeatedTimeCount = 0
 }
 
 /// Inputs of the selection summary; the summary is recomputed only when one changes.

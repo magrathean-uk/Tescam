@@ -1309,7 +1309,7 @@ final class NativeExportController: ObservableObject {
         runOnMain { self.lastRenderStats = finalStats }
       }
       appendLog("Render pipeline: \(composer.pipelineDescription)\n")
-      let frameCount = max(1, Int((frameProvider.totalDuration * fps).rounded(.up)))
+      let frameCount = ExportFrameCount.frames(seconds: frameProvider.totalDuration, fps: fps)
       var renderedFrames = 0
       var pendingFrame: PendingFrameBuffer?
       // Whatever way this scope is left (finish, cancel, error), the GPU must be

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Regenerate every ``expected_*`` block in every domain fixture.
+"""Compare every ``expected_*`` block of the domain fixtures with the command line.
 
-A single entry point that recomputes:
+Prints the differences and exits with 1 when there are any. With ``--write`` it
+also stores them: do that only after you have read them against
+``docs/architecture/domain-contract.md``, because this script records whatever the
+Python code does, right or wrong.
 
 - ``expected_scan`` (per duplicate policy) from ``scan_manifest``
 - ``expected_layout`` (per profile) from ``layout_manifest``
 - ``expected_selection`` (per duplicate policy) from
   ``select_clip_sets`` + ``selected_sets_manifest``
 - ``expected_output`` from ``apply_output_conflict_policy`` exercised
-  against the fixture's natural default filename
+  against the fixture's natural default filename, and the app's own default name
+- ``expected_time`` (cases with a ``time_zone``) from the start of each clip set
+- ``expected_events`` (cases with ``event_files``) from ``scan_events``
 
-A stub ``MediaProbe`` pretends every clip is exactly 60 s long so
-fixture data does not depend on ``ffprobe`` being installed nor on real
-mp4 bytes.
+No media is read: a stand-in probe answers with the length each file declares.
 
 Authoring a new fixture: drop a JSON file under
 ``fixtures/domain/cases/`` containing at minimum::
@@ -24,38 +27,40 @@ Authoring a new fixture: drop a JSON file under
       "files": [{"path": "..."}, ...]
     }
 
-Then run::
+A file can add ``duration`` (seconds, 60 by default), ``"readable": false`` and
+``mtime``. A case can add ``time_zone`` (an IANA name) and ``event_files``
+(``[{"path": ".../event.json", "content": {...}}]``). Then run::
 
-    source .cache/venv/bin/activate
-    python3 script/regen_fixtures.py
-
-This will populate every ``expected_*`` block. Re-run whenever a
-contract surface changes (scan/layout/selection/output) and commit
-the updated fixtures.
+    PYTHONPATH=. python3 script/regen_fixtures.py --write
 """
 from __future__ import annotations
 
+import argparse
+import difflib
 import json
 import os
-from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from tescam_cli.cli import (
     apply_output_conflict_policy,
     dataset_range,
     default_output_filename,
+    probe_copy_lengths,
 )
 from tescam_cli.composer import select_clip_sets
 from tescam_cli.domain_contract import (
+    datetime_for_manifest,
     layout_manifest,
     scan_manifest,
     selected_sets_manifest,
 )
+from tescam_cli.events import scan_events
 from tescam_cli.layouts import build_camera_layout_plan
-from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy
-from tescam_cli.scanner import scan_source
+from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy, ScanResult
+from tescam_cli.scanner import format_clip_timestamp, scan_source
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = REPO_ROOT / "fixtures" / "domain" / "cases"
@@ -65,23 +70,22 @@ STUB_DURATION_SECONDS = 60.0
 ERROR_MESSAGE_FRAGMENT = "Output file already exists"
 
 
-class StubMediaProbe:
-    """Deterministic probe used by both the regenerator and the parity tests."""
+class CaseMediaProbe:
+    """Answers with what the case declares about each file; nothing is read."""
 
-    def duration(self, ffprobe: Path, media_path: Path) -> float:  # noqa: ARG002
-        return STUB_DURATION_SECONDS
+    def __init__(self, case: Dict[str, Any], source: Path) -> None:
+        self.entries = {(source / entry["path"]).resolve(): entry for entry in case["files"]}
+
+    def _entry(self, media_path: Path) -> Dict[str, Any]:
+        return self.entries[media_path.resolve()]
+
+    def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:  # noqa: ARG002
+        if not self.has_video_stream(ffprobe, media_path):
+            return None
+        return self._entry(media_path).get("duration", STUB_DURATION_SECONDS)
 
     def has_video_stream(self, ffprobe: Path, media_path: Path) -> bool:  # noqa: ARG002
-        return True
-
-    def dimensions(self, ffprobe: Path, media_path: Path):  # noqa: ARG002
-        return None
-
-    def fps(self, ffprobe: Path, media_path: Path) -> float:  # noqa: ARG002
-        return 36.027
-
-    def fps_metadata(self, ffprobe: Path, media_path: Path) -> float:  # noqa: ARG002
-        return 36.027
+        return self._entry(media_path).get("readable", True)
 
 
 def materialize_case(case: Dict[str, Any], source: Path) -> None:
@@ -92,6 +96,22 @@ def materialize_case(case: Dict[str, Any], source: Path) -> None:
         path.write_bytes(b"fixture")
         if "mtime" in entry:
             os.utime(path, (entry["mtime"], entry["mtime"]))
+    for entry in case.get("event_files", []):
+        path = source / entry["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(entry["content"]), encoding="utf-8")
+
+
+def scan_case(
+    case: Dict[str, Any], source: Path, policy: DuplicatePolicy = DuplicatePolicy.MERGE_BY_TIME
+) -> ScanResult:
+    zone = case.get("time_zone")
+    return scan_source(
+        source,
+        duplicate_policy=policy,
+        copy_lengths=probe_copy_lengths(STUB_FFPROBE, CaseMediaProbe(case, source)),
+        zone=ZoneInfo(zone) if zone else None,
+    )
 
 
 def _scan_block(case: Dict[str, Any]) -> Dict[str, Any]:
@@ -100,15 +120,7 @@ def _scan_block(case: Dict[str, Any]) -> Dict[str, Any]:
         source = Path(temp_dir)
         materialize_case(case, source)
         for policy in DuplicatePolicy:
-            try:
-                result = scan_source(source, duplicate_policy=policy)
-            except RuntimeError:
-                # Fixture has no recognizable clips. Currently unused, but
-                # keep the branch so future zero-clip fixtures can be wired
-                # in without changing the regen contract.
-                blocks[policy.value] = {"empty_dataset": True}
-                continue
-            manifest = scan_manifest(result, source)
+            manifest = scan_manifest(scan_case(case, source, policy), source)
             manifest.pop("schema_version", None)
             manifest.pop("type", None)
             blocks[policy.value] = manifest
@@ -120,11 +132,7 @@ def _layout_block(case: Dict[str, Any]) -> Dict[str, Any]:
     with TemporaryDirectory() as temp_dir:
         source = Path(temp_dir)
         materialize_case(case, source)
-        try:
-            scan = scan_source(source, duplicate_policy=DuplicatePolicy.MERGE_BY_TIME)
-            cameras = scan.cameras
-        except RuntimeError:
-            cameras = set()
+        cameras = scan_case(case, source).cameras
         for profile in ("auto", "legacy4", "sixcam"):
             layout = build_camera_layout_plan(
                 profile=profile,
@@ -141,23 +149,10 @@ def _selection_block(case: Dict[str, Any]) -> Dict[str, Any]:
         with TemporaryDirectory() as temp_dir:
             source = Path(temp_dir)
             materialize_case(case, source)
-            try:
-                scan = scan_source(source, duplicate_policy=policy)
-            except RuntimeError:
-                blocks[policy.value] = {"clip_set_count": 0, "rendered_duration": 0.0, "clip_sets": []}
-                continue
-            if not scan.clip_sets:
-                blocks[policy.value] = {"clip_set_count": 0, "rendered_duration": 0.0, "clip_sets": []}
-                continue
-            first = scan.clip_sets[0].start_time
-            last = scan.clip_sets[-1].start_time + timedelta(seconds=STUB_DURATION_SECONDS)
-            selected = select_clip_sets(
-                scan.clip_sets,
-                first,
-                last,
-                STUB_FFPROBE,
-                media_probe=StubMediaProbe(),
-            )
+            scan = scan_case(case, source, policy)
+            probe = CaseMediaProbe(case, source)
+            start, end = dataset_range(scan.clip_sets, STUB_FFPROBE, media_probe=probe)
+            selected = select_clip_sets(scan.clip_sets, start, end, STUB_FFPROBE, media_probe=probe)
             blocks[policy.value] = selected_sets_manifest(selected, source)
     return blocks
 
@@ -166,13 +161,8 @@ def _output_block(case: Dict[str, Any]) -> Dict[str, Any]:
     with TemporaryDirectory() as temp_dir:
         source = Path(temp_dir)
         materialize_case(case, source)
-        try:
-            scan = scan_source(source, duplicate_policy=DuplicatePolicy.MERGE_BY_TIME)
-        except RuntimeError:
-            return {"empty_dataset": True}
-        if not scan.clip_sets:
-            return {"empty_dataset": True}
-        start, end = dataset_range(scan.clip_sets, STUB_FFPROBE, media_probe=StubMediaProbe())
+        scan = scan_case(case, source)
+        start, end = dataset_range(scan.clip_sets, STUB_FFPROBE, media_probe=CaseMediaProbe(case, source))
 
     defaults = {
         mode: default_output_filename(mode, start, end)
@@ -211,6 +201,7 @@ def _output_block(case: Dict[str, Any]) -> Dict[str, Any]:
             }
 
     return {
+        "app_default_filename": f"tescam_{format_clip_timestamp(start)}_to_{format_clip_timestamp(end)}_evidence_hevc.mp4",
         "default_filename_by_mode": defaults,
         "unique_resolution": unique_resolution,
         "overwrite_with_conflict": overwrite_resolved,
@@ -218,26 +209,66 @@ def _output_block(case: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _time_block(case: Dict[str, Any]) -> Dict[str, Any]:
+    with TemporaryDirectory() as temp_dir:
+        source = Path(temp_dir)
+        materialize_case(case, source)
+        clip_sets = scan_case(case, source).clip_sets
+    return {"start_utc": [datetime_for_manifest(item.instant) + "Z" for item in clip_sets]}
+
+
+def _events_block(case: Dict[str, Any]) -> List[Dict[str, Any]]:
+    with TemporaryDirectory() as temp_dir:
+        source = Path(temp_dir)
+        materialize_case(case, source)
+        return [
+            {
+                "folder": event.folder.relative_to(source).as_posix(),
+                "timestamp": datetime_for_manifest(event.timestamp) if event.timestamp else None,
+                "reason": event.reason,
+            }
+            for event in scan_events(source)
+        ]
+
+
 def regenerate(case: Dict[str, Any]) -> Dict[str, Any]:
     case["expected_scan"] = _scan_block(case)
     case["expected_layout"] = _layout_block(case)
     case["expected_selection"] = _selection_block(case)
     case["expected_output"] = _output_block(case)
+    if "time_zone" in case:
+        case["expected_time"] = _time_block(case)
+    if "event_files" in case:
+        case["expected_events"] = _events_block(case)
     return case
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Compare the domain fixtures with the command line.")
+    parser.add_argument("--write", action="store_true", help="store the differences in the fixtures")
+    write = parser.parse_args().write
     cases = sorted(FIXTURE_DIR.glob("*.json"))
     if not cases:
         print(f"No fixtures found under {FIXTURE_DIR}")
         return 1
+    changed = 0
     for fixture_path in cases:
-        case = json.loads(fixture_path.read_text(encoding="utf-8"))
-        regenerate(case)
-        rendered = json.dumps(case, indent=2, sort_keys=True) + "\n"
-        fixture_path.write_text(rendered, encoding="utf-8")
-        print(f"updated {fixture_path.name}")
-    return 0
+        committed = fixture_path.read_text(encoding="utf-8")
+        rendered = json.dumps(regenerate(json.loads(committed)), indent=2, sort_keys=True) + "\n"
+        if rendered == committed:
+            continue
+        changed += 1
+        print("".join(difflib.unified_diff(
+            committed.splitlines(keepends=True), rendered.splitlines(keepends=True),
+            f"{fixture_path.name} (committed)", f"{fixture_path.name} (command line)",
+        )), end="")
+        if write:
+            fixture_path.write_text(rendered, encoding="utf-8")
+    if not changed:
+        print("Every fixture matches the command line.")
+        return 0
+    print(f"{changed} fixture(s) " + ("updated." if write else "differ. Add --write to store the differences."))
+    return 0 if write else 1
 
 
 if __name__ == "__main__":

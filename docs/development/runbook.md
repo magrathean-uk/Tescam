@@ -37,14 +37,15 @@ Integration tests require FFmpeg and FFprobe; tests with missing tools can be sk
 
 There is no dedicated lint, formatter or Python typecheck configuration. Use the existing checks instead of inventing a canonical lint command.
 
-Shared changes must update [the domain contract](../architecture/domain-contract.md), fixtures in `fixtures/domain/cases/`, and Python and Swift coverage. Regenerate fixture expectations with:
+Shared changes must update [the domain contract](../architecture/domain-contract.md), fixtures in `fixtures/domain/cases/`, and Python and Swift coverage. Show the differences first, then store them:
 
 ```sh
 PYTHONPATH=. python3 script/regen_fixtures.py
+PYTHONPATH=. python3 script/regen_fixtures.py --write
 python3 -m unittest tests.test_domain_contract
 ```
 
-Inspect the resulting fixture changes. Fixture parity, native tests and a successful build do not establish ordinary-user or device acceptance.
+The script stores whatever the Python code gives, so check each difference against the contract before `--write`. Fixture parity, native tests and a successful build do not establish ordinary-user or device acceptance.
 
 ## Native app
 

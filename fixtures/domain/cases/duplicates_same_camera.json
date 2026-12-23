@@ -160,6 +160,7 @@
     }
   },
   "expected_output": {
+    "app_default_filename": "tescam_2026-01-01_00-00-00_to_2026-01-01_00-01-00_evidence_hevc.mp4",
     "default_filename_by_mode": {
       "lossless": "tescam_lossless_2026-01-01_00-00-00_to_2026-01-01_00-01-00.mp4",
       "quality": "tescam_quality_2026-01-01_00-00-00_to_2026-01-01_00-01-00.mp4"
@@ -207,8 +208,13 @@
           "timestamp": "2026-01-01_00-00-00"
         }
       ],
+      "damaged_copy_count": 0,
       "duplicate_file_count": 1,
-      "duplicate_timestamp_count": 1
+      "duplicate_timestamp_count": 1,
+      "rejected_name_count": 0,
+      "repeated_time_count": 0,
+      "skipped_time_count": 0,
+      "unreadable_item_count": 0
     },
     "merge-by-time": {
       "cameras": [
@@ -230,8 +236,13 @@
           "timestamp": "2026-01-01_00-00-00"
         }
       ],
+      "damaged_copy_count": 0,
       "duplicate_file_count": 1,
-      "duplicate_timestamp_count": 1
+      "duplicate_timestamp_count": 1,
+      "rejected_name_count": 0,
+      "repeated_time_count": 0,
+      "skipped_time_count": 0,
+      "unreadable_item_count": 0
     },
     "prefer-newest": {
       "cameras": [
@@ -253,8 +264,13 @@
           "timestamp": "2026-01-01_00-00-00"
         }
       ],
+      "damaged_copy_count": 0,
       "duplicate_file_count": 1,
-      "duplicate_timestamp_count": 1
+      "duplicate_timestamp_count": 1,
+      "rejected_name_count": 0,
+      "repeated_time_count": 0,
+      "skipped_time_count": 0,
+      "unreadable_item_count": 0
     }
   },
   "expected_selection": {

@@ -91,7 +91,8 @@ nonisolated enum TelemetryProcessor {
 
     for set in sets {
       let expected = expectedCoverageCameras(for: set, layoutProfile: layoutProfile)
-      let present = Set(set.files.keys)
+      // A camera whose clip cannot be read is as good as missing.
+      let present = Set(set.files.keys).subtracting(set.unreadableCameras)
 
       if expected == Set(Camera.hw3ClassicOrder) {
         four += 1

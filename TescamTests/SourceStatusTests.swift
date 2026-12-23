@@ -232,7 +232,7 @@ struct SourceRestorationAndReplacementTests {
     let set = ClipSet(timestamp: url.lastPathComponent, date: start, duration: 60, files: [.front: url.appendingPathComponent("synthetic.mp4")])
     return ClipIndex(sets: [set], minDate: start, maxDate: set.endDate, totalDuration: 60,
                      camerasFound: [.front], layoutProfile: .mixedUnknown,
-                     duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0))
+                     duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0))
   }
 
   private func settle() async {

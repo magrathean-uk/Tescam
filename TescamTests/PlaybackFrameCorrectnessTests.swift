@@ -114,7 +114,7 @@ struct SourceSwitchPlaybackTests {
     let set = ClipSet(timestamp: folder.lastPathComponent, date: start, duration: duration, files: urls)
     return ClipIndex(sets: [set], minDate: start, maxDate: set.endDate, totalDuration: duration,
                      camerasFound: Set(urls.keys), layoutProfile: .mixedUnknown,
-                     duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0))
+                     duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0))
   }
 
   private func makeState(_ completions: Box<[(Result<ClipIndex, Error>) -> Void]>) throws -> (AppState, UserDefaults, String) {

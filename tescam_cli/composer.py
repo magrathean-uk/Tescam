@@ -9,7 +9,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from tempfile import gettempdir, mkdtemp
 from typing import (
@@ -351,10 +351,10 @@ def _known_set_duration(
 
 def sets_that_can_end_last(clip_sets: Sequence[ClipSet]) -> List[ClipSet]:
     """The sets whose length matters for the end of the recordings."""
-    last_start = max(clip_set.start_time for clip_set in clip_sets)
+    last_start = max(clip_set.instant for clip_set in clip_sets)
     return [
         clip_set for clip_set in clip_sets
-        if (last_start - clip_set.start_time).total_seconds() < MAX_CLIP_SECONDS
+        if (last_start - clip_set.instant).total_seconds() < MAX_CLIP_SECONDS
     ]
 
 
@@ -377,13 +377,15 @@ def select_clip_sets(
     is part of the range. No clip is longer than ``MAX_CLIP_SECONDS``, so a set
     that starts that long before the range needs no probe.
     """
+    clip_sets = list(clip_sets)
+    windows = clip_sets[0].clock.windows(start_time, end_time) if clip_sets else []
+    if not windows:
+        return []
     materialized = [
         clip_set for clip_set in clip_sets
-        if clip_set.start_time < end_time
-        and (start_time - clip_set.start_time).total_seconds() < MAX_CLIP_SECONDS
+        if clip_set.instant < windows[-1][1]
+        and (windows[0][0] - clip_set.instant).total_seconds() < MAX_CLIP_SECONDS
     ]
-    if not materialized:
-        return []
 
     duration_cache: Dict[Path, float] = {}
     unanswered: List[List[FfmpegRuntimeError]] = [[] for _ in materialized]
@@ -399,24 +401,22 @@ def select_clip_sets(
     selected: List[SelectedSet] = []
     for index, clip_set in enumerate(materialized):
         duration = durations[index] or DEFAULT_DURATION_SECONDS
-        clip_end = clip_set.start_time + timedelta(seconds=duration)
-        if clip_end <= start_time:
-            continue
-        trim_start = max(0.0, (start_time - clip_set.start_time).total_seconds())
-        trim_end = min(duration, (end_time - clip_set.start_time).total_seconds())
-        if trim_end - trim_start <= 0.001:
-            continue
-        if unanswered[index]:
-            raise unanswered[index][0]
-        selected.append(
-            SelectedSet(
-                clip_set=clip_set,
-                duration=duration,
-                trim_start=trim_start,
-                trim_end=trim_end,
-                duration_assumed=not durations[index],
+        for window_start, window_end in windows:
+            trim_start = max(0.0, (window_start - clip_set.instant).total_seconds())
+            trim_end = min(duration, (window_end - clip_set.instant).total_seconds())
+            if trim_end - trim_start <= 0.001:
+                continue
+            if unanswered[index]:
+                raise unanswered[index][0]
+            selected.append(
+                SelectedSet(
+                    clip_set=clip_set,
+                    duration=duration,
+                    trim_start=trim_start,
+                    trim_end=trim_end,
+                    duration_assumed=not durations[index],
+                )
             )
-        )
     return selected
 
 

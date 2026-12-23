@@ -51,27 +51,63 @@ nonisolated struct CoverageReport: Equatable {
     gapCount: Int,
     skippedSeconds: Double = 0,
     incompleteSpanCount: Int,
+    unreadableClipCount: Int = 0,
+    endedEarlyCount: Int = 0,
+    repeatedTimeCount: Int = 0,
     excludedCameraCount: Int,
     duplicateFileCount: Int = 0,
     duplicateTimestampCount: Int = 0,
-    overlapMinuteCount: Int = 0
+    overlapSeconds: Double = 0,
+    notes: ScanNotes = ScanNotes()
   ) -> CoverageReport {
     var items: [Item] = []
+    let unreadableFolders = notes.unreadableItems.filter(\.isFolder)
+    let unreadableFiles = notes.unreadableItems.filter { !$0.isFolder }
+    if !unreadableFolders.isEmpty {
+      items.append(Item(severity: .warning, text: unreadableText(unreadableFolders, one: "folder", many: "folders")))
+    }
+    if !unreadableFiles.isEmpty {
+      items.append(Item(severity: .warning, text: unreadableText(unreadableFiles, one: "file", many: "files")))
+    }
     if gapCount > 0 {
+      // What could not be read may hold this time, so it is only known to be missing here.
+      let mayExist = !notes.unreadableItems.isEmpty
       if skippedSeconds > 0 {
-        // The clock jumps over this time; no footage exists for it.
         items.append(Item(
           severity: .warning,
-          text: "\(gapCount) clock \(gapCount == 1 ? "jump" : "jumps") · \(ClockText.duration(skippedSeconds)) not recorded"
+          text: "\(gapCount) clock \(gapCount == 1 ? "jump" : "jumps") · \(ClockText.duration(skippedSeconds)) "
+            + (mayExist ? "without clips" : "not recorded")
         ))
       } else {
-        items.append(Item(severity: .warning, text: "\(gapCount) \(gapCount == 1 ? "gap" : "gaps") with no recording"))
+        items.append(Item(
+          severity: .warning,
+          text: "\(gapCount) \(gapCount == 1 ? "gap" : "gaps") " + (mayExist ? "without clips" : "with no recording")
+        ))
       }
     }
     if incompleteSpanCount > 0 {
       items.append(Item(
         severity: .warning,
         text: "\(incompleteSpanCount) \(incompleteSpanCount == 1 ? "span is" : "spans are") missing a camera"
+      ))
+    }
+    if unreadableClipCount > 0 {
+      items.append(Item(
+        severity: .warning,
+        text: "\(unreadableClipCount) \(unreadableClipCount == 1 ? "clip" : "clips") could not be read"
+      ))
+    }
+    if endedEarlyCount > 0 {
+      items.append(Item(
+        severity: .warning,
+        text: "\(endedEarlyCount) \(endedEarlyCount == 1 ? "camera" : "cameras") ended early"
+      ))
+    }
+    if repeatedTimeCount > 0 {
+      items.append(Item(
+        severity: .warning,
+        text: "\(repeatedTimeCount) \(repeatedTimeCount == 1 ? "clip" : "clips") from the hour the clocks went back: "
+          + "\(repeatedTimeCount == 1 ? "its time" : "their times") may be an hour off"
       ))
     }
     if excludedCameraCount > 0 {
@@ -89,15 +125,34 @@ nonisolated struct CoverageReport: Equatable {
         text: "\(duplicateTimestampCount) \(duplicateTimestampCount == 1 ? "clip shares" : "clips share") a start time"
       ))
     }
-    if overlapMinuteCount > 0 {
+    if notes.damagedCopyCount > 0 {
+      let n = notes.damagedCopyCount
+      items.append(Item(severity: .note, text: "\(n) damaged \(n == 1 ? "copy" : "copies") replaced by a good one"))
+    }
+    if overlapSeconds > 0 {
+      items.append(Item(severity: .note, text: "\(ClockText.duration(overlapSeconds)) recorded twice"))
+    }
+    if notes.rejectedNameCount > 0 {
+      let n = notes.rejectedNameCount
       items.append(Item(
-        severity: .note,
-        text: "\(overlapMinuteCount) \(overlapMinuteCount == 1 ? "minute" : "minutes") recorded twice"
+        severity: .note, text: "\(n) dated \(n == 1 ? "video" : "videos") left out: date or camera not recognised"
+      ))
+    }
+    if notes.skippedTimeCount > 0 {
+      items.append(Item(
+        severity: .note, text: "The camera’s clock did not follow a clock change here. Times are shown as in the file names"
       ))
     }
     if items.isEmpty {
       items.append(Item(severity: .complete, text: "Every camera recorded the whole selection"))
     }
     return CoverageReport(items: items)
+  }
+
+  /// Names up to two of the items; a longer list is in the log.
+  private static func unreadableText(_ unreadable: [UnreadableSourceItem], one: String, many: String) -> String {
+    let count = "\(unreadable.count) \(unreadable.count == 1 ? one : many) could not be read"
+    guard unreadable.count <= 2 else { return count }
+    return count + ": " + unreadable.map(\.url.lastPathComponent).joined(separator: ", ")
   }
 }
