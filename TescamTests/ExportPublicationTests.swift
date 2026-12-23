@@ -126,8 +126,9 @@ struct ExportPublicationTests {
 
     #expect(controller.currentJob?.phase == .cancelled)
     #expect(try Data(contentsOf: output) == old)
-    #expect(controller.currentJob?.savedOutputURLs.map(\.lastPathComponent) == ["movie-2.mov"])
-    #expect(try names(in: root.url) == ["movie-2.mov", "movie.mov"])
+    let partial = try #require(controller.currentJob?.savedOutputURLs.first?.lastPathComponent)
+    #expect(partial.hasPrefix("movie_partial_"))
+    #expect(try names(in: root.url) == ["movie.mov", partial])
   }
 
   // MARK: Keep the movie

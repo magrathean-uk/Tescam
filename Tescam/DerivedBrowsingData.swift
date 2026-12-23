@@ -19,6 +19,10 @@ nonisolated struct SelectionSummary: Equatable {
   var endedEarlyCount = 0
   /// Selected clip sets from an hour that came twice when the clocks went back.
   var repeatedTimeCount = 0
+  /// Cameras with a file in at least one selected clip set. They choose the grid.
+  var recordedCameras = Set<Camera>()
+  /// Joins of the selection where the clock goes back because recordings overlap.
+  var clockRewinds: [ClockRewind] = []
 }
 
 /// Inputs of the selection summary; the summary is recomputed only when one changes.
@@ -28,6 +32,7 @@ nonisolated struct SelectionSummaryKey: Equatable {
   var trimEndSeconds: Double
   var enabledCameras: Set<Camera>
   var detectedCameras: [Camera]
+  var layoutRequest: CameraLayoutRequest
 }
 
 nonisolated struct EventFilterKey: Equatable {

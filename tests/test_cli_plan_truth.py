@@ -379,13 +379,13 @@ class DefaultOutputLinkTests(unittest.TestCase):
                 link.symlink_to(other)
             except (OSError, NotImplementedError):
                 self.skipTest("symlinks unavailable")
-            code, _, err = run_cli([str(source), "--output-conflict", "overwrite"], runner_factory=lambda: FakeRunner())
+            code, _, err = run_cli([str(source), "--output-conflict", "overwrite"], runner_factory=lambda **_: FakeRunner())
             self.assertEqual(code, 1)
             self.assertIn("symbolic link", err)
-            code, _, err = run_cli([str(source), "--output-conflict", "error"], runner_factory=lambda: FakeRunner())
+            code, _, err = run_cli([str(source), "--output-conflict", "error"], runner_factory=lambda **_: FakeRunner())
             self.assertEqual(code, 1)
             self.assertIn("already exists", err)
-            code, out, err = run_cli([str(source)], runner_factory=lambda: FakeRunner())
+            code, out, err = run_cli([str(source)], runner_factory=lambda **_: FakeRunner())
             self.assertEqual(code, 0, err)
             self.assertIn("-2.mp4", out)
             self.assertTrue(link.is_symlink())
@@ -422,7 +422,7 @@ class OptionTests(unittest.TestCase):
 
     def test_options_without_effect_are_named_beside_the_manifest(self):
         class HardwareProbe(FakeMediaProbe):
-            def choose_encoder(self, _ffmpeg, mode, _x265_preset):
+            def choose_encoder(self, _ffmpeg, mode, _x265_preset, _canvas=None):
                 return EncoderPlan(mode=mode, args=["-c:v", "hevc_videotoolbox"], output_extension="mp4", label="hw")
 
         with TemporaryDirectory() as root:

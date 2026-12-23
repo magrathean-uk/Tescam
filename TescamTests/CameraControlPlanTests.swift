@@ -24,7 +24,9 @@ struct CameraControlPlanTests {
   }
 
   private let four: Set<Camera> = [.front, .back, .left_repeater, .right_repeater]
-  private let six: Set<Camera> = [.front, .back, .left, .right, .left_pillar, .right_pillar]
+  private let six: Set<Camera> = [.front, .back, .left_repeater, .right_repeater, .left_pillar, .right_pillar]
+  /// Older folders name the side cameras without "repeater".
+  private let plainSix: Set<Camera> = [.front, .back, .left, .right, .left_pillar, .right_pillar]
 
   @Test func fourCameraControlsSitWhereThePictureCellsAre() {
     let p = plan(recorded: four)
@@ -37,14 +39,25 @@ struct CameraControlPlanTests {
   }
 
   @Test func sixCameraControlsSitWhereThePictureCellsAre() {
-    let p = plan(recorded: six)
-    #expect(p.rows == 2 && p.columns == 3)
-    #expect(position(p, .front) == [0, 0])
-    #expect(position(p, .back) == [0, 1])
-    #expect(position(p, .left) == [0, 2])
+    for (recorded, left, right) in [(six, Camera.left_repeater, Camera.right_repeater), (plainSix, Camera.left, Camera.right)] {
+      let p = plan(recorded: recorded)
+      #expect(p.rows == 2 && p.columns == 3)
+      #expect(position(p, .front) == [0, 0])
+      #expect(position(p, .back) == [0, 1])
+      #expect(position(p, left) == [0, 2])
+      #expect(position(p, right) == [1, 0])
+      #expect(position(p, .left_pillar) == [1, 1])
+      #expect(position(p, .right_pillar) == [1, 2])
+      #expect(Set(p.exported) == recorded)
+      #expect(p.omittedByProfile.isEmpty)
+    }
+  }
+
+  @Test func eachSideCellShowsTheCameraThatWasRecorded() {
+    let p = plan(recorded: [.front, .left_repeater, .right, .left_pillar])
+    #expect(position(p, .left_repeater) == [0, 2])
     #expect(position(p, .right) == [1, 0])
-    #expect(position(p, .left_pillar) == [1, 1])
-    #expect(position(p, .right_pillar) == [1, 2])
+    #expect(p.missingRecordings == [.back, .right_pillar])
   }
 
   @Test func controlPositionsFollowCellGeometryForUnevenSources() {
@@ -80,27 +93,26 @@ struct CameraControlPlanTests {
     #expect(!p.notes.contains { $0.kind == .excluded })
   }
 
-  @Test func mixedFootageListsHiddenRepeatersAndGivesThemNoSwitch() {
-    let p = plan(recorded: six.union([.left_repeater, .right_repeater]))
+  @Test func mixedFootageListsTheHiddenSideCamerasAndGivesThemNoSwitch() {
+    let p = plan(recorded: six.union([.left, .right]))
     #expect(p.layoutName == "6-camera layout")
-    #expect(p.omittedByProfile == [.left_repeater, .right_repeater])
-    #expect(p.control(for: .left_repeater) == nil)
-    #expect(p.control(for: .right_repeater) == nil)
+    #expect(p.omittedByProfile == [.left, .right])
+    #expect(p.control(for: .left) == nil)
+    #expect(p.control(for: .right) == nil)
     #expect(p.controls.count == 6)
     let omitted = p.notes.first { $0.kind == .omitted }
-    #expect(omitted?.text.contains("Left Repeater") == true)
-    #expect(omitted?.text.contains("Right Repeater") == true)
+    #expect(omitted?.text.contains("Left, Right") == true)
   }
 
   @Test func selectedCameraOutsideThePlanIsNeverCountedAsExported() {
-    let p = plan(recorded: six.union([.left_repeater]), selected: [.front, .left_repeater])
+    let p = plan(recorded: six.union([.left]), selected: [.front, .left])
     #expect(p.exported == [.front])
-    #expect(!p.exported.contains(.left_repeater))
+    #expect(!p.exported.contains(.left))
     #expect(p.excludedFromExport.count == 5)
   }
 
   @Test func forcedFourCameraProfileOmitsSixCameraSources() {
-    let p = plan(request: .legacy4, recorded: six)
+    let p = plan(request: .legacy4, recorded: plainSix)
     #expect(p.layoutName == "4-camera layout")
     #expect(p.exported == [.front, .back])
     #expect(p.missingRecordings == [.left_repeater, .right_repeater])
@@ -122,10 +134,10 @@ struct CameraControlPlanTests {
 
   @Test func reasonsStaySeparateWhenAllThreeApply() {
     let recorded: Set<Camera> = [.front, .back, .left, .left_repeater]
-    let p = plan(recorded: recorded, selected: [.front, .left])
+    let p = plan(recorded: recorded, selected: [.front, .left_repeater])
     #expect(p.excludedFromExport == [.back])
-    #expect(p.missingRecordings == [.right, .left_pillar, .right_pillar])
-    #expect(p.omittedByProfile == [.left_repeater])
+    #expect(p.missingRecordings == [.right_repeater])
+    #expect(p.omittedByProfile == [.left])
     #expect(Set(p.notes.map(\.kind)) == [.exported, .excluded, .missing, .omitted])
   }
 
@@ -242,5 +254,86 @@ struct CameraControlPlanTests {
     #expect(state.cameraControlPlan.excludedFromExport == [.front, .back, .left_repeater])
     // Disabling keeps the preview: every recorded camera is still in the grid.
     #expect(state.gridPreviewCameras == Camera.hw3ClassicOrder)
+  }
+
+  @Test func aSixCameraMinuteWithoutOnePillarMissesOnlyThatCamera() {
+    let cameras = six.subtracting([.right_pillar])
+    let set = ClipSet(
+      timestamp: "a", date: Date(timeIntervalSince1970: 0), duration: 60,
+      files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\($0.rawValue).mp4")) })
+    )
+    let summary = TelemetryProcessor.buildHealthSummary(from: [set], layoutProfile: .hw4SixCam)
+    #expect(summary.sixCameraSetCount == 1 && summary.fourCameraSetCount == 0)
+    #expect(summary.missingCameraCounts == [.right_pillar: 1])
+  }
+
+  // MARK: The selected range decides
+
+  /// One minute of a four-camera car and, ten minutes later, one of an older six-camera folder.
+  @MainActor private func mixedLibrary() -> AppState {
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    let size = CGSize(width: 1280, height: 960)
+    let state = AppState()
+    state.clipSets = [(0.0, four), (600.0, plainSix)].map { offset, cameras in
+      ClipSet(
+        timestamp: "set-\(Int(offset))", date: start.addingTimeInterval(offset), duration: 60,
+        files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\(Int(offset))-\($0.rawValue).mp4")) }),
+        cameraDurations: Dictionary(uniqueKeysWithValues: cameras.map { ($0, 60.0) }),
+        naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
+      )
+    }
+    state.minDate = start
+    state.maxDate = start.addingTimeInterval(660)
+    state.camerasDetected = Camera.mixedOrder
+    state.selectedExportCameras = Set(Camera.mixedOrder)
+    state.rebuildTimelineForTesting()
+    return state
+  }
+
+  @MainActor private func exportPlan(of state: AppState) throws -> ExportPlan {
+    let request = try #require(state.prepareExport(previewOnly: false))
+    state.exporter.releaseSourceAccess(for: request)
+    return try ExportPlan(request: request)
+  }
+
+  @Test @MainActor func aFourCameraRangeOfAMixedLibraryKeepsItsRepeaters() throws {
+    let state = mixedLibrary()
+    #expect(state.applyTrimEdit(startSeconds: 0, endSeconds: 60))
+    let plan = try exportPlan(of: state)
+    #expect(plan.cameraOrder == Camera.hw3ClassicOrder)
+    #expect(!plan.useSixCam)
+    #expect(plan.cameraControls.exported == Camera.hw3ClassicOrder)
+    #expect(plan.cameraControls.omittedByProfile.isEmpty)
+    // The switches and the preview describe the movie that is written.
+    #expect(state.cameraControlPlan == plan.cameraControls)
+    #expect(state.gridPreviewCameras == plan.cameraOrder)
+    #expect(state.partialSelectedSetCount == 0)
+
+    // Switching a camera of the other minute off changes nothing here.
+    state.selectedExportCameras.subtract([.left, .right, .left_pillar, .right_pillar])
+    #expect(try exportPlan(of: state).cameraOrder == Camera.hw3ClassicOrder)
+    #expect(state.cameraControlPlan.exported == Camera.hw3ClassicOrder)
+  }
+
+  @Test @MainActor func completeSixCameraMinutesOfAMixedLibraryAreNotCalledIncomplete() throws {
+    let state = mixedLibrary()
+    #expect(state.applyTrimEdit(startSeconds: 60, endSeconds: 120))
+    #expect(state.partialSelectedSetCount == 0)
+    let plan = try exportPlan(of: state)
+    #expect(plan.useSixCam)
+    #expect(Set(plan.cameraControls.exported) == plainSix)
+    #expect(state.cameraControlPlan == plan.cameraControls)
+  }
+
+  @Test @MainActor func aRangeWithoutAnySwitchedOnCameraExportsWhatTheSwitchesShow() throws {
+    let state = mixedLibrary()
+    state.selectedExportCameras = [.left_pillar]
+    #expect(state.applyTrimEdit(startSeconds: 0, endSeconds: 60))
+    let plan = try exportPlan(of: state)
+    #expect(state.cameraControlPlan.exported == Camera.hw3ClassicOrder)
+    #expect(plan.enabledCameras.isSuperset(of: Camera.hw3ClassicOrder))
+    // Each of those switches works from what it shows.
+    state.toggleExportCamera(.back, isEnabled: false)
+    #expect(state.cameraControlPlan.exported == [.front, .left_repeater, .right_repeater])
   }
 }

@@ -1,5 +1,5 @@
 {
-  "description": "Mixed classic repeater and HW4 side cameras choose the six-camera contract layout and record hidden classic-only cameras.",
+  "description": "Mixed classic repeater and HW4 side cameras choose the six-camera contract layout. The left repeater takes the left side cell, so the left camera is recorded as hidden.",
   "expected_layout": {
     "auto": {
       "canvas": {
@@ -19,49 +19,49 @@
           "x": 0,
           "y": 0
         },
-        "left": {
-          "height": 960,
-          "width": 1280,
-          "x": 2560,
-          "y": 0
-        },
         "left_pillar": {
           "height": 960,
           "width": 1280,
           "x": 1280,
           "y": 960
         },
-        "right": {
+        "left_repeater": {
           "height": 960,
           "width": 1280,
-          "x": 0,
-          "y": 960
+          "x": 2560,
+          "y": 0
         },
         "right_pillar": {
           "height": 960,
           "width": 1280,
           "x": 2560,
           "y": 960
+        },
+        "right_repeater": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 960
         }
       },
       "expected_cameras": [
         "front",
         "back",
-        "left",
-        "right",
+        "left_repeater",
+        "right_repeater",
         "left_pillar",
         "right_pillar"
       ],
       "hidden_cameras": [
-        "left_repeater"
+        "left"
       ],
       "kind": "6up",
       "profile": "auto",
       "render_order": [
         "front",
         "back",
-        "left",
-        "right",
+        "left_repeater",
+        "right_repeater",
         "left_pillar",
         "right_pillar"
       ]
@@ -134,49 +134,49 @@
           "x": 0,
           "y": 0
         },
-        "left": {
-          "height": 960,
-          "width": 1280,
-          "x": 2560,
-          "y": 0
-        },
         "left_pillar": {
           "height": 960,
           "width": 1280,
           "x": 1280,
           "y": 960
         },
-        "right": {
+        "left_repeater": {
           "height": 960,
           "width": 1280,
-          "x": 0,
-          "y": 960
+          "x": 2560,
+          "y": 0
         },
         "right_pillar": {
           "height": 960,
           "width": 1280,
           "x": 2560,
           "y": 960
+        },
+        "right_repeater": {
+          "height": 960,
+          "width": 1280,
+          "x": 0,
+          "y": 960
         }
       },
       "expected_cameras": [
         "front",
         "back",
-        "left",
-        "right",
+        "left_repeater",
+        "right_repeater",
         "left_pillar",
         "right_pillar"
       ],
       "hidden_cameras": [
-        "left_repeater"
+        "left"
       ],
       "kind": "6up",
       "profile": "sixcam",
       "render_order": [
         "front",
         "back",
-        "left",
-        "right",
+        "left_repeater",
+        "right_repeater",
         "left_pillar",
         "right_pillar"
       ]

@@ -1307,6 +1307,7 @@ private extension AppState {
     CoverageReport.make(
       gapCount: selectedClockJumps.count,
       skippedSeconds: selectedClockJumps.reduce(0) { $0 + $1.skippedSeconds },
+      clockRewinds: selectionSummary.clockRewinds,
       incompleteSpanCount: selectionSummary.partialSetCount,
       unreadableClipCount: selectionSummary.unreadableClipCount,
       endedEarlyCount: selectionSummary.endedEarlyCount,

@@ -562,6 +562,14 @@ nonisolated struct EvidenceUnreadableRecord: Equatable {
   var reason: String
 }
 
+/// A stretch in which one camera's cell is black. Seconds on the movie's own clock.
+nonisolated struct EvidenceMissingFootage {
+  var camera: String
+  var start: Double
+  var end: Double
+  var reason: String
+}
+
 nonisolated struct EvidenceManifestInput {
   var appName = "Tescam"
   var appVersion = "unknown"
@@ -585,6 +593,8 @@ nonisolated struct EvidenceManifestInput {
   var sources: [EvidenceSourceRecord]
   var output: EvidenceFileRecord
   var companions: [(kind: String, file: EvidenceFileRecord)]
+  /// Where a camera is black in the movie, planned or found while rendering.
+  var missingFootage: [EvidenceMissingFootage] = []
   /// Clips the telemetry was read from (may be outside the exported cameras).
   var telemetrySources: [EvidenceSourceRecord] = []
   var telemetrySampleCount = 0
@@ -730,6 +740,11 @@ nonisolated enum EvidenceManifest {
       ] as [String: Any],
       "source_clips": clips(input.sources),
       "unreadable_clips": unreadable,
+      "missing_footage": input.missingFootage
+        .sorted { ($0.start, $0.camera) < ($1.start, $1.camera) }
+        .map { gap -> [String: Any] in
+          ["camera": gap.camera, "start_seconds": ms(gap.start), "end_seconds": ms(gap.end), "reason": gap.reason]
+        },
       "telemetry": [
         "files": input.telemetryFiles,
         "samples": input.telemetrySampleCount,
@@ -787,6 +802,7 @@ nonisolated struct EvidenceExportInput {
   var layoutCameras: [Camera]?
   /// Cameras that camera cuts show full frame, also without a cell of their own.
   var cutCameras: [Camera] = []
+  var missingFootage: [EvidenceMissingFootage] = []
 
   /// Enabled cameras that can appear in the movie; their clips are hashed.
   var renderedCameras: [Camera] {
@@ -1291,6 +1307,7 @@ nonisolated enum EvidenceExporter {
           sha256: outputFingerprint.sha256
         ),
         companions: companions,
+        missingFootage: input.missingFootage,
         telemetrySources: telemetrySources,
         telemetrySampleCount: telemetry.sampleCount,
         telemetryEstimatedCount: telemetry.estimatedCount,

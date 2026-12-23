@@ -21,9 +21,10 @@ struct ExportCancelPartialTests {
 
     let job = try #require(controller.currentJob)
     #expect(job.phase == .cancelled)
-    #expect(FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
     #expect(job.canRevealOutput)
-    #expect(job.savedOutputURLs == [fixture.outputURL])
+    #expect(job.savedOutputURLs.map(\.lastPathComponent).allSatisfy { $0.hasPrefix("out_partial_") })
+    #expect(job.savedOutputURLs.count == 1)
     #expect(job.failureReason == "Export cancelled. A partial video was saved.")
     #expect(job.presentation.title == "Partial Movie Saved")
     #expect(try #require(job.savedDuration) > 0)
@@ -70,5 +71,94 @@ struct ExportCancelPartialTests {
     #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
+  }
+
+  @Test func anErrorWhileRenderingKeepsWhatWasRendered() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      if stage == "afterFirstFrame" {
+        throw NSError(domain: "TescamTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "no frame buffer"])
+      }
+    }
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller))
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .failed && !job.isCancelled)
+    let partial = try #require(job.savedOutputURLs.first)
+    #expect(partial.lastPathComponent.contains("partial"))
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    #expect(job.presentation.title == "Export Failed, Partial Movie Kept")
+    #expect(job.presentation.detail.contains("no frame buffer"))
+    #expect(job.presentation.detail.contains("saved as a partial movie"))
+  }
+
+  @Test func aFailureThatSavesNothingSaysSo() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      if stage == "afterWriter" { throw NSError(domain: "TescamTests", code: 5) }
+    }
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller))
+    let job = try #require(controller.currentJob)
+    #expect(job.presentation.title == "Export Failed")
+    #expect(job.presentation.detail.hasSuffix("No movie was saved."))
+  }
+
+  @Test func recordingsThatDisappearStopTheExportInsteadOfTurningItBlack() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 2, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let removed = ExportMemoryTests.Fixture.cameras.map {
+      fixture.root.url.appendingPathComponent("synthetic_1-\($0.rawValue).mov")
+    }
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      guard stage == "afterFirstFrame" else { return }
+      for file in removed { try FileManager.default.removeItem(at: file) }
+    }
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller))
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .failed)
+    #expect(job.failureReason?.contains("can no longer be found") == true)
+    let saved = try #require(job.savedDuration)
+    #expect(saved > 0.8 && saved < 1.1, "the first recording is kept, no black minute follows: \(saved)")
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+  }
+
+  // MARK: Name of a partial movie
+
+  @Test func aPartialMovieIsNamedAfterTheRangeItCovers() throws {
+    let utc = try #require(TimeZone(identifier: "UTC"))
+    let start = Date(timeIntervalSince1970: 1_700_000_000)   // 2023-11-14 22:13:20 UTC
+    func name(_ chosen: String) -> String {
+      PartialMovieName.make(
+        for: URL(fileURLWithPath: "/tmp/\(chosen)"), start: start, plannedEnd: start.addingTimeInterval(1800),
+        end: start.addingTimeInterval(720), timeZone: utc
+      )
+    }
+    #expect(name("tescam_2023-11-14_22-13-20_to_2023-11-14_22-43-20_evidence_hevc.mp4")
+      == "tescam_2023-11-14_22-13-20_to_2023-11-14_22-25-20_evidence_hevc_partial.mp4")
+    #expect(name("crash.mov") == "crash_partial_2023-11-14_22-13-20_to_2023-11-14_22-25-20.mov")
+  }
+
+  @Test func aFolderThatTakesOnlyTheChosenNameKeepsThePartialThere() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let chosen = root.url.appendingPathComponent("chosen.mov")
+    let staging = try NativeMovieStaging(destination: chosen, exclusiveRename: { source, target in
+      URL(fileURLWithPath: target).lastPathComponent == "chosen.mov" ? ExclusiveMove.kernelRename(source, target) : EPERM
+    })
+    try Data("movie".utf8).write(to: staging.movieURL)
+    let result = try staging.publishPartial(named: "chosen_partial.mov")
+    staging.cleanup()
+    #expect(result.url == chosen)
+    #expect(!result.isNamed)
+    #expect(try Data(contentsOf: chosen) == Data("movie".utf8))
   }
 }

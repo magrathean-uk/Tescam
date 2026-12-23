@@ -188,8 +188,8 @@ struct EvidenceFilesTests {
     let json = try #require(JSONSerialization.jsonObject(with: first) as? [String: Any])
     #expect(Array(json.keys).sorted() == [
       "app", "cameras", "cameras_in_movie", "cameras_left_out_by_layout", "cameras_switched_off", "clock_jumps",
-      "companion_files", "export", "exported_at", "manifest_version", "output", "passages", "range", "source_clips",
-      "telemetry", "time_basis", "unreadable_clips"
+      "companion_files", "export", "exported_at", "manifest_version", "missing_footage", "output", "passages", "range",
+      "source_clips", "telemetry", "time_basis", "unreadable_clips"
     ])
     let sources = try #require(json["source_clips"] as? [[String: Any]])
     #expect(sources.first?["sha256"] as? String == abc)

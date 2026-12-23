@@ -25,11 +25,30 @@ nonisolated enum Camera: String, CaseIterable, Hashable, Codable {
   static let hw4SixCamOrder: [Camera] = [
     .front,
     .back,
-    .left,
-    .right,
+    .left_repeater,
+    .right_repeater,
     .left_pillar,
     .right_pillar
   ]
+
+  /// The cameras of the six-camera grid in cell order. Six-camera cars write
+  /// repeater files; Left and Right take the side cells only where the footage
+  /// has them and not the repeater.
+  static func sixCamOrder(present: Set<Camera>) -> [Camera] {
+    let withoutRepeaters = present.isDisjoint(with: [.left_repeater, .right_repeater])
+    let hasPlainSide = !present.isDisjoint(with: [.left, .right])
+    func side(_ repeater: Camera, _ plain: Camera) -> Camera {
+      let takesPlain = present.contains(plain) || (hasPlainSide && withoutRepeaters)
+      return !present.contains(repeater) && takesPlain ? plain : repeater
+    }
+    return hw4SixCamOrder.map { camera in
+      switch camera {
+      case .left_repeater: return side(.left_repeater, .left)
+      case .right_repeater: return side(.right_repeater, .right)
+      default: return camera
+      }
+    }
+  }
 
   static let mixedOrder: [Camera] = [
     .front,
@@ -248,18 +267,33 @@ nonisolated struct CameraLayoutPlan {
   let hiddenCameras: [Camera]
   let canvasSize: CGSize
   let cellByCamera: [Camera: CGRect]
+  /// The canvas before it was scaled down to `maximumSide`; nil when it was not.
+  let fullCanvasSize: CGSize?
 
+  /// `maximumSide` is the longest side the encoder takes. A larger canvas is
+  /// scaled down evenly, with the same whole-number arithmetic as the CLI
+  /// (fixtures/domain/canvas_limit.json).
   static func build(
     requestedProfile: CameraLayoutRequest,
     detectedCameras: Set<Camera>,
     enabledCameras: Set<Camera>,
-    naturalSizes: [Camera: CGSize]
+    naturalSizes: [Camera: CGSize],
+    maximumSide: Int? = nil
   ) -> CameraLayoutPlan {
     let available = detectedCameras.union(enabledCameras)
     let kind = layoutKind(requestedProfile: requestedProfile, cameras: available)
-    let expected = expectedCameras(for: kind)
+    let expected = expectedCameras(for: kind, present: available)
     let sizes = filledSizes(for: expected, naturalSizes: naturalSizes)
-    let cells = buildCells(kind: kind, sizes: sizes)
+    var columns = columnWidths(kind: kind, cameras: expected, sizes: sizes)
+    var rows = rowHeights(kind: kind, cameras: expected, sizes: sizes)
+    var fullCanvas: CGSize?
+    let canvas = CGSize(width: columns.reduce(0, +), height: rows.reduce(0, +))
+    if let maximumSide, let scaled = scaleDown(canvas, to: maximumSide) {
+      fullCanvas = canvas
+      columns = columns.map(scaled)
+      rows = rows.map(scaled)
+    }
+    let cells = buildCells(cameras: expected, columns: columns, rows: rows)
     let maxX = cells.values.map(\.maxX).max() ?? 1280
     let maxY = cells.values.map(\.maxY).max() ?? 960
     let hidden = available.subtracting(expected).sortedByContractOrder()
@@ -270,7 +304,8 @@ nonisolated struct CameraLayoutPlan {
       renderOrder: expected,
       hiddenCameras: hidden,
       canvasSize: CGSize(width: maxX, height: maxY),
-      cellByCamera: cells
+      cellByCamera: cells,
+      fullCanvasSize: fullCanvas
     )
   }
 
@@ -304,7 +339,9 @@ nonisolated struct CameraLayoutPlan {
     )
   }
 
-  private static func layoutKind(
+  /// The grid for `cameras`: the one rule behind the movie, the plan text, the
+  /// camera switches and the preview.
+  static func layoutKind(
     requestedProfile: CameraLayoutRequest,
     cameras: Set<Camera>
   ) -> CameraLayoutKind {
@@ -314,17 +351,20 @@ nonisolated struct CameraLayoutPlan {
     case .sixcam:
       return .sixUp
     case .auto:
-      let hw4Markers: Set<Camera> = [.left, .right, .left_pillar, .right_pillar]
-      return cameras.isDisjoint(with: hw4Markers) ? .fourUp : .sixUp
+      if !cameras.isDisjoint(with: [.left_pillar, .right_pillar]) { return .sixUp }
+      // Left and Right without their repeater need the six-camera grid's side cells.
+      let needsSideCell = (cameras.contains(.left) && !cameras.contains(.left_repeater))
+        || (cameras.contains(.right) && !cameras.contains(.right_repeater))
+      return needsSideCell ? .sixUp : .fourUp
     }
   }
 
-  private static func expectedCameras(for kind: CameraLayoutKind) -> [Camera] {
+  private static func expectedCameras(for kind: CameraLayoutKind, present: Set<Camera>) -> [Camera] {
     switch kind {
     case .fourUp:
       return Camera.hw3ClassicOrder
     case .sixUp:
-      return Camera.hw4SixCamOrder
+      return Camera.sixCamOrder(present: present)
     }
   }
 
@@ -342,55 +382,50 @@ nonisolated struct CameraLayoutPlan {
     })
   }
 
-  private static func buildCells(
-    kind: CameraLayoutKind,
-    sizes: [Camera: CGSize]
-  ) -> [Camera: CGRect] {
-    switch kind {
-    case .sixUp:
-      let tileWidth = sizes.values.map(\.width).max() ?? 1280
-      let tileHeight = sizes.values.map(\.height).max() ?? 960
-      let grid: [Camera: (row: Int, col: Int)] = [
-        .front: (0, 0),
-        .back: (0, 1),
-        .left: (0, 2),
-        .right: (1, 0),
-        .left_pillar: (1, 1),
-        .right_pillar: (1, 2)
-      ]
-      return grid.mapValues { position in
-        CGRect(
-          x: CGFloat(position.col) * tileWidth,
-          y: CGFloat(position.row) * tileHeight,
-          width: tileWidth,
-          height: tileHeight
-        )
-      }
-    case .fourUp:
-      let grid: [Camera: (row: Int, col: Int)] = [
-        .front: (0, 0),
-        .back: (0, 1),
-        .left_repeater: (1, 0),
-        .right_repeater: (1, 1)
-      ]
-      var rowHeights = [CGFloat](repeating: 0, count: 2)
-      var colWidths = [CGFloat](repeating: 0, count: 2)
-      for (camera, position) in grid {
-        let size = sizes[camera] ?? CGSize(width: 1280, height: 960)
-        rowHeights[position.row] = max(rowHeights[position.row], size.height)
-        colWidths[position.col] = max(colWidths[position.col], size.width)
-      }
-      let xOffsets: [CGFloat] = [0, colWidths[0]]
-      let yOffsets: [CGFloat] = [0, rowHeights[0]]
-      return grid.mapValues { position in
-        CGRect(
-          x: xOffsets[position.col],
-          y: yOffsets[position.row],
-          width: colWidths[position.col],
-          height: rowHeights[position.row]
-        )
-      }
+  private static func columnCount(_ kind: CameraLayoutKind) -> Int {
+    kind == .sixUp ? 3 : 2
+  }
+
+  /// Six cells share one size; the four-camera grid fits each column to its cameras.
+  private static func columnWidths(kind: CameraLayoutKind, cameras: [Camera], sizes: [Camera: CGSize]) -> [CGFloat] {
+    let count = columnCount(kind)
+    let widths = cameras.map { sizes[$0]?.width ?? 1280 }
+    if kind == .sixUp { return [CGFloat](repeating: widths.max() ?? 1280, count: count) }
+    return (0..<count).map { column in
+      widths.enumerated().filter { $0.offset % count == column }.map(\.element).max() ?? 1280
     }
+  }
+
+  private static func rowHeights(kind: CameraLayoutKind, cameras: [Camera], sizes: [Camera: CGSize]) -> [CGFloat] {
+    let count = columnCount(kind)
+    let heights = cameras.map { sizes[$0]?.height ?? 960 }
+    let rows = cameras.count / count
+    if kind == .sixUp { return [CGFloat](repeating: heights.max() ?? 960, count: rows) }
+    return (0..<rows).map { row in
+      heights.enumerated().filter { $0.offset / count == row }.map(\.element).max() ?? 960
+    }
+  }
+
+  /// Turns a column width or row height into its size on the scaled canvas,
+  /// rounded down to an even number; nil when `canvas` is within the limit.
+  private static func scaleDown(_ canvas: CGSize, to maximumSide: Int) -> ((CGFloat) -> CGFloat)? {
+    let longest = max(canvas.width, canvas.height)
+    guard longest.isFinite, longest > CGFloat(maximumSide), longest < 1e9 else { return nil }
+    let whole = Int(longest.rounded())
+    return { length in CGFloat(max(2, Int(length.rounded()) * maximumSide / whole / 2 * 2)) }
+  }
+
+  /// Fills the grid row by row with `cameras`, in their order.
+  private static func buildCells(cameras: [Camera], columns: [CGFloat], rows: [CGFloat]) -> [Camera: CGRect] {
+    Dictionary(uniqueKeysWithValues: cameras.enumerated().map { index, camera in
+      let (row, column) = index.quotientAndRemainder(dividingBy: columns.count)
+      return (camera, CGRect(
+        x: columns[..<column].reduce(0, +),
+        y: rows[..<row].reduce(0, +),
+        width: columns[column],
+        height: rows[row]
+      ))
+    })
   }
 }
 
@@ -514,7 +549,8 @@ nonisolated struct CameraControlPlan: Equatable {
   /// stays on instead of silently switching a different one on.
   func selection(afterSetting camera: Camera, enabled: Bool, from selected: Set<Camera>) -> Set<Camera> {
     guard let control = control(for: camera), control.isRecorded else { return selected }
-    var next = selected
+    // Without a selected camera in the grid every recorded one shows as on.
+    var next = selected.isDisjoint(with: exported) ? selected.union(exported) : selected
     if enabled {
       next.insert(camera)
     } else {
@@ -854,6 +890,7 @@ struct ExportRequest: Identifiable {
   let sets: [ClipSet]
   /// Set again once the save panel has returned; everything else is fixed.
   var outputURL: URL
+  /// For the usage count only: `ExportPlan` works the grid out from `sets`.
   let useSixCam: Bool
   let preset: ExportPreset
   let enabledCameras: Set<Camera>
@@ -1986,6 +2023,34 @@ nonisolated struct ClockJump: Equatable, Hashable {
   let nextStartDate: Date
 }
 
+/// One join in a movie where the clock goes back: recordings that overlap are
+/// shown one after the other, each in full.
+nonisolated struct ClockRewind: Equatable, Hashable {
+  /// Position of the join in the movie.
+  let movieSeconds: Double
+  let seconds: Double
+
+  var message: String {
+    "The clock goes back \(ClockText.duration(seconds)) at \(ExportCoverageGap.clock(movieSeconds)) in the movie."
+  }
+
+  /// The joins of `intervals` in movie order, with the tolerance of `clockJumps`.
+  static func all(in intervals: [ResolvedClipInterval], minimumSeconds: Double = 1) -> [ClockRewind] {
+    var result: [ClockRewind] = []
+    var position = 0.0
+    var shownUntil: Date?
+    for item in intervals {
+      let start = item.set.date.addingTimeInterval(item.localStart)
+      if let shownUntil, shownUntil.timeIntervalSince(start) > minimumSeconds {
+        result.append(ClockRewind(movieSeconds: position, seconds: shownUntil.timeIntervalSince(start)))
+      }
+      shownUntil = item.set.date.addingTimeInterval(item.localEnd)
+      position += item.duration
+    }
+    return result
+  }
+}
+
 /// Recorded footage versus clock time, for onboarding, coverage and export text.
 /// "Recorded" is footage that exists; "clock span" is first start to last end and
 /// includes every skipped jump.
@@ -2103,7 +2168,7 @@ nonisolated enum ClockText {
     if !jumpsInside.isEmpty {
       let skipped = jumpsInside.reduce(0) { $0 + $1.skippedSeconds }
       line += " · \(jumpsInside.count) clock \(jumpsInside.count == 1 ? "jump" : "jumps") (\(duration(skipped)) skipped)"
-    } else if elapsed - footageSeconds > 1 {
+    } else if abs(elapsed - footageSeconds) > 1 {
       line += " · \(duration(elapsed)) on the clock"
     }
     return line
@@ -2149,6 +2214,11 @@ struct ExportJobSnapshot: Identifiable {
   /// Exports that were waiting in the queue when this one was stopped; stopping
   /// removes them so the next one does not start by itself.
   var discardedQueuedCount: Int = 0
+  /// The name a partial movie should have, when it had to take the name chosen
+  /// for the whole one.
+  var suggestedPartialName: String?
+  /// Black stretches found while rendering, one line for each camera and stretch.
+  var missingFootage: [String] = []
 
   var elapsedTime: TimeInterval {
     (finishedAt ?? Date()).timeIntervalSince(startedAt)
@@ -2307,6 +2377,9 @@ extension ExportJobSnapshot {
 
   /// Companion files that were asked for and are missing, with the reason.
   var evidenceOmissionNotes: [String] {
+    if savedDuration != nil, request.evidenceFiles {
+      return ["No evidence files were written, because the movie is partial."]
+    }
     guard phase == .completed, failureReason == nil else { return [] }
     let files = evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
     var notes = ExportEvidenceNotes.omissions(
@@ -2322,6 +2395,15 @@ extension ExportJobSnapshot {
 
   var presentation: ExportStatusPresentation {
     presentation(placement: .current, transfer: nil)
+  }
+
+  /// The black stretches found while rendering, the first ones in full.
+  private var missingFootageLines: [String] {
+    guard !missingFootage.isEmpty else { return [] }
+    let shown = missingFootage.prefix(6)
+    let more = missingFootage.count - shown.count
+    let rest = "\(more) more\(request.evidenceFiles && phase == .completed ? ", all listed in the manifest" : "")."
+    return ["Missing from this movie:"] + shown + (more > 0 ? [rest] : [])
   }
 
   /// What a result file is, for the list of files in a result.
@@ -2344,12 +2426,18 @@ extension ExportJobSnapshot {
     func withSaved(_ text: String) -> String {
       var lines = [text]
       if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
-      if saved { lines += evidenceOmissionNotes }
+      if saved { lines += missingFootageLines + evidenceOmissionNotes }
       if temporary, saved, let note = Self.transferNote(transfer) { lines.append(note) }
       return lines.joined(separator: "\n")
     }
     var queueNote: String {
       discardedQueuedCount == 0 ? "" : "\n\(discardedQueuedCount) queued \(discardedQueuedCount == 1 ? "export was" : "exports were") removed and will not start; queue \(discardedQueuedCount == 1 ? "it" : "them") again if you still want \(discardedQueuedCount == 1 ? "it" : "them")."
+    }
+    var partialNote: String {
+      guard let savedDuration else { return "" }
+      var note = " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
+      if suggestedPartialName != nil { note += " Its name still gives the whole selection, so rename it before you pass it on." }
+      return note
     }
     let confirmedInFiles: Bool = {
       if case .savedToFiles = transfer { return true }
@@ -2414,26 +2502,34 @@ extension ExportJobSnapshot {
       if temporary, !confirmedInFiles {
         detail += "\nThe video is in temporary storage on this device. Choose Save to Files or Share to keep it."
       }
+      let complete = missingFootage.isEmpty
       let title: String
       if temporary {
-        title = confirmedInFiles ? "Saved to Files" : "Video ready to save"
+        title = (confirmedInFiles ? "Saved to Files" : "Video ready to save") + (complete ? "" : ", footage missing")
+      } else if failureReason == nil {
+        title = complete ? "Export Complete" : "Exported with Missing Footage"
       } else {
-        title = failureReason == nil ? "Export Complete" : "Video saved"
+        title = complete ? "Video saved" : "Video saved, footage missing"
       }
       return ExportStatusPresentation(
         title: title, detail: withSaved(detail), bar: .determinate(1), showsCancel: false, cancelEnabled: false
       )
     case .failed:
+      var detail = failureReason ?? detailText
+      if savedDuration != nil, saved {
+        detail += "\nThe footage rendered before that was \(temporary ? "kept in temporary storage" : "saved") as a partial movie.\(partialNote)"
+        if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
+      } else if !canRevealOutput {
+        detail += "\nNo movie was saved."
+      }
       return ExportStatusPresentation(
-        title: "Export Failed", detail: withSaved(failureReason ?? detailText),
+        title: savedDuration != nil && saved ? "Export Failed, Partial Movie Kept" : "Export Failed", detail: withSaved(detail),
         bar: .none, showsCancel: false, cancelEnabled: false
       )
     case .cancelled:
       if saved {
         var detail = "Export stopped. A partial video was \(temporary ? "kept in temporary storage" : "saved")."
-        if let savedDuration {
-          detail += " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
-        }
+        detail += partialNote
         if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
         detail += queueNote
         return ExportStatusPresentation(
@@ -2505,6 +2601,8 @@ struct MutableExportSession {
   var isBlocked: Bool = false
   var savedDuration: Double?
   var discardedQueuedCount: Int = 0
+  var suggestedPartialName: String?
+  var missingFootage: [String] = []
 
   func snapshot(fileManager: FileManager) -> ExportJobSnapshot {
     ExportJobSnapshot(
@@ -2536,7 +2634,9 @@ struct MutableExportSession {
       cancelRequested: cancelRequested,
       isBlocked: isBlocked,
       savedDuration: savedDuration,
-      discardedQueuedCount: discardedQueuedCount
+      discardedQueuedCount: discardedQueuedCount,
+      suggestedPartialName: suggestedPartialName,
+      missingFootage: missingFootage
     )
   }
 }

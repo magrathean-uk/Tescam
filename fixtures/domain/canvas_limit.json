@@ -1,0 +1,37 @@
+{
+  "description": "Canvas of the grid when one side would pass the encoder limit. The columns and rows are multiplied by max_side / longest side and rounded down to even sizes; a canvas within the limit stays as it is. sizes are the displayed sizes of the recorded cameras, canvas is the result and full_canvas the size before scaling (null when nothing was scaled). Hand-authored; verified by tests.test_layouts and ExportPlanSummaryTests.",
+  "schema_version": 1,
+  "max_side": 8192,
+  "cases": [
+    {
+      "name": "six_cameras_with_a_larger_front",
+      "sizes": {"front": [2896, 1876], "back": [1448, 938], "left_repeater": [1448, 938], "right_repeater": [1448, 938], "left_pillar": [1448, 938], "right_pillar": [1448, 938]},
+      "canvas": [8190, 3536],
+      "full_canvas": [8688, 3752]
+    },
+    {
+      "name": "six_equal_cameras_fit",
+      "sizes": {"front": [1448, 938], "back": [1448, 938], "left_repeater": [1448, 938], "right_repeater": [1448, 938], "left_pillar": [1448, 938], "right_pillar": [1448, 938]},
+      "canvas": [4344, 1876],
+      "full_canvas": null
+    },
+    {
+      "name": "four_cameras_with_uneven_columns",
+      "sizes": {"front": [1280, 960], "back": [9000, 960], "left_repeater": [1280, 960], "right_repeater": [1280, 960]},
+      "canvas": [8190, 1528],
+      "full_canvas": [10280, 1920]
+    },
+    {
+      "name": "height_is_the_longer_side",
+      "sizes": {"front": [960, 5000], "back": [960, 5000], "left_repeater": [960, 5000], "right_repeater": [960, 5000]},
+      "canvas": [1572, 8192],
+      "full_canvas": [1920, 10000]
+    },
+    {
+      "name": "exactly_at_the_limit",
+      "sizes": {"front": [4096, 2160], "back": [4096, 2160], "left_repeater": [4096, 2160], "right_repeater": [4096, 2160]},
+      "canvas": [8192, 4320],
+      "full_canvas": null
+    }
+  ]
+}

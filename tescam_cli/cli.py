@@ -242,7 +242,7 @@ class RunPlanBuilder:
             media_probe=self.media_probe,
         )
         layout = build_camera_layout_plan(options.profile, available_cameras, probed_dimensions)
-        dimensions = fill_missing_dimensions(layout.kind, probed_dimensions)
+        dimensions = fill_missing_dimensions(layout.kind, probed_dimensions, available_cameras)
         frame_rate = resolve_selection_fps(
             options.ffprobe, selected_sets, cameras=layout.cameras, media_probe=self.media_probe
         )

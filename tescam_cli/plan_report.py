@@ -14,6 +14,7 @@ from typing import Collection, Iterable, List, Mapping, Optional, Sequence, Tupl
 from .composer import CoverageGap
 from .clip_clock import WALL_CLOCK, ClipClock
 from .frame_rate import DEFAULT_EXPORT_FPS, ResolvedFrameRate
+from .layouts import MAX_CANVAS_SIDE
 from .models import Camera, EncoderPlan, LayoutSpec, ScanResult, SelectedSet
 
 # Clock distance between consecutive clip sets that counts as a gap. Clips are
@@ -254,7 +255,11 @@ def plan_lines(
             f"{clock_text(before)} before the first footage and {clock_text(after)} after the last"
         )
         lines.append(f"           footage runs from {first:%Y-%m-%d %H:%M:%S} to {last:%Y-%m-%d %H:%M:%S}")
-    lines.append(f"  Canvas: {layout.canvas_width}x{layout.canvas_height} ({layout.kind.value})")
+    scaled = (
+        f", scaled down from {layout.full_canvas.to_size()} to stay within the {MAX_CANVAS_SIDE} px encoder limit"
+        if layout.full_canvas else ""
+    )
+    lines.append(f"  Canvas: {layout.canvas_width}x{layout.canvas_height} ({layout.kind.value}{scaled})")
     lines.append(f"  Rate:   {frame_rate_text(fps, frame_rate)}")
     coverage = camera_coverage(selected_sets, layout, unreadable_clips)
     included = ", ".join(

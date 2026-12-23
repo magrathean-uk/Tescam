@@ -55,6 +55,9 @@ class FakeMediaProbe:
     def picture_holes(self, _ffprobe, _media_path):
         return ()
 
+    def decoded_holes(self, _ffprobe, _media_path):
+        return ()
+
     def lost_pictures(self, _ffprobe, _media_path):
         return False
 

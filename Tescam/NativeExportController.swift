@@ -44,7 +44,6 @@ struct ExportPlan {
 
   let sets: [ClipSet]
   let outputURL: URL
-  let useSixCam: Bool
   let preset: ExportPreset
   let enabledCameras: Set<Camera>
   let layoutRequest: CameraLayoutRequest
@@ -66,6 +65,10 @@ struct ExportPlan {
   let evidenceSourceRoots: [URL]
   let evidenceTimeZone: TimeZone
   fileprivate let layout: TimelineFrameLayout
+  /// Which cell shows which camera, and which cameras stay black or have no
+  /// cell. From the layout the movie is rendered with, so the text beside Export
+  /// describes that movie.
+  let cameraControls: CameraControlPlan
 
   var totalParts: Int { sets.count }
   var totalDuration: Double {
@@ -84,7 +87,10 @@ struct ExportPlan {
       trimEndDate: trimEndDate
     )
   }
+  var useSixCam: Bool { layout.usesSixCells }
   var canvasSize: CGSize { layout.canvasSize }
+  /// The canvas before it was scaled down for the encoder; nil when it was not.
+  var fullCanvasSize: CGSize? { layout.fullCanvasSize }
   var tileSize: CGSize { layout.tileSize }
   var cameraOrder: [Camera] { layout.cameraOrder }
   var boundsByCamera: [Camera: CGRect] { layout.boundsByCamera }
@@ -104,21 +110,32 @@ struct ExportPlan {
     let layout = try TimelineFrameLayout.build(
       sets: request.sets,
       enabledCameras: request.enabledCameras,
-      useSixCam: request.useSixCam,
-      layoutRequest: request.layoutRequest
+      layoutRequest: request.layoutRequest,
+      maximumSide: request.preset.maximumCanvasSide
     )
+    let longestSide = max(layout.canvasSize.width, layout.canvasSize.height)
     guard layout.canvasSize.width.isFinite,
           layout.canvasSize.height.isFinite,
           layout.canvasSize.width > 0,
-          layout.canvasSize.height > 0 else {
+          layout.canvasSize.height > 0,
+          longestSide <= CGFloat(request.preset.maximumCanvasSide ?? .max) else {
       throw ValidationError.invalidCanvas
     }
+    let controls = CameraControlPlan.make(
+      layout: layout.plan,
+      recorded: Set(request.sets.flatMap { $0.files.keys }),
+      selected: request.enabledCameras
+    )
 
     self.sets = request.sets
     self.outputURL = request.outputURL
-    self.useSixCam = request.useSixCam
     self.preset = request.preset
-    self.enabledCameras = request.enabledCameras
+    // With no switched-on camera in the grid the controls include every recorded
+    // one, so the movie does too.
+    let exported = Set(controls.exported)
+    self.enabledCameras = request.preset != .originalTracksMOV && request.enabledCameras.isDisjoint(with: exported)
+      ? request.enabledCameras.union(exported)
+      : request.enabledCameras
     self.layoutRequest = request.layoutRequest
     self.overlayOptions = request.overlayOptions
     self.trimStartSeconds = request.trimStartSeconds
@@ -140,55 +157,28 @@ struct ExportPlan {
     self.evidenceSourceRoots = request.evidenceSourceRoots
     self.evidenceTimeZone = request.evidenceTimeZone
     self.layout = layout
+    self.cameraControls = controls
+  }
+}
+
+extension ExportPreset {
+  /// Hardware encoders refuse a picture wider or taller than this, so a larger
+  /// canvas is scaled down to it. ProRes (not offered in the controls) and the
+  /// original tracks have no such limit.
+  var maximumCanvasSide: Int? {
+    self == .originalTracksMOV || self == .editFriendlyProRes ? nil : 8192
   }
 }
 
 extension ExportPlan {
-  /// Hardware encoders refuse a canvas wider or taller than this; ProRes (not
-  /// offered in the controls) is exempt.
-  var exceedsEncoderCeiling: Bool {
-    preset != .originalTracksMOV
-      && preset != .editFriendlyProRes
-      && (canvasSize.width > ExportPreflight.hevcEncoderMaxSidePixels
-        || canvasSize.height > ExportPreflight.hevcEncoderMaxSidePixels)
-  }
+  /// Joins where the movie's clock goes back because recordings overlap.
+  var clockRewinds: [ClockRewind] { ClockRewind.all(in: resolvedIntervals) }
 
-  var encoderName: String { preset == .maxQualityH264 ? "H.264" : "HEVC" }
-
-  /// The canvas if only `cameras` were exported; nil when it cannot be built.
-  func canvasSize(exporting cameras: Set<Camera>) -> CGSize? {
-    (try? TimelineFrameLayout.build(
-      sets: sets, enabledCameras: cameras, useSixCam: useSixCam, layoutRequest: layoutRequest
-    ))?.canvasSize
-  }
-
-  /// Cameras to switch off, largest recording first, that bring an oversized
-  /// canvas under the encoder ceiling; nil when no choice of cameras does (the
-  /// codec and preset controls cannot help, as the ceiling applies to both).
-  func camerasToSwitchOffForCeiling() -> [Camera]? {
-    func area(_ camera: Camera) -> CGFloat {
-      sets.compactMap { $0.naturalSize(for: camera) }.map { $0.width * $0.height }.max() ?? 0
-    }
-    var remaining = enabledCameras.intersection(Set(cameraOrder))
-    var dropped: [Camera] = []
-    while remaining.count > 1 {
-      guard let largest = remaining.max(by: { (area($0), $1.rawValue) < (area($1), $0.rawValue) }) else { return nil }
-      remaining.remove(largest)
-      dropped.append(largest)
-      guard let size = canvasSize(exporting: remaining) else { return nil }
-      if size.width <= ExportPreflight.hevcEncoderMaxSidePixels, size.height <= ExportPreflight.hevcEncoderMaxSidePixels {
-        return dropped
-      }
-    }
-    return nil
-  }
-
-  /// What can be done about an oversized canvas with the controls that exist.
-  var oversizeRemedyText: String {
-    if let dropped = camerasToSwitchOffForCeiling() {
-      return "Switch off \(dropped.map(\.displayName).joined(separator: ", ")) in Cameras to bring it under the limit."
-    }
-    return "No camera or codec setting brings it under the limit."
+  /// Why the movie is smaller than its recordings; nil when it is not.
+  func scaledDownText(codecLabel: String) -> String? {
+    guard let full = fullCanvasSize, let side = preset.maximumCanvasSide else { return nil }
+    return "From \(Int(full.width.rounded())) × \(Int(full.height.rounded())) px, "
+      + "because the \(codecLabel) encoder takes at most \(side) px per side."
   }
 }
 
@@ -242,24 +232,36 @@ final class NativeMovieStaging {
     }
   }
 
-  /// Publishes the movie of a stopped export. It never replaces a file, whatever
-  /// the user agreed to for the whole movie. Returns where the movie is.
-  func publishPartial() throws -> URL {
+  /// Publishes the movie of a stopped export as `name`, beside the chosen place.
+  /// Where the save panel granted only the chosen name, the movie goes there and
+  /// `isNamed` is false. It never replaces a file, whatever the user agreed to
+  /// for the whole movie.
+  func publishPartial(named name: String) throws -> (url: URL, isNamed: Bool) {
     movieFinished = true
+    let renamed = destination.deletingLastPathComponent().appendingPathComponent(name)
+    if let url = try? publishWithoutReplacing(at: renamed) { return (url, true) }
+    return (try publishWithoutReplacing(at: destination), false)
+  }
+
+  private func publishWithoutReplacing(at url: URL) throws -> URL {
     do {
-      try moveWithoutReplacing(to: destination)
-      return destination
+      try moveWithoutReplacing(to: url)
+      return url
     } catch {
-      return try publishUnderFreeName()
+      return try publishUnderFreeName(beside: url)
     }
   }
 
   /// Publishes under the next free name beside the destination ("name-2.mov").
   func publishUnderFreeName() throws -> URL {
-    let folder = destination.deletingLastPathComponent()
-    let base = destination.deletingPathExtension().lastPathComponent
+    try publishUnderFreeName(beside: destination)
+  }
+
+  private func publishUnderFreeName(beside url: URL) throws -> URL {
+    let folder = url.deletingLastPathComponent()
+    let base = url.deletingPathExtension().lastPathComponent
     for suffix in 2...999 {
-      let candidate = folder.appendingPathComponent("\(base)-\(suffix).\(destination.pathExtension)")
+      let candidate = folder.appendingPathComponent("\(base)-\(suffix).\(url.pathExtension)")
       do {
         try moveWithoutReplacing(to: candidate)
         return candidate
@@ -291,6 +293,40 @@ final class NativeMovieStaging {
     if movieFinished, !movieConsumed { return }
     if !movieConsumed { _ = unlink(movieURL.path) }
     _ = rmdir(directory.path)
+  }
+}
+
+/// The file name of a movie that ends before the range that was chosen: it says
+/// "partial" and gives the range the movie covers.
+enum PartialMovieName {
+  static func make(for destination: URL, start: Date, plannedEnd: Date, end: Date, timeZone: TimeZone) -> String {
+    let base = destination.deletingPathExtension().lastPathComponent
+    var name = "\(base)_partial_\(range(start, end, timeZone))"
+    // The suggested name holds the whole range, which this movie does not cover.
+    for zone in [timeZone, .current] where base.contains(range(start, plannedEnd, zone)) {
+      name = base.replacingOccurrences(of: range(start, plannedEnd, zone), with: range(start, end, zone)) + "_partial"
+      break
+    }
+    return destination.pathExtension.isEmpty ? name : "\(name).\(destination.pathExtension)"
+  }
+
+  private static func range(_ start: Date, _ end: Date, _ timeZone: TimeZone) -> String {
+    let formatter = TelemetryClock.formatter("yyyy-MM-dd_HH-mm-ss", timeZone: timeZone)
+    return "\(formatter.string(from: start))_to_\(formatter.string(from: end))"
+  }
+}
+
+/// A recording that was there when the export was planned and is not any more,
+/// usually because its drive was disconnected.
+nonisolated struct ExportSourceMissing: LocalizedError {
+  let url: URL
+
+  var errorDescription: String? {
+    "\(url.lastPathComponent) can no longer be found, so the export was stopped. If its drive was disconnected, connect it again and repeat the export."
+  }
+
+  static func isReachable(_ url: URL) -> Bool {
+    access(url.path, F_OK) == 0
   }
 }
 
@@ -352,6 +388,12 @@ enum ExportDestinationCheck {
 protocol ExportPreflightFileAccess {
   func canWrite(to outputURL: URL) -> Bool
   func availableCapacity(forWritingTo outputURL: URL) -> Int64?
+  /// The largest file the destination's volume can hold; nil when it does not say.
+  func maximumFileSize(forWritingTo outputURL: URL) -> Int64?
+}
+
+extension ExportPreflightFileAccess {
+  func maximumFileSize(forWritingTo outputURL: URL) -> Int64? { nil }
 }
 
 struct FileManagerExportPreflightFileAccess: ExportPreflightFileAccess {
@@ -388,6 +430,12 @@ struct FileManagerExportPreflightFileAccess: ExportPreflightFileAccess {
     }
   }
 
+  func maximumFileSize(forWritingTo outputURL: URL) -> Int64? {
+    let values = try? outputURL.deletingLastPathComponent().resourceValues(forKeys: [.volumeMaximumFileSizeKey])
+    guard let size = values?.volumeMaximumFileSize, size > 0 else { return nil }
+    return Int64(size)
+  }
+
   private func beginSecurityScope(outputURL: URL, targetDirectory: URL) -> URL? {
     if outputURL.startAccessingSecurityScopedResource() {
       return outputURL
@@ -402,7 +450,8 @@ struct FileManagerExportPreflightFileAccess: ExportPreflightFileAccess {
 struct ExportPreflight {
   static let minimumDiskHeadroomBytes: Int64 = 256 * 1024 * 1024
   private static let maximumCoverageWarnings = 6
-  static let hevcEncoderMaxSidePixels: CGFloat = 8192
+  /// Room for an encoder that writes more than the average it was asked for.
+  static let sizeMargin = 1.1
   static let fullDestinationAdvice: String = {
     #if os(macOS)
     return "Choose another folder, or shorten the range."
@@ -434,8 +483,15 @@ struct ExportPreflight {
       }
     }
 
-    let visibleCameras = Set(plan.sets.flatMap { $0.files.keys }).union(plan.enabledCameras)
-    let hiddenCameras = Camera.mixedOrder.filter { visibleCameras.contains($0) && !plan.enabledCameras.contains($0) }
+    let rewinds = plan.clockRewinds
+    for rewind in rewinds.prefix(Self.maximumCoverageWarnings) {
+      warnings.append(ExportIssue(message: rewind.message, isBlocking: false))
+    }
+    if rewinds.count > Self.maximumCoverageWarnings {
+      warnings.append(ExportIssue(message: "The clock goes back at \(rewinds.count - Self.maximumCoverageWarnings) more join(s).", isBlocking: false))
+    }
+
+    let hiddenCameras = plan.cameraControls.excludedFromExport
     if !hiddenCameras.isEmpty {
       warnings.append(ExportIssue(message: "Hidden cameras will export as black tiles: \(hiddenCameras.map(\.displayName).joined(separator: ", ")).", isBlocking: false))
     }
@@ -455,13 +511,8 @@ struct ExportPreflight {
       }
     }
 
-    if plan.exceedsEncoderCeiling {
-      blocking.append(
-        ExportIssue(
-          message: "Composite canvas \(Int(plan.canvasSize.width.rounded(.up)))×\(Int(plan.canvasSize.height.rounded(.up))) exceeds the hardware \(plan.encoderName) encoder ceiling (\(Int(Self.hevcEncoderMaxSidePixels)) px per side). \(plan.oversizeRemedyText)",
-          isBlocking: true
-        )
-      )
+    if let scaled = plan.scaledDownText(codecLabel: plan.preset == .maxQualityH264 ? "H.264" : "H.265") {
+      warnings.append(ExportIssue(message: "The picture is scaled down, f\(scaled.dropFirst())", isBlocking: false))
     }
 
     let hasWriteAccess = fileAccess.canWrite(to: plan.outputURL)
@@ -483,6 +534,15 @@ struct ExportPreflight {
       warnings.append(ExportIssue(message: "Free disk space could not be checked for the selected export location.", isBlocking: false))
     }
 
+    if let limit = fileAccess.maximumFileSize(forWritingTo: plan.outputURL),
+       let problem = Self.fileSizeProblem(preset: plan.preset, canvas: plan.canvasSize, seconds: plan.renderDuration, limit: limit) {
+      let issue = ExportIssue(
+        message: "\(problem.message) Choose another drive, or shorten the range to about \(ClockText.duration(problem.fittingSeconds)).",
+        isBlocking: problem.isCertain
+      )
+      if problem.isCertain { blocking.append(issue) } else { warnings.append(issue) }
+    }
+
     return ExportPreflightSummary(
       blockingIssues: blocking,
       warnings: warnings,
@@ -493,29 +553,52 @@ struct ExportPreflight {
   }
 
   private func estimatedRequiredDiskBytes(for plan: ExportPlan) -> Int64 {
-    Self.requiredBytes(preset: plan.preset, seconds: plan.renderDuration)
+    Self.requiredBytes(preset: plan.preset, canvas: plan.canvasSize, seconds: plan.renderDuration)
   }
 
-  /// Space an export of `seconds` needs: the estimated movie plus a fixed headroom.
-  static func requiredBytes(preset: ExportPreset, seconds: Double) -> Int64 {
-    max(minimumDiskHeadroomBytes, Int64((max(1, seconds) * bytesPerSecond(of: preset)).rounded(.up)) + minimumDiskHeadroomBytes)
+  /// Space an export of `seconds` needs: the planned movie with its margin plus a fixed headroom.
+  static func requiredBytes(preset: ExportPreset, canvas: CGSize, seconds: Double) -> Int64 {
+    let movie = max(1, seconds) * bytesPerSecond(preset: preset, canvas: canvas) * sizeMargin
+    return Int64(movie.rounded(.up)) + minimumDiskHeadroomBytes
   }
 
   /// How long a movie fits in `availableBytes` once the headroom is kept free.
-  static func fittingSeconds(preset: ExportPreset, availableBytes: Int64) -> Double {
-    max(0, Double(availableBytes - minimumDiskHeadroomBytes) / bytesPerSecond(of: preset))
+  static func fittingSeconds(preset: ExportPreset, canvas: CGSize, availableBytes: Int64) -> Double {
+    max(0, Double(availableBytes - minimumDiskHeadroomBytes) / (bytesPerSecond(preset: preset, canvas: canvas) * sizeMargin))
   }
 
-  private static func bytesPerSecond(of preset: ExportPreset) -> Double {
-    switch preset {
-    case .originalTracksMOV: return 6 * 1024 * 1024
-    case .editFriendlyProRes: return 32 * 1024 * 1024
-    case .maxQualityHEVC: return 8 * 1024 * 1024
-    case .maxQualityH264: return 11 * 1024 * 1024
-    case .fastHEVC: return 4 * 1024 * 1024
-    case .socialShareHEVC: return 2 * 1024 * 1024
-    case .proxyHEVC: return 1 * 1024 * 1024
+  /// The planned size of the movie: the average bit rate the encoder is given for
+  /// this canvas, or a fixed rate for the presets that give it none.
+  static func bytesPerSecond(preset: ExportPreset, canvas: CGSize) -> Double {
+    if let bitRate = preset.nativeCompressionProperties(for: canvas)[AVVideoAverageBitRateKey] as? Int {
+      return Double(bitRate) / 8
     }
+    return (preset == .originalTracksMOV ? 6 : 32) * 1024 * 1024
+  }
+
+  /// A movie that is larger than one file can be on its volume (just under
+  /// 4 GiB on FAT32), or that comes close.
+  struct FileSizeProblem: Equatable {
+    let message: String
+    /// The planned size is above the limit, not only within the margin below it.
+    let isCertain: Bool
+    let fittingSeconds: Double
+  }
+
+  static func fileSizeProblem(preset: ExportPreset, canvas: CGSize, seconds: Double, limit: Int64) -> FileSizeProblem? {
+    let rate = bytesPerSecond(preset: preset, canvas: canvas)
+    let planned = seconds * rate
+    guard planned * sizeMargin > Double(limit) else { return nil }
+    let isCertain = planned > Double(limit)
+    let size = formatBytes(Int64(planned))
+    let largest = formatBytes(limit)
+    return FileSizeProblem(
+      message: isCertain
+        ? "The movie will be about \(size), but one file on this drive can be at most \(largest)."
+        : "The movie will be about \(size), close to the \(largest) that one file on this drive can be.",
+      isCertain: isCertain,
+      fittingSeconds: Double(limit) / (rate * sizeMargin)
+    )
   }
 
   static func formatBytes(_ bytes: Int64) -> String {
@@ -544,6 +627,8 @@ nonisolated struct ExportPlanEnvironment: Equatable {
   var availableBytes: Int64?
   /// Source files the index lists for the selected spans that cannot be opened now.
   var unreadableNow: [String] = []
+  /// The largest file the volume can hold; nil when it does not say.
+  var maximumFileBytes: Int64?
 }
 
 /// The export as it will run, in words, before anything renders: what goes in,
@@ -559,8 +644,8 @@ nonisolated struct ExportPlanSummary: Equatable {
 
   struct Notice: Equatable, Identifiable {
     enum Kind: String, Equatable {
-      case oversizedOutput, unreadableClips, sourceFilesUnavailable
-      case capacityUnknown, destinationFull
+      case clockGoesBack, unreadableClips, sourceFilesUnavailable
+      case capacityUnknown, destinationFull, fileTooLarge
     }
     enum Severity: Equatable {
       /// The export cannot start until this is resolved.
@@ -602,7 +687,6 @@ nonisolated struct ExportPlanSummary: Equatable {
 
   static func make(
     plan: ExportPlan,
-    cameras: CameraControlPlan,
     coverage: ClockCoverage,
     timeZone: TimeZone,
     codecLabel: String,
@@ -610,6 +694,7 @@ nonisolated struct ExportPlanSummary: Equatable {
   ) -> ExportPlanSummary {
     var rows: [Row] = []
     var notices: [Notice] = []
+    let cameras = plan.cameraControls
     let seconds = plan.renderDuration
     let canvas = plan.canvasSize
     let width = Int(canvas.width.rounded(.up))
@@ -626,6 +711,10 @@ nonisolated struct ExportPlanSummary: Equatable {
       title: "Output",
       value: "\(width) × \(height) px · \(cameras.columns) × \(cameras.rows) grid · \(codecLabel) · .\(plan.preset.defaultExtension)"
     ))
+
+    if let scaled = plan.scaledDownText(codecLabel: codecLabel) {
+      rows.append(Row(title: "Scaled down", value: scaled))
+    }
 
     func names(_ list: [Camera]) -> String { list.map(\.displayName).joined(separator: ", ") }
     rows.append(Row(title: "Cameras", value: cameras.exported.isEmpty ? "None" : names(cameras.exported)))
@@ -676,15 +765,15 @@ nonisolated struct ExportPlanSummary: Equatable {
     }
 
     // Warnings, each with a correction only if one exists in the controls.
-    if plan.exceedsEncoderCeiling {
-      let remedy = plan.camerasToSwitchOffForCeiling().map {
-        "Switch off \(names($0)) in Cameras to bring it under the limit."
-      }
+    let rewinds = plan.clockRewinds
+    if !rewinds.isEmpty {
+      var lines = rewinds.prefix(3).map(\.message)
+      if rewinds.count > 3 { lines.append("It also goes back at \(rewinds.count - 3) more \(rewinds.count == 4 ? "join" : "joins").") }
       notices.append(Notice(
-        kind: .oversizedOutput,
-        severity: .blocking,
-        message: "The \(width) × \(height) movie is larger than the \(plan.encoderName) encoder allows (\(Int(ExportPreflight.hevcEncoderMaxSidePixels)) px per side).",
-        remedy: remedy
+        kind: .clockGoesBack,
+        severity: .warning,
+        message: "Recordings overlap and are shown one after the other. " + lines.joined(separator: " "),
+        remedy: nil
       ))
     }
 
@@ -708,15 +797,15 @@ nonisolated struct ExportPlanSummary: Equatable {
     }
 
     let isMac = environment.destination == .chosenInSavePanel
-    let required = ExportPreflight.requiredBytes(preset: plan.preset, seconds: seconds)
+    let required = ExportPreflight.requiredBytes(preset: plan.preset, canvas: canvas, seconds: seconds)
     if let available = environment.availableBytes {
       if available < required {
         var fixes: [String] = []
         if isMac { fixes.append("choose another folder in the save panel") }
-        let fits = ExportPreflight.fittingSeconds(preset: plan.preset, availableBytes: available)
+        let fits = ExportPreflight.fittingSeconds(preset: plan.preset, canvas: canvas, availableBytes: available)
         if fits >= 1, fits < seconds { fixes.append("shorten the range to about \(ClockText.duration(fits))") }
         if plan.preset == .maxQualityH264,
-           ExportPreflight.requiredBytes(preset: .maxQualityHEVC, seconds: seconds) <= available {
+           ExportPreflight.requiredBytes(preset: .maxQualityHEVC, canvas: canvas, seconds: seconds) <= available {
           fixes.append("switch the codec to H.265")
         }
         if !isMac { fixes.insert("free up space on this device", at: 0) }
@@ -734,6 +823,17 @@ nonisolated struct ExportPlanSummary: Equatable {
         severity: .warning,
         message: "Free space could not be checked, so the export may run out of room.",
         remedy: isMac ? "Choose a folder with room in the save panel; its space is checked when you confirm." : nil
+      ))
+    }
+
+    if let limit = environment.maximumFileBytes,
+       let problem = ExportPreflight.fileSizeProblem(preset: plan.preset, canvas: canvas, seconds: seconds, limit: limit) {
+      let shorten = "shorten the range to about \(ClockText.duration(problem.fittingSeconds))"
+      notices.append(Notice(
+        kind: .fileTooLarge,
+        severity: problem.isCertain && !isMac ? .blocking : .warning,
+        message: problem.message,
+        remedy: Self.sentence(isMac ? ["choose another drive in the save panel", shorten] : [shorten])
       ))
     }
 
@@ -808,11 +908,13 @@ nonisolated enum ExportPlanEnvironmentProbe {
         if !isReadable(url) { unreadable.append(url.lastPathComponent) }
       }
     }
-    var available: Int64?
-    if let folder = destinationFolder {
-      available = fileAccess.availableCapacity(forWritingTo: folder.appendingPathComponent("movie"))
-    }
-    return ExportPlanEnvironment(destination: destination, availableBytes: available, unreadableNow: unreadable)
+    let movie = destinationFolder?.appendingPathComponent("movie")
+    return ExportPlanEnvironment(
+      destination: destination,
+      availableBytes: movie.flatMap { fileAccess.availableCapacity(forWritingTo: $0) },
+      unreadableNow: unreadable,
+      maximumFileBytes: movie.flatMap { fileAccess.maximumFileSize(forWritingTo: $0) }
+    )
   }
 }
 
@@ -827,6 +929,8 @@ final class NativeExportController: ObservableObject {
   @Published var isStatusPresented: Bool = false
 
   weak var debugLog: DebugLogSink?
+  /// Called when a partial movie had to take the name chosen for the whole one.
+  var onPartialNeedsName: ((ExportJobSnapshot) -> Void)?
 
   var isExporting: Bool {
     guard let currentJob else { return false }
@@ -1304,6 +1408,7 @@ final class NativeExportController: ObservableObject {
         usage: usage
       )
       composer.faults = exportFaults
+      composer.frameDuration = 1 / fps
       defer {
         let finalStats = composer.stats
         runOnMain { self.lastRenderStats = finalStats }
@@ -1317,18 +1422,18 @@ final class NativeExportController: ObservableObject {
       defer { pendingFrame?.drain() }
       var renderMetrics = ExportRenderMetrics()
       let shouldCancel = { self.cancelRequested }
+      // Ends the render before its last frame and keeps what there is.
+      func stopEarly(after error: Error) throws {
+        try self.stopRender(
+          after: error, writer: writer, staging: staging, tempRoot: tempRoot, plan: plan, request: request,
+          frameProvider: frameProvider, stats: composer.stats, renderedSeconds: Double(renderedFrames) / fps
+        )
+      }
 
       for frameIndex in 0..<frameCount {
         if cancelRequested {
-          if renderedFrames > 0 {
-            try keepPartialMovie(
-              writer: writer, staging: staging, tempRoot: tempRoot, plan: plan, request: request,
-              fps: fps, renderedFrames: renderedFrames
-            )
-            return
-          }
-          writer.cancel()
-          throw ExportError.cancelled
+          try stopEarly(after: NativeMovieWriter.Cancelled())
+          return
         }
 
         let renderSeconds = Double(frameIndex) / fps
@@ -1381,20 +1486,8 @@ final class NativeExportController: ObservableObject {
             pendingFrame = nextFrame
           }
         } catch {
-          // A compose/encode failure mid-render: tear the writer down cleanly
-          // and report it as an encoding failure (not "Unknown Failure").
-          if error is NativeMovieWriter.Cancelled, renderedFrames > 0 {
-            // Cancelled while waiting on the encoder: same route as a cancel at
-            // the top of the loop, keep what was rendered.
-            try keepPartialMovie(
-              writer: writer, staging: staging, tempRoot: tempRoot, plan: plan, request: request,
-              fps: fps, renderedFrames: renderedFrames
-            )
-            return
-          }
-          writer.cancel()
-          if error is NativeMovieWriter.Cancelled { throw ExportError.cancelled }
-          throw ExportError.encoding(error.localizedDescription)
+          try stopEarly(after: error)
+          return
         }
       }
 
@@ -1409,36 +1502,15 @@ final class NativeExportController: ObservableObject {
           if writerWait > 0 { composer.stats.writerWaits += 1; composer.stats.writerWaitSeconds += writerWait }
           renderedFrames += 1
         } catch {
-          if error is NativeMovieWriter.Cancelled, renderedFrames > 0 {
-            // Cancelled while waiting on the encoder: same route as a cancel at
-            // the top of the loop, keep what was rendered.
-            try keepPartialMovie(
-              writer: writer, staging: staging, tempRoot: tempRoot, plan: plan, request: request,
-              fps: fps, renderedFrames: renderedFrames
-            )
-            return
-          }
-          writer.cancel()
-          if error is NativeMovieWriter.Cancelled { throw ExportError.cancelled }
-          throw ExportError.encoding(error.localizedDescription)
+          try stopEarly(after: error)
+          return
         }
         pendingFrame = nil
       }
       appendLog(renderMetrics.summaryLine(frame: renderedFrames, totalFrames: frameCount, renderSeconds: renderDuration))
-      appendLog(composer.stats.summary)
+      let losses = logSourceLosses(composer.stats, movieSeconds: renderDuration)
       if let version = composer.stats.unknownTelemetryVersion {
         appendLog("Warning: the clips hold telemetry version \(version), which is newer than this app knows. New values show as Unknown.\n")
-      }
-      for (url, record) in composer.stats.sourceLosses.sorted(by: { $0.key.path < $1.key.path }) {
-        appendLog("Warning: \(record.message) (\(url.lastPathComponent))\n")
-        appendStructuredLogEvent(
-          "source_lost",
-          fields: ["camera": record.camera.rawValue, "clip": record.setTimestamp, "file": url.lastPathComponent]
-        )
-      }
-      for url in composer.stats.unreadableSources.sorted(by: { $0.path < $1.path })
-      where composer.stats.sourceLosses[url] == nil {
-        appendLog("Warning: \(url.lastPathComponent) could not be read; its tile was left black.\n")
       }
 
       runOnMain {
@@ -1451,7 +1523,12 @@ final class NativeExportController: ObservableObject {
         }
       }
 
-      try writer.finishWriting()
+      do {
+        try writer.finishWriting()
+      } catch {
+        try stopEarly(after: error)
+        return
+      }
       try exportTestHook?("beforePublish")
       try publishFinishedMovie(staging)
       staging.cleanup()
@@ -1460,8 +1537,35 @@ final class NativeExportController: ObservableObject {
       }
       try? fm.removeItem(at: tempRoot)
 
-      completeExport(plan: plan, request: request, renderDuration: renderDuration, evidence: evidence)
+      completeExport(
+        plan: plan, request: request, renderDuration: renderDuration, evidence: evidence,
+        plannedGaps: plannedGaps, losses: losses
+      )
     }
+  }
+
+  /// Writes what was lost while rendering to the log and returns it in movie
+  /// order, cut to the length of the movie.
+  private func logSourceLosses(_ stats: ExportRenderStats, movieSeconds: Double) -> [ExportSourceLossRecord] {
+    appendLog(stats.summary)
+    var losses: [ExportSourceLossRecord] = []
+    for (url, records) in stats.sourceLosses.sorted(by: { $0.key.path < $1.key.path }) {
+      for var record in records where record.start < movieSeconds - 0.001 {
+        record.end = min(record.end, movieSeconds)
+        losses.append(record)
+        appendLog("Warning: \(record.message) (\(url.lastPathComponent))\n")
+        var fields = [
+          "camera": record.camera.rawValue, "clip": record.setTimestamp, "file": url.lastPathComponent,
+          "start": String(format: "%.3f", record.start), "end": String(format: "%.3f", record.end)
+        ]
+        if let detail = record.detail { fields["error"] = detail }
+        appendStructuredLogEvent("source_lost", fields: fields)
+      }
+    }
+    for url in stats.unreadableSources.sorted(by: { $0.path < $1.path }) where stats.sourceLosses[url] == nil {
+      appendLog("Warning: \(url.lastPathComponent) could not be read; its tile was left black.\n")
+    }
+    return losses.sorted { ($0.start, $0.camera.rawValue) < ($1.start, $1.camera.rawValue) }
   }
 
   /// Publishes the whole movie. If its destination cannot be used, the movie is
@@ -1483,39 +1587,70 @@ final class NativeExportController: ObservableObject {
     }
   }
 
-  /// Keeps the footage rendered so far as a playable partial rather than
-  /// discarding a long export the user cancelled near the end, and reports the
-  /// cancellation with the partial's real duration. Runs on the export thread.
-  private func keepPartialMovie(
+  /// Ends a render that cannot go on, because the user stopped it or because of
+  /// `error`. Footage rendered so far is kept as a playable partial movie instead
+  /// of being discarded with a long export; without any the reason is thrown.
+  /// Runs on the export thread.
+  private func stopRender(
+    after error: Error,
     writer: NativeMovieWriter,
     staging: NativeMovieStaging,
     tempRoot: URL,
     plan: ExportPlan,
     request: ExportRequest,
-    fps: Double,
-    renderedFrames: Int
+    frameProvider: TimelineFrameProvider,
+    stats: ExportRenderStats,
+    renderedSeconds: Double
   ) throws {
+    let failure = error is NativeMovieWriter.Cancelled ? nil : error.localizedDescription
+    guard renderedSeconds > 0 else {
+      writer.cancel()
+      throw failure.map(ExportError.encoding) ?? ExportError.cancelled
+    }
     do {
-      try writer.finishWriting()
+      if writer.isWriting {
+        try writer.finishWriting()
+      } else if Self.movieDuration(at: staging.movieURL) == nil {
+        // After a writer failure only a movie written in fragments can be played.
+        throw writer.failure ?? error
+      }
       try exportTestHook?("beforePublish")
     } catch {
       writer.cancel()
-      throw ExportError.partialNotSaved(error.localizedDescription)
+      throw failure.map(ExportError.encoding) ?? ExportError.partialNotSaved(error.localizedDescription)
     }
-    let partialURL: URL
+    // What was written, read from the file; the frame count is the fallback.
+    let savedDuration = Self.movieDuration(at: staging.movieURL) ?? renderedSeconds
+    let last = frameProvider.context(for: max(0, savedDuration - 0.001))
+    let name = PartialMovieName.make(
+      for: plan.outputURL,
+      start: plan.trimStartDate,
+      plannedEnd: plan.trimEndDate,
+      end: last.set?.date.addingTimeInterval(last.localSeconds) ?? plan.trimStartDate.addingTimeInterval(savedDuration),
+      timeZone: plan.evidenceTimeZone
+    )
+    let partial: (url: URL, isNamed: Bool)
     do {
-      partialURL = try staging.publishPartial()
+      partial = try staging.publishPartial(named: name)
     } catch {
-      throw ExportError.partialNotSaved(
-        "\(error.localizedDescription)\nThe partial movie was kept at \(staging.movieURL.path)."
-      )
+      let kept = "The partial movie was kept at \(staging.movieURL.path)."
+      if let failure {
+        throw ExportError.keptElsewhere(url: staging.movieURL, detail: "\(failure)\n\(kept)")
+      }
+      throw ExportError.partialNotSaved("\(error.localizedDescription)\n\(kept)")
     }
     staging.cleanup()
     try? fm.removeItem(at: tempRoot)
-    // What is on disk now, read from the file; the frame count is the fallback.
-    let savedDuration = Self.movieDuration(at: partialURL) ?? Double(renderedFrames) / fps
+    let losses = logSourceLosses(stats, movieSeconds: savedDuration)
     runOnMain {
-      self.finishCancelled(request: request, outputURL: partialURL, savedDuration: savedDuration)
+      self.finishPartial(
+        request: request,
+        outputURL: partial.url,
+        savedDuration: savedDuration,
+        suggestedName: partial.isNamed ? nil : name,
+        missingFootage: losses.map(\.summaryLine),
+        failure: failure
+      )
     }
   }
 
@@ -1559,10 +1694,20 @@ final class NativeExportController: ObservableObject {
   /// Runs on the export thread once the video is final: writes the optional
   /// evidence files, then finishes the job. The video is kept whatever happens
   /// to the evidence files.
-  private func completeExport(plan: ExportPlan, request: ExportRequest, renderDuration: Double, evidence: EvidenceRun?) {
+  private func completeExport(
+    plan: ExportPlan,
+    request: ExportRequest,
+    renderDuration: Double,
+    evidence: EvidenceRun?,
+    plannedGaps: [ExportCoverageGap] = [],
+    losses: [ExportSourceLossRecord] = []
+  ) {
+    let missingFootage = losses.map(\.summaryLine)
     guard let evidence else {
       runOnMain {
-        self.finishCompleted(request: request, outputURL: plan.outputURL, renderDuration: renderDuration)
+        self.finishCompleted(
+          request: request, outputURL: plan.outputURL, renderDuration: renderDuration, missingFootage: missingFootage
+        )
       }
       return
     }
@@ -1576,9 +1721,14 @@ final class NativeExportController: ObservableObject {
     }
     var lastReported = 0.0
     var publishedEvidence: [URL] = []
+    var input = plan.evidenceInput
+    input.missingFootage = plannedGaps.map {
+      EvidenceMissingFootage(camera: $0.camera.rawValue, start: $0.start, end: $0.end, reason: $0.reason.rawValue)
+    } + losses.map {
+      EvidenceMissingFootage(camera: $0.camera.rawValue, start: $0.start, end: $0.end, reason: $0.loss.reason)
+    }
     do {
       try exportTestHook?("beforeEvidenceWrite")
-      let input = plan.evidenceInput
       let prepared = try evidence.prepared.get()
       let urls = try EvidenceExporter.write(
         input,
@@ -1607,7 +1757,8 @@ final class NativeExportController: ObservableObject {
           request: request,
           outputURL: plan.outputURL,
           renderDuration: renderDuration,
-          evidenceFiles: urls
+          evidenceFiles: urls,
+          missingFootage: missingFootage
         )
       }
     } catch {
@@ -1624,7 +1775,8 @@ final class NativeExportController: ObservableObject {
           request: request,
           outputURL: plan.outputURL,
           renderDuration: renderDuration,
-          evidenceError: message
+          evidenceError: message,
+          missingFootage: missingFootage
         )
       }
     }
@@ -1635,7 +1787,8 @@ final class NativeExportController: ObservableObject {
     outputURL: URL,
     renderDuration: Double,
     evidenceFiles: [URL] = [],
-    evidenceError: String? = nil
+    evidenceError: String? = nil,
+    missingFootage: [String] = []
   ) {
     TescamTelemetry.recordExport(request, ok: true)
     // Before the session settles: quitting may follow at once.
@@ -1647,6 +1800,7 @@ final class NativeExportController: ObservableObject {
       $0.failureReason = evidenceError
       $0.isCancelled = false
       $0.evidenceFileURLs = evidenceFiles
+      $0.missingFootage = missingFootage
       $0.phase = .completed
       $0.phaseLabel = evidenceError == nil ? "Export complete" : "Video exported"
       $0.progress = 1.0
@@ -1835,43 +1989,75 @@ final class NativeExportController: ObservableObject {
     letScreenSleepIfIdle()
   }
 
-  private func finishCancelled(request: ExportRequest, outputURL: URL, savedDuration: Double?) {
-    let keptPartial = savedDuration != nil
-    appendLog("Export cancelled\(keptPartial ? " — partial saved" : "").\n")
+  /// The job ended early, by a stop or by `failure`, and a partial movie was kept.
+  private func finishPartial(
+    request: ExportRequest,
+    outputURL: URL,
+    savedDuration: Double,
+    suggestedName: String?,
+    missingFootage: [String],
+    failure: String?
+  ) {
+    if failure != nil { TescamTelemetry.recordExport(request, ok: false) }
+    appendLog("\(failure.map { "Export failed: \($0)" } ?? "Export cancelled") — partial saved: \(outputURL.path)\n")
     appendStructuredLogEvent(
-      "export_cancelled",
+      failure == nil ? "export_cancelled" : "export_failed",
       fields: [
-        "category": ExportFailureCategory.cancelled.rawValue,
-        "kept_partial": keptPartial ? "1" : "0"
+        "category": (failure == nil ? ExportFailureCategory.cancelled : .partRender).rawValue,
+        "kept_partial": "1"
       ]
     )
-    debug("cancelled\(keptPartial ? " (partial kept)" : "") \(outputURL.lastPathComponent)", category: "export")
+    debug("\(failure == nil ? "cancelled" : "failed") (partial kept) \(outputURL.lastPathComponent)", category: "export")
     updateSession {
-      $0.phase = .cancelled
-      $0.phaseLabel = keptPartial ? "Export cancelled — partial saved" : "Export cancelled"
+      $0.phase = failure == nil ? .cancelled : .failed
+      $0.phaseLabel = failure == nil ? "Export cancelled — partial saved" : "Export failed — partial saved"
       $0.finishedAt = Date()
-      $0.failureCategory = .cancelled
-      $0.failureReason = keptPartial
-        ? "Export cancelled. A partial video was saved."
-        : "Export cancelled. No partial video was saved."
+      $0.failureCategory = failure == nil ? .cancelled : .partRender
+      $0.failureReason = failure ?? "Export cancelled. A partial video was saved."
       $0.isTerminal = true
       $0.canRetry = true
       $0.outputURL = outputURL
-      $0.canRevealOutput = keptPartial
+      $0.canRevealOutput = true
       $0.savedDuration = savedDuration
-      if let savedDuration { $0.completedDuration = savedDuration }
+      $0.suggestedPartialName = suggestedName
+      $0.missingFootage = missingFootage
+      $0.completedDuration = savedDuration
       $0.canRevealWorkingFiles = false
       $0.tempRootURL = nil
       $0.isIndeterminate = false
-      $0.isCancelled = true
+      $0.isCancelled = failure == nil
     }
-    lastError = ""
+    lastError = failure ?? ""
     endOutputScope()
     releaseSourceAccess(for: request)
     publishCurrentSession()
     isStatusPresented = true
+    if suggestedName != nil, let job = currentJob { onPartialNeedsName?(job) }
     startNextQueuedExportIfIdle()
     letScreenSleepIfIdle()
+  }
+
+  /// Moves a partial movie to the place and name chosen for it afterwards. A file
+  /// there is replaced only because the save panel has asked.
+  func movePartial(_ job: ExportJobSnapshot, to url: URL) throws {
+    guard url.standardizedFileURL != job.outputURL.standardizedFileURL else { return }
+    var request = job.request
+    request.outputURL = url
+    request.replacesExistingFile = fm.fileExists(atPath: url.path)
+    if let problem = ExportDestinationCheck.recordingConflict(for: request) ?? ExportDestinationCheck.occupiedMessage(for: request) {
+      throw ExportError.preparation(problem)
+    }
+    // Another drive needs a copy, which never replaces a file.
+    if rename(job.outputURL.path, url.path) != 0 { try fm.moveItem(at: job.outputURL, to: url) }
+    if activeSession?.id == job.id {
+      updateSession {
+        $0.outputURL = url
+        $0.suggestedPartialName = nil
+      }
+    } else if let index = exportHistory.firstIndex(where: { $0.id == job.id }) {
+      exportHistory[index].outputURL = url
+      exportHistory[index].suggestedPartialName = nil
+    }
   }
 
   /// The export frame rate (#39): the highest accepted source rate across the
@@ -2347,34 +2533,37 @@ private struct TimelineFrameProvider {
 }
 
 private struct TimelineFrameLayout {
-  let cameraOrder: [Camera]
-  let canvasSize: CGSize
+  let plan: CameraLayoutPlan
   let tileSize: CGSize
   /// Core Graphics coordinates have their origin at the lower left.
   let boundsByCamera: [Camera: CGRect]
   /// Metal viewports have their origin at the upper left.
   let metalBoundsByCamera: [Camera: CGRect]
 
+  var cameraOrder: [Camera] { plan.renderOrder }
+  var canvasSize: CGSize { plan.canvasSize }
+  var fullCanvasSize: CGSize? { plan.fullCanvasSize }
+  var usesSixCells: Bool { plan.kind == .sixUp }
+
+  /// The grid follows the cameras of the clip sets that are exported, never the
+  /// rest of the library or the camera switches.
   static func build(
     sets: [ClipSet],
     enabledCameras: Set<Camera>,
-    useSixCam: Bool,
-    layoutRequest: CameraLayoutRequest = .auto
+    layoutRequest: CameraLayoutRequest,
+    maximumSide: Int?
   ) throws -> TimelineFrameLayout {
     let present = Set(sets.flatMap { $0.files.keys })
     let probe = TimelineFrameSizeProbe(sets: sets)
-    let requestedProfile: CameraLayoutRequest
-    if layoutRequest == .auto {
-      requestedProfile = useSixCam ? .sixcam : .auto
-    } else {
-      requestedProfile = layoutRequest
-    }
+    let cells = CameraLayoutPlan.build(
+      requestedProfile: layoutRequest, detectedCameras: present, enabledCameras: [], naturalSizes: [:]
+    ).renderOrder
     // Only cameras that are exported decide the cell and canvas size. A camera
     // switched off stays a black cell, but its (possibly larger) recording must
     // not keep the canvas big: that made "switch the camera off" useless against
     // an oversized canvas. With no exported camera present, every recording counts.
     let exported = enabledCameras.intersection(present)
-    let sizing = exported.isEmpty ? present : exported
+    let sizing = exported.isDisjoint(with: cells) ? present : exported
     var sizes = probe.naturalSizes(for: Camera.mixedOrder.filter { sizing.contains($0) })
     // The layout gives a camera of unknown size the largest known one. A camera
     // switched off therefore keeps its own size, cut to the largest exported
@@ -2386,10 +2575,11 @@ private struct TimelineFrameLayout {
       }
     }
     let plan = CameraLayoutPlan.build(
-      requestedProfile: requestedProfile,
+      requestedProfile: layoutRequest,
       detectedCameras: present,
-      enabledCameras: enabledCameras,
-      naturalSizes: sizes
+      enabledCameras: [],
+      naturalSizes: sizes,
+      maximumSide: maximumSide
     )
     let sizedCells = plan.renderOrder.filter { sizing.contains($0) }
 
@@ -2402,8 +2592,7 @@ private struct TimelineFrameLayout {
     }
 
     return TimelineFrameLayout(
-      cameraOrder: plan.renderOrder,
-      canvasSize: plan.canvasSize,
+      plan: plan,
       tileSize: probe.tileSize(for: sizedCells.isEmpty ? plan.renderOrder : sizedCells),
       boundsByCamera: bounds,
       metalBoundsByCamera: metalBounds
@@ -2420,7 +2609,7 @@ private struct TimelineFrameSizeProbe {
     var foundVideo = false
 
     for set in sets {
-      for camera in cameras {
+      for camera in cameras where !set.unreadableCameras.contains(camera) {
         if let naturalSize = set.naturalSize(for: camera), naturalSize.width > 0, naturalSize.height > 0 {
           maxWidth = max(maxWidth, naturalSize.width)
           maxHeight = max(maxHeight, naturalSize.height)
@@ -2449,13 +2638,15 @@ private struct TimelineFrameSizeProbe {
     return CGSize(width: fallbackWidth, height: fallbackHeight)
   }
 
+  /// The largest width and height of each camera over all sets. A clip that could
+  /// not be read has only a made-up size, so it does not count.
   func naturalSizes(for cameras: [Camera]) -> [Camera: CGSize] {
     var sizes: [Camera: CGSize] = [:]
     for set in sets {
-      for camera in cameras where sizes[camera] == nil {
-        if let naturalSize = set.naturalSize(for: camera), naturalSize.width > 0, naturalSize.height > 0 {
-          sizes[camera] = naturalSize
-        }
+      for camera in cameras where !set.unreadableCameras.contains(camera) {
+        guard let size = set.naturalSize(for: camera), size.width > 0, size.height > 0 else { continue }
+        let known = sizes[camera] ?? size
+        sizes[camera] = CGSize(width: max(known.width, size.width), height: max(known.height, size.height))
       }
     }
     return sizes
@@ -2508,6 +2699,8 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
   /// Why the last `image(at:)` call had no valid picture, if it was a loss of
   /// coverage rather than a transient decode miss.
   private(set) var loss: ExportSourceLoss?
+  /// What the reader reported when it could not open or finish the clip.
+  private(set) var failure: String?
 
   init(url: URL) { self.url = url }
 
@@ -2531,12 +2724,15 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
         pending = nil
         guard let sample else {
           hold.markEnded(failed: reader.status != .completed)
+          failure = reader.error?.localizedDescription
           break
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         guard pts.isFinite else { continue }
-        if pts <= target + 1.0 / 120.0 {
-          lastTime = pts
+        // A late start is announced by an empty sample, which is no picture.
+        if hold.lastPTS == nil, CMSampleBufferGetNumSamples(sample) == 0 { continue }
+        if hold.mayShow(pts: pts, at: target) {
+          lastTime = min(pts, target)
           let duration = CMSampleBufferGetDuration(sample).seconds
           hold.recordSample(pts: pts, duration: duration.isFinite ? duration : nil)
           // A sample that cannot be converted leaves no picture rather than
@@ -2564,6 +2760,7 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
     reader?.cancelReading()
     reader = nil; output = nil; pending = nil; lastTime = -1; lastImage = nil
     hold = ExportSampleHold()
+    hold.openedAt = seconds
     let asset = AVURLAsset(url: url)
     guard let track = Self.loadFirstVideoTrack(asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
@@ -2581,7 +2778,10 @@ nonisolated private final class SequentialExportDecoder: @unchecked Sendable {
         duration: .positiveInfinity
       )
     }
-    guard newReader.startReading() else { return }
+    guard newReader.startReading() else {
+      failure = newReader.error?.localizedDescription
+      return
+    }
     reader = newReader
     output = newOutput
   }
@@ -2670,12 +2870,27 @@ nonisolated enum ExportFrameRate {
 nonisolated enum ExportSourceLoss: Equatable {
   /// The clip cannot be opened at all.
   case unreadable
-  /// The clip's samples ran out; `at` is the last second it covered.
-  case ended(at: Double)
-  /// The reader failed part-way (truncated or damaged media) after `at`.
-  case failed(at: Double)
-  /// The clip's first sample is still in the future. Not a warning.
+  /// The clip's samples ran out; `at` is where the last one ended, without the
+  /// hold. Nil when the clip had ended before the first requested time.
+  case ended(at: Double?)
+  /// The reader failed part-way (truncated or damaged media) after `at`; nil when
+  /// it gave no sample at all.
+  case failed(at: Double?)
+  /// The clip's first picture comes later than a normal hold covers.
   case notStarted
+  /// A sample was decoded but could not be turned into a picture.
+  case notConverted
+
+  /// Name in the evidence manifest.
+  var reason: String {
+    switch self {
+    case .unreadable: return "unreadable"
+    case .ended: return "ended"
+    case .failed: return "failed"
+    case .notStarted: return "not_started"
+    case .notConverted: return "not_converted"
+    }
+  }
 }
 
 /// When a decoded sample may stay on screen. While a clip is being read, the
@@ -2699,6 +2914,15 @@ nonisolated struct ExportSampleHold {
   private(set) var lastPTS: Double?
   private(set) var interval: Double?
   private(set) var ending: Ending = .none
+  /// Where reading began, in clip seconds.
+  var openedAt = 0.0
+
+  /// Whether the sample at `pts` is the picture for `target`. The first sample is
+  /// also shown a little early, by no more than the grace at the end of a clip, so
+  /// a small offset at its start is no black flash.
+  func mayShow(pts: Double, at target: Double) -> Bool {
+    pts <= target + 1.0 / 120.0 || (lastPTS == nil && pts - openedAt <= Self.normalEndGrace)
+  }
 
   mutating func recordSample(pts: Double, duration: Double?) {
     if let duration, duration.isFinite, duration > 0 {
@@ -2713,10 +2937,15 @@ nonisolated struct ExportSampleHold {
     ending = failed ? .failed : .ended
   }
 
+  /// Where the last sample ended; nil while still reading or without a sample.
+  var streamEnd: Double? {
+    guard ending != .none, let lastPTS else { return nil }
+    return lastPTS + (interval ?? Self.fallbackInterval)
+  }
+
   /// Seconds up to which the held sample is valid; nil while still reading.
   var coverageEnd: Double? {
-    guard ending != .none, let lastPTS else { return nil }
-    return lastPTS + (interval ?? Self.fallbackInterval) + Self.normalEndGrace
+    streamEnd.map { $0 + Self.normalEndGrace }
   }
 
   func covers(_ target: Double) -> Bool {
@@ -2729,8 +2958,8 @@ nonisolated struct ExportSampleHold {
     if covers(target) { return nil }
     switch ending {
     case .none: return .notStarted
-    case .ended: return .ended(at: coverageEnd ?? target)
-    case .failed: return .failed(at: coverageEnd ?? target)
+    case .ended: return .ended(at: streamEnd)
+    case .failed: return .failed(at: streamEnd)
     }
   }
 }
@@ -2938,6 +3167,8 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   /// Why the last `frame(at:)` call had no valid picture, if it was a loss of
   /// coverage rather than a transient texture failure.
   private(set) var loss: ExportSourceLoss?
+  /// What the reader reported when it could not open or finish the clip.
+  private(set) var failure: String?
 
   init(url: URL, textureCache: CVMetalTextureCache, activity: DecodeActivity) {
     self.url = url
@@ -2964,12 +3195,15 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
         pending = nil
         guard let sample else {
           hold.markEnded(failed: reader.status != .completed)
+          failure = reader.error?.localizedDescription
           break
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         guard pts.isFinite else { continue }
-        if pts <= target + 1.0 / 120.0 {
-          lastTime = pts
+        // A late start is announced by an empty sample, which is no picture.
+        if hold.lastPTS == nil, CMSampleBufferGetNumSamples(sample) == 0 { continue }
+        if hold.mayShow(pts: pts, at: target) {
+          lastTime = min(pts, target)
           let duration = CMSampleBufferGetDuration(sample).seconds
           hold.recordSample(pts: pts, duration: duration.isFinite ? duration : nil)
           // A sample that cannot be wrapped leaves no picture (the caller
@@ -2997,6 +3231,7 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
     reader?.cancelReading()
     reader = nil; output = nil; pending = nil; lastTime = -1; current = nil
     hold = ExportSampleHold()
+    hold.openedAt = seconds
     let asset = AVURLAsset(url: url)
     guard let track = Self.loadFirstVideoTrack(asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
@@ -3016,7 +3251,10 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
         duration: .positiveInfinity
       )
     }
-    guard newReader.startReading() else { return }
+    guard newReader.startReading() else {
+      failure = newReader.error?.localizedDescription
+      return
+    }
     reader = newReader
     output = newOutput
   }
@@ -3115,7 +3353,7 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
 
   /// Composites the requested cameras into `outputBuffer`. Returns nil if the
   /// buffer can't be wrapped, in which case the caller uses the CPU path.
-  /// Cameras with no valid picture (unreadable, ended, failed) are left as
+  /// Cameras with no valid picture (unreadable, not started, ended, failed) are left as
   /// black cells and reported through `onSourceBlack`; any other missing frame
   /// returns nil so the CPU path can try.
   func composite(
@@ -3123,7 +3361,7 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
     canvasSize: CGSize,
     into outputBuffer: CVPixelBuffer,
     injectFailure: Bool = false,
-    onSourceBlack: (FrameImageRequest, ExportSourceLoss) -> Void = { _, _ in }
+    onSourceBlack: (FrameImageRequest, ExportSourceLoss, String?) -> Void = { _, _, _ in }
   ) -> PendingMetalComposite? {
     let width = CVPixelBufferGetWidth(outputBuffer)
     let height = CVPixelBufferGetHeight(outputBuffer)
@@ -3177,7 +3415,7 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
         // frame would only double the decoders. Keep the grid on the GPU and
         // say which source lost coverage; never hold its last picture.
         if let loss = item.decoder.loss {
-          if loss != .notStarted { onSourceBlack(item.request, loss) }
+          onSourceBlack(item.request, loss, item.decoder.failure)
           continue
         }
         return nil
@@ -3254,29 +3492,62 @@ nonisolated struct FrameBufferWait: Equatable {
   }
 }
 
-/// Counters for one export, used for the log and for tests.
-/// A camera clip that stopped covering the export before it should have (#13).
+/// A stretch of the movie in which a camera is black although its clip should
+/// have covered it (#13), found while rendering.
 nonisolated struct ExportSourceLossRecord: Equatable {
   let camera: Camera
   let setTimestamp: String
   let loss: ExportSourceLoss
   /// End of the clip's expected coverage, in seconds from the clip set's start.
   let expectedEnd: Double
+  /// The first time in the clip that had no picture.
+  let clipSeconds: Double
+  /// What the reader reported, if anything.
+  var detail: String?
+  /// The black stretch on the movie's own clock.
+  let start: Double
+  var end: Double
 
+  private var span: String { "from \(ExportCoverageGap.clock(start)) to \(ExportCoverageGap.clock(end))" }
+
+  /// For the log: clip, moment in the clip and the interval in the movie.
   var message: String {
+    let clip = "\(camera.displayName) camera in clip \(setTimestamp)"
+    let what: String
     switch loss {
     case .unreadable:
-      return "\(camera.displayName) camera in clip \(setTimestamp) could not be read; its tile was left black."
-    case .ended(let at):
-      return String(format: "%@ camera in clip %@ ended at %.1fs of %.1fs; its tile was left black for the rest.", camera.displayName, setTimestamp, at, expectedEnd)
-    case .failed(let at):
-      return String(format: "%@ camera in clip %@ stopped decoding after %.1fs of %.1fs (damaged or truncated media); its tile was left black for the rest.", camera.displayName, setTimestamp, at, expectedEnd)
+      what = "could not be read"
+    case .ended(let at?):
+      what = String(format: "ended at %.1fs of %.1fs", at, expectedEnd)
+    case .ended(nil):
+      what = String(format: "had already ended before %.1fs of %.1fs", clipSeconds, expectedEnd)
+    case .failed(let at?):
+      what = String(format: "stopped decoding after %.1fs of %.1fs (damaged or truncated media)", at, expectedEnd)
+    case .failed(nil):
+      what = String(format: "could not be decoded at %.1fs of %.1fs", clipSeconds, expectedEnd)
     case .notStarted:
-      return "\(camera.displayName) camera in clip \(setTimestamp) had no picture at the start of its tile."
+      what = String(format: "had no picture yet at %.1fs", clipSeconds)
+    case .notConverted:
+      what = String(format: "had a picture at %.1fs that could not be used", clipSeconds)
     }
+    return "\(clip) \(what); black in the movie \(span)."
+  }
+
+  /// For the result, where nobody has the log at hand.
+  var summaryLine: String {
+    let cause: String
+    switch loss {
+    case .unreadable: cause = "its recording could not be read"
+    case .ended: cause = "its recording ended early"
+    case .failed: cause = "its recording is damaged"
+    case .notStarted: cause = "its recording started late"
+    case .notConverted: cause = "its picture could not be used"
+    }
+    return "\(camera.displayName): black \(span), \(cause)."
   }
 }
 
+/// Counters for one export, used for the log and for tests.
 nonisolated struct ExportRenderStats: Equatable {
   var metalFrames = 0
   var cpuFrames = 0
@@ -3285,8 +3556,8 @@ nonisolated struct ExportRenderStats: Equatable {
   /// Frames whose GPU command buffer finished in error and were redrawn on the CPU.
   var gpuFailureFrames = 0
   var unreadableSources = Set<URL>()
-  /// Cameras whose clip ended early or failed mid-read (first occurrence per clip).
-  var sourceLosses: [URL: ExportSourceLossRecord] = [:]
+  /// The black stretches of each clip that did not cover what it should have.
+  var sourceLosses: [URL: [ExportSourceLossRecord]] = [:]
   var writerWaits = 0
   var writerWaitSeconds: Double = 0
   /// Most full-size decoded images held at once by the CPU path.
@@ -3330,6 +3601,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   private var lastImages: [URL: CGImage] = [:]
   var stats = ExportRenderStats()
   var faults = ExportFaultInjection()
+  /// How long one frame of the movie is shown.
+  var frameDuration = 0.0
+  /// Clips that failed and were looked up on disk, and the first one that is gone.
+  private var checkedSources = Set<URL>()
+  private var missingSource: URL?
   private var composedFrames = 0
   // GPU compositor — composites the camera grid on the GPU. nil when no Metal
   // device is available, in which case the CoreGraphics CPU path is used.
@@ -3471,6 +3747,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 
     let frameNumber = composedFrames
     composedFrames += 1
+    let movieSeconds = presentationTime.seconds
 
     if !faults.forceCPUComposite, let metalCompositor {
       defer { stats.peakConcurrentDecodes = metalCompositor.peakConcurrentDecodes }
@@ -3479,8 +3756,14 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         canvasSize: layout.canvasSize,
         into: buffer,
         injectFailure: faults.failGPUFrames.contains(frameNumber),
-        onSourceBlack: { [weak self] request, loss in self?.recordSourceLoss(request, loss, set: set) }
+        onSourceBlack: { [weak self] request, loss, detail in
+          self?.recordSourceLoss(request, loss, detail: detail, set: set, movieSeconds: movieSeconds)
+        }
       ) {
+        if let missingSource {
+          composite.drain()
+          throw ExportSourceMissing(url: missingSource)
+        }
         return PendingFrameBuffer(
           buffer: buffer,
           presentationTime: presentationTime,
@@ -3499,7 +3782,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
               }
               try self.renderOnCPU(
                 buffer: buffer, width: width, height: height, imageRequests: imageRequests,
-                set: set, localSeconds: localSeconds, drawFocusCamera: drawFocusCamera, focusRect: focusRect
+                set: set, localSeconds: localSeconds, movieSeconds: movieSeconds,
+                drawFocusCamera: drawFocusCamera, focusRect: focusRect
               )
               return
             }
@@ -3525,33 +3809,60 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     // CPU path: CoreGraphics composite + overlay.
     try renderOnCPU(
       buffer: buffer, width: width, height: height, imageRequests: imageRequests,
-      set: set, localSeconds: localSeconds, drawFocusCamera: drawFocusCamera, focusRect: focusRect
+      set: set, localSeconds: localSeconds, movieSeconds: movieSeconds,
+      drawFocusCamera: drawFocusCamera, focusRect: focusRect
     )
     return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime, complete: {})
   }
 
+  /// Most black stretches kept apart for one clip; later ones extend the last.
+  private static let maximumLossesPerClip = 20
+
   /// Notes a camera clip that has no valid picture for the current frame. Clips
-  /// that merely finish within a normal tolerance of their indexed length are
-  /// not reported.
-  fileprivate func recordSourceLoss(_ request: FrameImageRequest, _ loss: ExportSourceLoss, set: ClipSet?) {
+  /// that merely finish within a normal tolerance of their indexed length, and
+  /// clips the plan already names as unreadable, are not reported.
+  fileprivate func recordSourceLoss(
+    _ request: FrameImageRequest, _ loss: ExportSourceLoss, detail: String?, set: ClipSet?, movieSeconds: Double
+  ) {
+    switch loss {
+    case .unreadable, .failed:
+      // A clip that is damaged stays a black cell. One that is gone stops the
+      // render: its drive was disconnected, and the rest would be black as well.
+      if checkedSources.insert(request.url).inserted, !ExportSourceMissing.isReachable(request.url) {
+        missingSource = request.url
+      }
+    case .ended, .notStarted, .notConverted:
+      break
+    }
+    if loss == .unreadable { stats.unreadableSources.insert(request.url) }
+    if let set, set.unreadableCameras.contains(request.camera) { return }
     let expectedEnd = set.map { $0.duration(for: request.camera) ?? $0.duration } ?? 0
-    if loss == .unreadable {
-      stats.unreadableSources.insert(request.url)
-    } else if case .ended(let at) = loss, at >= expectedEnd - 0.001 {
+    if case .ended(let at) = loss, (at ?? request.seconds) + ExportSampleHold.normalEndGrace >= expectedEnd - 0.001 {
       return
     }
-    guard stats.sourceLosses[request.url] == nil else { return }
-    stats.sourceLosses[request.url] = ExportSourceLossRecord(
-      camera: request.camera,
-      setTimestamp: set?.timestamp ?? "?",
-      loss: loss,
-      expectedEnd: expectedEnd
-    )
+    var records = stats.sourceLosses[request.url] ?? []
+    let end = movieSeconds + frameDuration
+    if let last = records.last,
+       movieSeconds <= last.end + frameDuration / 2 || records.count >= Self.maximumLossesPerClip {
+      records[records.count - 1].end = max(last.end, end)
+    } else {
+      records.append(ExportSourceLossRecord(
+        camera: request.camera,
+        setTimestamp: set?.timestamp ?? "?",
+        loss: loss,
+        expectedEnd: expectedEnd,
+        clipSeconds: request.seconds,
+        detail: detail,
+        start: movieSeconds,
+        end: end
+      ))
+    }
+    stats.sourceLosses[request.url] = records
   }
 
   private func renderOnCPU(
     buffer: CVPixelBuffer, width: Int, height: Int, imageRequests: [FrameImageRequest],
-    set: ClipSet?, localSeconds: Double, drawFocusCamera: Camera?, focusRect: CGRect
+    set: ClipSet?, localSeconds: Double, movieSeconds: Double, drawFocusCamera: Camera?, focusRect: CGRect
   ) throws {
     stats.cpuFrames += 1
     CVPixelBufferLockBaseAddress(buffer, [])
@@ -3579,7 +3890,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 
     guard set != nil else { return }
 
-    let images = images(for: imageRequests, set: set)
+    let images = images(for: imageRequests, set: set, movieSeconds: movieSeconds)
+    if let missingSource { throw ExportSourceMissing(url: missingSource) }
     for request in imageRequests {
       guard let image = images[request.camera] else { continue }
       let fitted = AVMakeRect(aspectRatio: CGSize(width: image.width, height: image.height), insideRect: request.rect)
@@ -3707,7 +4019,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     return points
   }
 
-  private func images(for requests: [FrameImageRequest], set: ClipSet?) -> [Camera: CGImage] {
+  private func images(for requests: [FrameImageRequest], set: ClipSet?, movieSeconds: Double) -> [Camera: CGImage] {
     guard !requests.isEmpty else { return [:] }
 
     // Release decoders for clips the render has advanced past.
@@ -3736,7 +4048,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     let group = DispatchGroup()
     let lock = NSLock()
     var imageByURL: [URL: CGImage] = [:]
-    var lossByURL: [URL: ExportSourceLoss] = [:]
+    var lossByURL: [URL: (loss: ExportSourceLoss, detail: String?)] = [:]
     for (url, seconds) in secondsByURL {
       guard let decoder = exportDecoders[url] else { continue }
       group.enter()
@@ -3750,7 +4062,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
           // No valid picture: the cell stays black. The previous frame is
           // never carried over a decode miss or past the end of the clip.
           self.lastImages.removeValue(forKey: url)
-          if let loss = decoder.loss { lossByURL[url] = loss }
+          lossByURL[url] = (decoder.loss ?? .notConverted, decoder.failure)
         }
         lock.unlock()
         group.leave()
@@ -3759,8 +4071,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     group.wait()
     stats.peakRetainedImages = max(stats.peakRetainedImages, lastImages.count)
     for request in requests {
-      if let loss = lossByURL[request.url] {
-        if loss != .notStarted { recordSourceLoss(request, loss, set: set) }
+      if let lost = lossByURL[request.url] {
+        recordSourceLoss(request, lost.loss, detail: lost.detail, set: set, movieSeconds: movieSeconds)
       }
     }
 
@@ -3995,7 +4307,10 @@ nonisolated private enum PassthroughMovieMuxer {
         guard durationSeconds > 0 else { continue }
 
         let asset = AVURLAsset(url: url)
-        guard let source = await loadFirstVideoTrack(from: asset) else { continue }
+        guard let source = await loadFirstVideoTrack(from: asset) else {
+          guard ExportSourceMissing.isReachable(url) else { throw ExportSourceMissing(url: url) }
+          continue
+        }
         let compositionTrack: AVMutableCompositionTrack
         if let existing = tracksByCamera[camera] {
           compositionTrack = existing
@@ -4070,6 +4385,11 @@ private final class NativeMovieWriter {
 
   init(outputURL: URL, size: CGSize, preset: ExportPreset, frameRate: Double = 30.0) throws {
     writer = try AVAssetWriter(outputURL: outputURL, fileType: preset.defaultExtension == "mov" ? .mov : .mp4)
+    // A MOV written in fragments stays playable when the disk fills up or the
+    // drive goes away. The writer has no such option for an MP4 file.
+    if preset.defaultExtension == "mov" {
+      writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
+    }
 
     let codec: AVVideoCodecType
     let compression: [String: Any]
@@ -4151,6 +4471,10 @@ private final class NativeMovieWriter {
   }
 
   struct Cancelled: Error {}
+
+  /// Whether the file can still be finished: true until the writer fails or is cancelled.
+  var isWriting: Bool { writer.status == .writing }
+  var failure: Error? { writer.error }
 
   /// Test seams: report not-ready after this many appends, and say when the
   /// first wait begins.
