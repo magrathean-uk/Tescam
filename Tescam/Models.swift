@@ -2250,8 +2250,8 @@ nonisolated struct ExportQuitPrompt: Equatable {
     ExportQuitPrompt(
       title: "The export has not stopped yet",
       message: "The drive may be slow or not responding. " + (movieIsComplete
-        ? "The movie is complete. If you quit now, it has no evidence files."
-        : "If you quit now, the partial movie is not saved."),
+        ? "The video is complete. If you quit now, it has no evidence files."
+        : "If you quit now, the partial video is not saved."),
       stopLabel: "Quit Now", keepLabel: "Keep Waiting"
     )
   }

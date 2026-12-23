@@ -1644,8 +1644,8 @@ nonisolated enum ExportLeftovers {
     guard !interrupted.isEmpty else { return nil }
     return interrupted.map { export in
       export.isEvidence
-        ? "Tescam closed while the evidence files for \(export.movieName) were being written. The movie was finished, but its evidence files may be missing."
-        : "Tescam closed before \(export.movieName) was finished. The unfinished files were removed. Export the range again to get the movie."
+        ? "Tescam closed while the evidence files for \(export.movieName) were being written. The video was finished, but its evidence files may be missing."
+        : "Tescam closed before \(export.movieName) was finished. The unfinished files were removed. Export the range again to get the video."
     }.joined(separator: "\n\n")
   }
 

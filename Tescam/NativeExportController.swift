@@ -1511,7 +1511,7 @@ final class NativeExportController: ObservableObject {
       }
 
       for jump in EvidencePassage.clockJumps(EvidencePassage.list(plan.resolvedIntervals)) {
-        appendLog("Clock jump at \(formatHMS(jump.timelineSeconds)) in the movie. \(ClockText.jumpLabel(jump, timeZone: plan.evidenceTimeZone))\n")
+        appendLog("Clock jump at \(formatHMS(jump.timelineSeconds)) in the video. \(ClockText.jumpLabel(jump, timeZone: plan.evidenceTimeZone))\n")
         appendStructuredLogEvent(
           "clock_jump",
           fields: [
