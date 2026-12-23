@@ -16,7 +16,11 @@ final class TescamUITests: XCTestCase {
 
   @MainActor
   func testDefaultLaunchShowsOnboarding() throws {
-    let app = launchApp(mode: "blank")
+    // No test mode: the start everyone gets, on a Mac that remembers no folder.
+    let app = XCUIApplication()
+    app.launchArguments = ["-Tescam.lastSourceBookmarks", "()", "-Tescam.lastSourceBookmarks.opening", "NO"]
+    app.launch()
+    dismissCrashRecoveryIfNeeded(in: app)
 
     XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
   }
@@ -26,6 +30,9 @@ final class TescamUITests: XCTestCase {
     let app = launchApp(mode: "sample")
 
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
+    for identifier in ["toggle-playback", "merged-timeline-track", "export-video"] {
+      XCTAssertTrue(app.descendants(matching: .any)[identifier].waitForExistence(timeout: 5), identifier)
+    }
   }
 
   /// Demo is sample footage, not a recording (#24): neither the button nor the
@@ -54,6 +61,19 @@ final class TescamUITests: XCTestCase {
     let app = launchApp(mode: "sample")
 
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
+    let toggle = app.descendants(matching: .any)["toggle-playback"]
+    let playhead = app.descendants(matching: .any)["timeline-playhead"]
+    expectValue("paused", of: toggle)
+    expectValue("00:00:00", of: playhead)
+
+    activate(toggle)
+    expectValue("playing", of: toggle)
+    let moved = NSPredicate(format: "value != %@", "00:00:00")
+    expectation(for: moved, evaluatedWith: playhead)
+    waitForExpectations(timeout: 5)
+
+    activate(toggle)
+    expectValue("paused", of: toggle)
   }
 
   @MainActor
@@ -61,6 +81,28 @@ final class TescamUITests: XCTestCase {
     let app = launchApp(mode: "sample")
 
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
+    let start = app.descendants(matching: .any)["timeline-start"]
+    let end = app.descendants(matching: .any)["timeline-end"]
+    expectValue("00:00:00", of: start)
+    expectValue("00:00:30", of: end)
+
+    // The sample is 30 seconds long, so each range button selects all of it again.
+    activate(app.descendants(matching: .any)["step-forward-5"])
+    for identifier in ["range-whole-timeline", "range-current-minute", "range-last-5m", "range-last-15m"] {
+      activate(app.descendants(matching: .any)["set-trim-start-at-playhead"])
+      expectValue("00:00:05", of: start)
+      try withDetails(in: app) {
+        activate(app.descendants(matching: .any)[identifier])
+      }
+      expectValue("00:00:00", of: start)
+      expectValue("00:00:30", of: end)
+    }
+
+    try withDetails(in: app) {
+      let front = app.descendants(matching: .any)["camera-front"]
+      try clickExpectingNewValue(front)
+      try clickExpectingNewValue(front)
+    }
   }
 
   @MainActor
@@ -192,17 +234,28 @@ final class TescamUITests: XCTestCase {
 
     try capture(app, named: "01-overview")
 
-    app.typeKey(" ", modifierFlags: [])
+    let playback = app.descendants(matching: .any)["toggle-playback"]
+    activate(playback)
+    expectValue("playing", of: playback)
     try capture(app, named: "02-playback")
+    activate(playback)
+    expectValue("paused", of: playback)
 
-    activate(app.descendants(matching: .any)["camera-front"])
-    try capture(app, named: "03-cameras")
+    try withDetails(in: app) {
+      let front = app.descendants(matching: .any)["camera-front"]
+      try clickExpectingNewValue(front)
+      try capture(app, named: "03-cameras")
+      try clickExpectingNewValue(front)
+    }
 
-    // The sample timeline is shorter than five minutes, so that preset leaves
-    // the Mac workspace unchanged and produces a duplicate App Store image.
-    activate(app.descendants(matching: .any)["range-current-minute"])
+    // The sample is shorter than every range button, so the range is typed.
+    enter("00:00:08", in: app.textFields["trim-start-input"])
+    enter("00:00:20", in: app.textFields["trim-end-input"])
+    expectValue("00:00:08", of: app.descendants(matching: .any)["timeline-start"])
+    expectValue("00:00:20", of: app.descendants(matching: .any)["timeline-end"])
     try capture(app, named: "04-timeline")
 
+    try clickExpectingNewValue(app.radioButtons["H.264"])
     try capture(app, named: "05-export")
   }
 
@@ -274,9 +327,44 @@ final class TescamUITests: XCTestCase {
     }
   }
 
-  private func activate(_ element: XCUIElement) {
-    guard element.waitForExistence(timeout: 3) else { return }
+  private func activate(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertTrue(element.waitForExistence(timeout: 5), "missing: \(element)", file: file, line: line)
     element.click()
+  }
+
+  /// Runs `body` with the camera and range buttons on screen. A window without
+  /// room for them keeps them in a popover.
+  @MainActor
+  private func withDetails(in app: XCUIApplication, _ body: () throws -> Void) throws {
+    let details = app.descendants(matching: .any)["dock-details"]
+    guard details.exists else { return try body() }
+    details.click()
+    try body()
+    app.typeKey(.escape, modifierFlags: [])
+    expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.popovers.firstMatch)
+    waitForExpectations(timeout: 5)
+  }
+
+  @MainActor
+  private func enter(_ time: String, in field: XCUIElement) {
+    activate(field)
+    field.typeKey("a", modifierFlags: .command)
+    field.typeText(time + "\n")
+  }
+
+  @MainActor
+  private func expectValue(_ value: String, of element: XCUIElement) {
+    expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: element)
+    waitForExpectations(timeout: 5)
+  }
+
+  @MainActor
+  private func clickExpectingNewValue(_ element: XCUIElement) throws {
+    XCTAssertTrue(element.waitForExistence(timeout: 5), "missing: \(element)")
+    let before = try XCTUnwrap(element.value)
+    element.click()
+    expectation(for: NSPredicate(format: "value != %@", argumentArray: [before]), evaluatedWith: element)
+    waitForExpectations(timeout: 5)
   }
 
   private func capture(_ app: XCUIApplication, named name: String) throws {
