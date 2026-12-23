@@ -288,7 +288,7 @@ final class ClipIndexer {
             id: keepAllSets[primaryIndex].id,
             timestamp: keepAllSets[primaryIndex].timestamp,
             date: keepAllSets[primaryIndex].date,
-            duration: max(keepAllSets[primaryIndex].duration, metadata.duration),
+            duration: setDuration(durations, unreadable: unreadable),
             files: files,
             cameraDurations: durations,
             naturalSizes: naturalSizes,
@@ -367,6 +367,17 @@ final class ClipIndexer {
 
     scanned += 1
     if scanned % 100 == 0 { progress(scanned) }
+  }
+
+  /// True for every name the camera system gives a clip, also with a camera this app does not know.
+  static nonisolated func isRecordingName(_ filename: String) -> Bool {
+    regex.firstMatch(in: filename, range: NSRange(filename.startIndex..., in: filename)) != nil
+  }
+
+  /// A clip whose length cannot be read does not lengthen its set; without any
+  /// readable camera the fallback length stands.
+  static nonisolated func setDuration(_ durations: [Camera: Double], unreadable: Set<Camera>) -> Double {
+    durations.filter { !unreadable.contains($0.key) }.values.max() ?? durations.values.max() ?? 60.0
   }
 
   private static nonisolated func firstMatch(in filename: String) -> (timestamp: String, camera: Camera)? {
@@ -621,7 +632,7 @@ nonisolated private struct IndexedClipSetBuilder {
     ClipSet(
       timestamp: timestamp,
       date: date,
-      duration: durations.values.max() ?? 60.0,
+      duration: ClipIndexer.setDuration(durations, unreadable: unreadableCameras),
       files: files,
       cameraDurations: durations,
       naturalSizes: naturalSizes,

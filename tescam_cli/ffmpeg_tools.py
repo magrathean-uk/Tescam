@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import platform
-import shutil
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -17,6 +17,8 @@ DEFAULT_DURATION_SECONDS = 60.0
 DEFAULT_FPS = 36.027
 DEFAULT_FFPROBE_TIMEOUT_SECONDS = 20.0
 DEFAULT_TOOL_QUERY_TIMEOUT_SECONDS = 15.0
+# Decoding a whole clip takes far longer than reading its header.
+DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS = 600.0
 
 
 class ToolResolutionError(RuntimeError):
@@ -84,7 +86,7 @@ class MediaProbe:
         self.probe_cache = probe_cache
         self.ffprobe_timeout_seconds = ffprobe_timeout_seconds
 
-    def duration(self, ffprobe: Path, media_path: Path) -> float:
+    def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:
         return self._with_cache(
             ffprobe,
             media_path,
@@ -124,6 +126,15 @@ class MediaProbe:
             lambda: probe_has_video_stream(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds),
         )
 
+    def decoded_end(self, ffprobe: Path, media_path: Path) -> Optional[float]:
+        return probe_decoded_end(ffprobe, media_path)
+
+    def lost_pictures(self, ffprobe: Path, media_path: Path) -> bool:
+        return probe_lost_pictures(ffprobe, media_path)
+
+    def frame_count(self, ffprobe: Path, media_path: Path) -> Optional[int]:
+        return probe_frame_count(ffprobe, media_path, timeout_seconds=self.ffprobe_timeout_seconds)
+
     def choose_encoder(self, ffmpeg: Path, mode: str, x265_preset: str) -> EncoderPlan:
         return choose_encoder(ffmpeg, mode, x265_preset)
 
@@ -137,8 +148,9 @@ class FfmpegRunner:
     def __init__(self, timeout_seconds: Optional[float] = None) -> None:
         self.timeout_seconds = timeout_seconds
 
-    def run(self, args: Sequence[str], cwd: Optional[Path] = None) -> None:
-        run_command(args, cwd=cwd, timeout_seconds=self.timeout_seconds)
+    def run(self, args: Sequence[str], cwd: Optional[Path] = None) -> List[str]:
+        """Run to completion; returns the error lines of a run that still exited with 0."""
+        return run_command(args, cwd=cwd, timeout_seconds=self.timeout_seconds)
 
 
 @lru_cache(maxsize=8)
@@ -165,30 +177,84 @@ def _probe_json(
     entries: str,
     timeout_seconds: Optional[float],
 ) -> Dict[str, object]:
-    try:
-        result = run_limited_process(
-            [
-                ffprobe_path,
-                "-v",
-                "error",
-                "-of",
-                "json",
-                "-show_entries",
-                entries,
-                media_path,
-            ],
+    """ffprobe's answer about one file; empty when ffprobe rejects the file.
+
+    Raises ``FfmpegRuntimeError`` when ffprobe gave no answer (two timeouts, a
+    crash, or it could not start properly). That says nothing about the file, so
+    it must not count as "no video". Exceptions are not cached.
+    """
+    argv = [
+        ffprobe_path,
+        "-v",
+        "error",
+        "-of",
+        "json",
+        "-show_entries",
+        entries,
+        media_path,
+    ]
+
+    def query():
+        return run_limited_process(
+            argv,
             timeout_seconds=timeout_seconds,
             stdout_limit_bytes=1_048_576,
             stderr_limit_bytes=65_536,
         )
-    except LimitedProcessTimeout:
-        return {}
+
+    try:
+        try:
+            result = query()
+        except LimitedProcessTimeout:
+            result = query()  # a sleeping disk or a slow share often answers the second time
+    except LimitedProcessTimeout as exc:
+        raise FfmpegRuntimeError(
+            f"ffprobe gave no answer in two attempts for {media_path}: {exc}", command_args=argv
+        ) from exc
+    # ffprobe itself exits with 0 or 1, and 1 means that it could not read the file.
+    if result.returncode not in (0, 1):
+        stderr_tail = _tail_lines(result.stderr, FFMPEG_ERROR_STDERR_TAIL_LINES)[0]
+        raise FfmpegRuntimeError(
+            f"ffprobe failed with code {result.returncode} for {media_path}: {stderr_tail or 'no message'}",
+            exit_code=result.returncode,
+            command_args=argv,
+            stderr_full=result.stderr,
+            stderr_tail=stderr_tail,
+        )
     if result.returncode != 0 or result.stdout_truncated:
         return {}
     try:
         return json.loads(result.stdout or "{}")
     except json.JSONDecodeError:
         return {}
+
+
+def _find_on_path(name: str) -> Optional[Path]:
+    """Find a program in the absolute ``PATH`` entries.
+
+    ``shutil.which`` looks in the current folder first on Windows, so a program
+    that lies next to the footage would be run. There the current folder is left
+    out even when ``PATH`` names it.
+    """
+    names = [name]
+    windows = platform.system() == "Windows"
+    if windows:
+        extensions = [ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+        if not any(name.lower().endswith(ext.lower()) for ext in extensions):
+            names = [name + ext for ext in extensions]
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        folder = Path(entry)
+        if not folder.is_absolute():
+            continue
+        try:
+            if windows and os.path.samefile(folder, os.curdir):
+                continue
+        except OSError:
+            pass  # one of the two does not exist
+        for candidate in (folder / item for item in names):
+            if executable_regular_file(candidate):
+                return candidate
+    return None
 
 
 def _candidate_tools(explicit: Optional[str], env_var: str, default_name: str) -> Sequence[Path]:
@@ -199,15 +265,15 @@ def _candidate_tools(explicit: Optional[str], env_var: str, default_name: str) -
     if env_value:
         candidates.append(Path(env_value).expanduser())
 
-    which_path = shutil.which(default_name)
-    if which_path:
-        candidates.append(Path(which_path))
+    found = _find_on_path(default_name)
+    if found:
+        candidates.append(found)
 
     if platform.system() == "Windows":
         exe_name = f"{default_name}.exe"
-        which_path_exe = shutil.which(exe_name)
-        if which_path_exe:
-            candidates.append(Path(which_path_exe))
+        found_exe = _find_on_path(exe_name)
+        if found_exe:
+            candidates.append(found_exe)
 
     unique: list[Path] = []
     seen = set()
@@ -227,6 +293,8 @@ def _resolve_one_tool(explicit: Optional[str], env_var: str, default_name: str) 
         if executable_regular_file(candidate):
             return candidate.resolve()
     searched = ", ".join(str(item) for item in candidates) or "none (not on PATH)"
+    if platform.system() == "Windows":
+        searched += "; the current folder is never searched"
     raise ToolResolutionError(
         f"Could not resolve {default_name}. Searched: {searched}. "
         f"Install ffmpeg and ffprobe (for example `brew install ffmpeg` on macOS, "
@@ -343,17 +411,113 @@ def probe_duration(
     ffprobe: Path,
     media_path: Path,
     timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
-) -> float:
+) -> Optional[float]:
+    """Length the clip's index declares; ``None`` when it does not say."""
     payload = _probe_json(str(ffprobe), str(media_path), "format=duration", timeout_seconds)
     fmt = payload.get("format") if isinstance(payload, dict) else None
-    if not isinstance(fmt, dict):
-        return DEFAULT_DURATION_SECONDS
-    value = fmt.get("duration")
+    duration = _parse_seconds(fmt.get("duration")) if isinstance(fmt, dict) else None
+    return duration if duration is not None and 0.0 < duration < float("inf") else None
+
+
+def _count_pictures(
+    ffprobe: Path, media_path: Path, options: Sequence[str], timeout_seconds: Optional[float]
+) -> tuple[Optional[int], Optional[int]]:
+    """Pictures the index of a file declares, and packets read with ``-count_packets``."""
     try:
-        duration = float(value)
+        result = run_limited_process(
+            [str(ffprobe), "-v", "error", "-select_streams", "v:0", *options,
+             "-show_entries", "stream=nb_frames,nb_read_packets", "-of", "json", str(media_path)],
+            timeout_seconds=timeout_seconds,
+        )
+        streams = json.loads(result.stdout).get("streams")
+    except (LimitedProcessTimeout, OSError, ValueError, AttributeError):
+        return None, None
+    stream = streams[0] if isinstance(streams, list) and streams else {}
+    declared, read = (_parse_seconds(stream.get(key)) for key in ("nb_frames", "nb_read_packets"))
+    return (int(declared) if declared else None), (int(read) if read is not None else None)
+
+
+def probe_frame_count(
+    ffprobe: Path,
+    media_path: Path,
+    timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
+) -> Optional[int]:
+    """Pictures the index of a movie declares; ``None`` when it cannot be told. Not cached."""
+    return _count_pictures(ffprobe, media_path, (), timeout_seconds)[0]
+
+
+def probe_lost_pictures(
+    ffprobe: Path,
+    media_path: Path,
+    timeout_seconds: Optional[float] = DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS,
+) -> bool:
+    """True when the file holds fewer pictures than its index declares.
+
+    A clip that is cut off exactly between two pictures ends without an error in
+    FFmpeg's log. This reads the file but decodes nothing.
+    """
+    declared, read = _count_pictures(ffprobe, media_path, ("-count_packets",), timeout_seconds)
+    return declared is not None and read is not None and read < declared
+
+
+def probe_decoded_end(
+    ffprobe: Path,
+    media_path: Path,
+    timeout_seconds: Optional[float] = DEFAULT_DECODE_CHECK_TIMEOUT_SECONDS,
+) -> Optional[float]:
+    """Seconds from the clip's start to the end of its last picture that decodes.
+
+    ``probe_duration`` reports what the index declares, which stays the full
+    length when the picture data is cut off or damaged. This decodes the whole
+    clip instead, so it is only worth running on a clip under suspicion.
+    ``0.0`` means that no picture decodes, ``None`` that the check itself failed.
+    """
+    try:
+        result = run_limited_process(
+            [
+                str(ffprobe),
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-of",
+                "json",
+                "-show_entries",
+                # The frame duration was called pkt_duration_time in older builds.
+                "frame=best_effort_timestamp_time,duration_time,pkt_duration_time:format=start_time",
+                str(media_path),
+            ],
+            timeout_seconds=timeout_seconds,
+            stdout_limit_bytes=64 * 1024 * 1024,
+        )
+    except LimitedProcessTimeout:
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    frames = payload.get("frames") if isinstance(payload, dict) else None
+    if not isinstance(frames, list):
+        return None
+    if not frames:
+        return 0.0 if result.returncode == 0 else None
+    fmt = payload.get("format")
+    clip_start = (_parse_seconds(fmt.get("start_time")) if isinstance(fmt, dict) else None) or 0.0
+    ends: List[float] = []
+    for frame in frames:
+        shown_at = _parse_seconds(frame.get("best_effort_timestamp_time"))
+        if shown_at is None:
+            continue
+        length = _parse_seconds(frame.get("duration_time")) or _parse_seconds(frame.get("pkt_duration_time")) or 0.0
+        ends.append(shown_at - clip_start + length)
+    return max(ends) if ends else None
+
+
+def _parse_seconds(value: object) -> Optional[float]:
+    try:
+        return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        return DEFAULT_DURATION_SECONDS
-    return duration if duration > 0.0 else DEFAULT_DURATION_SECONDS
+        return None
 
 
 def probe_fps_metadata(
@@ -635,7 +799,33 @@ def format_ffmpeg_failure(
     }
 
 
-def run_command(args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds: Optional[float] = None) -> None:
+def render_log_args(loglevel: str) -> List[str]:
+    """Log options of a render step, in the form ``run_command`` looks for errors in.
+
+    FFmpeg can lose an input part-way, log an error and still exit with 0, so
+    the error lines must be there whatever level was asked for: quieter levels
+    are raised to ``error``, and ``+level`` tags each line with its severity.
+    ``-nostats`` keeps the progress lines, which are never shown, from filling
+    the captured log.
+    """
+    flags, plus, level = loglevel.rpartition("+")
+    try:
+        hides_errors = int(level) < 16  # AV_LOG_ERROR
+    except ValueError:
+        hides_errors = level in {"quiet", "panic", "fatal"}
+    if hides_errors:
+        loglevel = f"{flags}{plus}error"
+    return ["-loglevel", loglevel, "-loglevel", "+level", "-nostats"]
+
+
+# "[mov,mp4 @ 0x55d0] [error] stream 0, offset 0x30: partial file"
+_LOGGED_ERROR = re.compile(r"(?:\[[^\]@]*@[^\]]*\] )*\[(?:error|fatal|panic)\] ")
+
+
+def run_command(
+    args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds: Optional[float] = None
+) -> List[str]:
+    """Run ffmpeg; raise when it fails, else return the error lines it logged."""
     try:
         result = run_limited_process(
             list(args),
@@ -643,6 +833,7 @@ def run_command(args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds
             timeout_seconds=timeout_seconds,
             stdout_limit_bytes=65_536,
             stderr_limit_bytes=262_144,
+            stderr_pattern=_LOGGED_ERROR,
         )
     except LimitedProcessTimeout as exc:
         raise FfmpegRuntimeError(str(exc), command_args=tuple(str(item) for item in args)) from exc
@@ -662,6 +853,7 @@ def run_command(args: Sequence[str], cwd: Optional[Path] = None, timeout_seconds
             stderr_full=payload["stderr_full"],
             stderr_tail=payload["stderr_tail"],
         )
+    return list(result.stderr_matches)
 
 
 def ffconcat_path(path: Path) -> str:

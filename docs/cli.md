@@ -5,8 +5,8 @@ trees, resolves camera names and duplicate clips, and plans a selected time rang
 export.
 
 The current Xcode targets use native export and do not include FFmpeg in their resource
-build phases. Native Original passthrough and telemetry engraving are app features. The CLI
-does not inspect SEI telemetry metadata and does not apply native camera-track cuts.
+build phases. Telemetry engraving is an app feature. The CLI does not inspect SEI telemetry
+metadata and does not apply native camera-track cuts.
 
 ## Requirements
 
@@ -49,15 +49,19 @@ tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o event.mp4
 
 ## Options
 
-`--profile` accepts `auto`, `legacy4`, or `sixcam`. `--duplicate-policy` accepts `merge-by-time`, `prefer-newest`, or `keep-all`. `--dry-run` prints the resolved plan without rendering. `--dry-run-json PATH` writes the schema version 1 manifest to a fresh file, or to standard output when `PATH` is `-`. The manifest's `fps` is the resolved export rate and the additive `frame_rate` object says how it was chosen: the highest declared source rate between 12 and 60 fps, else 36.027 (see the domain contract). A camera whose clip ends early, is missing or cannot be read renders black from that point, and the run prints the camera and the interval.
+`--profile` accepts `auto`, `legacy4`, or `sixcam`. `--duplicate-policy` accepts `merge-by-time`, `prefer-newest`, or `keep-all`. `--dry-run` prints the resolved plan without rendering. `--dry-run-json PATH` writes the schema version 1 manifest to a fresh file, or to standard output when `PATH` is `-`. The manifest's `fps` is the resolved export rate and the additive `frame_rate` object says how it was chosen: the highest declared source rate between 12 and 60 fps, else 36.027 (see the domain contract). A camera whose clip ends early, is missing or cannot be read renders black from that point, and the run prints the camera and the interval for every such stretch.
 
-Use a separate output directory for exports. With `--output-conflict`, `unique` takes the next available numbered name at publication and `error` leaves an occupied name in place. `overwrite` replaces an unrelated destination after a successful encode. The CLI refuses destinations that point to source recordings.
+Use a separate output directory for exports. With `--output-conflict`, `unique` takes the next available numbered name at publication and `error` leaves an occupied name in place. `overwrite` replaces an unrelated destination after a successful encode. The CLI refuses destinations that point to source recordings. Without `-o` the movie goes to the `output` folder inside the source; if that folder is a symbolic link, the run stops and asks for `-o`.
 
 The default CLI mode is `evidence-hevc`, which uses x265 CRF 6 when the selected ffmpeg encoder supports it. The other modes are `lossless`, `quality`, `review`, and `share`. The CLI normalizes a non-`.mp4` output path to `.mp4` and appends a numeric suffix under the default `unique` conflict policy.
 
 ## Plan and run output
 
-The plan printed before rendering (and by `--dry-run`) shows the footage that will play against the requested clock range, any clock gaps that the movie skips, canvas and cell sizes, the frame rate and whether it fell back to 36.027, which cameras are included, missing (black cells) or hidden (in the sources but outside the layout profile), and what the mode preserves. Every mode encodes the composed camera grid into a new MP4. `lossless` is lossless for that grid, not for the original streams; original tracks, audio, SEI telemetry and telemetry overlays are never kept (the app's Original export keeps source streams). `--dry-run-json` prints only the manifest; this text is not added to it.
+The plan printed before rendering (and by `--dry-run`) shows the footage that will play against the requested clock range, any clock gaps that the movie skips (the first five are listed, then a count), requested time before the first or after the last recording, canvas and cell sizes, the frame rate and whether it fell back to 36.027, which cameras are included, missing (black cells) or hidden (in the sources but outside the layout profile), and what the mode preserves. Every mode encodes the composed camera grid into a new MP4. `lossless` is lossless for that grid, not for the original streams; original tracks, audio, SEI telemetry and telemetry overlays are never kept (the original clips themselves are the unaltered copy). `--dry-run-json` prints only the manifest; this text is not added to it.
+
+A folder inside the source that cannot be read is left out. The run names it in a warning on standard error (the first ten, then a count), because time shown as having no footage may be recorded there. If the source folder itself is missing or cannot be read, every mode, including `--list-events`, stops with exit code 1.
+
+Control characters and text direction controls in event texts, folder names and file names are printed as visible escapes such as `\x1b`. Characters that the output encoding lacks are escaped as well. The JSON manifest is not changed.
 
 `--list-events` shortens long reasons and marks them with `…`; add `--full-reasons` to see them in full. `--event N` prints the chosen event in full before the plan.
 

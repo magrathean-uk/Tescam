@@ -36,7 +36,7 @@ Duplicate timestamp count is the number of timestamps with at least one duplicat
 
 ## Clip grouping and sort order
 
-Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its cameras. If media probing cannot establish a duration, the app uses its native fallback and the CLI uses the scan-only manifest without probing.
+Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. When no camera has a length, both the app and the CLI assume 60 s. The CLI scan manifest does not probe durations.
 
 ## Layout selection
 

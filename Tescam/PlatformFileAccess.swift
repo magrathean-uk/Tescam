@@ -72,6 +72,7 @@ enum PlatformFileAccess {
     nameFieldStringValue: String,
     allowedContentTypes: [UTType],
     directoryURL: URL?,
+    onCancel: @escaping () -> Void = {},
     completion: @escaping (URL) -> Void
   ) {
     let panel = NSSavePanel()
@@ -83,7 +84,10 @@ enum PlatformFileAccess {
 
     if let window = NSApp.keyWindow {
       panel.beginSheetModal(for: window) { response in
-        guard response == .OK, let url = panel.url else { return }
+        guard response == .OK, let url = panel.url else {
+          onCancel()
+          return
+        }
         completion(url)
       }
       return
@@ -91,6 +95,8 @@ enum PlatformFileAccess {
 
     if panel.runModal() == .OK, let url = panel.url {
       completion(url)
+    } else {
+      onCancel()
     }
   }
   #endif

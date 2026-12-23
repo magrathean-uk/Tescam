@@ -70,11 +70,56 @@ nonisolated enum PreviewFrameTiming {
     return max(0, Int((duration / interval - 1e-6).rounded(.up)) - 1)
   }
 
+  /// Seconds of footage a shown frame may be behind the playback clock.
+  static let catchUpLimit = 1.0
+
+  static func isTooFarBehind(frameTime: Double, target: Double) -> Bool {
+    target - frameTime >= catchUpLimit
+  }
+
   /// During forward playback a frame that is behind the target is acceptable
   /// while the decoder catches up; one ahead of it is not.
   static func canHoldWhileCatchingUp(frameTime: Double, target: Double) -> Bool {
-    frameTime <= target + 0.001 && target - frameTime < 1.0
+    frameTime <= target + 0.001 && !isTooFarBehind(frameTime: frameTime, target: target)
   }
+}
+
+/// Where to restart the reader of a camera that decodes too slowly. The clock
+/// keeps running while a reader restarts, so it restarts ahead of the clock. If
+/// it is still too late there, the next lead doubles; the lead that worked is
+/// kept for the rest of the clip.
+nonisolated struct ReaderCatchUp: Equatable {
+  static let initialLead = 0.5
+  static let maximumLead = 4.0
+
+  private(set) var lead = ReaderCatchUp.initialLead
+  /// Where the camera is expected to show pictures again; nil while it keeps up.
+  private(set) var resumeAt: Double?
+
+  var isWaiting: Bool { resumeAt != nil }
+  var canExtendLead: Bool { lead < Self.maximumLead }
+
+  /// The position to restart the reader at, or nil when the footage ends
+  /// before it (the reader is then left alone).
+  mutating func skip(from target: Double, end: Double?) -> Double? {
+    let nextLead = isWaiting ? min(Self.maximumLead, lead * 2) : lead
+    let position = target + nextLead
+    if let end, position >= end {
+      resumeAt = resumeAt ?? end
+      return nil
+    }
+    lead = nextLead
+    resumeAt = position
+    return position
+  }
+
+  /// The restarted reader has still not delivered a frame well after `resumeAt`.
+  func isOverdue(at target: Double) -> Bool {
+    guard let resumeAt else { return false }
+    return PreviewFrameTiming.isTooFarBehind(frameTime: resumeAt, target: target)
+  }
+
+  mutating func frameShown() { resumeAt = nil }
 }
 
 /// Counts how many command buffers are in flight and refuses new work beyond a

@@ -16,5 +16,10 @@ let package = Package(
             name: "TescamTelemetry",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "TescamTelemetryTests",
+            dependencies: ["TescamTelemetry"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

@@ -54,6 +54,19 @@ def make_clip(path: Path, seconds: float, rate: str) -> None:
     )
 
 
+def make_numbered_clip(path: Path, frames_kept: str = "1") -> None:
+    """5 s at 10 fps whose brightness is 36 + 4 x frame number; frames can be left out."""
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+            "-i", "color=size=64x48:rate=10:duration=5",
+            "-vf", f"format=yuv420p,geq=lum='36+4*N':cb=128:cr=128,select='{frames_kept}'",
+            "-fps_mode", "vfr", "-c:v", "libx264", "-qp", "4", "-pix_fmt", "yuv420p", str(path),
+        ],
+        check=True,
+    )
+
+
 def tile_brightness(movie: Path, at: float, cell) -> float:
     result = subprocess.run(
         [
@@ -172,6 +185,45 @@ class ShortStreamTailTests(unittest.TestCase):
             self.assertAlmostEqual(stream["duration"], 1.0, delta=0.05)
             self.assertLess(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.BACK]), 25)
             self.assertGreater(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.FRONT]), 40)
+
+    def test_trim_into_a_hole_keeps_the_camera_in_step(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            make_numbered_clip(front)
+            make_numbered_clip(back, "lt(t,1)+gte(t,3)")
+            self.assertEqual(probe_stream(back)["frames"], 30)
+            output, layout, _ = self.render(
+                root, {Camera.FRONT: front, Camera.BACK: back},
+                fps=10.0, trim_start=2.0, trim_end=5.0, set_duration=5.0,
+            )
+            stream = probe_stream(output)
+            self.assertAlmostEqual(stream["duration"], 3.0, delta=0.05)
+            self.assertEqual(stream["frames"], 30)
+            cells = layout.cell_by_camera
+            for at in (0.0, 0.45, 0.85):
+                self.assertLess(tile_brightness(output, at, cells[Camera.BACK]), 25, f"hole at {at}")
+            # Seeking to 1.95 s gives the frame at 2.0 s: frame 40 of the source.
+            for at, frame in ((0.95, 30), (1.95, 40), (2.85, 49)):
+                for camera in (Camera.FRONT, Camera.BACK):
+                    self.assertAlmostEqual(
+                        tile_brightness(output, at, cells[camera]), 36 + 4 * frame, delta=1.5, msg=f"{camera} at {at}"
+                    )
+
+    def test_trim_between_two_frames_does_not_start_black(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front = root / "front.mp4"
+            make_numbered_clip(front)
+            output, layout, _ = self.render(
+                root, {Camera.FRONT: front}, fps=30.0, trim_start=2.03, trim_end=4.03, set_duration=5.0,
+            )
+            stream = probe_stream(output)
+            self.assertEqual(stream["frames"], 60)
+            cell = layout.cell_by_camera[Camera.FRONT]
+            self.assertAlmostEqual(tile_brightness(output, 0.0, cell), 36 + 4 * 21, delta=1.5)
+            # 1.02 s into the movie is 3.05 s in the clip: frame 30.
+            self.assertAlmostEqual(tile_brightness(output, 1.02, cell), 36 + 4 * 30, delta=1.5)
 
 
 class CoverageGapTests(unittest.TestCase):

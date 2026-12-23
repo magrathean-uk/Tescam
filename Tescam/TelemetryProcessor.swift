@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import TescamTelemetry
 
@@ -189,13 +190,34 @@ nonisolated enum TelemetryProcessor {
     return events.sorted { $0.timestamp < $1.timestamp }
   }
 
+  /// Largest `event.json` that is read. A recorded one is well under 1 KB.
+  static let maxEventFileBytes = 64 * 1024
+
+  /// Reads an `event.json` that may come from anybody. Returns nil for anything but a
+  /// regular file of at most `maxEventFileBytes`. Follows no link and never waits on a pipe.
+  static func readEventFile(at url: URL) -> Data? {
+    let descriptor = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+      guard let path else { return -1 }
+      return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    }
+    guard descriptor >= 0 else { return nil }
+    defer { _ = Darwin.close(descriptor) }
+
+    var info = stat()
+    guard fstat(descriptor, &info) == 0,
+          info.st_mode & S_IFMT == S_IFREG,
+          info.st_size <= off_t(maxEventFileBytes) else { return nil }
+    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+    return try? handle.read(upToCount: maxEventFileBytes)
+  }
+
   /// Reads a single `event.json` payload alongside the clip folder, falling back
   /// to the clip's own timestamp and skipping a missing thumbnail.
   static func loadEventSummary(folder: URL, fallbackDate: Date, clipIndex: Int) -> TescamEventSummary {
     let eventURL = folder.appendingPathComponent("event.json")
     let thumbnailURL = folder.appendingPathComponent("thumb.png")
     var payload: EventJSON?
-    if let data = try? Data(contentsOf: eventURL) {
+    if let data = readEventFile(at: eventURL) {
       payload = try? JSONDecoder().decode(EventJSON.self, from: data)
     }
     let date = payload?.parsedTimestamp ?? fallbackDate

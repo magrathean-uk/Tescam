@@ -28,7 +28,7 @@
     },
     "diff-check": {
       "host": "linux",
-      "cmd": "git diff --check",
+      "cmd": "git diff --check origin/main...HEAD",
       "reason": "whitespace check, host independent"
     }
   }
