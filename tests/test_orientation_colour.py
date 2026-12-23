@@ -138,11 +138,14 @@ class OrientationColourCliTests(unittest.TestCase):
             self.assertIn(line, probe)
         frame = measure.decode_frame(output, 0.3)
         # Each source, whatever its matrix or range, decodes to the same RGB it was made from.
+        # Hosted FFmpeg 8.0.1 is off by 7 for BT.601 magenta, so saturated colours may
+        # differ by 8 and greys by 6. A wrong matrix would be off by about 40.
         for index, name in enumerate(files):
             cell = ((index % 3) * 160, (index // 3) * 180, 160, 180)
-            for colours in (False, True):
-                for expected, got in measure.patch_values(frame, cell, colours):
-                    self.assertLessEqual(max(abs(a - b) for a, b in zip(expected, got)), 6, f"{name} {expected} -> {got}")
+            with self.subTest(clip=name):
+                for colours, limit in ((False, 6), (True, 8)):
+                    for expected, got in measure.patch_values(frame, cell, colours):
+                        self.assertLessEqual(max(abs(a - b) for a, b in zip(expected, got)), limit, f"{name} {expected} -> {got}")
 
 
 if __name__ == "__main__":

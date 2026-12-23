@@ -9,10 +9,17 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the outdated run of a pull request. Runs on main each get
+# their own group, because GitHub also drops waiting runs that share one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unittest:
     name: TescamTests
     runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -21,6 +28,13 @@ jobs:
           xcodebuild -version
           xcrun --show-sdk-path --sdk macosx
           xcrun --show-sdk-version --sdk macosx
+
+      # The export tests skip themselves without FFmpeg, so a missing one fails here.
+      - name: Install ffmpeg
+        run: |
+          brew install ffmpeg
+          test -x /opt/homebrew/bin/ffmpeg
+          ffmpeg -version | head -1
 
       - name: Build for testing
         run: |

@@ -9,10 +9,17 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the outdated run of a pull request. Runs on main each get
+# their own group, because GitHub also drops waiting runs that share one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unittest:
     name: unittest (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -1
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7

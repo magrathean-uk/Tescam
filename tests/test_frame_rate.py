@@ -122,7 +122,9 @@ class RealTimestampTests(unittest.TestCase):
              "-of", "csv=p=0", str(movie)],
             check=True, capture_output=True, text=True,
         ).stdout.split()
-        return [float(item) for item in out if item]
+        # Some ffprobe versions end an item with a comma.
+        items = (item.rstrip(",") for item in out)
+        return [float(item) for item in items if item]
 
     def render(self, root: Path, clips, parts):
         dims = {camera: Dimensions(64, 48) for camera in clips[0]}
