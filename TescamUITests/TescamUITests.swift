@@ -1,8 +1,7 @@
 import XCTest
-#if os(iOS)
-import UIKit
-#endif
 
+/// Mac only: the test target is built for macOS and launches the Mac app.
+/// The iPhone and iPad app has no UI tests.
 final class TescamUITests: XCTestCase {
   override func setUpWithError() throws {
     continueAfterFailure = false
@@ -46,9 +45,7 @@ final class TescamUITests: XCTestCase {
     XCTAssertTrue(exportButton.waitForExistence(timeout: 5))
     XCTAssertFalse(exportButton.isEnabled)
     XCTAssertTrue(app.descendants(matching: .any)["demo-badge"].exists)
-    #if os(macOS)
     app.typeKey("e", modifierFlags: .command)
-    #endif
     XCTAssertFalse(app.descendants(matching: .any)["export-overlay"].waitForExistence(timeout: 2))
   }
 
@@ -68,7 +65,6 @@ final class TescamUITests: XCTestCase {
 
   @MainActor
   func testTimelineKeyboardAndTimeFieldsAdjustValues() throws {
-    #if os(macOS)
     let app = launchApp(mode: "sample")
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
 
@@ -124,9 +120,6 @@ final class TescamUITests: XCTestCase {
       rangeStart.typeKey(.rightArrow, modifierFlags: [])
     }
     XCTAssertEqual(rangeEnd.value as? String, retainedEnd)
-    #else
-    throw XCTSkip("macOS keyboard controls")
-    #endif
   }
 
   private func seconds(in time: String) -> Int {
@@ -139,7 +132,6 @@ final class TescamUITests: XCTestCase {
 
   @MainActor
   func testSampleMacEventBrowserNavigates() throws {
-    #if os(macOS)
     let app = launchApp(mode: "sample")
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
 
@@ -177,9 +169,6 @@ final class TescamUITests: XCTestCase {
     let allRows = NSPredicate(format: "count == 3")
     expectation(for: allRows, evaluatedWith: rows)
     waitForExpectations(timeout: 5)
-    #else
-    throw XCTSkip("macOS-only event browser")
-    #endif
   }
 
   @MainActor
@@ -203,32 +192,17 @@ final class TescamUITests: XCTestCase {
 
     try capture(app, named: "01-overview")
 
-    #if os(macOS)
     app.typeKey(" ", modifierFlags: [])
-    #else
-    activate(app.descendants(matching: .any)["toggle-playback"])
-    #endif
     try capture(app, named: "02-playback")
 
-    #if os(iOS)
-    app.swipeUp()
-    #endif
     activate(app.descendants(matching: .any)["camera-front"])
     try capture(app, named: "03-cameras")
 
-    #if os(macOS)
     // The sample timeline is shorter than five minutes, so that preset leaves
     // the Mac workspace unchanged and produces a duplicate App Store image.
     activate(app.descendants(matching: .any)["range-current-minute"])
-    #else
-    activate(app.descendants(matching: .any)["range-last-5m"])
-    #endif
     try capture(app, named: "04-timeline")
 
-    #if os(iOS)
-    app.swipeUp()
-    XCTAssertTrue(app.descendants(matching: .any)["export-video"].waitForExistence(timeout: 5))
-    #endif
     try capture(app, named: "05-export")
   }
 
@@ -296,29 +270,17 @@ final class TescamUITests: XCTestCase {
   private func dismissCrashRecoveryIfNeeded(in app: XCUIApplication) {
     let button = app.buttons["action-button--999"]
     if button.waitForExistence(timeout: 1) {
-      #if os(macOS)
       button.click()
-      #else
-      button.tap()
-      #endif
     }
   }
 
   private func activate(_ element: XCUIElement) {
     guard element.waitForExistence(timeout: 3) else { return }
-    #if os(macOS)
     element.click()
-    #else
-    element.tap()
-    #endif
   }
 
   private func capture(_ app: XCUIApplication, named name: String) throws {
-    #if os(macOS)
     let screenshot = app.windows.firstMatch.screenshot()
-    #else
-    let screenshot = app.screenshot()
-    #endif
     let attachment = XCTAttachment(screenshot: screenshot)
     attachment.name = name
     attachment.lifetime = .keepAlways
@@ -327,12 +289,7 @@ final class TescamUITests: XCTestCase {
     guard let root = ProcessInfo.processInfo.environment["TESCAM_SCREENSHOT_DIR"], !root.isEmpty else {
       return
     }
-    #if os(macOS)
-    let platform = "mac"
-    #else
-    let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-    #endif
-    let directory = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent(platform)
+    let directory = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("mac")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try screenshot.pngRepresentation.write(to: directory.appendingPathComponent("\(name).png"), options: .atomic)
   }

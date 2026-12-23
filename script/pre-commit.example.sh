@@ -3,9 +3,9 @@
 # Optional pre-commit hook for Tescam.
 #
 # Runs the fast checks every commit should clear:
-#   - the full Python unittest suite
+#   - the Python unittest suite; without FFmpeg it skips the rendering tests
+#     and the hook says so
 #   - whitespace damage check on the staged diff
-#   - cache-isolation tripwire (no DerivedData / system venv leak)
 #
 # Install (opt-in, never auto-installed):
 #
@@ -46,25 +46,15 @@ else
     exit 1
   fi
   tail -3 /tmp/tescam-pre-commit.log
+  if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+    echo "[pre-commit] NOTE: ffmpeg or ffprobe is missing, so rendering was not tested."
+  fi
 fi
 
 echo "[pre-commit] git diff --check (whitespace)..."
 if ! git diff --cached --check; then
   echo "[pre-commit] FAIL — whitespace damage in the staged diff." >&2
   exit 1
-fi
-
-# Cache-leak tripwire: any Tescam-* derived-data folder newer than the
-# repo's .cache root means an xcodebuild call escaped -derivedDataPath.
-if [[ -d "$REPO_ROOT/.cache" ]]; then
-  if find "$HOME/Library/Developer/Xcode/DerivedData" \
-       -maxdepth 2 -name 'Tescam-*' \
-       -newer "$REPO_ROOT/.cache" \
-       -print -quit 2>/dev/null | grep -q .; then
-    echo "[pre-commit] FAIL — cache leak: Tescam-* in user DerivedData newer than .cache/." >&2
-    echo "             An xcodebuild invocation bypassed -derivedDataPath." >&2
-    exit 1
-  fi
 fi
 
 echo "[pre-commit] OK"

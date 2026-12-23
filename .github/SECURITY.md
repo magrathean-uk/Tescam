@@ -2,6 +2,8 @@
 
 ## Reporting a vulnerability
 
+Do not open a public issue, discussion or pull request for a suspected vulnerability.
+
 Send a report to `contact@magrathean.uk` with the subject `SECURITY: Tescam`. Do not publish credentials, private keys, database dumps, signing certificates, personal recordings, or exploit details.
 
 Include the affected version or commit, platform, reproduction steps, impact, and redacted evidence. This policy does not state a response-time commitment.

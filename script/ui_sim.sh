@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Drive the Tescam iPad app in the iOS Simulator against a small slice of real
-# footage, for visual verification of UI changes that the macOS test host cannot
-# exercise (the iPad event browser, telemetry-unavailable state, map, playback).
+# Drive the Tescam iPad app in the iOS Simulator against the sample timeline, or a
+# small slice of a footage folder you name, for visual verification of UI changes
+# that the macOS test host cannot exercise (the iPad event browser,
+# telemetry-unavailable state, map, playback).
 #
 # The macOS app is sandboxed in the test host so it cannot read an arbitrary
 # footage folder; the Simulator can, once footage is copied into the app's data
@@ -13,7 +14,9 @@
 #
 # Env overrides:
 #   TESCAM_SIM        simulator device name (default: "iPad Pro 11-inch (M5)")
-#   TESCAM_FOOTAGE    real dashcam dump to slice from (default: ~/Downloads/Tescam)
+#   TESCAM_FOOTAGE    folder with SentryClips to slice from. There is no default,
+#                     so no recordings are copied unless you name them; without it
+#                     the app opens its sample timeline
 #   TESCAM_SAMPLE_EVENTS  number of SentryClips event folders to copy (default: 2)
 #   TESCAM_SCREENSHOT_SCENE  optional stable scene: 01-overview, 02-playback,
 #                              03-cameras, 04-timeline, or 05-export
@@ -24,7 +27,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIM="${TESCAM_SIM:-iPad Pro 11-inch (M5)}"
-FOOTAGE="${TESCAM_FOOTAGE:-$HOME/Downloads/Tescam}"
+FOOTAGE="${TESCAM_FOOTAGE:-}"
 SAMPLE_EVENTS="${TESCAM_SAMPLE_EVENTS:-2}"
 SCREENSHOT_SCENE="${TESCAM_SCREENSHOT_SCENE:-}"
 SHOT="${1:-/tmp/tescam_sim.png}"
@@ -37,8 +40,6 @@ resolve_build_env() {
     printf '%s\n' "$TESCAM_BUILD_ENV"; return 0
   fi
   if [[ -f "$ROOT/.cache/build-env.sh" ]]; then printf '%s\n' "$ROOT/.cache/build-env.sh"; return 0; fi
-  local default_env="${BOLYKI_SOURCE_ROOT:-$HOME/dev/source}/build-env.sh"
-  if [[ -f "$default_env" ]]; then printf '%s\n' "$default_env"; return 0; fi
   return 1
 }
 
@@ -70,14 +71,16 @@ xcrun simctl launch "$SIM" "$BID" >/dev/null 2>&1 || true
 CONTAINER="$(xcrun simctl get_app_container "$SIM" "$BID" data)"
 DEST="$CONTAINER/Documents/TescamSample"
 
-echo "==> Slicing $SAMPLE_EVENTS event(s) from $FOOTAGE into the container"
 rm -rf "$DEST"; mkdir -p "$DEST/SentryClips"
-if [[ -d "$FOOTAGE/SentryClips" ]]; then
+if [[ -z "$FOOTAGE" ]]; then
+  echo "==> No TESCAM_FOOTAGE named, nothing is copied"
+elif [[ -d "$FOOTAGE/SentryClips" ]]; then
+  echo "==> Slicing $SAMPLE_EVENTS event(s) from $FOOTAGE into the container"
   ls "$FOOTAGE/SentryClips" | head -"$SAMPLE_EVENTS" | while read -r ev; do
     cp -R "$FOOTAGE/SentryClips/$ev" "$DEST/SentryClips/"
   done
 else
-  echo "No SentryClips under $FOOTAGE — the app will open onboarding." >&2
+  echo "No SentryClips under $FOOTAGE, nothing is copied." >&2
 fi
 CLIP_COUNT="$(find "$DEST" -name '*.mp4' | wc -l | tr -d ' ')"
 echo "    clips: $CLIP_COUNT  event.json: $(find "$DEST" -name 'event.json' | wc -l | tr -d ' ')"
@@ -85,7 +88,7 @@ echo "    clips: $CLIP_COUNT  event.json: $(find "$DEST" -name 'event.json' | wc
 UI_TEST_MODE="${TESCAM_UI_TEST_MODE:-}"
 if [[ "$CLIP_COUNT" == "0" && -z "$UI_TEST_MODE" ]]; then
   UI_TEST_MODE="sample"
-  echo "    using the deterministic sample timeline because no local footage was found"
+  echo "    using the deterministic sample timeline because there are no clips"
 fi
 
 echo "==> Relaunching with TESCAM_DEBUG_SOURCE=$DEST"
@@ -96,6 +99,11 @@ SIMCTL_CHILD_TESCAM_SCREENSHOT_SCENE="$SCREENSHOT_SCENE" \
   xcrun simctl launch "$SIM" "$BID" >/dev/null
 sleep 6
 
-xcrun simctl io "$SIM" screenshot "$SHOT" >/dev/null 2>&1 || true
+# Remove the picture of an earlier run, so that a failed capture cannot pass for a new one.
+rm -f "$SHOT"
+if ! xcrun simctl io "$SIM" screenshot "$SHOT" || [[ ! -s "$SHOT" ]]; then
+  echo "No screenshot was taken." >&2
+  exit 1
+fi
 echo "==> Screenshot: $SHOT"
 echo "    Open Simulator.app to drive the UI."

@@ -16,11 +16,22 @@ build-dd/
 *.dSYM
 *.app
 *.ipa
+*.xcarchive/
 *.build/
 
-# SwiftPM
+# SwiftPM. The versions the apps are built with are tracked, inside Tescam.xcodeproj;
+# what a local package resolves on its own is not.
 .build/
-Package.resolved
+/Packages/*/Package.resolved
+
+# Recordings and exports, which can show places, number plates and times
+*.mp4
+*.mov
+*.mp4.manifest.json
+*.mov.manifest.json
+*.telemetry.csv
+*.gpx
+!/marketing/previews/**/*.mp4
 
 # macOS
 .DS_Store

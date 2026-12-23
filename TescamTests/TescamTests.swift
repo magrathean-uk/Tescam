@@ -1518,10 +1518,8 @@ struct TescamTests {
   @Test func indexerScansRealFootageWhenSourceIsAvailable() async throws {
     // Opt-in real-footage Swift sibling of the Python real-footage
     // planner test (tests/test_integration.py::RealFootageIntegrationTests).
-    // Skipped (vacuous pass) when neither
-    // TESCAM_REAL_FOOTAGE_SOURCE nor the project-owner local
-    // fallback ~/Downloads/Tescam resolves to a directory; CI
-    // never has either.
+    // Skipped (vacuous pass) unless TESCAM_REAL_FOOTAGE_SOURCE
+    // names a directory; CI never sets it.
     //
     // When fired, locks the real-footage indexing contract:
     //   - ClipIndexer.index does not throw
@@ -1534,9 +1532,6 @@ struct TescamTests {
       var out: [URL] = []
       if let raw = env["TESCAM_REAL_FOOTAGE_SOURCE"], !raw.isEmpty {
         out.append(URL(fileURLWithPath: NSString(string: raw).expandingTildeInPath))
-      }
-      if let home = env["HOME"], !home.isEmpty {
-        out.append(URL(fileURLWithPath: home).appendingPathComponent("Downloads").appendingPathComponent("Tescam"))
       }
       return out
     }()
@@ -2614,9 +2609,6 @@ struct TescamTests {
     var candidates: [URL] = []
     if let raw = env["TESCAM_REAL_FOOTAGE_SOURCE"], !raw.isEmpty {
       candidates.append(URL(fileURLWithPath: NSString(string: raw).expandingTildeInPath))
-    }
-    if let home = env["HOME"], !home.isEmpty {
-      candidates.append(URL(fileURLWithPath: home).appendingPathComponent("Downloads").appendingPathComponent("Tescam"))
     }
 
     var isDir: ObjCBool = false
