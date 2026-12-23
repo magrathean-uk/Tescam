@@ -74,7 +74,7 @@ nonisolated enum Camera: String, CaseIterable, Hashable, Codable {
     }
   }
 
-  /// Compact label for inline camera toggle buttons.
+  /// Compact label for the camera switches in the dense Mac dock.
   var shortName: String {
     switch self {
     case .front: return "Front"
@@ -1892,28 +1892,14 @@ struct TimelineCoverageMap {
     return upperBound(in: sortedEndOffsets, for: clamped)
   }
 
-  /// Where playback skips unrecorded clock time. Derived from the covered source
-  /// intervals, not from neighbouring clips: a clip that starts inside time an
-  /// earlier (longer) clip already covers, or exactly where it ends, is not a
-  /// jump.
+  /// Where playback of the whole timeline skips unrecorded clock time.
   func clockJumps(minimumSkip: Double = 1) -> [ClockJump] {
-    guard startOffsets.count > 1 else { return [] }
-    var jumps: [ClockJump] = []
-    var coveredEnd = sourceEndDates[0]
-    for index in 1..<startOffsets.count {
-      let nextStart = sourceStartDates[index]
-      let skipped = nextStart.timeIntervalSince(coveredEnd)
-      if skipped > minimumSkip {
-        jumps.append(ClockJump(
-          timelineSeconds: startOffsets[index],
-          skippedSeconds: skipped,
-          lastCoveredDate: coveredEnd,
-          nextStartDate: nextStart
-        ))
-      }
-      coveredEnd = max(coveredEnd, sourceEndDates[index])
-    }
-    return jumps
+    ClockJump.all(
+      in: startOffsets.indices.map {
+        (timelineSeconds: startOffsets[$0], start: sourceStartDates[$0], end: sourceEndDates[$0])
+      },
+      minimumSkip: minimumSkip
+    )
   }
 
   /// Earliest recorded start and latest recorded end, in clock time.
@@ -1948,6 +1934,44 @@ nonisolated struct ClockJump: Equatable, Hashable {
   let skippedSeconds: Double
   let lastCoveredDate: Date
   let nextStartDate: Date
+
+  /// The jumps between passages shown in this order. A passage that starts inside
+  /// time an earlier one already covers, or exactly where it ends, is not a jump.
+  static func all(
+    in passages: [(timelineSeconds: Double, start: Date, end: Date)], minimumSkip: Double = 1
+  ) -> [ClockJump] {
+    guard var coveredEnd = passages.first?.end else { return [] }
+    var jumps: [ClockJump] = []
+    for passage in passages.dropFirst() {
+      let skipped = passage.start.timeIntervalSince(coveredEnd)
+      if skipped > minimumSkip {
+        jumps.append(ClockJump(
+          timelineSeconds: passage.timelineSeconds,
+          skippedSeconds: skipped,
+          lastCoveredDate: coveredEnd,
+          nextStartDate: passage.start
+        ))
+      }
+      coveredEnd = max(coveredEnd, passage.end)
+    }
+    return jumps
+  }
+
+  /// The jumps of a selection. Measured between the selected passages alone: a
+  /// longer recording beside them may cover time that the movie does not show.
+  static func all(in intervals: [ResolvedClipInterval]) -> [ClockJump] {
+    var passages: [(timelineSeconds: Double, start: Date, end: Date)] = []
+    var position = 0.0
+    for item in intervals {
+      passages.append((
+        timelineSeconds: item.interval.timelineStart ?? position,
+        start: item.set.date.addingTimeInterval(item.localStart),
+        end: item.set.date.addingTimeInterval(item.localEnd)
+      ))
+      position += item.duration
+    }
+    return all(in: passages)
+  }
 }
 
 /// One join in a movie where the clock goes back: recordings that overlap are
@@ -2014,11 +2038,6 @@ nonisolated struct ClockCoverage: Equatable {
       jumps: map.clockJumps(minimumSkip: minimumSkip)
     )
   }
-
-  /// Jumps that fall strictly inside a selection of the compressed timeline.
-  func jumps(inSelection startSeconds: Double, _ endSeconds: Double, tolerance: Double = 1e-6) -> [ClockJump] {
-    jumps.filter { $0.timelineSeconds > startSeconds + tolerance && $0.timelineSeconds < endSeconds - tolerance }
-  }
 }
 
 /// Wording for recorded duration, clock span and jumps. Pure; all clock times
@@ -2063,12 +2082,22 @@ nonisolated enum ClockText {
     return parts.joined(separator: " · ")
   }
 
-  /// "Skips 50 s: 10:00:10 → 10:01:00". Dates are included when the join crosses midnight.
+  /// "clock change +00:00 → +01:00" when the clocks changed between the two times.
+  private static func clockChange(_ start: Date, _ end: Date, timeZone: TimeZone) -> String? {
+    guard timeZone.secondsFromGMT(for: start) != timeZone.secondsFromGMT(for: end) else { return nil }
+    return "clock change \(EvidenceFormat.offsetText(for: timeZone, at: start)) → \(EvidenceFormat.offsetText(for: timeZone, at: end))"
+  }
+
+  /// "Skips 50 s: 10:00:10 → 10:01:00". Dates are included when the join crosses
+  /// midnight or a clock change, which is named: the two times alone would then
+  /// contradict the length.
   static func jumpLabel(_ jump: ClockJump, timeZone: TimeZone) -> String {
-    let withDate = spansDays(jump.lastCoveredDate, jump.nextStartDate, timeZone: timeZone)
+    let change = clockChange(jump.lastCoveredDate, jump.nextStartDate, timeZone: timeZone)
+    let withDate = change != nil || spansDays(jump.lastCoveredDate, jump.nextStartDate, timeZone: timeZone)
     return "Skips \(duration(jump.skippedSeconds)): "
       + "\(timeOfDay(jump.lastCoveredDate, timeZone: timeZone, withDate: withDate)) → "
       + "\(timeOfDay(jump.nextStartDate, timeZone: timeZone, withDate: withDate))"
+      + (change.map { " · \($0)" } ?? "")
   }
 
   /// The selection in unambiguous terms: clock bounds (with dates when it spans
@@ -2081,16 +2110,12 @@ nonisolated enum ClockText {
     jumpsInside: [ClockJump],
     timeZone: TimeZone
   ) -> String {
-    let crossesDays = spansDays(start, end, timeZone: timeZone)
-    let startOffset = timeZone.secondsFromGMT(for: start)
-    let endOffset = timeZone.secondsFromGMT(for: end)
-    let withDate = crossesDays || startOffset != endOffset
+    let change = clockChange(start, end, timeZone: timeZone)
+    let withDate = change != nil || spansDays(start, end, timeZone: timeZone)
     var line = "\(timeOfDay(start, timeZone: timeZone, withDate: withDate)) → "
       + "\(timeOfDay(end, timeZone: timeZone, withDate: withDate))"
     line += " · \(duration(footageSeconds)) of footage"
-    if startOffset != endOffset {
-      line += " · clock change \(EvidenceFormat.offsetText(for: timeZone, at: start)) → \(EvidenceFormat.offsetText(for: timeZone, at: end))"
-    }
+    if let change { line += " · \(change)" }
     let elapsed = end.timeIntervalSince(start)
     if !jumpsInside.isEmpty {
       let skipped = jumpsInside.reduce(0) { $0 + $1.skippedSeconds }
@@ -2333,6 +2358,23 @@ extension ExportJobSnapshot {
     return ["Missing from this movie:"] + shown + (more > 0 ? [rest] : [])
   }
 
+  /// The recorded time in a result, to tell one from another in a list.
+  var resultTitle: String {
+    let zone = request.evidenceTimeZone
+    let spansDays = ClockText.spansDays(request.trimStartDate, request.trimEndDate, timeZone: zone)
+    return "\(ClockText.timeOfDay(request.trimStartDate, timeZone: zone, withDate: true)) → "
+      + ClockText.timeOfDay(request.trimEndDate, timeZone: zone, withDate: spansDays)
+  }
+
+  /// "Ready to save · 1.2 GB", with "Partial" in front for a movie that was stopped.
+  func resultDetail(isSavedToFiles: Bool) -> String {
+    let bytes = savedOutputURLs.reduce(Int64(0)) { sum, url in
+      sum + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+    }
+    let parts = [savedDuration == nil ? nil : "Partial", isSavedToFiles ? "Saved to Files" : "Ready to save"]
+    return (parts.compactMap { $0 } + [ExportPreflight.formatBytes(bytes)]).joined(separator: " · ")
+  }
+
   /// What a result file is, for the list of files in a result.
   func role(of url: URL) -> String {
     if url == outputURL { return "Video" }
@@ -2341,10 +2383,13 @@ extension ExportJobSnapshot {
 
   /// `placement` says whether a finished movie is at its destination or still
   /// in temporary storage; `transfer` is the outcome of the last attempt to
-  /// move it out. Nothing claims a permanent destination without a confirmation.
+  /// move it out, `confirmedCopy` the last one that Files confirmed, which a later
+  /// attempt does not undo. Nothing claims a permanent destination without a
+  /// confirmation.
   func presentation(
     placement: ExportResultPlacement,
     transfer: ExportTransferOutcome?,
+    confirmedCopy: ExportTransferOutcome? = nil,
     listsFiles: Bool = true
   ) -> ExportStatusPresentation {
     let saved = !savedOutputURLs.isEmpty
@@ -2354,7 +2399,10 @@ extension ExportJobSnapshot {
       var lines = [text]
       if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
       if saved { lines += missingFootageLines + evidenceOmissionNotes }
-      if temporary, saved, let note = Self.transferNote(transfer) { lines.append(note) }
+      if temporary, saved {
+        if let confirmedCopy, confirmedCopy != transfer, let note = Self.transferNote(confirmedCopy) { lines.append(note) }
+        if let note = Self.transferNote(transfer) { lines.append(note) }
+      }
       return lines.joined(separator: "\n")
     }
     var queueNote: String {
@@ -2367,7 +2415,7 @@ extension ExportJobSnapshot {
       return note
     }
     let confirmedInFiles: Bool = {
-      if case .savedToFiles = transfer { return true }
+      if case .savedToFiles = confirmedCopy ?? transfer { return true }
       return false
     }()
 

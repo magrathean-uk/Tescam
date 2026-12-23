@@ -695,7 +695,6 @@ nonisolated struct ExportPlanSummary: Equatable {
 
   static func make(
     plan: ExportPlan,
-    coverage: ClockCoverage,
     timeZone: TimeZone,
     codecLabel: String,
     environment: ExportPlanEnvironment
@@ -712,7 +711,7 @@ nonisolated struct ExportPlanSummary: Equatable {
       start: plan.trimStartDate,
       end: plan.trimEndDate,
       footageSeconds: seconds,
-      jumpsInside: coverage.jumps(inSelection: plan.trimStartSeconds, plan.trimEndSeconds),
+      jumpsInside: ClockJump.all(in: plan.resolvedIntervals),
       timeZone: timeZone
     )))
     rows.append(Row(

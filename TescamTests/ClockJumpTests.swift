@@ -86,11 +86,15 @@ struct ClockJumpTests {
   }
 
   @Test func jumpsInsideASelectionExcludeTheEdges() {
-    let coverage = ClockCoverage(sets: demoSets)
-    #expect(coverage.jumps(inSelection: 0, 30).count == 2)
-    #expect(coverage.jumps(inSelection: 0, 10).isEmpty)   // ends at the join
-    #expect(coverage.jumps(inSelection: 10, 20).isEmpty)  // starts at one, ends at the next
-    #expect(coverage.jumps(inSelection: 5, 15).count == 1)
+    var store = TimelineStore()
+    store.load(sets: demoSets)
+    func jumps(_ start: Double, _ end: Double) -> [ClockJump] {
+      ClockJump.all(in: ResolvedClipInterval.resolve(store.selectedIntervals(startSeconds: start, endSeconds: end), sets: demoSets))
+    }
+    #expect(jumps(0, 30) == store.clockCoverage.jumps)
+    #expect(jumps(0, 10).isEmpty)   // ends at the join
+    #expect(jumps(10, 20).isEmpty)  // starts at one, ends at the next
+    #expect(jumps(5, 15) == [store.clockCoverage.jumps[0]])
   }
 
   @Test func timelineStoreExposesTheJumpsForTheDemoClips() {

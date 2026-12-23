@@ -39,7 +39,6 @@ struct ExportPlanSummaryTests {
 
   private struct Built {
     let plan: ExportPlan
-    let coverage: ClockCoverage
   }
 
   private func build(
@@ -69,7 +68,7 @@ struct ExportPlanSummaryTests {
       evidenceFiles: evidence,
       evidenceTelemetry: evidenceTelemetry
     )
-    return Built(plan: try ExportPlan(request: request), coverage: ClockCoverage(sets: sets))
+    return Built(plan: try ExportPlan(request: request))
   }
 
   private func summary(
@@ -79,7 +78,6 @@ struct ExportPlanSummaryTests {
   ) -> ExportPlanSummary {
     ExportPlanSummary.make(
       plan: built.plan,
-      coverage: built.coverage,
       timeZone: utc,
       codecLabel: codec,
       environment: environment

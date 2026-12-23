@@ -448,6 +448,10 @@ private struct IOSWorkspace: View {
           HStack {
             leaveFullScreenButton
             Spacer(minLength: TescamTheme.Spacing.s)
+            if state.inspectedCamera != nil {
+              SavePictureButton(state: state, playbackUI: playbackUI)
+                .labelStyle(.iconOnly)
+            }
             fullScreenCameraMenu
           }
           LoadedSourceNotices(state: state)
@@ -869,21 +873,11 @@ private struct IOSWorkspace: View {
 
       // A finished movie waits in temporary storage until it is saved or shared;
       // closing its sheet must not lose it.
-      if let last = state.revealableExport, !state.exporter.isExporting {
-        let confirmed: Bool = {
-          if case .savedToFiles? = state.exportTransfers[last.id] { return true }
-          return false
-        }()
-        Button {
-          state.reopenExportResult()
-        } label: {
-          Label(
-            confirmed ? "Last video was saved to Files" : "Last video is ready to save",
-            systemImage: confirmed ? "checkmark.circle" : "tray.and.arrow.up"
-          )
-        }
-        .accessibilityIdentifier("reopen-export-result")
+      if !state.exporter.isExporting {
+        ForEach(state.openableExports) { ExportResultRow(state: state, job: $0) }
       }
+
+      OriginalClipsControl(state: state)
     } header: {
       Text("Export")
     } footer: {
@@ -1415,6 +1409,8 @@ private struct PreviewPanelCard: View {
           .opacity(captionsVisible || previewState != .live ? 1 : 0)
           .animation(.easeInOut(duration: 0.25), value: captionsVisible)
           Spacer(minLength: 0)
+          // Full screen has it beside its camera menu.
+          if onPictureTap == nil { SavePictureButton(state: state, playbackUI: playbackUI) }
         }
       }
       .padding(TescamTheme.Spacing.l)
@@ -1484,6 +1480,30 @@ private struct PreviewPanelCard: View {
   }
 }
 
+/// Saves the picture of the opened camera at its full recorded size.
+private struct SavePictureButton: View {
+  @ObservedObject var state: AppState
+  /// Ticks with playback, so the button follows a camera that ends.
+  @ObservedObject var playbackUI: PlaybackUIState
+
+  var body: some View {
+    if !state.isDemo {
+      Button {
+        state.saveCameraPicture()
+      } label: {
+        Label("Save picture…", systemImage: "square.and.arrow.down")
+      }
+      .overFootage()
+      #if os(iOS)
+      .controlSize(.large)
+      #endif
+      .disabled(!state.canSaveCameraPicture)
+      .help("Save this picture at full size, with the camera and the recorded time in its name")
+      .accessibilityIdentifier("save-picture")
+    }
+  }
+}
+
 /// The recording time of the picture, in one line beside it (never over the
 /// footage). Labelled so it is not mistaken for the playback position or the length
 /// of the selection. Digits keep their width while the clock runs.
@@ -1527,9 +1547,9 @@ private struct CoverageWarningLabel: View {
 }
 
 private extension AppState {
-  /// Clock jumps inside the selection, from the covered source intervals.
+  /// Clock jumps inside the selection, between the selected passages.
   var selectedClockJumps: [ClockJump] {
-    clockCoverage.jumps(inSelection: trimStartSeconds, trimEndSeconds)
+    selectionSummary.clockJumps
   }
 
   var coverageReport: CoverageReport {
@@ -1735,8 +1755,12 @@ private struct TimelineExportCard: View {
       MacCameraToggleGrid(state: state, showsExportSummary: false)
         .frame(width: state.camerasDetected.count > 4 ? 242 : 156, alignment: .topLeading)
 
-      MacRangeGrid(state: state)
-        .frame(width: 152, alignment: .topLeading)
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        MacRangeGrid(state: state)
+        OriginalClipsControl(state: state)
+          .controlSize(.small)
+      }
+      .frame(width: 152, alignment: .topLeading)
 
       ClipInformationPanel(
         state: state,
@@ -2191,9 +2215,17 @@ private struct MacCameraToggleGrid: View {
       set: { state.toggleExportCamera(control.camera, isEnabled: $0) }
     )) {
       VStack(spacing: 0) {
+        #if os(macOS)
         Text(control.camera.shortName)
           .lineLimit(1)
           .minimumScaleFactor(0.72)
+        #else
+        // The same name as on the picture; the narrowest column breaks it in two.
+        Text(control.camera.displayName)
+          .multilineTextAlignment(.center)
+          .lineLimit(2)
+          .minimumScaleFactor(0.72)
+        #endif
         if let detail = control.detail {
           Text(detail)
             .font(.caption2)
@@ -2367,6 +2399,48 @@ private struct ExportPlanCaption: View {
       }
     } else {
       Text(isSettled ? "There is no footage in the selected range." : "Working out the export…")
+    }
+  }
+}
+
+/// One finished video of this launch: a tap opens it again to save or share it,
+/// a swipe deletes it.
+private struct ExportResultRow: View {
+  @ObservedObject var state: AppState
+  let job: ExportJobSnapshot
+  @State private var asksToDelete = false
+
+  var body: some View {
+    let isSaved = state.confirmedExportCopies[job.id] != nil
+    Button {
+      state.reopenExportResult(job)
+    } label: {
+      Label {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(job.resultTitle)
+            .monospacedDigit()
+          Text(job.resultDetail(isSavedToFiles: isSaved))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      } icon: {
+        Image(systemName: isSaved ? "checkmark.circle" : "tray.and.arrow.up")
+      }
+    }
+    .accessibilityHint("Opens the video to save or share it.")
+    .accessibilityIdentifier("reopen-export-result")
+    .swipeActions {
+      // The row leaves only once the question has been answered.
+      Button("Delete") { asksToDelete = true }
+        .tint(.red)
+    }
+    .alert("Delete this video?", isPresented: $asksToDelete) {
+      Button("Delete", role: .destructive) { state.deleteExportResult(job) }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(isSaved
+        ? "The copy you saved to Files stays."
+        : "It has not been saved to Files. To get it back you would have to export it again.")
     }
   }
 }
@@ -2571,7 +2645,8 @@ private struct ExportStatusSheet: View {
   private func content(for job: ExportJobSnapshot) -> some View {
     // The result lives in temporary storage until the user sends it somewhere, so
     // the wording follows what Files or the share sheet last reported.
-    let view = job.presentation(placement: .current, transfer: state.exportTransfers[job.id], listsFiles: false)
+    let view = job.presentation(placement: .current, transfer: state.exportTransfers[job.id],
+                                confirmedCopy: state.confirmedExportCopies[job.id], listsFiles: false)
     let files = job.savedOutputURLs
     return NavigationStack {
       Form {
@@ -2730,6 +2805,11 @@ private struct TimelineSelectionTrack: View {
 
   @State private var dragAnchor: DragAnchor?
   @State private var isSeeking = false
+  /// True while the finger or pointer is down. The system resets them also when it
+  /// cancels a drag (a scroll takes over, the app loses the foreground), for which
+  /// `onEnded` is not called.
+  @GestureState private var seekIsHeld = false
+  @GestureState private var trimIsHeld = false
   @FocusState private var focusedControl: AccessibleControl?
 
   var body: some View {
@@ -2802,6 +2882,16 @@ private struct TimelineSelectionTrack: View {
       }
       .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
       .coordinateSpace(name: Self.coordinateSpaceName)
+    }
+    .onChange(of: seekIsHeld) {
+      guard !seekIsHeld, isSeeking else { return }
+      onSeekEnd()
+      isSeeking = false
+    }
+    .onChange(of: trimIsHeld) {
+      guard !trimIsHeld, dragAnchor != nil else { return }
+      onDragEnd(selectedStartSeconds, selectedEndSeconds)
+      dragAnchor = nil
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("merged-timeline-track")
@@ -2944,6 +3034,7 @@ private struct TimelineSelectionTrack: View {
 
   private func backgroundSeekGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
     DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
+      .updating($seekIsHeld) { _, isHeld, _ in isHeld = true }
       .onChanged { value in
         guard dragAnchor == nil else { return }
         if !isSeeking {
@@ -2962,6 +3053,7 @@ private struct TimelineSelectionTrack: View {
 
   private func playheadSeekGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
     DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
+      .updating($seekIsHeld) { _, isHeld, _ in isHeld = true }
       .onChanged { value in
         if !isSeeking {
           isSeeking = true
@@ -2988,6 +3080,7 @@ private struct TimelineSelectionTrack: View {
 
   private func handleDrag(kind: HandleKind, _ geometry: TrimTrackGeometry) -> some Gesture {
     DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
+      .updating($trimIsHeld) { _, isHeld, _ in isHeld = true }
       .onChanged { value in
         guard !isSeeking else { return }
         if dragAnchor == nil {
@@ -3026,6 +3119,7 @@ private struct TimelineSelectionTrack: View {
 
   private func selectionDrag(_ geometry: TrimTrackGeometry) -> some Gesture {
     DragGesture(minimumDistance: 8, coordinateSpace: .named(Self.coordinateSpaceName))
+      .updating($trimIsHeld) { _, isHeld, _ in isHeld = true }
       .onChanged { value in
         guard !isSeeking else { return }
         if dragAnchor == nil {

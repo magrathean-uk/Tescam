@@ -1,6 +1,7 @@
 import Foundation
 import TescamTelemetry
 import Combine
+import CoreGraphics
 import UniformTypeIdentifiers
 
 #if canImport(AppKit)
@@ -208,6 +209,17 @@ struct ExportStore {
     }
     let suffix = "\(filenameStamp(trimStartDate, timeZone))_to_\(filenameStamp(trimEndDate, timeZone))"
     return "tescam_\(suffix)_\(preset.outputLabel).\(preset.defaultExtension)"
+  }
+
+  /// The folder for copies of the original clips, named after their range.
+  func originalsFolderName(start: Date, end: Date, timeZone: TimeZone) -> String {
+    "tescam_originals_\(filenameStamp(start, timeZone))_to_\(filenameStamp(end, timeZone))"
+  }
+
+  /// "tescam_2026-06-01_10-00-12_left-pillar.png": the recorded time and the camera.
+  func pictureFilename(camera: Camera, date: Date, timeZone: TimeZone) -> String {
+    let name = camera.displayName.lowercased().replacingOccurrences(of: " ", with: "-")
+    return "tescam_\(filenameStamp(date, timeZone))_\(name).png"
   }
 
   func resolvedOutputURL(
@@ -845,6 +857,7 @@ final class AppState: ObservableObject {
         case .success(let index):
           self.sourceStore.adoptScanAccess(scanAccess)
           self.scanStage = .parsingTimestamps
+          let isReopening = purpose == .restoration && (self.clipSets.isEmpty || self.isDemo)
           // Reset per-source derived/UI state now that a fresh index succeeded.
           // (Previously done up front; moved here so a failed scan keeps the
           // old session intact — see the prologue note above.)
@@ -905,8 +918,9 @@ final class AppState: ObservableObject {
             startSeconds: 0,
             endSeconds: self.totalDuration
           )
-          self.currentSeconds = 0
-          self.seekToGlobalTime(0, exact: true)
+          let playhead = isReopening ? self.restoreSession() : 0
+          self.currentSeconds = playhead
+          self.seekToGlobalTime(playhead, exact: true)
           self.scanStage = .preparingTimeline
           self.isIndexing = false
           self.indexStatus = "Ready"
@@ -1054,7 +1068,6 @@ final class AppState: ObservableObject {
     guard let event, let seconds = eventTriggers.seconds(for: event) else { return }
     let range = EventTrigger.exportRange(around: seconds, totalDuration: totalDuration, jumps: clockCoverage.jumps)
     setTrimRange(startSeconds: range.start, endSeconds: range.end)
-    trimEditMessage = nil
   }
 
   func restart() {
@@ -1069,17 +1082,17 @@ final class AppState: ObservableObject {
 
   func setFullRange() {
     timelineStore.setFullRange()
-    applyTimelineStoreSnapshot()
+    publishTrim()
   }
 
   func setCurrentMinuteRange() {
     timelineStore.setCurrentMinuteRange(currentSeconds: currentSeconds)
-    applyTimelineStoreSnapshot()
+    publishTrim()
   }
 
   func setRecentRange(minutes: Int) {
     timelineStore.setRecentRange(minutes: minutes)
-    applyTimelineStoreSnapshot()
+    publishTrim()
   }
 
   /// Why the last explicit trim edit was refused, or nil. The range itself is
@@ -1091,8 +1104,7 @@ final class AppState: ObservableObject {
     let result = timelineStore.applyTrimEdit(startSeconds: startSeconds, endSeconds: endSeconds)
     switch result {
     case .accepted:
-      trimEditMessage = nil
-      applyTimelineStoreSnapshot()
+      publishTrim()
       return true
     case .rejected(let reason):
       trimEditMessage = reason.message
@@ -1114,7 +1126,7 @@ final class AppState: ObservableObject {
 
   func setTestExportRange(minutes: Int = 3) {
     timelineStore.setTestExportRange(minutes: minutes, currentSeconds: currentSeconds)
-    applyTimelineStoreSnapshot()
+    publishTrim()
   }
 
   func toggleExportCamera(_ camera: Camera, isEnabled: Bool) {
@@ -1270,8 +1282,7 @@ final class AppState: ObservableObject {
     }
     #else
     // On iPad, export to app scratch space, then offer share.
-    let scratchDir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("tescam_export", isDirectory: true)
+    let scratchDir = Self.exportScratchDirectory
     try? FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
     let filename = previewOnly ? "preview_\(defaultExportFilename())" : defaultExportFilename()
     let outputURL = scratchDir.appendingPathComponent(filename)
@@ -1337,15 +1348,214 @@ final class AppState: ObservableObject {
 
   /// What the system said about the last Save to Files / Share of each result.
   @Published private(set) var exportTransfers: [UUID: ExportTransferOutcome] = [:]
+  /// The last copy of each result that Files confirmed. A later attempt that is
+  /// cancelled or fails does not undo it.
+  @Published private(set) var confirmedExportCopies: [UUID: ExportTransferOutcome] = [:]
 
   func recordExportTransfer(_ outcome: ExportTransferOutcome, for jobID: UUID) {
     exportTransfers[jobID] = outcome
+    if case .savedToFiles = outcome { confirmedExportCopies[jobID] = outcome }
   }
 
-  /// Opens the newest result again without rendering.
-  func reopenExportResult() {
-    guard let job = revealableExport else { return }
+  /// Where iPhone and iPad render to. A result stays here until it is deleted or
+  /// the system clears the folder.
+  static var exportScratchDirectory: URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("tescam_export", isDirectory: true)
+  }
+
+  /// Every result of this launch whose files are still there, newest first.
+  var openableExports: [ExportJobSnapshot] {
+    exporter.exportHistory.filter { !$0.savedOutputURLs.isEmpty }
+  }
+
+  /// Opens a result again without rendering.
+  func reopenExportResult(_ job: ExportJobSnapshot) {
     exporter.presentResult(job)
+  }
+
+  /// Deletes the temporary files of a result, never a file anywhere else.
+  func deleteExportResult(_ job: ExportJobSnapshot) {
+    guard !exporter.isExporting else { return }
+    let scratch = Self.exportScratchDirectory.standardizedFileURL.path
+    do {
+      for url in job.savedOutputURLs where url.deletingLastPathComponent().standardizedFileURL.path == scratch {
+        try FileManager.default.removeItem(at: url)
+      }
+    } catch {
+      errorMessage = "The video could not be deleted: \(error.localizedDescription)"
+      showError = true
+    }
+    exporter.exportHistory = ExportHistoryPolicy.updated(
+      history: exporter.exportHistory, adding: Optional<ExportJobSnapshot>.none, savedFiles: { $0.savedOutputURLs }
+    )
+  }
+
+  // MARK: Picture of one camera
+
+  /// The opened camera shows a picture of the recording that can be saved.
+  var canSaveCameraPicture: Bool {
+    guard !isDemo, !isSavingPicture, let camera = inspectedCamera else { return false }
+    let snapshot = playback.snapshot()
+    return CameraPreviewState.resolve(
+      hasFile: snapshot.files[camera] != nil,
+      isUnreadable: snapshot.unreadableCameras.contains(camera),
+      seconds: snapshot.itemSeconds,
+      duration: snapshot.cameraDurations[camera]
+    ) == .live
+  }
+
+  @Published private(set) var isSavingPicture = false
+
+  /// Saves the frame the opened camera shows now, at its full recorded size.
+  func saveCameraPicture() {
+    guard canSaveCameraPicture, let camera = inspectedCamera,
+          let index = currentSegmentClipIndex, clipSets.indices.contains(index) else { return }
+    let snapshot = playback.snapshot()
+    guard let clip = snapshot.files[camera] else { return }
+    let clipStart = clipSets[index].date
+    let zone = indexTimeZone
+    isSavingPicture = true
+    Task { [weak self] in
+      do {
+        let picture = try await CameraPicture.read(
+          from: clip, at: snapshot.itemSeconds,
+          frameRate: snapshot.cameraFrameRates[camera], duration: snapshot.cameraDurations[camera]
+        )
+        guard let self else { return }
+        let name = self.exportStore.pictureFilename(
+          camera: camera, date: clipStart.addingTimeInterval(picture.seconds), timeZone: zone
+        )
+        try self.offerPicture(picture.image, name: name)
+      } catch {
+        self?.reportPictureError(error.localizedDescription)
+      }
+      self?.isSavingPicture = false
+    }
+  }
+
+  private func offerPicture(_ image: CGImage, name: String) throws {
+    #if os(macOS)
+    PlatformFileAccess.presentSavePanel(
+      title: "Save Picture",
+      nameFieldStringValue: name,
+      allowedContentTypes: [.png],
+      directoryURL: nil
+    ) { [weak self] url in
+      guard let self else { return }
+      // The car keeps a picture of its own beside the clips of an event.
+      if FileManager.default.fileExists(atPath: url.path),
+         OriginalClips.isInside(url.deletingLastPathComponent(), sources: self.sourceURLs) {
+        self.reportPictureError("The file to replace is in the folder of the recordings. Choose another name or folder.")
+        return
+      }
+      do {
+        try CameraPicture.writePNG(image, to: url)
+      } catch {
+        self.reportPictureError(error.localizedDescription)
+      }
+    }
+    #else
+    let folder = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tescam_picture_\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appendingPathComponent(name)
+    try CameraPicture.writePNG(image, to: url)
+    PlatformFileAccess.saveToFiles([url]) { [weak self] outcome in
+      if case .failed(let reason) = outcome { self?.reportPictureError(reason) }
+      try? FileManager.default.removeItem(at: folder)
+    }
+    #endif
+  }
+
+  private func reportPictureError(_ reason: String) {
+    errorMessage = "The picture was not saved. \(reason)"
+    showError = true
+  }
+
+  // MARK: Original clips
+
+  /// A copy of the original clips that runs, or how the last one ended.
+  @Published private(set) var originalsCopy: OriginalsCopyStatus?
+  private var originalsCopyCancel: AtomicFlag?
+
+  var isCopyingOriginals: Bool { originalsCopyCancel != nil }
+
+  /// Copies the unchanged files of the selected range, from every camera, into a
+  /// new folder at a place the user chooses.
+  func copyOriginalClips() {
+    guard !isDemo, !sourceURLs.isEmpty, !selectedSetsForExport.isEmpty, !isCopyingOriginals else { return }
+    let sets = selectedSetsForExport
+    let sources = sourceURLs
+    let name = exportStore.originalsFolderName(start: trimStartDate, end: trimEndDate, timeZone: indexTimeZone)
+    let cancel = AtomicFlag()
+    originalsCopyCancel = cancel
+    originalsCopy = nil
+    // A scan can finish while the panel is open or the copy runs, so the copy
+    // holds its own access to the recordings.
+    let access = sourceStore.beginScanAccess(for: sources)
+    PlatformFileAccess.chooseDestinationFolder { [weak self] destination in
+      guard let self else { return }
+      guard let destination else {
+        self.finishCopyingOriginals(nil, access: access)
+        return
+      }
+      self.originalsCopy = .running(done: 0, total: sets.reduce(0) { $0 + $1.files.count })
+      DispatchQueue.global(qos: .userInitiated).async {
+        let status = Self.copyOriginals(of: sets, sources: sources, into: destination, named: name, cancel: cancel) { done, total in
+          DispatchQueue.main.async {
+            guard self.originalsCopyCancel === cancel else { return }
+            self.originalsCopy = .running(done: done, total: total)
+          }
+        }
+        DispatchQueue.main.async { self.finishCopyingOriginals(status, access: access) }
+      }
+    }
+  }
+
+  func cancelCopyingOriginals() {
+    originalsCopyCancel?.value = true
+  }
+
+  private func finishCopyingOriginals(_ status: OriginalsCopyStatus?, access: [URL]) {
+    sourceStore.endScanAccess(access)
+    originalsCopyCancel = nil
+    originalsCopy = status
+  }
+
+  /// Runs in the background. Returns nil when the copy was cancelled; the new
+  /// folder is gone then.
+  nonisolated private static func copyOriginals(
+    of sets: [ClipSet], sources: [URL], into destination: URL, named name: String, cancel: AtomicFlag,
+    progress: @escaping (Int, Int) -> Void
+  ) -> OriginalsCopyStatus? {
+    func failure(_ message: String) -> OriginalsCopyStatus { .finished(message: message, isComplete: false) }
+    let scoped = destination.startAccessingSecurityScopedResource()
+    defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+    guard !OriginalClips.isInside(destination, sources: sources) else {
+      return failure("Nothing was copied. Choose a folder outside the open recordings.")
+    }
+    let files = OriginalClips.files(of: sets, sources: sources)
+    if let missing = OriginalClips.missingBytes(for: files, in: destination) {
+      let size = ByteCountFormatter.string(fromByteCount: missing, countStyle: .file)
+      return failure("Nothing was copied. The chosen place needs \(size) more free space.")
+    }
+    progress(0, files.count)
+    do {
+      let folder = try OriginalClips.makeFolder(named: name, in: destination)
+      let failed: [OriginalClips.File]
+      do {
+        failed = try OriginalClips.copy(files, to: folder, onFile: { progress($0, files.count) }, isCancelled: { cancel.value })
+      } catch {
+        try? FileManager.default.removeItem(at: folder)
+        return nil
+      }
+      let copied = files.count - failed.count
+      let result = "\(copied) of \(files.count) files copied to “\(folder.lastPathComponent)” and checked."
+      guard !failed.isEmpty else { return .finished(message: result, isComplete: true) }
+      return failure("\(result) Not copied: \(ExportEvidenceNotes.clipList(failed.map { $0.source.lastPathComponent })).")
+    } catch {
+      return failure("Nothing was copied. \(error.localizedDescription)")
+    }
   }
 
   func dismissExportStatus() {
@@ -1354,7 +1564,7 @@ final class AppState: ObservableObject {
 
   func beginTrimDrag() {
     timelineStore.setDragging(true)
-    applyTimelineStoreSnapshot()
+    publishTrim()
   }
 
   func updateTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
@@ -1363,10 +1573,8 @@ final class AppState: ObservableObject {
 
   func endTrimDrag(startSeconds: Double, endSeconds: Double) {
     timelineStore.setDragging(false)
-    applyTimelineStoreSnapshot()
     // A drag is an exact edit: release keeps what the handles showed.
     setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds)
-    trimEditMessage = nil
   }
 
   func updateTrimStart(from date: Date) {
@@ -1415,6 +1623,55 @@ final class AppState: ObservableObject {
     seekToGlobalTime(currentSeconds, exact: true)
     if wasPlayingBeforeSeek { playback.play() }
     debug("seek end at \(String(format: "%.2f", currentSeconds))s", category: "seek")
+  }
+
+  /// iPhone and iPad may end the app at any time once it has left the foreground.
+  /// A drag that was under way gets no end of its own, so it ends here.
+  func leaveForeground() {
+    endSeek()
+    if isDraggingTrim { endTrimDrag(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds) }
+    saveSession()
+  }
+
+  private func saveSession() {
+    guard !isDemo, !clipSets.isEmpty, !sourceURLs.isEmpty else { return }
+    let isWholeRecording = trimStartSeconds <= 0.001 && trimEndSeconds >= totalDuration - 0.001
+    let selected = isWholeRecording ? [] : selectedIntervalsForExport
+    let segment = timelineSegment(at: currentSeconds)
+    sourceStore.savedSession = SavedSession(
+      sourcePaths: SourceStore.places(of: sourceURLs),
+      rangeStart: selected.first.map { .init(clipID: $0.clipID, seconds: $0.localStart) },
+      rangeEnd: selected.last.map { .init(clipID: $0.clipID, seconds: $0.localEnd) },
+      playhead: segment.clipIndex.map {
+        .init(clipID: clipSets[$0].id, seconds: max(0, currentSeconds - segment.startSeconds))
+      },
+      camerasOff: camerasDetected.filter { !selectedExportCameras.contains($0) },
+      exportPreset: exportPreset.rawValue,
+      engravesTelemetry: exportOverlayOptions.telemetryHUD
+    )
+  }
+
+  /// Brings back the range and settings that were saved for exactly the open
+  /// folders. Returns where the playhead stood, or the start.
+  private func restoreSession() -> Double {
+    guard let session = sourceStore.savedSession,
+          session.sourcePaths == SourceStore.places(of: sourceURLs) else { return 0 }
+    let cameras = Set(camerasDetected).subtracting(session.camerasOff)
+    if !cameras.isEmpty { selectedExportCameras = cameras }
+    if let preset = ExportPreset(rawValue: session.exportPreset) { exportPreset = preset }
+    exportOverlayOptions.telemetryHUD = session.engravesTelemetry
+    if let start = session.rangeStart.flatMap(globalSeconds(of:)),
+       let end = session.rangeEnd.flatMap(globalSeconds(of:)), end > start {
+      setTrimRange(startSeconds: start, endSeconds: end)
+    }
+    return session.playhead.flatMap(globalSeconds(of:)) ?? 0
+  }
+
+  /// Nil when the clip is gone or has become shorter than the position.
+  private func globalSeconds(of position: SavedSession.Position) -> Double? {
+    guard let index = clipSets.firstIndex(where: { $0.id == position.clipID }),
+          position.seconds >= 0, position.seconds <= clipSets[index].duration + 0.05 else { return nil }
+    return clipStartOffset(at: index) + min(position.seconds, clipSets[index].duration)
   }
 
   func liveSeek(to seconds: Double) {
@@ -1515,7 +1772,7 @@ final class AppState: ObservableObject {
       start: trimStartDate,
       end: trimEndDate,
       footageSeconds: selectedTrimDuration,
-      jumpsInside: clockCoverage.jumps(inSelection: trimStartSeconds, trimEndSeconds),
+      jumpsInside: selectionSummary.clockJumps,
       timeZone: indexTimeZone
     )
   }
@@ -1562,7 +1819,8 @@ final class AppState: ObservableObject {
         endedEarlyCount: gaps.joined().filter { $0 == .ended }.count,
         repeatedTimeCount: selected.filter { scanNotes.repeatedTimeSetIDs.contains($0.set.id) }.count,
         recordedCameras: recorded,
-        clockRewinds: ClockRewind.all(in: selected)
+        clockRewinds: ClockRewind.all(in: selected),
+        clockJumps: ClockJump.all(in: selected)
       )
     }
   }
@@ -1629,7 +1887,6 @@ final class AppState: ObservableObject {
       exportPlan = ExportPlanResult(key: key, summary: nil)
       return
     }
-    let coverage = clockCoverage
     let zone = indexTimeZone
     let codec = exportCodecLabel
     #if os(macOS)
@@ -1658,7 +1915,6 @@ final class AppState: ObservableObject {
         )
         continuation.resume(returning: ExportPlanSummary.make(
           plan: plan,
-          coverage: coverage,
           timeZone: zone,
           codecLabel: codec,
           environment: environment
@@ -1789,6 +2045,7 @@ final class AppState: ObservableObject {
   func shutdownForTermination() {
     selectionGeneration += 1
     stopScan()
+    cancelCopyingOriginals()
     playback.stop()
     exporter.cancelExport()
     deactivateSecurityScopedAccess()
@@ -1805,14 +2062,14 @@ final class AppState: ObservableObject {
   private func rebuildTimeline() {
     guard !clipSets.isEmpty else {
       timelineStore.clear()
-      applyTimelineStoreSnapshot()
+      publishTimeline()
       currentSegmentStartSeconds = 0
       currentSegmentClipIndex = nil
       return
     }
 
     timelineStore.load(sets: clipSets, minDate: minDate, maxDate: maxDate)
-    applyTimelineStoreSnapshot()
+    publishTimeline()
     debug("timeline rebuilt: duration=\(Int(totalDuration)) clock jumps=\(clockCoverage.jumps.count)", category: "timeline")
     currentSegmentStartSeconds = 0
     currentSegmentClipIndex = clipSets.isEmpty ? nil : 0
@@ -1822,22 +2079,32 @@ final class AppState: ObservableObject {
     rebuildTimeline()
   }
 
-  private func applyTimelineStoreSnapshot() {
+  /// Publishes a rebuilt or cleared timeline. Caches and the export plan depend on
+  /// `clipSetsRevision`, so a trim edit only calls `publishTrim`.
+  private func publishTimeline() {
     clipSets = timelineStore.clipSets
     minDate = timelineStore.minDate
     maxDate = timelineStore.maxDate
-    selectedStart = timelineStore.selectedStart
-    selectedEnd = timelineStore.selectedEnd
-    trimStartSeconds = timelineStore.trimStartSeconds
-    trimEndSeconds = timelineStore.trimEndSeconds
-    isDraggingTrim = timelineStore.isDraggingTrim
     totalDuration = timelineStore.totalDuration
     clockCoverage = timelineStore.clockCoverage
+    publishTrim()
+  }
+
+  /// Publishes what an accepted range changed. A refusal of an earlier edit no
+  /// longer describes the range on screen, nor does the result of a copy.
+  private func publishTrim() {
+    if selectedStart != timelineStore.selectedStart { selectedStart = timelineStore.selectedStart }
+    if selectedEnd != timelineStore.selectedEnd { selectedEnd = timelineStore.selectedEnd }
+    if trimStartSeconds != timelineStore.trimStartSeconds { trimStartSeconds = timelineStore.trimStartSeconds }
+    if trimEndSeconds != timelineStore.trimEndSeconds { trimEndSeconds = timelineStore.trimEndSeconds }
+    if isDraggingTrim != timelineStore.isDraggingTrim { isDraggingTrim = timelineStore.isDraggingTrim }
+    if trimEditMessage != nil { trimEditMessage = nil }
+    if case .finished = originalsCopy { originalsCopy = nil }
   }
 
   private func setTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
     timelineStore.setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds, snapToMinute: snapToMinute)
-    applyTimelineStoreSnapshot()
+    publishTrim()
   }
 
   private func date(forGlobalSeconds seconds: Double) -> Date {
@@ -1919,7 +2186,7 @@ final class AppState: ObservableObject {
       playback.load(set: clipSets[clipIndex], startSeconds: local, sameRecording: !isNewRecording)
       playback.upcomingFiles = upcomingClipFiles()
       debug("seek \(exact ? "exact" : "live") clip \(clipIndex) local=\(String(format: "%.2f", local))", category: "seek")
-      if exact {
+      if exact || isDemo {
         loadTelemetry(for: clipSets[clipIndex])
       } else {
         clearTelemetry()
@@ -1952,6 +2219,12 @@ final class AppState: ObservableObject {
   }
 
   private func loadTelemetry(for set: ClipSet?) {
+    guard !isDemo else {
+      // The demo clips have no files: each shows the same sample readings.
+      clearTelemetry()
+      telemetryTimeline = demoTelemetryTimeline()
+      return
+    }
     guard showsVehicleReadings else {
       clearTelemetry()
       // Nothing of the clip is read here, so its first picture alone decides.
@@ -2482,7 +2755,6 @@ final class AppState: ObservableObject {
     currentSeconds = 0
     playbackNeedsReload = true
     seekToGlobalTime(0, exact: true)
-    applyDemoTelemetry()
   }
 
   private func demoEventSummaries(for sets: [ClipSet]) -> [TescamEventSummary] {
@@ -2507,12 +2779,6 @@ final class AppState: ObservableObject {
         coordinate: coordinates[index % coordinates.count]
       )
     }
-  }
-
-  private func applyDemoTelemetry() {
-    telemetryTimeline = demoTelemetryTimeline()
-    telemetryURL = nil
-    updateOverlayAndTelemetry(globalSeconds: 0, clipIndex: 0, localSeconds: 0)
   }
 
   private func demoTelemetryTimeline() -> TelemetryTimeline {
