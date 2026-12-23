@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds the Tescam fuzz targets with -sanitize=fuzzer,address and copies the binaries to $FZ/bin/<target>.
-# Run from anywhere on a Linux build host (x86_64), or inside the swift:6.4.3-noble container (x86_64 or aarch64; see
+# Run from anywhere on a Linux build host (x86_64), or inside the swift:6.4.4-noble container (x86_64 or aarch64; see
 # fuzz/Containerfile). Idempotent.
 #
 #   FZ                 output root        (default ~/.cache/tescam-fuzz)
 #   FUZZ_SWIFT_ROOT    toolchain install  (default ~/.cache/fuzz-swift-toolchain, read-only reuse if 6.x is already there)
-#   SWIFT_VERSION      release to install when no suitable swiftc is on PATH (default 6.4.3)
+#   SWIFT_VERSION      release to install when no suitable swiftc is on PATH (default 6.4.4)
 #   FUZZ_JOBS          parallel build jobs (default 4)
 #   FUZZ_TARGETS       space separated subset to build (default: all)
 #   FUZZ_SWIFTPM_CACHE SwiftPM cache dir (default $FZ/cache)
