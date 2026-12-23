@@ -122,8 +122,11 @@ final class PreviewFrameCache: PreviewFrameCaching {
   // seeked or scrubbed position exactly. nil when no Metal device was supplied (tests).
   private let device: MTLDevice?
   private let metalTextureCache: CVMetalTextureCache?
-  private var sequentialDecoders: [Camera: SequentialCameraDecoder] = [:]
+  private let makeSequentialDecoder: (() -> SequentialDecoding)?
+  private var sequentialDecoders: [Camera: SequentialDecoding] = [:]
   private var lastLinearTime: [Camera: Double] = [:]
+  // The seek generation each camera last played under, and where it began.
+  private var linearStart: [Camera: (generation: Int, seconds: Double)] = [:]
   private var fallbackGenerators: [URL: PreviewImageGeneratorBox] = [:]
   private var generatorOrder: [URL] = []
   // Bound the per-URL generator dictionary (previously unbounded — one
@@ -171,6 +174,9 @@ final class PreviewFrameCache: PreviewFrameCaching {
   // Where a stream really ran out (earlier than its declared duration), per
   // file path, as learned by the sequential reader: truncated clips.
   private var streamEnds: [String: Double] = [:]
+  // Where the sequential reader failed, per camera. Holds only for the same
+  // file and seek generation, so another clip or a seek tries again.
+  private var readerFailures: [Camera: (path: String, generation: Int, at: Double)] = [:]
 
   /// A seek generation that changed this recently counts as a scrub in
   /// progress: the previous frame of the same file may stay up instead of black.
@@ -182,9 +188,11 @@ final class PreviewFrameCache: PreviewFrameCaching {
   init(
     textureLoader: MTKTextureLoader,
     device: MTLDevice? = nil,
-    clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    makeSequentialDecoder: (() -> SequentialDecoding)? = nil
   ) {
     self.textureLoader = textureLoader
+    self.makeSequentialDecoder = makeSequentialDecoder
     self.device = device
     self.clock = clock
     if let device {
@@ -196,9 +204,14 @@ final class PreviewFrameCache: PreviewFrameCaching {
     }
   }
 
-  private func sequentialDecoder(for camera: Camera) -> SequentialCameraDecoder? {
-    guard let metalTextureCache else { return nil }
+  private func sequentialDecoder(for camera: Camera) -> SequentialDecoding? {
     if let existing = sequentialDecoders[camera] { return existing }
+    if let makeSequentialDecoder {
+      let decoder = makeSequentialDecoder()
+      sequentialDecoders[camera] = decoder
+      return decoder
+    }
+    guard let metalTextureCache else { return nil }
     let decoder = SequentialCameraDecoder(textureCache: metalTextureCache)
     sequentialDecoders[camera] = decoder
     return decoder
@@ -254,11 +267,20 @@ final class PreviewFrameCache: PreviewFrameCaching {
     // within one clip drives a per-camera AVAssetReader that decodes in order.
     var holdable: PreviewFrame?
     if snapshot.isPlaying, let decoder = sequentialDecoder(for: camera) {
+      let generation = snapshot.seekGeneration
+      let isNewSeek = linearStart[camera]?.generation != generation
+      let start = isNewSeek ? seconds : (linearStart[camera]?.seconds ?? seconds)
+      linearStart[camera] = (generation, start)
       if let tail = decoder.tail(for: url) {
-        recordStreamTail(tail, path: url.path)
-        if baseState(camera: camera, snapshot: snapshot, url: url) != .live {
-          retire(camera: camera)
-          return nil
+        if case .failed(let at) = tail, isNewSeek || at < start {
+          // The reader failed before the position of this seek: start it afresh.
+          decoder.tearDown()
+        } else {
+          recordStreamTail(tail, camera: camera, path: url.path, generation: generation)
+          if baseState(camera: camera, snapshot: snapshot, url: url) != .live {
+            retire(camera: camera)
+            return nil
+          }
         }
       }
       let previousLinear = lastLinearTime[camera]
@@ -277,6 +299,9 @@ final class PreviewFrameCache: PreviewFrameCaching {
         if let shown, PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: shown.frame.sampleTime, target: seconds) {
           return shown.frame
         }
+        // A failed reader delivers nothing more. The exact path had its try at
+        // the seek; asking it on every draw would make single pictures flash up.
+        if case .failed? = decoder.tail(for: url) { return nil }
       } else {
         // New clip / seek / resume: position the reader here for the playback
         // that follows; this instant is served by the exact path below.
@@ -337,11 +362,12 @@ final class PreviewFrameCache: PreviewFrameCaching {
   }
 
   /// State knowable without decoding: file, readability, declared duration and
-  /// where the stream was seen to run out.
+  /// where the stream was seen to run out or its reader to fail.
   private func baseState(camera: Camera, snapshot: PlaybackSnapshot, url: URL) -> CameraPreviewState {
     let seconds = max(0, snapshot.itemSeconds.isFinite ? snapshot.itemSeconds : 0)
     cacheLock.lock()
     let endedAt = streamEnds[url.path]
+    let failure = readerFailures[camera]
     cacheLock.unlock()
     let state = CameraPreviewState.resolve(
       hasFile: true,
@@ -350,6 +376,10 @@ final class PreviewFrameCache: PreviewFrameCaching {
       duration: snapshot.cameraDurations[camera],
       streamEnd: endedAt
     )
+    if state == .live, let failure, failure.path == url.path, failure.generation == snapshot.seekGeneration,
+       seconds >= failure.at + CameraPreviewState.normalEndGrace {
+      return .failed
+    }
     return state
   }
 
@@ -369,11 +399,12 @@ final class PreviewFrameCache: PreviewFrameCaching {
     return min(index, PreviewFrameTiming.lastSampleIndex(duration: duration, interval: interval))
   }
 
-  private func recordStreamTail(_ tail: SequentialCameraDecoder.Tail, path: String) {
-    // A reader error is not an end: the exact path decodes (or labels) that sample.
-    guard case .ended(let at) = tail else { return }
+  private func recordStreamTail(_ tail: SequentialCameraDecoder.Tail, camera: Camera, path: String, generation: Int) {
     cacheLock.lock()
-    streamEnds[path] = at
+    switch tail {
+    case .ended(let at): streamEnds[path] = at
+    case .failed(let at): readerFailures[camera] = (path, generation, at)
+    }
     cacheLock.unlock()
   }
 
@@ -429,6 +460,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
     cachedTextureBytes = 0
     failedFrameKeys.removeAll()
     streamEnds.removeAll()
+    readerFailures.removeAll()
     cacheLock.unlock()
     // Generators hold an asset per path: a file replaced at the same path
     // must be opened afresh.
@@ -764,6 +796,15 @@ private actor PreviewImageGeneratorBox {
   }
 }
 
+/// What `PreviewFrameCache` needs from a camera's sequential decoder.
+protocol SequentialDecoding: AnyObject {
+  var currentURL: URL? { get }
+  func tail(for url: URL) -> SequentialCameraDecoder.Tail?
+  func requestFrame(url: URL, at target: Double, interval: Double, onReady: @escaping () -> Void) -> PreviewFrame?
+  func reposition(url: URL, at seconds: Double)
+  func tearDown()
+}
+
 /// Per-camera sequential video decoder for linear playback. Runs an
 /// `AVAssetReader` that decodes BGRA frames in order on a background queue and
 /// publishes the most recent frame at/just-before the requested time as a
@@ -772,10 +813,11 @@ private actor PreviewImageGeneratorBox {
 ///
 /// Every `reposition`/`tearDown` starts a new generation. Frames decoded under
 /// an older generation are discarded, never published.
-final class SequentialCameraDecoder {
+final class SequentialCameraDecoder: SequentialDecoding {
   /// Where the reader's stream stopped before the caller's target: it ran out
   /// of samples (`ended`) or the reader failed (`failed`). Times are the end of
-  /// the last sample that was decoded.
+  /// the last sample that was decoded; a reader that failed before its first
+  /// sample reports the position it was started at.
   enum Tail: Equatable {
     case ended(at: Double)
     case failed(at: Double)
@@ -800,6 +842,7 @@ final class SequentialCameraDecoder {
   private var readerURL: URL?
   private var pending: CMSampleBuffer?
   private var lastPTS: Double?
+  private var startSeconds = 0.0
 
   init(textureCache: CVMetalTextureCache) {
     self.textureCache = textureCache
@@ -916,12 +959,10 @@ final class SequentialCameraDecoder {
         guard let sample else {
           // EOF or a read error: remember where the stream stopped so the
           // cache labels the cell instead of holding this frame forever.
-          if let last = lastPTS {
-            let at = last + interval
-            let tail: Tail? = reader.status == .completed ? .ended(at: at) : (reader.status == .failed ? .failed(at: at) : nil)
-            lock.lock()
-            if let tail, generation == startedGeneration { _tail = (url, tail) }
-            lock.unlock()
+          if reader.status == .completed, let last = lastPTS {
+            setTail(.ended(at: last + interval), url: url, generation: startedGeneration)
+          } else if reader.status == .failed {
+            setTail(.failed(at: lastPTS.map { $0 + interval } ?? startSeconds), url: url, generation: startedGeneration)
           }
           break
         }
@@ -948,6 +989,9 @@ final class SequentialCameraDecoder {
           break
         }
       }
+    } else if reader?.status == .failed {
+      // Failed between two advances.
+      setTail(.failed(at: lastPTS.map { $0 + interval } ?? startSeconds), url: url, generation: startedGeneration)
     }
     lock.lock()
     let hasQueuedWork = pendingReposition != nil || pendingTearDown
@@ -957,9 +1001,16 @@ final class SequentialCameraDecoder {
     if produced { DispatchQueue.main.async { onReady() } }
   }
 
+  private func setTail(_ tail: Tail, url: URL, generation startedGeneration: Int) {
+    lock.lock()
+    if generation == startedGeneration { _tail = (url, tail) }
+    lock.unlock()
+  }
+
   private func recreateReader(url: URL, at seconds: Double) {
     reader?.cancelReading()
     reader = nil; output = nil; pending = nil; readerURL = nil; lastPTS = nil
+    startSeconds = seconds
 
     let asset = AVURLAsset(url: url)
     guard let track = loadFirstVideoTrack(asset),
@@ -1271,8 +1322,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       frameCache.setDisplaySize(CGSize(width: tile.width, height: tile.height), for: camera)
     }
 
+    // Only cameras on screen are decoded; pictures of hidden ones are let go.
+    let shownCameras = Set(viewports.map { $0.0 })
+    lastFrames = lastFrames.filter { shownCameras.contains($0.key) }
     var states: [Camera: CameraPreviewState] = [:]
-    for camera in cameraOrder {
+    for (camera, _) in viewports {
+      guard cameraOrder.contains(camera) else {
+        lastFrames[camera] = nil
+        if previewLayoutMode == .focus, camera == focusedCamera { states[camera] = .absent }
+        continue
+      }
       if let frame = frameCache.frame(for: camera, snapshot: snapshot, onReady: onReady) {
         lastFrames[camera] = frame
         states[camera] = .live
@@ -1394,7 +1453,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     return device.makeTexture(descriptor: desc)
   }
 
-  private func previewViewports(in size: CGSize) -> [(Camera, MTLViewport)] {
+  func previewViewports(in size: CGSize) -> [(Camera, MTLViewport)] {
     let width = max(1, Double(size.width))
     let height = max(1, Double(size.height))
     let cameras = cameraOrder.filter { camera in
@@ -1404,7 +1463,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     switch previewLayoutMode {
     case .focus:
-      let camera = focusedCamera.flatMap { visible.contains($0) ? $0 : nil } ?? visible[0]
+      // Never another camera in place of the requested one: if it is not in the
+      // list its cell stays empty and labelled.
+      let camera = focusedCamera ?? visible[0]
       return [(camera, fullViewport(width: width, height: height))]
 
     case .frontRear:
