@@ -70,13 +70,6 @@ struct EventBrowserStateTests {
     let both = EventListEmptyState.resolve(total: 3, visible: 0, query: "q", reason: "Sentry")
     #expect(both.message.contains("Sentry") && both.message.contains("q"))
   }
-
-  @Test func theBrowserIsASidebarOnlyInAWideSideColumn() {
-    #expect(EventBrowserPlacement.resolve(isSideColumn: true, windowWidth: 1366) == .sidebar)
-    #expect(EventBrowserPlacement.resolve(isSideColumn: true, windowWidth: 900) == .sheet)
-    #expect(EventBrowserPlacement.resolve(isSideColumn: false, windowWidth: 1366) == .sheet)
-    #expect(EventBrowserPlacement.resolve(isSideColumn: false, windowWidth: 390) == .sheet)
-  }
 }
 
 @MainActor

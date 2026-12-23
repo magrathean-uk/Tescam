@@ -75,16 +75,3 @@ nonisolated enum SourceText {
     return first == last ? first : "\(first) – \(last)"
   }
 }
-
-/// Where the event browser lives: beside the player when the arrangement has a
-/// side column wide enough to give the picture its room, otherwise in a sheet.
-nonisolated enum EventBrowserPlacement: Equatable {
-  case sidebar
-  case sheet
-
-  static let minimumWidthForSidebar: Double = 1_100
-
-  static func resolve(isSideColumn: Bool, windowWidth: Double) -> EventBrowserPlacement {
-    isSideColumn && windowWidth >= minimumWidthForSidebar ? .sidebar : .sheet
-  }
-}

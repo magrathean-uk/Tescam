@@ -316,6 +316,12 @@ struct ExportPlanSummaryTests {
     #expect(vanished.message.contains("front.mp4"))
     #expect(vanished.remedy == "Reconnect the drive, then reload the source.")
     #expect(plan.blankSpans.first?.contains("could not be read") == true)
+    // The line under Export names the camera, and says that this is not all.
+    #expect(plan.warningLine == "Clips from Back could not be read and will be black (and 1 more)")
+  }
+
+  @Test func aCleanPlanHasNoWarningLine() throws {
+    #expect(summary(try build(sets: [clipSet(four)])).warningLine == nil)
   }
 
   @Test func probeNamesFilesThatCannotBeOpenedAndReadsCapacity() throws {
