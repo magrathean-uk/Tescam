@@ -148,7 +148,7 @@ struct EventTriggerTests {
   @Test func nothingVisibleMeansNoTarget() {
     let (table, _) = table()
     #expect(EventNavigation.target(visible: [], triggers: table, current: nil, playhead: 0, direction: 1) == nil)
-    #expect(!EventNavigation.canMove(visible: [], triggers: table, current: nil, playhead: 0, direction: -1))
+    #expect(EventNavigation.target(visible: [], triggers: table, current: nil, playhead: 0, direction: -1) == nil)
   }
 
   // MARK: labels

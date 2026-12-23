@@ -3,47 +3,39 @@ import Testing
 @testable import Tescam
 
 /// Review follow-ups to the export status work (#28, #26): quitting during an
-/// export, cancelling with a queue, and what the export history keeps.
+/// export, and what the export history keeps.
 struct ExportFollowUpTests {
   private let base = Date(timeIntervalSince1970: 100)
 
-  private func request(_ output: URL = URL(fileURLWithPath: "/tmp/never.mov")) -> ExportRequest {
+  private func request(_ output: URL = URL(fileURLWithPath: "/tmp/never.mp4")) -> ExportRequest {
     ExportRequest(
-      sets: [], outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [.front],
+      sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: base, trimEndDate: base.addingTimeInterval(10),
       selectedRangeText: "range", partialClipCount: 0
     )
   }
 
-  private func running(queued discarded: Int = 0, cancelRequested: Bool = false) -> ExportJobSnapshot {
-    let output = URL(fileURLWithPath: "/tmp/never.mov")
+  private func running() -> ExportJobSnapshot {
+    let output = URL(fileURLWithPath: "/tmp/never.mp4")
     return ExportJobSnapshot(
       id: UUID(), request: request(output), phase: .renderingParts, progress: 0.4, phaseLabel: "Rendering timeline",
       startedAt: base, finishedAt: nil, outputURL: output, logFileURL: URL(fileURLWithPath: "/tmp/log.txt"),
-      workingDirectoryURL: nil, failureCategory: nil, failureReason: nil, completedParts: 0, totalParts: 1,
-      completedDuration: 4, totalDuration: 10, isIndeterminate: false, isTerminal: false, canRevealOutput: false,
-      canRevealWorkingFiles: false, canRetry: false, isCancelled: false, cancelRequested: cancelRequested,
-      discardedQueuedCount: discarded
+      failureReason: nil, completedParts: 0, totalParts: 1,
+      completedDuration: 4, totalDuration: 10, isTerminal: false, canRevealOutput: false
     )
   }
 
   // MARK: (a) Quit during an export
 
   @Test func quitConfirmationSaysWhatAStopKeepsAndThatQuittingWaits() {
-    let prompt = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40, queuedCount: 0)
+    let prompt = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40)
 
     #expect(prompt.title == "Stop the export and quit?")
     #expect(prompt.message.contains("rendering timeline, 40%"))
-    #expect(prompt.message.contains("keeps the footage rendered so far as a partial movie"))
+    #expect(prompt.message.contains("keeps the footage rendered so far as a partial video"))
     #expect(prompt.message.contains("If nothing has been rendered yet, nothing is saved"))
     #expect(prompt.message.contains("quits once the export has stopped"))
-    #expect(!prompt.message.contains("queued"))
     #expect(prompt.stopLabel == "Stop and Quit" && prompt.keepLabel == "Keep Exporting")
-  }
-
-  @Test func quitConfirmationMentionsQueuedExportsThatWillNotRun() {
-    #expect(ExportQuitPrompt.make(phaseLabel: "x", progressPercent: 1, queuedCount: 1).message.contains("1 queued export will not run."))
-    #expect(ExportQuitPrompt.make(phaseLabel: "x", progressPercent: 1, queuedCount: 3).message.contains("3 queued exports will not run."))
   }
 
   @Test func settledHandlerRunsAtOnceWhenNothingIsExportingAndWaitsOtherwise() {
@@ -60,40 +52,7 @@ struct ExportFollowUpTests {
     #expect(busyRan == 0)
   }
 
-  // MARK: (b) Cancel with a queue
-
-  @Test func stoppingAnExportRemovesTheQueueSoNothingStartsByItself() {
-    let controller = NativeExportController()
-    controller.currentJob = running()
-    controller.queuedRequests = [request(), request()]
-
-    controller.cancelExport()
-
-    #expect(controller.queuedRequests.isEmpty)
-  }
-
-  @Test func theSheetSaysQueuedExportsWereRemoved() {
-    let pending = running(queued: 2, cancelRequested: true).presentation
-    #expect(pending.title == "Stopping Export")
-    #expect(pending.detail.contains("2 queued exports were removed and will not start; queue them again"))
-
-    let one = running(queued: 1, cancelRequested: true).presentation
-    #expect(one.detail.contains("1 queued export was removed and will not start; queue it again"))
-
-    #expect(!running(queued: 0, cancelRequested: true).presentation.detail.contains("queued"))
-  }
-
-  @Test func theQueueNoteSurvivesIntoTheCancelledResult() {
-    var job = running(queued: 1, cancelRequested: true)
-    job.phase = .cancelled
-    job.isTerminal = true
-    job.isCancelled = true
-
-    #expect(job.presentation.title == "Export Cancelled")
-    #expect(job.presentation.detail.contains("1 queued export was removed"))
-  }
-
-  // MARK: (c) History and reveal
+  // MARK: (b) History and reveal
 
   private struct Entry: Identifiable, Equatable {
     let id: Int

@@ -1,0 +1,50 @@
+{
+  "description": "The grid of a requested range. It follows the cameras and picture sizes of the clip sets in the range, never those of the rest of the library. Every clip set lasts 60 s; clock_range and timeline_range ask for the same moments (see selection.json). sizes are the displayed sizes per camera, a cell is [x, y, width, height] from the top left corner. Hand-authored; no script writes this file. Verified by tests.test_domain_contract and DomainFixtureParityTests.",
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "four_cameras_with_a_larger_front",
+      "sets": [
+        {"timestamp": "2026-05-01_12-00-00", "sizes": {"front": [2896, 1876], "back": [1448, 938], "left_repeater": [1448, 938], "right_repeater": [1448, 938]}}
+      ],
+      "clock_range": ["2026-05-01_12-00-10", "2026-05-01_12-00-50"],
+      "timeline_range": [10.0, 50.0],
+      "kind": "4up",
+      "canvas": [4344, 2814],
+      "cells": {
+        "front": [0, 0, 2896, 1876], "back": [2896, 0, 1448, 1876],
+        "left_repeater": [0, 1876, 2896, 938], "right_repeater": [2896, 1876, 1448, 938]
+      }
+    },
+    {
+      "name": "four_camera_range_of_a_mixed_library",
+      "sets": [
+        {"timestamp": "2026-05-01_12-00-00", "sizes": {"front": [2896, 1876], "back": [1448, 938], "left_repeater": [1448, 938], "right_repeater": [1448, 938], "left_pillar": [1448, 938], "right_pillar": [1448, 938]}},
+        {"timestamp": "2026-05-01_12-05-00", "sizes": {"front": [1280, 960], "back": [1280, 960], "left_repeater": [1280, 960], "right_repeater": [1280, 960]}}
+      ],
+      "clock_range": ["2026-05-01_12-05-10", "2026-05-01_12-05-50"],
+      "timeline_range": [70.0, 110.0],
+      "kind": "4up",
+      "canvas": [2560, 1920],
+      "cells": {
+        "front": [0, 0, 1280, 960], "back": [1280, 0, 1280, 960],
+        "left_repeater": [0, 960, 1280, 960], "right_repeater": [1280, 960, 1280, 960]
+      }
+    },
+    {
+      "name": "range_over_both_kinds_of_set",
+      "sets": [
+        {"timestamp": "2026-05-01_12-00-00", "sizes": {"front": [1448, 938], "back": [1448, 938], "left_repeater": [1448, 938], "right_repeater": [1448, 938], "left_pillar": [1448, 938], "right_pillar": [1448, 938]}},
+        {"timestamp": "2026-05-01_12-05-00", "sizes": {"front": [1280, 960], "back": [1280, 960], "left_repeater": [1280, 960], "right_repeater": [1280, 960]}}
+      ],
+      "clock_range": ["2026-05-01_12-00-10", "2026-05-01_12-05-50"],
+      "timeline_range": [10.0, 110.0],
+      "kind": "6up",
+      "canvas": [4344, 1920],
+      "cells": {
+        "front": [0, 0, 1448, 960], "back": [1448, 0, 1448, 960], "left_repeater": [2896, 0, 1448, 960],
+        "right_repeater": [0, 960, 1448, 960], "left_pillar": [1448, 960, 1448, 960], "right_pillar": [2896, 960, 1448, 960]
+      }
+    }
+  ]
+}

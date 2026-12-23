@@ -14,20 +14,14 @@ final class ClipIndexer {
     return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
   }()
 
-  static nonisolated func index(rootURL: URL, progress: @escaping (Int) -> Void) throws -> ClipIndex {
-    try index(inputURLs: [rootURL], duplicatePolicy: .mergeByTime, progress: progress)
-  }
-
   /// `probe` replaces the reading of each clip's media (tests).
   static nonisolated func index(
     inputURLs: [URL],
-    duplicatePolicy: DuplicateClipPolicy = .mergeByTime,
     timeZone: TimeZone = .current,
     phase: ((ScanProgress) -> Void)? = nil,
     clipDetails: ClipDetailsCache? = nil,
     isCancelled: () -> Bool = { false },
-    probe: (@Sendable (URL) -> ClipAssetProbe)? = nil,
-    progress: @escaping (Int) -> Void
+    probe: (@Sendable (URL) -> ClipAssetProbe)? = nil
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
       let fm = FileManager.default
@@ -177,17 +171,14 @@ final class ClipIndexer {
       var scanned = 0
       for (key, members) in groups {
         reporter?.report(ScanProgress(phase: .matching, completed: scanned, total: clips.count))
-        let made = clipSets(for: key, clips: members, policy: duplicatePolicy, probes: metadataCache, notes: &notes)
-        sets.append(contentsOf: made)
+        let set = clipSet(for: key, clips: members, probes: metadataCache, notes: &notes)
+        sets.append(set)
         let extraCopies = members.count - Set(members.map(\.camera)).count
         duplicateFileCount += extraCopies
         if extraCopies > 0 { duplicateTimestampCount += 1 }
-        if key.isRepeated { notes.repeatedTimeSetIDs.formUnion(made.map(\.id)) }
-        if zoneClock.isSkipped(members[0].wall) { notes.skippedTimeCount += made.count }
-        for _ in members {
-          scanned += 1
-          if scanned % 100 == 0 { progress(scanned) }
-        }
+        if key.isRepeated { notes.repeatedTimeSetIDs.insert(set.id) }
+        if zoneClock.isSkipped(members[0].wall) { notes.skippedTimeCount += 1 }
+        scanned += members.count
       }
       reporter?.report(ScanProgress(phase: .matching, completed: clips.count, total: clips.count))
 
@@ -234,11 +225,13 @@ final class ClipIndexer {
   }
 
   private static nonisolated func measure<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
+    #if DEBUG
     let start = ContinuousClock.now
     defer {
       let elapsed = start.duration(to: .now)
       NSLog("[perf] %@ took %@", name, String(describing: elapsed))
     }
+    #endif
     return try work()
   }
 
@@ -294,43 +287,21 @@ final class ClipIndexer {
     }
   }
 
-  /// The clip sets that the clips of one timestamp make: one with the best copy of each
-  /// camera, or for `keepAll` one with the first copies and one for every other copy.
-  private static nonisolated func clipSets(
+  /// The clip set that the clips of one timestamp make, with the best copy of each camera.
+  private static nonisolated func clipSet(
     for key: ClipSetKey,
     clips: [NamedClip],
-    policy: DuplicateClipPolicy,
     probes: [String: ClipAssetProbe],
     notes: inout ScanNotes
-  ) -> [ClipSet] {
-    func probe(of clip: NamedClip) -> ClipAssetProbe { probes[clip.url.path] ?? .unreadable }
+  ) -> ClipSet {
     var main = IndexedClipSetBuilder(id: key.setID, timestamp: key.timestamp, date: key.date)
-
-    if policy == .keepAll {
-      var others: [ClipSet] = []
-      for clip in clips {
-        if main.files[clip.camera] == nil {
-          main.insert(camera: clip.camera, url: clip.url, metadata: probe(of: clip))
-        } else {
-          var other = IndexedClipSetBuilder(
-            id: "\(key.setID)__dup\(others.count + 2)", timestamp: key.timestamp, date: key.date
-          )
-          other.insert(camera: clip.camera, url: clip.url, metadata: probe(of: clip))
-          others.append(other.makeClipSet())
-        }
-      }
-      return [main.makeClipSet()] + others
-    }
-
     for (camera, members) in Dictionary(grouping: clips, by: \.camera) {
-      let copies = members.map { (url: $0.url, probe: probe(of: $0)) }
-      let chosen = copies[ClipCopyRule.preferredIndex(of: copies, policy: policy) { url in
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast
-      }]
+      let copies = members.map { (url: $0.url, probe: probes[$0.url.path] ?? .unreadable) }
+      let chosen = copies[ClipCopyRule.preferredIndex(of: copies)]
       if chosen.probe.isReadable { notes.damagedCopyCount += copies.filter { !$0.probe.isReadable }.count }
       main.insert(camera: camera, url: chosen.url, metadata: chosen.probe)
     }
-    return [main.makeClipSet()]
+    return main.makeClipSet()
   }
 
   /// True for every name the camera system gives a clip, also with a camera this app does not know.
@@ -391,10 +362,7 @@ final class ClipIndexer {
   /// Loads one clip's duration + natural size. Marks the clip unreadable when
   /// the asset has no valid duration or no video track (corrupt/truncated).
   private static nonisolated func computeMetadata(for fileURL: URL, isCancelled: () -> Bool) -> ClipAssetProbe {
-    let asset = AVURLAsset(
-      url: fileURL,
-      options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-    )
+    let asset = SourceAsset.open(fileURL, preciseTiming: true)
     let loaded = loadAssetMetadata(for: asset, isCancelled: isCancelled)
     let seconds = CMTimeGetSeconds(loaded.duration)
     let durationValid = loaded.duration.isValid && seconds.isFinite && seconds > 0
@@ -404,7 +372,6 @@ final class ClipIndexer {
       duration: durationSeconds,
       naturalSize: loaded.naturalSize ?? CGSize(width: 1280, height: 960),
       frameRate: loaded.frameRate,
-      codec: loaded.codec,
       isReadable: isReadable
     )
   }
@@ -508,7 +475,8 @@ final class ClipIndexer {
 
   private static nonisolated func loadAssetMetadata(for asset: AVURLAsset, isCancelled: () -> Bool) -> LoadedAssetMetadata {
     let semaphore = DispatchSemaphore(value: 0)
-    let result = LoadedAssetMetadataBox()
+    // Read by the waiting thread, which may have given up by then.
+    let result = LockedBox(LoadedAssetMetadata())
 
     let loading = Task.detached(priority: .userInitiated) {
       defer { semaphore.signal() }
@@ -518,19 +486,17 @@ final class ClipIndexer {
         var loaded = LoadedAssetMetadata()
         loaded.duration = try await duration
         if let track = try await tracks.first {
+          // Pictures kept in another file are not read, so there is nothing to show.
+          guard try await track.load(.isSelfContained) else { return }
           async let naturalSize = track.load(.naturalSize)
           async let preferredTransform = track.load(.preferredTransform)
           async let nominalFrameRate = track.load(.nominalFrameRate)
-          async let formatDescriptions = track.load(.formatDescriptions)
           let transformed = try await naturalSize.applying(preferredTransform)
           loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
           let frameRate = try await nominalFrameRate
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
-          if let formatDescription = try await formatDescriptions.first {
-            loaded.codec = VideoCodec(mediaSubType: CMFormatDescriptionGetMediaSubType(formatDescription))
-          }
         }
-        result.set(loaded)
+        result.update { $0 = loaded }
       } catch {
         // The clip stays unreadable.
       }
@@ -590,16 +556,6 @@ nonisolated private struct LoadedAssetMetadata {
   var duration = CMTime.invalid
   var naturalSize: CGSize?
   var frameRate: Double?
-  var codec: VideoCodec?
-}
-
-/// Hands the loaded values to the waiting thread, which may have given up by then.
-nonisolated private final class LoadedAssetMetadataBox: @unchecked Sendable {
-  private let lock = NSLock()
-  private var stored = LoadedAssetMetadata()
-
-  var value: LoadedAssetMetadata { lock.withLock { stored } }
-  func set(_ value: LoadedAssetMetadata) { lock.withLock { stored = value } }
 }
 
 /// What the scan needs to know about the media in one file.
@@ -609,9 +565,6 @@ nonisolated struct ClipAssetProbe: Codable {
   let duration: Double
   let naturalSize: CGSize
   let frameRate: Double?
-  /// Source video codec (H.264 vs HEVC), or nil when undetectable. The export
-  /// pipeline adopts this so footage is never needlessly transcoded.
-  var codec: VideoCodec?
   /// `false` when the asset failed to load a valid duration / video track —
   /// i.e. a corrupt or truncated clip. Such clips still get a fallback
   /// duration so the timeline stays intact, but they are flagged rather than
@@ -619,7 +572,7 @@ nonisolated struct ClipAssetProbe: Codable {
   var isReadable: Bool = true
 
   static let unreadable = ClipAssetProbe(
-    duration: 60, naturalSize: CGSize(width: 1280, height: 960), frameRate: nil, codec: nil, isReadable: false
+    duration: 60, naturalSize: CGSize(width: 1280, height: 960), frameRate: nil, isReadable: false
   )
 }
 
@@ -631,7 +584,6 @@ nonisolated private struct IndexedClipSetBuilder {
   var durations: [Camera: Double] = [:]
   var naturalSizes: [Camera: CGSize] = [:]
   var frameRates: [Camera: Double] = [:]
-  var codecs: [Camera: VideoCodec] = [:]
   var unreadableCameras: Set<Camera> = []
 
   mutating func insert(camera: Camera, url: URL, metadata: ClipAssetProbe) {
@@ -642,11 +594,6 @@ nonisolated private struct IndexedClipSetBuilder {
       frameRates[camera] = frameRate
     } else {
       frameRates.removeValue(forKey: camera)
-    }
-    if let codec = metadata.codec {
-      codecs[camera] = codec
-    } else {
-      codecs.removeValue(forKey: camera)
     }
     if metadata.isReadable {
       unreadableCameras.remove(camera)
@@ -665,7 +612,6 @@ nonisolated private struct IndexedClipSetBuilder {
       cameraDurations: durations,
       naturalSizes: naturalSizes,
       cameraFrameRates: frameRates,
-      cameraCodecs: codecs,
       unreadableCameras: unreadableCameras
     )
   }

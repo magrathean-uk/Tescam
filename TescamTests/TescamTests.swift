@@ -8,6 +8,7 @@
 import Foundation
 import AVFoundation
 import CoreVideo
+import Metal
 import Testing
 #if os(macOS)
 import AppKit
@@ -20,16 +21,13 @@ import TescamTelemetry
 struct TescamTests {
 
   @Test func exportPresetMappingsRemainStable() async throws {
-    #expect(ExportPreset.originalTracksMOV.scriptPreset == "PASSTHROUGH_MOV")
-    #expect(ExportPreset.maxQualityHEVC.scriptPreset == "HEVC_CPU_MAX")
-    #expect(ExportPreset.maxQualityH264.scriptPreset == "H264_CPU_MAX")
-    #expect(ExportPreset.fastHEVC.scriptPreset == "HEVC_MAX")
-    #expect(ExportPreset.editFriendlyProRes.scriptPreset == "PRORES_HQ")
-    #expect(ExportPreset.originalTracksMOV.defaultExtension == "mov")
+    // Stored with the session, written into the manifest and used in file names.
+    #expect(ExportPreset.maxQualityHEVC.rawValue == "maxQualityHEVC")
+    #expect(ExportPreset.maxQualityH264.rawValue == "maxQualityH264")
     #expect(ExportPreset.maxQualityHEVC.defaultExtension == "mp4")
     #expect(ExportPreset.maxQualityH264.defaultExtension == "mp4")
+    #expect(ExportPreset.maxQualityHEVC.outputLabel == "evidence_hevc")
     #expect(ExportPreset.maxQualityH264.outputLabel == "evidence_h264")
-    #expect(ExportPreset.editFriendlyProRes.defaultExtension == "mov")
   }
 
   // TESCAM-1: the playbackRate observer wrote back to playbackRate
@@ -68,11 +66,6 @@ struct TescamTests {
     let state = AppState()
     #expect(state.exportPreset == .maxQualityHEVC)
     #expect(!state.exportOverlayOptions.telemetryHUD)
-    #expect(!state.exportOverlayOptions.routeMap)
-    #expect(!state.exportOverlayOptions.privacyMask)
-    #expect(!state.exportOverlayOptions.needsSidecars)
-    #expect(state.effectiveExportPreset == .maxQualityHEVC)
-    #expect(state.exportWillReencode)
     #expect(state.exportModeCaption == "Grid export · H.265")
   }
 
@@ -86,41 +79,14 @@ struct TescamTests {
     #expect(summary.canExport)
   }
 
-  @Test func manualCodecChoiceControlsEffectiveExportPreset() async throws {
+  @Test func theCodecChoiceNamesTheExport() async throws {
     let state = AppState()
-    #expect(state.effectiveExportPreset == .maxQualityHEVC)
-
     state.exportPreset = .maxQualityH264
-    #expect(state.effectiveExportPreset == .maxQualityH264)
+    #expect(state.exportCodecLabel == "H.264")
+    #expect(state.exportModeCaption == "Grid export · H.264")
 
     state.exportOverlayOptions.telemetryHUD = true
-    #expect(state.effectiveExportPreset == .maxQualityH264)
-
-    state.exportPreset = .originalTracksMOV
-    #expect(state.effectiveExportPreset == .maxQualityHEVC)
-
-    state.exportOverlayOptions.telemetryHUD = false
-    #expect(state.effectiveExportPreset == .originalTracksMOV)
-  }
-
-  @Test func renderedPresetResolutionUpdatesOutputExtension() async throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let state = AppState()
-    state.exportOverlayOptions.routeMap = true
-
-    let resolved = state.resolvedExportURL(forTesting: root.url.appendingPathComponent("manual-export.mov"))
-
-    #expect(resolved.lastPathComponent == "manual-export.mp4")
-  }
-
-  @Test func videoCodecMapsFromMediaSubType() async throws {
-    #expect(VideoCodec(mediaSubType: kCMVideoCodecType_HEVC) == .hevc)
-    #expect(VideoCodec(mediaSubType: kCMVideoCodecType_H264) == .h264)
-    #expect(VideoCodec(mediaSubType: kCMVideoCodecType_AppleProRes422) == .other)
-    #expect(VideoCodec.hevc.displayName == "H.265")
-    #expect(VideoCodec.h264.displayName == "H.264")
+    #expect(state.exportPlanKey.preset == .maxQualityH264)
   }
 
   @Test func manualTrimClockInputParsesAndClamps() async throws {
@@ -149,102 +115,6 @@ struct TescamTests {
     #expect(!state.applyTrimStartInput("banana"))
   }
 
-  @Test func cameraTrackResolvesLatestCutAtTimelineSecond() async throws {
-    let track = CameraTrack(
-      keyframes: [
-        CameraTrackKeyframe(seconds: 10, camera: .front),
-        CameraTrackKeyframe(seconds: 20, camera: .back),
-        CameraTrackKeyframe(seconds: 15, camera: .left_repeater)
-      ]
-    )
-
-    #expect(track.camera(at: 9.99) == nil)
-    #expect(track.camera(at: 10) == .front)
-    #expect(track.camera(at: 16) == .left_repeater)
-    #expect(track.camera(at: 25) == .back)
-    #expect(track.normalized.keyframes.map(\.seconds) == [10, 15, 20])
-  }
-
-  @Test func exportRequestCarriesCameraTrackAndPreviewFlag() async throws {
-    let track = CameraTrack(keyframes: [CameraTrackKeyframe(seconds: 4, camera: .front)])
-    let request = exportRequestForPlan(cameraTrack: track, isPreviewSample: true)
-
-    #expect(request.cameraTrack == track.normalized)
-    #expect(request.isPreviewSample)
-  }
-
-  @Test func telemetryTimelineBuildsEventMarkers() async throws {
-    var first = SeiMetadata()
-    first.brakeApplied = true
-    first.blinkerLeft = true
-    first.linearAccelX = 5 // about half a g
-    var second = SeiMetadata()
-    second.acceleratorPedalPosition = 80
-    second.steeringWheelAngle = -52
-    second.autopilotState = .autosteer
-    second.linearAccelX = 7
-    second.linearAccelY = 8
-    let timeline = TelemetryTimeline(
-      frames: [
-        TelemetryFrame(timestampMs: 0, sei: first),
-        TelemetryFrame(timestampMs: 1100, sei: second)
-      ]
-    )
-
-    let markers = TelemetryEventMarker.markers(from: timeline)
-    let kinds = Set(markers.map(\.kind))
-
-    #expect(kinds.contains(.brake))
-    #expect(kinds.contains(.leftBlinker))
-    #expect(kinds.contains(.accelerator))
-    #expect(kinds.contains(.steering))
-    #expect(kinds.contains(.autopilot))
-    #expect(markers.filter { $0.kind == .gForce }.map(\.seconds) == [1])
-  }
-
-  @Test func layoutPresetRoundTripsCameraTrackAndOverlayOptions() async throws {
-    let preset = CustomLayoutPreset(
-      name: "Evidence",
-      layoutRequest: .sixcam,
-      previewLayoutMode: .focus,
-      focusedCamera: .front,
-      overlayOptions: ExportOverlayOptions(
-        telemetryHUD: true,
-        routeMap: true,
-        privacyMask: false,
-        includeReport: true,
-        includeScreenshot: true,
-        telemetryHUDMode: .minimal,
-        speedUnit: .milesPerHour
-      ),
-      cameraTrack: CameraTrack(keyframes: [CameraTrackKeyframe(seconds: 12, camera: .back)])
-    )
-
-    let data = try CustomLayoutPresetCodec.encode(preset)
-    let decoded = try CustomLayoutPresetCodec.decode(data)
-
-    #expect(decoded == preset)
-  }
-
-  @Test func exportOverlayOptionsDecodeLegacyPresetDefaults() async throws {
-    let json = """
-    {
-      "telemetryHUD": true,
-      "routeMap": true,
-      "privacyMask": false,
-      "includeReport": true,
-      "includeScreenshot": false
-    }
-    """.data(using: .utf8)!
-
-    let decoded = try JSONDecoder().decode(ExportOverlayOptions.self, from: json)
-
-    #expect(decoded.telemetryHUD)
-    #expect(decoded.routeMap)
-    #expect(decoded.telemetryHUDMode == .detailed)
-    #expect(decoded.speedUnit == .kilometersPerHour)
-  }
-
   @Test func telemetryDisplayModelFormatsSpeedUnits() async throws {
     var metadata = SeiMetadata()
     metadata.vehicleSpeedMps = 10
@@ -255,7 +125,7 @@ struct TescamTests {
     #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
   }
 
-  @Test func telemetryProcessorFormatsDetailedDriveData() async throws {
+  @Test func telemetryDisplayModelFormatsDetailedDriveData() async throws {
     var metadata = SeiMetadata()
     metadata.vehicleSpeedMps = 13.4
     metadata.acceleratorPedalPosition = 42
@@ -272,22 +142,21 @@ struct TescamTests {
     metadata.linearAccelY = 0.980665
     metadata.linearAccelZ = 9.80665
 
-    let text = TelemetryProcessor.formatTelemetryDetailed(metadata, unit: .milesPerHour)
+    let model = TelemetryDisplayModel(sei: metadata)
 
-    #expect(text.contains("Speed: 30.0 mph"))
-    #expect(text.contains("Gear: D"))
-    #expect(text.contains("Assist: Cruise"))
-    #expect(text.contains("Brake: On"))
-    #expect(text.contains("Signal: Left"))
-    #expect(text.contains("Heading: 272 deg"))
-    #expect(text.contains("GPS: 51.50740, -0.12780"))
-    #expect(text.contains("G: -0.50/0.10/1.00"))
+    #expect(model.speedText(unit: .milesPerHour) == "30.0 mph")
+    #expect(model.gear == "D")
+    #expect(model.autopilot == "Cruise")
+    #expect(model.brakeApplied)
+    #expect(model.signalText == "Left")
+    #expect(model.headingText == "272 deg")
+    #expect(model.locationText == "51.50740, -0.12780")
+    #expect(model.gForceText == "-0.50/0.10/1.00")
   }
 
   @Test func themeKeepsSharedCardGeometry() async throws {
     // Controls are system buttons and toggles, which own their sizes and hit targets.
     #expect(TescamTheme.Metrics.cardCorner == 10)
-    #expect(TescamTheme.Metrics.controlCorner == MagraRadius.card)
     #expect(TescamTheme.Metrics.compactCorner == MagraRadius.card)
   }
 
@@ -305,7 +174,15 @@ struct TescamTests {
   }
 
   #if os(macOS)
-  @Test @MainActor func rootViewRendersOnboardingOffscreenAtDesktopSize() async throws {
+  @Test func aLoadedRecordingStaysOnScreenWhateverIsScanned() {
+    #expect(MacScreen.current(isIndexing: false, hasClips: false) == .start)
+    #expect(MacScreen.current(isIndexing: true, hasClips: false) == .indexing)
+    #expect(MacScreen.current(isIndexing: false, hasClips: true) == .loaded)
+    #expect(MacScreen.current(isIndexing: true, hasClips: true) == .loaded)
+  }
+
+  // The two drawing tests show only that the window draws something at its usual size.
+  @Test @MainActor func theStartScreenDrawsWithoutAWindow() async throws {
     let state = AppState()
 
     let snapshot = try renderContentViewSnapshot(state: state, size: CGSize(width: 1100, height: 760))
@@ -315,7 +192,7 @@ struct TescamTests {
     #expect(snapshotHasVisibleContent(snapshot))
   }
 
-  @Test @MainActor func rootViewRendersLoadedDemoWorkspaceOffscreenAtDesktopSize() async throws {
+  @Test @MainActor func theLoadedDemoDrawsWithoutAWindow() async throws {
     let state = AppState()
     state.loadDemoTimeline()
 
@@ -333,13 +210,9 @@ struct TescamTests {
 
     let hdMax = ExportPreset.maxQualityHEVC.nativeCompressionProperties(for: hd)[AVVideoAverageBitRateKey] as? Int
     let hw4Max = ExportPreset.maxQualityHEVC.nativeCompressionProperties(for: hw4)[AVVideoAverageBitRateKey] as? Int
-    let hdFast = ExportPreset.fastHEVC.nativeCompressionProperties(for: hd)[AVVideoAverageBitRateKey] as? Int
-    let hw4Fast = ExportPreset.fastHEVC.nativeCompressionProperties(for: hw4)[AVVideoAverageBitRateKey] as? Int
 
     #expect(hdMax == 45_000_000)
-    #expect(hdFast == 20_000_000)
     #expect((hw4Max ?? 0) > (hdMax ?? 0))
-    #expect((hw4Fast ?? 0) > (hdFast ?? 0))
   }
 
   @Test func exportPlanValidatesTrimRangeAndEnabledCameras() async throws {
@@ -382,10 +255,9 @@ struct TescamTests {
     for warning in diskUnknownWarnings {
       #expect(!warning.isBlocking, "disk-unknown warning is informational; export still proceeds")
     }
-    // hasWriteAccess must remain true (the write-access channel is
-    // separate from the capacity channel) so we don't accidentally
-    // double-fire as a blocking issue here.
-    #expect(summary.hasWriteAccess)
+    // The write-access channel is separate from the capacity channel, so
+    // nothing blocks here.
+    #expect(summary.canExport)
   }
 
   @Test func exportPreflightWarnsAboutHiddenCamerasWhenSomeFilesAreNotEnabled() async throws {
@@ -417,7 +289,6 @@ struct TescamTests {
         )
       ],
       outputURL: URL(fileURLWithPath: "/tmp/tescam-hidden.mov"),
-      useSixCam: false,
       preset: .maxQualityHEVC,
       enabledCameras: [.front],
       trimStartSeconds: 0,
@@ -425,9 +296,7 @@ struct TescamTests {
       trimStartDate: trimStart,
       trimEndDate: trimEnd,
       selectedRangeText: "sample",
-      partialClipCount: 0,
-      cameraTrack: .empty,
-      isPreviewSample: false
+      partialClipCount: 0
     )
     let plan = try ExportPlan(request: request)
     let preflight = ExportPreflight(
@@ -451,37 +320,32 @@ struct TescamTests {
   }
 
   @Test func exportPreflightWarnsAboutPartialClipsWhenRequestCarriesPartialCount() async throws {
-    // ExportPlan carries partialClipCount through from the request;
-    // ExportPreflight must surface a non-blocking warning that calls
-    // out the count so the export status UI shows the user that some
-    // clip spans will render with black placeholders. The current
-    // tests cover preflight access + canvas + disk gates but never
-    // exercise the partial-clip warning channel.
+    // Three minutes, of which the last two lack the back camera. How the count
+    // is worked out from the selection is checked in SelectionCoverageTests.
     let trimStart = Date(timeIntervalSince1970: 100)
-    let trimEnd = Date(timeIntervalSince1970: 160)
+    let trimEnd = Date(timeIntervalSince1970: 280)
+    let sets = (0..<3).map { minute in
+      let cameras: [Camera] = minute == 0 ? [.front, .back] : [.front]
+      return ClipSet(
+        timestamp: "sample-\(minute)",
+        date: trimStart.addingTimeInterval(Double(minute) * 60),
+        duration: 60,
+        files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\(minute)-\($0.rawValue).mov")) }),
+        cameraDurations: Dictionary(uniqueKeysWithValues: cameras.map { ($0, 60.0) }),
+        naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, CGSize(width: 1280, height: 960)) })
+      )
+    }
     let request = ExportRequest(
-      sets: [
-        ClipSet(
-          timestamp: "sample",
-          date: trimStart,
-          duration: 60,
-          files: [.front: URL(fileURLWithPath: "/tmp/front.mov")],
-          cameraDurations: [.front: 60],
-          naturalSizes: [.front: CGSize(width: 1280, height: 960)]
-        )
-      ],
+      sets: sets,
       outputURL: URL(fileURLWithPath: "/tmp/tescam-partial.mov"),
-      useSixCam: false,
       preset: .maxQualityHEVC,
-      enabledCameras: [.front],
+      enabledCameras: [.front, .back],
       trimStartSeconds: 0,
-      trimEndSeconds: 60,
+      trimEndSeconds: 180,
       trimStartDate: trimStart,
       trimEndDate: trimEnd,
       selectedRangeText: "sample",
-      partialClipCount: 2,
-      cameraTrack: .empty,
-      isPreviewSample: false
+      partialClipCount: 2
     )
     let plan = try ExportPlan(request: request)
     let preflight = ExportPreflight(
@@ -490,12 +354,14 @@ struct TescamTests {
     let summary = preflight.summary(for: plan)
 
     let partialWarnings = summary.warnings.filter { warning in
-      warning.message.contains("2") && warning.message.lowercased().contains("missing")
+      warning.message.hasPrefix("2 selected") && warning.message.lowercased().contains("missing")
     }
     #expect(!partialWarnings.isEmpty, "preflight should surface a non-blocking warning that mentions the partial-clip count + 'missing'")
     for warning in partialWarnings {
       #expect(!warning.isBlocking, "partial-clip warning must be non-blocking — exports still ship with black placeholders")
     }
+    // The gaps found in the plan say the same.
+    #expect(summary.warnings.contains { $0.message == "Back camera has no clip: black from 1:00.0 to 3:00.0." })
   }
 
   @Test func exportPlanRejectsRequestWithNoClips() async throws {
@@ -505,12 +371,11 @@ struct TescamTests {
     // ExportPlan error case the existing combined test does not
     // exercise.
     // Mirror exportRequestForPlan's argument list but with sets: []. Skips
-    // the overlayOptions / layoutRequest fields so the helper's defaults
-    // apply, exactly as the existing combined test does.
+    // the overlayOptions field so the helper's default applies, exactly as
+    // the existing combined test does.
     let noClips = ExportRequest(
       sets: [],
       outputURL: URL(fileURLWithPath: "/tmp/tescam-noclips.mov"),
-      useSixCam: false,
       preset: .maxQualityHEVC,
       enabledCameras: [.front],
       trimStartSeconds: 0,
@@ -518,9 +383,7 @@ struct TescamTests {
       trimStartDate: Date(timeIntervalSince1970: 0),
       trimEndDate: Date(timeIntervalSince1970: 60),
       selectedRangeText: "sample",
-      partialClipCount: 0,
-      cameraTrack: .empty,
-      isPreviewSample: false
+      partialClipCount: 0
     )
     #expect(throws: ExportPlan.ValidationError.noClips) {
       try ExportPlan(request: noClips)
@@ -550,7 +413,6 @@ struct TescamTests {
     let size = CGSize(width: 1920, height: 1080)
     let cameras = Set(Camera.hw4SixCamOrder)
     let request = exportRequestForPlan(
-      useSixCam: true,
       enabledCameras: cameras,
       files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\($0.rawValue).mov")) }),
       naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
@@ -604,9 +466,8 @@ struct TescamTests {
     ]
     let request = ExportRequest(
       sets: sets,
-      outputURL: URL(fileURLWithPath: "/tmp/sparse.mov"),
-      useSixCam: false,
-      preset: .editFriendlyProRes,
+      outputURL: URL(fileURLWithPath: "/tmp/sparse.mp4"),
+      preset: .maxQualityHEVC,
       enabledCameras: [.front],
       trimStartSeconds: 0,
       trimEndSeconds: later.addingTimeInterval(60).timeIntervalSince(start),
@@ -630,20 +491,11 @@ struct TescamTests {
     #expect(summary.canExport)
   }
 
-  @Test func exportScalesAnOversizedHevcCanvasButNotProRes() async throws {
+  @Test func exportScalesAnOversizedCanvas() async throws {
     let cameras: Set<Camera> = [.front]
     let oversized = CGSize(width: 9000, height: 2400)
     let hevcPlan = try ExportPlan(
       request: exportRequestForPlan(
-        preset: .fastHEVC,
-        enabledCameras: cameras,
-        files: [.front: URL(fileURLWithPath: "/tmp/front.mov")],
-        naturalSizes: [.front: oversized]
-      )
-    )
-    let proResPlan = try ExportPlan(
-      request: exportRequestForPlan(
-        preset: .editFriendlyProRes,
         enabledCameras: cameras,
         files: [.front: URL(fileURLWithPath: "/tmp/front.mov")],
         naturalSizes: [.front: oversized]
@@ -652,17 +504,14 @@ struct TescamTests {
     let preflight = ExportPreflight(fileAccess: StubExportPreflightFileAccess(canWrite: true, availableCapacity: Int64.max))
 
     let hevc = preflight.summary(for: hevcPlan)
-    let proRes = preflight.summary(for: proResPlan)
 
-    #expect(proResPlan.canvasSize == CGSize(width: 18_000, height: 4800))
     #expect(hevcPlan.canvasSize == CGSize(width: 8192, height: 2184))
     #expect(hevc.canExport)
     #expect(hevc.warnings.contains { $0.message.contains("scaled down, from 18000 × 4800 px") })
-    #expect(proRes.canExport)
   }
 
   @Test func nativeExportPublishesPreflightBlockAsStatus() async throws {
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     let request = exportRequestForPlan(enabledCameras: [])
 
     controller.export(request: request)
@@ -670,17 +519,6 @@ struct TescamTests {
     #expect(controller.currentJob?.phase == .failed)
     #expect(controller.currentJob?.failureReason == "Select at least one camera to export.")
     #expect(controller.isStatusPresented)
-  }
-
-  @Test func exportQueueStartsNextRequestWhenIdle() async throws {
-    let controller = NativeExportController()
-    let request = exportRequestForPlan(enabledCameras: [])
-
-    controller.enqueue(request: request)
-
-    #expect(controller.queuedRequests.isEmpty)
-    #expect(controller.currentJob?.phase == .failed)
-    #expect(controller.currentJob?.request.id == request.id)
   }
 
   @Test func replacementDirectoryStagesOnDestinationVolumeAndCleansOwnedFiles() async throws {
@@ -735,40 +573,43 @@ struct TescamTests {
     #expect(!FileManager.default.fileExists(atPath: output.path))
   }
 
-  @Test func healthSummaryMixedCoverageFlagReflectsCounts() async throws {
-    let summary = ExportHealthSummary(
-      totalMinutes: 12,
-      gapCount: 1,
-      partialSetCount: 2,
-      fourCameraSetCount: 4,
-      sixCameraSetCount: 8,
-      missingCameraCounts: [.right_pillar: 2]
-    )
-
-    #expect(summary.hasMixedCoverage)
-    #expect(summary.missingCoverageSummary.contains("Right Pillar: 2"))
-  }
-
-  @Test func exportRequestTracksRealTotalDuration() async throws {
-    let request = ExportRequest(
-      sets: [
-        ClipSet(timestamp: "a", date: Date(timeIntervalSince1970: 100), duration: 2, files: [:]),
-        ClipSet(timestamp: "b", date: Date(timeIntervalSince1970: 200), duration: 63, files: [:])
-      ],
+  private func durationRequest(intervals: [SelectedClipInterval], sets: [ClipSet], start: Double, end: Double) -> ExportRequest {
+    ExportRequest(
+      sets: sets,
       outputURL: URL(fileURLWithPath: "/tmp/test.mov"),
-      useSixCam: false,
       preset: .maxQualityHEVC,
       enabledCameras: [.front],
       trimStartSeconds: 0,
-      trimEndSeconds: 65,
-      trimStartDate: Date(timeIntervalSince1970: 100),
-      trimEndDate: Date(timeIntervalSince1970: 165),
+      trimEndSeconds: end - start,
+      trimStartDate: Date(timeIntervalSince1970: start),
+      trimEndDate: Date(timeIntervalSince1970: end),
+      intervals: intervals,
       selectedRangeText: "range",
       partialClipCount: 0
     )
+  }
 
-    #expect(request.totalParts == 2)
-    #expect(abs(request.totalDuration - 65) < 0.001)
+  @Test func exportRequestCountsTheRecordedTimeNotTheClockJump() async throws {
+    // 20 s at 100 and 63 s at 200: the clock span is 163 s, 80 s of it unrecorded.
+    let sets = [
+      ClipSet(timestamp: "a", date: Date(timeIntervalSince1970: 100), duration: 20, files: [:]),
+      ClipSet(timestamp: "b", date: Date(timeIntervalSince1970: 200), duration: 63, files: [:])
+    ]
+    var store = TimelineStore()
+    store.load(sets: sets)
+    let whole = durationRequest(intervals: store.selectedIntervals, sets: sets, start: 100, end: 263)
+    #expect(whole.totalParts == 2)
+    #expect(abs(whole.totalDuration - 83) < 0.001)
+
+    // The last 5 s of the first clip and the first 10 s of the second.
+    store.setTrimRange(startSeconds: 15, endSeconds: 30)
+    let part = durationRequest(intervals: store.selectedIntervals, sets: sets, start: 115, end: 210)
+    #expect(abs(part.totalDuration - 15) < 0.001)
+  }
+
+  @Test func exportRequestWithoutIntervalsFallsBackToTheClockSpan() async throws {
+    let sets = [ClipSet(timestamp: "a", date: Date(timeIntervalSince1970: 100), duration: 20, files: [:])]
+    #expect(abs(durationRequest(intervals: [], sets: sets, start: 100, end: 165).totalDuration - 65) < 0.001)
   }
 
   @Test func exportSnapshotDetailUsesRealDurationProgress() async throws {
@@ -777,7 +618,6 @@ struct TescamTests {
         ClipSet(timestamp: "a", date: Date(timeIntervalSince1970: 100), duration: 125, files: [:])
       ],
       outputURL: URL(fileURLWithPath: "/tmp/test.mov"),
-      useSixCam: false,
       preset: .maxQualityHEVC,
       enabledCameras: [.front],
       trimStartSeconds: 0,
@@ -798,19 +638,13 @@ struct TescamTests {
       finishedAt: nil,
       outputURL: request.outputURL,
       logFileURL: URL(fileURLWithPath: "/tmp/log.txt"),
-      workingDirectoryURL: nil,
-      failureCategory: nil,
       failureReason: nil,
       completedParts: 0,
       totalParts: request.totalParts,
       completedDuration: 61,
       totalDuration: request.totalDuration,
-      isIndeterminate: false,
       isTerminal: false,
-      canRevealOutput: false,
-      canRevealWorkingFiles: false,
-      canRetry: false,
-      isCancelled: false
+      canRevealOutput: false
     )
 
     #expect(snapshot.detailText == "1:01 / 2:05")
@@ -845,7 +679,7 @@ struct TescamTests {
     result.failureReason = "Unable to prepare export."
     result.canRevealOutput = false
     #expect(result.statusTitle == "Export Failed")
-    #expect(result.statusDetail == "Unable to prepare export.\nNo movie was saved.")
+    #expect(result.statusDetail == "Unable to prepare export.\nNo video was saved.")
     #expect(result.statusDismissLabel == "Back to export settings")
     #expect(result.savedOutputURLs.isEmpty)
 
@@ -903,58 +737,6 @@ struct TescamTests {
     controller.pause()
   }
 
-  @Test func duplicateFilesPreferNewestWhenRequested() async throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let olderFolder = root.url.appendingPathComponent("folder_a", isDirectory: true)
-    let newerFolder = root.url.appendingPathComponent("folder_b", isDirectory: true)
-    try FileManager.default.createDirectory(at: olderFolder, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: newerFolder, withIntermediateDirectories: true)
-
-    let frontOlder = olderFolder.appendingPathComponent("2026-01-01_00-00-00-front.mp4")
-    let frontNewer = newerFolder.appendingPathComponent("2026-01-01_00-00-00-front.mp4")
-    let back = olderFolder.appendingPathComponent("2026-01-01_00-00-00-rear.mp4")
-    try "older".write(to: frontOlder, atomically: true, encoding: .utf8)
-    try "newer".write(to: frontNewer, atomically: true, encoding: .utf8)
-    try "back".write(to: back, atomically: true, encoding: .utf8)
-
-    let olderDate = Date(timeIntervalSince1970: 1_700_000_000)
-    let newerDate = Date(timeIntervalSince1970: 1_700_000_100)
-    try FileManager.default.setAttributes([.modificationDate: olderDate], ofItemAtPath: frontOlder.path)
-    try FileManager.default.setAttributes([.modificationDate: newerDate], ofItemAtPath: frontNewer.path)
-
-    let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: .preferNewest)
-
-    #expect(index.duplicateFileCount == 1)
-    #expect(index.sets.count == 1)
-    #expect(index.sets[0].file(for: .front)?.lastPathComponent == frontNewer.lastPathComponent)
-  }
-
-  @Test func duplicateFilesKeepAllWhenRequested() async throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let olderFolder = root.url.appendingPathComponent("folder_a", isDirectory: true)
-    let newerFolder = root.url.appendingPathComponent("folder_b", isDirectory: true)
-    try FileManager.default.createDirectory(at: olderFolder, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: newerFolder, withIntermediateDirectories: true)
-
-    let frontOlder = olderFolder.appendingPathComponent("2026-01-01_00-00-00-front.mp4")
-    let frontNewer = newerFolder.appendingPathComponent("2026-01-01_00-00-00-front.mp4")
-    let back = olderFolder.appendingPathComponent("2026-01-01_00-00-00-rear.mp4")
-    try "older".write(to: frontOlder, atomically: true, encoding: .utf8)
-    try "newer".write(to: frontNewer, atomically: true, encoding: .utf8)
-    try "back".write(to: back, atomically: true, encoding: .utf8)
-
-    let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: .keepAll)
-
-    #expect(index.duplicateFileCount == 1)
-    #expect(index.sets.count == 2)
-    #expect(index.sets.contains { $0.file(for: .front)?.lastPathComponent == frontOlder.lastPathComponent })
-    #expect(index.sets.contains { $0.file(for: .front)?.lastPathComponent == frontNewer.lastPathComponent })
-  }
-
   @Test func indexSkipsSymlinkedDirectoriesAndFiles() async throws {
     let root = try TemporaryDirectory.make()
     let external = try TemporaryDirectory.make()
@@ -971,7 +753,7 @@ struct TescamTests {
     let linkRear = root.url.appendingPathComponent("2026-01-01_00-00-00-rear.mp4")
     try FileManager.default.createSymbolicLink(at: linkRear, withDestinationURL: externalRear)
 
-    let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: .mergeByTime)
+    let index = try await indexClipsOffMain(inputURLs: [root.url])
     #expect(index.sets.count == 1)
     #expect(index.sets[0].files[.front] != nil)
     #expect(index.sets[0].files[.back] == nil)
@@ -1019,112 +801,6 @@ struct TescamTests {
     #expect(abs(frame.sei.headingDeg - 271.5) < 0.000001)
   }
 
-  @Test func telemetryProcessorRoutePointsCollapsesSameSecondAndStationaryFrames() async throws {
-    var moving = SeiMetadata()
-    moving.latitudeDeg = 51.5
-    moving.longitudeDeg = -0.1
-    moving.vehicleSpeedMps = 12
-    var samePoint = SeiMetadata()
-    samePoint.latitudeDeg = 51.5
-    samePoint.longitudeDeg = -0.1
-    var nextPoint = SeiMetadata()
-    nextPoint.latitudeDeg = 51.501
-    nextPoint.longitudeDeg = -0.099
-    nextPoint.vehicleSpeedMps = 14
-
-    let timeline = TelemetryTimeline(frames: [
-      TelemetryFrame(timestampMs: 0, sei: moving),
-      TelemetryFrame(timestampMs: 250, sei: moving),     // same whole second → dropped
-      TelemetryFrame(timestampMs: 1100, sei: samePoint), // same coordinate → dropped
-      TelemetryFrame(timestampMs: 2100, sei: nextPoint)
-    ])
-
-    let route = TelemetryProcessor.routePoints(from: timeline)
-    #expect(route.count == 2)
-    #expect(route[0].coordinate.latitude == 51.5)
-    #expect(route[1].coordinate.latitude == 51.501)
-  }
-
-  @Test func telemetryRouteReplayInterpolatesFrameBetweenRoutePoints() async throws {
-    let route = [
-      TelemetryRoutePoint(
-        id: 0,
-        seconds: 10,
-        coordinate: TelemetryCoordinate(latitude: 51.5000, longitude: -0.1000),
-        speedKmh: 36,
-        headingDeg: 350
-      ),
-      TelemetryRoutePoint(
-        id: 1,
-        seconds: 20,
-        coordinate: TelemetryCoordinate(latitude: 51.5100, longitude: -0.0900),
-        speedKmh: 72,
-        headingDeg: 10
-      )
-    ]
-
-    let frame = TelemetryRouteReplay(route: route).frame(at: 15)
-
-    #expect(abs(frame.coordinate.latitude - 51.5050) < 0.000001)
-    #expect(abs(frame.coordinate.longitude - -0.0950) < 0.000001)
-    #expect(abs(frame.speedKmh - 54) < 0.000001)
-    #expect(abs(frame.headingDeg - 0) < 0.000001)
-  }
-
-  @Test func telemetryRouteReplayKeepsEndpointsWhenDecimatingDisplaySamples() async throws {
-    let route = (0..<12).map { index in
-      TelemetryRoutePoint(
-        id: index,
-        seconds: Double(index),
-        coordinate: TelemetryCoordinate(latitude: 51.5 + Double(index) * 0.001, longitude: -0.1),
-        speedKmh: Double(index),
-        headingDeg: 0
-      )
-    }
-
-    let display = TelemetryRouteReplay.displaySamples(from: route, maxPoints: 5)
-
-    #expect(display.count == 5)
-    #expect(display.first?.id == 0)
-    #expect(display.last?.id == 11)
-  }
-
-  @Test func telemetryRouteStyleUsesSpanAwareLineWidthAndStableSignature() async throws {
-    #expect(TelemetryRouteStyle.lineWidth(latitudeDelta: 9, longitudeDelta: 1) == 2.0)
-    #expect(TelemetryRouteStyle.lineWidth(latitudeDelta: 0.4, longitudeDelta: 0.4) == 4.0)
-
-    let route = [
-      TelemetryRoutePoint(
-        id: 0,
-        seconds: 1.0,
-        coordinate: TelemetryCoordinate(latitude: 51.5000001, longitude: -0.1000001),
-        speedKmh: 10,
-        headingDeg: 90
-      ),
-      TelemetryRoutePoint(
-        id: 1,
-        seconds: 2.0,
-        coordinate: TelemetryCoordinate(latitude: 51.5000002, longitude: -0.1000002),
-        speedKmh: 12,
-        headingDeg: 92
-      )
-    ]
-
-    #expect(TelemetryRouteSignature.route(route) == "1:51.5,-0.1|2:51.5,-0.1")
-  }
-
-  @Test func telemetryProcessorExpectedCoverageHonorsLayoutProfileWhenAmbiguous() async throws {
-    let frontOnly = ClipSet(timestamp: "_", date: Date(), duration: 1, files: [.front: URL(fileURLWithPath: "/x")])
-    #expect(TelemetryProcessor.expectedCoverageCameras(for: frontOnly, layoutProfile: .hw3FourCam) == Set(Camera.hw3ClassicOrder))
-    #expect(TelemetryProcessor.expectedCoverageCameras(for: frontOnly, layoutProfile: .hw4SixCam) == Set(Camera.hw4SixCamOrder))
-
-    let hw3Set = ClipSet(timestamp: "_", date: Date(), duration: 1, files: [
-      .front: URL(fileURLWithPath: "/a"),
-      .left_repeater: URL(fileURLWithPath: "/b")
-    ])
-    #expect(TelemetryProcessor.expectedCoverageCameras(for: hw3Set, layoutProfile: .hw4SixCam) == Set(Camera.hw3ClassicOrder))
-  }
-
   @Test func aClipWithoutALengthDoesNotLengthenItsSet() {
     let durations: [Camera: Double] = [.front: 20, .back: 60]
     #expect(ClipIndexer.setDuration(durations, unreadable: [.back]) == 20)
@@ -1150,37 +826,28 @@ struct TescamTests {
         startSecurityScopedAccess: { url in active[url.path, default: 0] += 1; return true },
         stopSecurityScopedAccess: { url in active[url.path, default: 0] -= 1 })
       var completions: [(Result<ClipIndex, Error>) -> Void] = []
-      var progress: [(Int) -> Void] = []
-      let state = AppState(sourceStore: store, scanRunner: { _, _, update, finish in
-        progress.append(update); completions.append(finish)
-      })
+      let state = AppState(sourceStore: store, scanRunner: { _, finish in completions.append(finish) })
       state.indexSources([a]); state.indexSources([b])
       if newerFinishesFirst {
         completions[1](.success(selectionIndex(b, date: 200)))
         await drainSelectionCallbacks()
         completions[0](.success(selectionIndex(a, date: 100)))
       } else {
-        progress[1](7)
-        await drainSelectionCallbacks()
         completions[0](.success(selectionIndex(a, date: 100)))
-        progress[0](99)
         await drainSelectionCallbacks()
         #expect(state.isIndexing)
-        #expect(state.scanDiscoveredClipCount == 7)
         #expect(state.sourceURLs.isEmpty)
         #expect(!state.showError)
         completions[1](.success(selectionIndex(b, date: 200)))
       }
       await drainSelectionCallbacks()
-      progress[0](99); progress[1](88)
-      await drainSelectionCallbacks()
       #expect(state.sourceURLs == [b.standardizedFileURL])
       #expect(state.minDate == Date(timeIntervalSince1970: 200))
       #expect(state.clipSets.first?.timestamp == "b")
       #expect(state.eventSummaries.map(\.folderURL) == [b.standardizedFileURL])
-      #expect(state.indexStatus == "Ready")
+      #expect(!state.isIndexing)
       #expect(!state.showError)
-      #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [b.resolvingSymlinksInPath().path])
+      #expect(store.restoreBookmarks().urls.map { $0.resolvingSymlinksInPath().path } == [b.resolvingSymlinksInPath().path])
       #expect(active[a.path] == 0)
       #expect(active[b.path] == 1)
       state.shutdownForTermination()
@@ -1202,7 +869,7 @@ struct TescamTests {
     defer { defaults.removePersistentDomain(forName: suite) }
     let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
     var completions: [(Result<ClipIndex, Error>) -> Void] = []
-    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in completions.append(finish) })
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in completions.append(finish) })
     let delayed = try #require(state.reserveSourceSelection())
     let newer = try #require(state.reserveSourceSelection())
     state.ingestDroppedURLs([b], selection: newer)
@@ -1217,9 +884,9 @@ struct TescamTests {
     #expect(state.sourceURLs == [b.standardizedFileURL])
     #expect(state.minDate == Date(timeIntervalSince1970: 200))
     #expect(state.eventSummaries.map(\.folderURL) == [b.standardizedFileURL])
-    #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [b.resolvingSymlinksInPath().path])
+    #expect(store.restoreBookmarks().urls.map { $0.resolvingSymlinksInPath().path } == [b.resolvingSymlinksInPath().path])
     #expect(!state.showError)
-    #expect(state.indexStatus == "Ready")
+    #expect(!state.isIndexing)
     let empty = try #require(state.reserveSourceSelection())
     state.ingestDroppedURLs([], selection: empty)
     #expect(state.showError)
@@ -1254,10 +921,7 @@ struct TescamTests {
         startSecurityScopedAccess: { url in active[url.path, default: 0] += 1; return true },
         stopSecurityScopedAccess: { url in active[url.path, default: 0] -= 1 })
       var completions: [(Result<ClipIndex, Error>) -> Void] = []
-      var progress: [(Int) -> Void] = []
-      let state = AppState(sourceStore: store, scanRunner: { _, _, update, finish in
-        progress.append(update); completions.append(finish)
-      })
+      let state = AppState(sourceStore: store, scanRunner: { _, finish in completions.append(finish) })
       state.indexSources([previous]); completions[0](.success(selectionIndex(previous, date: 50)))
       await drainSelectionCallbacks()
       state.indexSources([a]); state.indexSources([b])
@@ -1272,14 +936,13 @@ struct TescamTests {
       #expect(state.showError)
       #expect(state.errorMessage.contains("current timeline is unchanged"))
       state.showError = false
-      completions[1](.failure(ClipIndexError.noClipsFound)); progress[1](100)
+      completions[1](.failure(ClipIndexError.noClipsFound))
       await drainSelectionCallbacks()
       #expect(!state.showError)
       #expect(!state.isIndexing)
-      #expect(state.indexStatus == "Ready")
       #expect(state.sourceURLs == [previous.standardizedFileURL])
       #expect(state.minDate == Date(timeIntervalSince1970: 50))
-      #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [previous.resolvingSymlinksInPath().path])
+      #expect(store.restoreBookmarks().urls.map { $0.resolvingSymlinksInPath().path } == [previous.resolvingSymlinksInPath().path])
       #expect(active[previous.path] == 1)
       #expect(active[a.path] == 0)
       #expect(active[b.path] == 0)
@@ -1302,10 +965,7 @@ struct TescamTests {
     defer { defaults.removePersistentDomain(forName: suite) }
     let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
     var completions: [(Result<ClipIndex, Error>) -> Void] = []
-    var progress: [(Int) -> Void] = []
-    let state = AppState(sourceStore: store, scanRunner: { _, _, update, finish in
-      progress.append(update); completions.append(finish)
-    })
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in completions.append(finish) })
     state.indexSources([previous])
     completions[0](.success(selectionIndex(previous, date: 50)))
     await drainSelectionCallbacks()
@@ -1316,14 +976,13 @@ struct TescamTests {
     #expect(state.sourceURLs == [previous.standardizedFileURL])
     #expect(state.minDate == Date(timeIntervalSince1970: 50))
     state.showError = false
-    progress[1](99)
     completions[1](.success(selectionIndex(pending, date: 200)))
     await drainSelectionCallbacks()
     #expect(!state.showError)
-    #expect(state.indexStatus == "Ready")
+    #expect(!state.isIndexing)
     #expect(state.sourceURLs == [pending.standardizedFileURL])
     #expect(state.minDate == Date(timeIntervalSince1970: 200))
-    #expect(store.restoreBookmarkedURLs().map { $0.resolvingSymlinksInPath().path } == [pending.resolvingSymlinksInPath().path])
+    #expect(store.restoreBookmarks().urls.map { $0.resolvingSymlinksInPath().path } == [pending.resolvingSymlinksInPath().path])
     state.shutdownForTermination()
   }
 
@@ -1409,7 +1068,7 @@ struct TescamTests {
       bookmarkCreationOptions: [],
       bookmarkResolutionOptions: []
     )
-    let restored = readStore.restoreBookmarkedURLs()
+    let restored = readStore.restoreBookmarks().urls
 
     // macOS bookmark resolution returns the canonical /private/var path; the
     // input was the /var alias. Compare via resolvingSymlinksInPath so the
@@ -1454,7 +1113,7 @@ struct TescamTests {
       bookmarkCreationOptions: [],
       bookmarkResolutionOptions: []
     )
-    let restored = readStore.restoreBookmarkedURLs()
+    let restored = readStore.restoreBookmarks().urls
     #expect(restored.isEmpty)
 
     // Blob untouched because zero bookmarks survived — keep the bookmark
@@ -1515,40 +1174,11 @@ struct TescamTests {
     #expect(blobAfter == blobBefore)
   }
 
-  @Test func indexerScansRealFootageWhenSourceIsAvailable() async throws {
-    // Opt-in real-footage Swift sibling of the Python real-footage
-    // planner test (tests/test_integration.py::RealFootageIntegrationTests).
-    // Skipped (vacuous pass) unless TESCAM_REAL_FOOTAGE_SOURCE
-    // names a directory; CI never sets it.
-    //
-    // When fired, locks the real-footage indexing contract:
-    //   - ClipIndexer.index does not throw
-    //   - at least one clip set is found
-    //   - at least one camera is detected
-    //   - layoutProfile resolves to a concrete known camera layout
-    //   - totalDuration is positive
-    let env = ProcessInfo.processInfo.environment
-    let candidates: [URL] = {
-      var out: [URL] = []
-      if let raw = env["TESCAM_REAL_FOOTAGE_SOURCE"], !raw.isEmpty {
-        out.append(URL(fileURLWithPath: NSString(string: raw).expandingTildeInPath))
-      }
-      return out
-    }()
-
-    var source: URL?
-    var isDir: ObjCBool = false
-    for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir) && isDir.boolValue {
-      source = candidate
-      break
-    }
-    guard let source else {
-      // No real source configured. Vacuous pass — the planner-side
-      // Python test covers the same surface when configured.
-      return
-    }
-
-    let index = try await indexClipsOffMain(inputURLs: [source], duplicatePolicy: .mergeByTime)
+  // Counterpart of RealFootageIntegrationTests in tests/test_integration.py.
+  @Test(.enabled(if: RealFootage.source != nil, RealFootage.needsSource))
+  func indexerScansRealFootage() async throws {
+    let source = try #require(RealFootage.source)
+    let index = try await indexClipsOffMain(inputURLs: [source])
 
     #expect(index.sets.count >= 1, "real-footage source must produce at least one clip set")
     #expect(index.totalDuration > 0, "totalDuration must be positive on real footage")
@@ -1602,7 +1232,7 @@ struct TescamTests {
     try garbage.write(to: garbageURL)
 
     // Index — must not throw.
-    let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: .mergeByTime)
+    let index = try await indexClipsOffMain(inputURLs: [root.url])
 
     // All three timestamps survived (filename is the source of truth;
     // AVAsset failure does not drop the clip).
@@ -1629,7 +1259,7 @@ struct TescamTests {
     #expect(byTimestamp["2026-07-01_00-01-00"]?.unreadableCameras == [.back])
     #expect(byTimestamp["2026-07-01_00-02-00"]?.unreadableCameras == [.left_repeater])
     for clipSet in index.sets {
-      #expect(clipSet.hasUnreadableCameras, "corrupt clip \(clipSet.timestamp) must be flagged unreadable")
+      #expect(!clipSet.unreadableCameras.isEmpty, "corrupt clip \(clipSet.timestamp) must be flagged unreadable")
     }
   }
 
@@ -1697,21 +1327,26 @@ struct TescamTests {
     #expect(checked >= 1)
   }
 
-  @Test func currentMinuteRangeUsesCurrentClipBounds() async throws {
+  /// Three clips of 90 s with unrecorded time between them.
+  private func stateWithThreeClips() -> AppState {
     let state = AppState()
-    let date = Date(timeIntervalSince1970: 1_700_000_123)
-    state.clipSets = [
-      ClipSet(timestamp: "2023-11-14_22-15-23", date: date, duration: 43, files: [:])
-    ]
-    state.minDate = date
-    state.maxDate = date.addingTimeInterval(43)
+    let start = Date(timeIntervalSince1970: 1_700_000_123)
+    state.clipSets = (0..<3).map { index in
+      ClipSet(timestamp: "clip-\(index)", date: start.addingTimeInterval(Double(index) * 600), duration: 90, files: [:])
+    }
     state.rebuildTimelineForTesting()
-    state.currentIndex = 0
+    return state
+  }
+
+  @Test func theMinuteButtonSelectsTheWholeMinuteUnderThePlayhead() async throws {
+    let state = stateWithThreeClips()
+    // In the second clip, which starts at 90 s: neither its bounds nor the whole timeline.
+    state.currentSeconds = 130
 
     state.setCurrentMinuteRange()
 
-    #expect(abs(state.trimStartSeconds - 0) < 0.001)
-    #expect(abs(state.trimEndSeconds - 43) < 0.001)
+    #expect(abs(state.trimStartSeconds - 120) < 0.001)
+    #expect(abs(state.trimEndSeconds - 180) < 0.001)
   }
 
   @Test func playheadButtonsSetTrimBoundaries() async throws {
@@ -1735,26 +1370,17 @@ struct TescamTests {
     #expect(abs(state.trimEndSeconds - 90) < 0.001)
   }
 
-  @Test func testExportRangeClampsAroundCurrentMinute() async throws {
-    let state = AppState()
-    let start = Date(timeIntervalSince1970: 1_700_000_000)
-    let middle = start.addingTimeInterval(10 * 60 + 19)
-    let end = start.addingTimeInterval(20 * 60 + 41)
-    state.minDate = start
-    state.maxDate = end
-    state.currentIndex = 1
-    state.clipSets = [
-      ClipSet(timestamp: "a", date: start, duration: 60, files: [:]),
-      ClipSet(timestamp: "b", date: middle, duration: 60, files: [:]),
-      ClipSet(timestamp: "c", date: end, duration: 60, files: [:])
-    ]
-    state.rebuildTimelineForTesting()
-    state.currentSeconds = 60
+  @Test func aRangeAroundThePlayheadKeepsItsLengthAndStaysInsideTheTimeline() async throws {
+    let state = stateWithThreeClips()
+    state.currentSeconds = 130
+    state.setRangeAroundPlayhead(minutes: 2)
+    #expect(abs(state.trimStartSeconds - 70) < 0.001)
+    #expect(abs(state.trimEndSeconds - 190) < 0.001)
 
-    state.setTestExportRange(minutes: 3)
-
-    #expect(abs(state.trimStartSeconds - 0) < 0.001)
-    #expect(abs(state.trimEndSeconds - 180) < 0.001)
+    state.currentSeconds = 250
+    state.setRangeAroundPlayhead(minutes: 2)
+    #expect(abs(state.trimStartSeconds - 150) < 0.001)
+    #expect(abs(state.trimEndSeconds - 270) < 0.001)
   }
 
   @Test func timelinePlaybackSegmentMatchesLoadedClipWithinTolerance() async throws {
@@ -1785,20 +1411,6 @@ struct TescamTests {
     #expect(abs(coverage.globalSeconds(for: anchor.addingTimeInterval(70)) - 50) < 0.001)
   }
 
-  @Test func timelineCoverageMapCountsCompletedClipsByEndTime() async throws {
-    let anchor = Date(timeIntervalSince1970: 1_700_000_000)
-    let coverage = TimelineCoverageMap(sets: [
-      ClipSet(timestamp: "a", date: anchor, duration: 50, files: [:]),
-      ClipSet(timestamp: "b", date: anchor.addingTimeInterval(80), duration: 60, files: [:]),
-      ClipSet(timestamp: "c", date: anchor.addingTimeInterval(170), duration: 30, files: [:])
-    ])
-
-    #expect(coverage.completedClipCount(at: 49.9) == 0)
-    #expect(coverage.completedClipCount(at: 50) == 1)
-    #expect(coverage.completedClipCount(at: 109.9) == 1)
-    #expect(coverage.completedClipCount(at: 140) == 3)
-  }
-
   @Test func timelineCoverageMapPreservesOriginalIndicesForUnsortedSets() async throws {
     let anchor = Date(timeIntervalSince1970: 1_700_000_000)
     let sets = [
@@ -1821,12 +1433,14 @@ struct TescamTests {
     var store = TimelineStore()
 
     store.load(sets: sets, minDate: anchor, maxDate: anchor.addingTimeInterval(140))
-    store.setTrimRange(startSeconds: 52, endSeconds: 84, snapToMinute: true)
+    store.setTrimRange(startSeconds: 42, endSeconds: 84)
 
     #expect(abs(store.totalDuration - 110) < 0.001)
-    #expect(abs(store.trimStartSeconds - 0) < 0.001)
-    #expect(abs(store.trimEndSeconds - 110) < 0.001)
+    #expect(abs(store.trimStartSeconds - 42) < 0.001)
+    #expect(abs(store.trimEndSeconds - 84) < 0.001)
     #expect(store.selectedSetsForExport.map(\.timestamp) == ["a", "b"])
+    store.setTrimRange(startSeconds: 52, endSeconds: 84)
+    #expect(store.selectedSetsForExport.map(\.timestamp) == ["b"])
   }
 
   @Test func exportStoreResolvesNamesAndBuildsRequests() async throws {
@@ -1871,7 +1485,6 @@ struct TescamTests {
     #expect(first.lastPathComponent == "manual-export.mp4")
     #expect(second.lastPathComponent == "manual-export-2.mp4")
     #expect(request?.outputURL.lastPathComponent == "manual-export-2.mp4")
-    #expect(request?.useSixCam == true)
   }
 
   @Test func exportRequestPreservesOccupiedSavePanelFileURL() async throws {
@@ -1884,7 +1497,7 @@ struct TescamTests {
     let request = ExportStore().makeRequest(
       sets: [ClipSet(timestamp: "a", date: anchor, duration: 60, files: [:])],
       chosenURL: chosen,
-      preset: .editFriendlyProRes,
+      preset: .maxQualityHEVC,
       enabledCameras: [.front],
       trimStartSeconds: 0,
       trimEndSeconds: 60,
@@ -1898,26 +1511,6 @@ struct TescamTests {
     #expect(try Data(contentsOf: chosen) == original)
   }
 
-  @Test func exportDirectoryNamingAvoidsExistingFiles() async throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let state = AppState()
-    state.clipSets = [
-      ClipSet(timestamp: "a", date: Date(timeIntervalSince1970: 1_700_000_000), duration: 60, files: [:])
-    ]
-    state.selectedExportCameras = [.front]
-    state.layoutProfile = .hw3FourCam
-    state.rebuildTimelineForTesting()
-
-    let initial = state.resolvedExportURL(forTesting: root.url)
-    try Data().write(to: initial)
-
-    let resolved = state.resolvedExportURL(forTesting: root.url)
-
-    #expect(resolved.lastPathComponent == "\(initial.deletingPathExtension().lastPathComponent)-2.mp4")
-  }
-
   @Test func exportFileNamingAvoidsExistingFiles() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
@@ -1925,9 +1518,9 @@ struct TescamTests {
     let chosen = root.url.appendingPathComponent("manual-export.mp4")
     try Data().write(to: chosen)
 
-    let state = AppState()
-
-    let resolved = state.resolvedExportURL(forTesting: chosen)
+    let resolved = ExportStore().resolvedOutputURL(
+      chosenURL: chosen, preferredFilename: "suggested.mp4", preset: .maxQualityHEVC
+    )
 
     #expect(resolved.lastPathComponent == "manual-export-2.mp4")
   }
@@ -1961,7 +1554,7 @@ struct TescamTests {
       size: CGSize(width: 1280, height: 960)
     )
 
-    let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: .mergeByTime)
+    let index = try await indexClipsOffMain(inputURLs: [root.url])
 
     #expect(index.layoutProfile == .hw3FourCam)
     #expect(index.sets.count == 1)
@@ -1994,7 +1587,7 @@ struct TescamTests {
       )
     }
 
-    let index = try await indexClipsOffMain(inputURLs: [root.url], duplicatePolicy: .mergeByTime)
+    let index = try await indexClipsOffMain(inputURLs: [root.url])
 
     #expect(index.layoutProfile == .hw4SixCam)
     #expect(index.sets.count == 1)
@@ -2008,7 +1601,7 @@ struct TescamTests {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
 
-    let outputURL = root.url.appendingPathComponent("sample_export.mov")
+    let outputURL = root.url.appendingPathComponent("sample_export.mp4")
     let base = Date(timeIntervalSince1970: 1_775_650_200)
     let sets = [
       ClipSet(timestamp: "sample_1", date: base, duration: 1, files: [:]),
@@ -2017,8 +1610,7 @@ struct TescamTests {
     let request = ExportRequest(
       sets: sets,
       outputURL: outputURL,
-      useSixCam: false,
-      preset: .editFriendlyProRes,
+      preset: .maxQualityH264,
       enabledCameras: [.front, .back, .left_repeater, .right_repeater],
       trimStartSeconds: 0,
       trimEndSeconds: 2,
@@ -2028,7 +1620,7 @@ struct TescamTests {
       partialClipCount: 0
     )
 
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
 
     _ = await waitForTerminalExport(controller)
@@ -2036,12 +1628,17 @@ struct TescamTests {
     #expect(controller.currentJob?.phase == .completed)
     let size = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     #expect(size > 0)
+    // Nothing was recorded here, so the movie is black. That was known before it was
+    // rendered, and the plan names every camera.
+    for camera in Camera.hw3ClassicOrder {
+      #expect(controller.log.contains("\(camera.displayName) camera has no clip: black from 0:00.0 to 0:01.0."))
+    }
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
 
     // A different file arriving after selection must survive a completed render.
     try FileManager.default.removeItem(at: outputURL)
     let collision = Data("late composite".utf8)
-    let conflictingController = NativeExportController()
+    let conflictingController = NativeExportController.forTests()
     conflictingController.exportTestHook = { stage in
       if stage == "beforePublish" { try? collision.write(to: outputURL) }
     }
@@ -2051,7 +1648,7 @@ struct TescamTests {
     #expect(try Data(contentsOf: outputURL) == collision)
 
     // Cancellation before writer creation must not clean the chosen name.
-    let cancelledController = NativeExportController()
+    let cancelledController = NativeExportController.forTests()
     cancelledController.exportTestHook = { stage in
       if stage == "beforeWriter" {
         DispatchQueue.main.sync { cancelledController.cancelExport() }
@@ -2063,8 +1660,8 @@ struct TescamTests {
     #expect(cancelledController.currentJob?.failureReason == "Export cancelled. No partial video was saved.")
     #expect(try Data(contentsOf: outputURL) == collision)
 
-    // A writer failure must remove only its private staging output.
-    let failingController = NativeExportController()
+    // A failure before the first frame must remove only its private staging output.
+    let failingController = NativeExportController.forTests()
     failingController.exportTestHook = { stage in
       if stage == "afterWriter" {
         throw NSError(domain: "TescamTests", code: 1)
@@ -2077,7 +1674,7 @@ struct TescamTests {
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
 
     try FileManager.default.removeItem(at: outputURL)
-    let partialController = NativeExportController()
+    let partialController = NativeExportController.forTests()
     partialController.exportTestHook = { stage in
       if stage == "afterFirstFrame" {
         DispatchQueue.main.sync { partialController.cancelExport() }
@@ -2095,7 +1692,7 @@ struct TescamTests {
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
 
     // Cancellation during finalisation retains the fully rendered movie.
-    let flushController = NativeExportController()
+    let flushController = NativeExportController.forTests()
     flushController.exportTestHook = { stage in
       if stage == "beforePublish" {
         DispatchQueue.main.sync { flushController.cancelExport() }
@@ -2105,9 +1702,7 @@ struct TescamTests {
     #expect(await waitForTerminalExport(flushController))
     #expect(flushController.currentJob?.phase == .completed)
     #expect(flushController.currentJob?.canRevealOutput == true)
-    #expect(flushController.currentJob?.failureCategory == nil)
     #expect(flushController.currentJob?.failureReason == nil)
-    #expect(flushController.currentJob?.isCancelled == false)
     #expect(FileManager.default.fileExists(atPath: outputURL.path))
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
   }
@@ -2133,7 +1728,7 @@ struct TescamTests {
       try await makeVideo(at: url, duration: duration, size: tileSize, fill: try #require(fills[camera]))
     }
 
-    let outputURL = root.url.appendingPathComponent("hw3-grid.mov")
+    let outputURL = root.url.appendingPathComponent("hw3-grid.mp4")
     let request = ExportRequest(
       sets: [
         ClipSet(
@@ -2146,8 +1741,7 @@ struct TescamTests {
         )
       ],
       outputURL: outputURL,
-      useSixCam: false,
-      preset: .editFriendlyProRes,
+      preset: .maxQualityH264,
       enabledCameras: Set(fills.keys),
       trimStartSeconds: 0,
       trimEndSeconds: duration,
@@ -2157,7 +1751,7 @@ struct TescamTests {
       partialClipCount: 0
     )
 
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
     _ = await waitForTerminalExport(controller)
 
@@ -2173,52 +1767,8 @@ struct TescamTests {
     }
   }
 
-  @Test func nativeExportWritesOverlaySidecars() async throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let outputURL = root.url.appendingPathComponent("overlay_export.mov")
-    let base = Date(timeIntervalSince1970: 1_775_650_200)
-    let request = ExportRequest(
-      sets: [
-        ClipSet(timestamp: "sample_1", date: base, duration: 1, files: [:])
-      ],
-      outputURL: outputURL,
-      useSixCam: false,
-      preset: .editFriendlyProRes,
-      enabledCameras: [.front, .back, .left_repeater, .right_repeater],
-      overlayOptions: ExportOverlayOptions(
-        telemetryHUD: true,
-        routeMap: true,
-        privacyMask: true,
-        includeReport: true,
-        includeScreenshot: true
-      ),
-      trimStartSeconds: 0,
-      trimEndSeconds: 1,
-      trimStartDate: base,
-      trimEndDate: base.addingTimeInterval(1),
-      selectedRangeText: "overlay",
-      partialClipCount: 0
-    )
-
-    let controller = NativeExportController()
-    controller.export(request: request)
-
-    _ = await waitForTerminalExport(controller)
-
-    #expect(controller.currentJob?.phase == .completed)
-    let poster = outputURL.deletingPathExtension().appendingPathExtension("poster.png")
-    let report = outputURL.deletingPathExtension().appendingPathExtension("report.pdf")
-    #expect(FileManager.default.fileExists(atPath: poster.path))
-    #expect(FileManager.default.fileExists(atPath: report.path))
-    let posterSize = (try? poster.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-    let reportSize = (try? report.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-    #expect(posterSize > 0)
-    #expect(reportSize > 0)
-  }
-
-  @Test func nativeExportUsesTwoByThreeCanvasForHw4Composite() async throws {
+  @Test(.enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder."))
+  func nativeExportUsesTwoByThreeCanvasForHw4Composite() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
 
@@ -2239,7 +1789,7 @@ struct TescamTests {
       try await makeVideo(at: url, duration: duration, size: size)
     }
 
-    let outputURL = root.url.appendingPathComponent("hw4_export.mov")
+    let outputURL = root.url.appendingPathComponent("hw4_export.mp4")
     let request = ExportRequest(
       sets: [
         ClipSet(
@@ -2252,8 +1802,7 @@ struct TescamTests {
         )
       ],
       outputURL: outputURL,
-      useSixCam: true,
-      preset: .editFriendlyProRes,
+      preset: .maxQualityHEVC,
       enabledCameras: Set(files.keys),
       trimStartSeconds: 0,
       trimEndSeconds: duration,
@@ -2263,7 +1812,7 @@ struct TescamTests {
       partialClipCount: 0
     )
 
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
 
     _ = await waitForTerminalExport(controller)
@@ -2276,189 +1825,17 @@ struct TescamTests {
     #expect(Int(naturalSize.height.rounded()) == 2160)
   }
 
-  @Test func nativePassthroughExportWritesOriginalCameraTracks() async throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let timestamp = "2026-04-08_12-00-00"
-    let clipDate = try #require(teslaTimestampDate(timestamp))
-    let duration: Double = 1.0
-    let size = CGSize(width: 1920, height: 1080)
-    let files: [Camera: URL] = [
-      .front: root.url.appendingPathComponent("\(timestamp)-front.mov"),
-      .back: root.url.appendingPathComponent("\(timestamp)-rear.mov")
-    ]
-
-    for url in files.values {
-      try await makeVideo(at: url, duration: duration, size: size)
-    }
-
-    let outputURL = root.url.appendingPathComponent("original_tracks.mov")
-    let request = ExportRequest(
-      sets: [
-        ClipSet(
-          timestamp: timestamp,
-          date: clipDate,
-          duration: duration,
-          files: files,
-          cameraDurations: Dictionary(uniqueKeysWithValues: files.keys.map { ($0, duration) }),
-          naturalSizes: Dictionary(uniqueKeysWithValues: files.keys.map { ($0, size) })
-        )
-      ],
-      outputURL: outputURL,
-      useSixCam: false,
-      preset: .originalTracksMOV,
-      enabledCameras: Set(files.keys),
-      trimStartSeconds: 0,
-      trimEndSeconds: duration,
-      trimStartDate: clipDate,
-      trimEndDate: clipDate.addingTimeInterval(duration),
-      selectedRangeText: "passthrough",
-      partialClipCount: 0
-    )
-
-    let controller = NativeExportController()
-    controller.export(request: request)
-
-    _ = await waitForTerminalExport(controller)
-
-    #expect(controller.currentJob?.phase == .completed)
-    let outputSize = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-    #expect(outputSize > 0)
-
-    let asset = AVURLAsset(url: outputURL)
-    let tracks = try await asset.loadTracks(withMediaType: .video)
-    #expect(tracks.count == files.count)
-
-    try FileManager.default.removeItem(at: outputURL)
-    let collision = Data("late passthrough".utf8)
-    let conflictingController = NativeExportController()
-    conflictingController.exportTestHook = { stage in
-      if stage == "beforePublish" { try? collision.write(to: outputURL) }
-    }
-    conflictingController.export(request: request)
-    #expect(await waitForTerminalExport(conflictingController))
-    #expect(conflictingController.currentJob?.phase == .failed)
-    #expect(try Data(contentsOf: outputURL) == collision)
-  }
-
-  @Test func nativePassthroughExportsBriefRealFootageWhenOptedIn() async throws {
-    guard shouldRunRealFootageExport() else {
-      return
-    }
-    let source = try #require(realFootageSource())
+  @Test(.enabled(if: RealFootage.exportsAtScale, RealFootage.needsScaleExport))
+  func nativeExportRendersALargerRealFootageRange() async throws {
+    let source = try #require(RealFootage.source)
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
 
     let indexStarted = Date()
-    let index = try await indexClipsOffMain(inputURLs: [source], duplicatePolicy: .mergeByTime)
+    let index = try await indexClipsOffMain(inputURLs: [source])
     let indexElapsed = Date().timeIntervalSince(indexStarted)
     let expected: Set<Camera> = [.front, .back, .left_repeater, .right_repeater]
-    let selected = try #require(index.sets.first { expected.isSubset(of: Set($0.files.keys)) })
-    let duration = min(10.0, max(1.0, selected.duration))
-    let outputURL = root.url.appendingPathComponent("native-real-footage-original-tracks.mov")
-    let request = ExportRequest(
-      sets: [selected],
-      outputURL: outputURL,
-      useSixCam: false,
-      preset: .originalTracksMOV,
-      enabledCameras: expected,
-      trimStartSeconds: 0,
-      trimEndSeconds: duration,
-      trimStartDate: selected.date,
-      trimEndDate: selected.date.addingTimeInterval(duration),
-      selectedRangeText: "real-footage mux benchmark",
-      partialClipCount: 0
-    )
-
-    let controller = NativeExportController()
-    let exportStarted = Date()
-    controller.export(request: request)
-
-    _ = await waitForTerminalExport(controller, timeout: 90)
-    let exportElapsed = Date().timeIntervalSince(exportStarted)
-
-    #expect(controller.currentJob?.phase == .completed)
-    let size = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-    #expect(size > 0)
-
-    let asset = AVURLAsset(url: outputURL)
-    let tracks = try await asset.loadTracks(withMediaType: .video)
-    #expect(tracks.count == expected.count)
-    print(String(format: "NATIVE_REAL_FOOTAGE_MUX index=%.3fs export=%.3fs duration=%.3fs tracks=%d bytes=%d", indexElapsed, exportElapsed, duration, tracks.count, size))
-  }
-
-  @Test func nativePassthroughExportsMultipleRealClipSetsWhenOptedIn() async throws {
-    guard shouldRunRealFootageExport() else {
-      return
-    }
-    let source = try #require(realFootageSource())
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let indexStarted = Date()
-    let index = try await indexClipsOffMain(inputURLs: [source], duplicatePolicy: .mergeByTime)
-    let indexElapsed = Date().timeIntervalSince(indexStarted)
-    let expected: Set<Camera> = [.front, .back, .left_repeater, .right_repeater]
-    let selected = realFootageSets(from: index, expected: expected, limit: 3, maxGapSeconds: 90)
-
-    guard selected.count >= 2 else {
-      Issue.record("real-footage source did not contain consecutive complete camera sets")
-      return
-    }
-
-    let first = try #require(selected.first)
-    let last = try #require(selected.last)
-    let recordedDuration = selected.reduce(0.0) { $0 + max(0.1, $1.duration) }
-    let trimEndDate = last.date.addingTimeInterval(last.duration)
-    let outputURL = root.url.appendingPathComponent("native-real-footage-full-folder-slice.mov")
-    let request = ExportRequest(
-      sets: selected,
-      outputURL: outputURL,
-      useSixCam: false,
-      preset: .originalTracksMOV,
-      enabledCameras: expected,
-      trimStartSeconds: 0,
-      trimEndSeconds: trimEndDate.timeIntervalSince(first.date),
-      trimStartDate: first.date,
-      trimEndDate: trimEndDate,
-      selectedRangeText: "real-footage multi-set mux benchmark",
-      partialClipCount: 0
-    )
-
-    let controller = NativeExportController()
-    let exportStarted = Date()
-    controller.export(request: request)
-
-    _ = await waitForTerminalExport(controller, timeout: 120)
-    let exportElapsed = Date().timeIntervalSince(exportStarted)
-
-    #expect(controller.currentJob?.phase == .completed)
-    let size = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-    #expect(size > 0)
-
-    let asset = AVURLAsset(url: outputURL)
-    let tracks = try await asset.loadTracks(withMediaType: .video)
-    let outputDuration = CMTimeGetSeconds(try await asset.load(.duration))
-    #expect(tracks.count == expected.count)
-    #expect(outputDuration >= recordedDuration * 0.95)
-    #expect(outputDuration <= recordedDuration + 2.0)
-    print(String(format: "NATIVE_REAL_FOOTAGE_MULTI_MUX index=%.3fs export=%.3fs sets=%d recorded=%.3fs output=%.3fs tracks=%d bytes=%d", indexElapsed, exportElapsed, selected.count, recordedDuration, outputDuration, tracks.count, size))
-  }
-
-  @Test func nativePassthroughExportsLargerRealFootageRangeWhenOptedIn() async throws {
-    guard shouldRunRealFootageScaleExport() else {
-      return
-    }
-    let source = try #require(realFootageSource())
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-
-    let indexStarted = Date()
-    let index = try await indexClipsOffMain(inputURLs: [source], duplicatePolicy: .mergeByTime)
-    let indexElapsed = Date().timeIntervalSince(indexStarted)
-    let expected: Set<Camera> = [.front, .back, .left_repeater, .right_repeater]
-    let requestedSetCount = realFootageScaleSetLimit()
+    let requestedSetCount = RealFootage.scaleSetLimit
     let selected = realFootageSets(from: index, expected: expected, limit: requestedSetCount)
 
     guard selected.count >= min(6, requestedSetCount) else {
@@ -2470,26 +1847,25 @@ struct TescamTests {
     let last = try #require(selected.last)
     let recordedDuration = selected.reduce(0.0) { $0 + max(0.1, $1.duration) }
     let trimEndDate = last.date.addingTimeInterval(last.duration)
-    let outputURL = root.url.appendingPathComponent("native-real-footage-scale-original-tracks.mov")
+    let outputURL = root.url.appendingPathComponent("native-real-footage-scale.mp4")
     let request = ExportRequest(
       sets: selected,
       outputURL: outputURL,
-      useSixCam: false,
-      preset: .originalTracksMOV,
+      preset: .maxQualityHEVC,
       enabledCameras: expected,
       trimStartSeconds: 0,
       trimEndSeconds: trimEndDate.timeIntervalSince(first.date),
       trimStartDate: first.date,
       trimEndDate: trimEndDate,
-      selectedRangeText: "real-footage scale mux benchmark",
+      selectedRangeText: "real-footage scale benchmark",
       partialClipCount: 0
     )
 
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     let exportStarted = Date()
     controller.export(request: request)
 
-    _ = await waitForTerminalExport(controller, timeout: 300)
+    _ = await waitForTerminalExport(controller, timeout: 1800)
     let exportElapsed = Date().timeIntervalSince(exportStarted)
 
     #expect(controller.currentJob?.phase == .completed)
@@ -2499,22 +1875,20 @@ struct TescamTests {
     let asset = AVURLAsset(url: outputURL)
     let tracks = try await asset.loadTracks(withMediaType: .video)
     let outputDuration = CMTimeGetSeconds(try await asset.load(.duration))
-    #expect(tracks.count == expected.count)
+    #expect(tracks.count == 1)
     #expect(outputDuration >= recordedDuration * 0.95)
     #expect(outputDuration <= recordedDuration + Double(selected.count))
-    print(String(format: "NATIVE_REAL_FOOTAGE_SCALE_MUX index=%.3fs export=%.3fs sets=%d requested=%d recorded=%.3fs output=%.3fs tracks=%d bytes=%d", indexElapsed, exportElapsed, selected.count, requestedSetCount, recordedDuration, outputDuration, tracks.count, size))
+    print(String(format: "NATIVE_REAL_FOOTAGE_SCALE_EXPORT index=%.3fs export=%.3fs sets=%d requested=%d recorded=%.3fs output=%.3fs bytes=%d", indexElapsed, exportElapsed, selected.count, requestedSetCount, recordedDuration, outputDuration, size))
   }
 
-  @Test func nativeExportRendersBriefRealFootageHEVCWhenOptedIn() async throws {
-    guard shouldRunRealFootageExport() else {
-      return
-    }
-    let source = try #require(realFootageSource())
+  @Test(.enabled(if: RealFootage.exports, RealFootage.needsExport))
+  func nativeExportRendersBriefRealFootageHEVC() async throws {
+    let source = try #require(RealFootage.source)
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
 
     let indexStarted = Date()
-    let index = try await indexClipsOffMain(inputURLs: [source], duplicatePolicy: .mergeByTime)
+    let index = try await indexClipsOffMain(inputURLs: [source])
     let indexElapsed = Date().timeIntervalSince(indexStarted)
     let expected: Set<Camera> = [.front, .back, .left_repeater, .right_repeater]
     let selected = try #require(index.sets.first { expected.isSubset(of: Set($0.files.keys)) })
@@ -2523,8 +1897,7 @@ struct TescamTests {
     let request = ExportRequest(
       sets: [selected],
       outputURL: outputURL,
-      useSixCam: false,
-      preset: .fastHEVC,
+      preset: .maxQualityHEVC,
       enabledCameras: expected,
       trimStartSeconds: 0,
       trimEndSeconds: duration,
@@ -2534,7 +1907,7 @@ struct TescamTests {
       partialClipCount: 0
     )
 
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     let exportStarted = Date()
     controller.export(request: request)
 
@@ -2553,68 +1926,13 @@ struct TescamTests {
     print(String(format: "NATIVE_REAL_FOOTAGE_EXPORT index=%.3fs export=%.3fs duration=%.3fs bytes=%d", indexElapsed, exportElapsed, duration, size))
   }
 
-  private func shouldRunRealFootageExport() -> Bool {
-    let env = ProcessInfo.processInfo.environment
-    let marker = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent(".cache/tmp/run-native-real-footage-export")
-    return env["TESCAM_REAL_FOOTAGE_NATIVE_EXPORT"] == "1"
-      || FileManager.default.fileExists(atPath: marker.path)
-  }
-
-  private func shouldRunRealFootageScaleExport() -> Bool {
-    let env = ProcessInfo.processInfo.environment
-    return env["TESCAM_REAL_FOOTAGE_SCALE_EXPORT"] == "1"
-      || FileManager.default.fileExists(atPath: realFootageScaleMarkerURL().path)
-  }
-
-  private func realFootageScaleSetLimit() -> Int {
-    let raw = ProcessInfo.processInfo.environment["TESCAM_REAL_FOOTAGE_SCALE_SET_LIMIT"] ?? ""
-    let markerRaw = (try? String(contentsOf: realFootageScaleMarkerURL(), encoding: .utf8))
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-    let parsed = Int(raw) ?? Int(markerRaw) ?? 12
-    return min(max(parsed, 6), 60)
-  }
-
-  private func realFootageScaleMarkerURL() -> URL {
-    URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent(".cache/tmp/run-native-real-footage-scale-export")
-  }
-
   private func realFootageSets(
     from index: ClipIndex,
     expected: Set<Camera>,
-    limit: Int,
-    maxGapSeconds: TimeInterval? = nil
+    limit: Int
   ) -> [ClipSet] {
-    var selected: [ClipSet] = []
-    for set in index.sets where expected.isSubset(of: Set(set.files.keys)) {
-      if let maxGapSeconds, let previous = selected.last, set.date.timeIntervalSince(previous.date) > maxGapSeconds {
-        selected = [set]
-      } else {
-        selected.append(set)
-      }
-      if selected.count == limit {
-        break
-      }
-    }
-    return selected
+    Array(index.sets.filter { expected.isSubset(of: Set($0.files.keys)) }.prefix(limit))
   }
-
-  private func realFootageSource() -> URL? {
-    let env = ProcessInfo.processInfo.environment
-    var candidates: [URL] = []
-    if let raw = env["TESCAM_REAL_FOOTAGE_SOURCE"], !raw.isEmpty {
-      candidates.append(URL(fileURLWithPath: NSString(string: raw).expandingTildeInPath))
-    }
-
-    var isDir: ObjCBool = false
-    return candidates.first { FileManager.default.fileExists(atPath: $0.path, isDirectory: &isDir) && isDir.boolValue }
-  }
-
 }
 
 #if os(macOS)
@@ -2672,6 +1990,34 @@ private func snapshotHasVisibleContent(_ bitmap: NSBitmapImageRep) -> Bool {
 }
 #endif
 
+/// What the computer that runs the tests has. A test that needs more is shown as skipped.
+enum TestHardware {
+  static let hasMetal = MTLCreateSystemDefaultDevice() != nil
+  static let needsMetal: Comment = "This computer has no Metal device."
+}
+
+/// Real recordings are private, so nothing reads them unless a run names the folder.
+/// The switches are described in docs/development/runbook.md.
+enum RealFootage {
+  static let needsSource: Comment = "Set TESCAM_REAL_FOOTAGE_SOURCE to a folder of recordings."
+  static let needsExport: Comment = "Set TESCAM_REAL_FOOTAGE_SOURCE and TESCAM_REAL_FOOTAGE_NATIVE_EXPORT=1."
+  static let needsScaleExport: Comment = "Set TESCAM_REAL_FOOTAGE_SOURCE and TESCAM_REAL_FOOTAGE_SCALE_EXPORT=1."
+
+  private static func setting(_ name: String) -> String {
+    ProcessInfo.processInfo.environment[name] ?? ""
+  }
+
+  static var source: URL? {
+    let path = NSString(string: setting("TESCAM_REAL_FOOTAGE_SOURCE")).expandingTildeInPath
+    var isFolder: ObjCBool = false
+    guard !path.isEmpty, FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { return nil }
+    return URL(fileURLWithPath: path)
+  }
+  static var exports: Bool { source != nil && setting("TESCAM_REAL_FOOTAGE_NATIVE_EXPORT") == "1" }
+  static var exportsAtScale: Bool { source != nil && setting("TESCAM_REAL_FOOTAGE_SCALE_EXPORT") == "1" }
+  static var scaleSetLimit: Int { min(max(Int(setting("TESCAM_REAL_FOOTAGE_SCALE_SET_LIMIT")) ?? 12, 6), 60) }
+}
+
 struct TemporaryDirectory {
   let url: URL
 
@@ -2702,14 +2048,11 @@ private struct StubExportPreflightFileAccess: ExportPreflightFileAccess {
 
 private func exportRequestForPlan(
   preset: ExportPreset = .maxQualityHEVC,
-  useSixCam: Bool = false,
   enabledCameras: Set<Camera> = [.front],
   files: [Camera: URL] = [.front: URL(fileURLWithPath: "/tmp/front.mov")],
   naturalSizes: [Camera: CGSize] = [.front: CGSize(width: 1920, height: 1080)],
   trimStart: Date = Date(timeIntervalSince1970: 100),
-  trimEnd: Date = Date(timeIntervalSince1970: 102),
-  cameraTrack: CameraTrack = .empty,
-  isPreviewSample: Bool = false
+  trimEnd: Date = Date(timeIntervalSince1970: 102)
 ) -> ExportRequest {
   ExportRequest(
     sets: [
@@ -2723,7 +2066,6 @@ private func exportRequestForPlan(
       )
     ],
     outputURL: URL(fileURLWithPath: "/tmp/export.\(preset.defaultExtension)"),
-    useSixCam: useSixCam,
     preset: preset,
     enabledCameras: enabledCameras,
     trimStartSeconds: 0,
@@ -2731,9 +2073,7 @@ private func exportRequestForPlan(
     trimStartDate: trimStart,
     trimEndDate: trimEnd,
     selectedRangeText: "sample",
-    partialClipCount: 0,
-    cameraTrack: cameraTrack,
-    isPreviewSample: isPreviewSample
+    partialClipCount: 0
   )
 }
 
@@ -2792,19 +2132,33 @@ private func firstFrameLumaByCamera(
   })
 }
 
-func makeVideo(at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil) async throws {
+/// Draws over a filled BGRA picture: frame number, first row, bytes in a row.
+typealias TestPicturePainter = @Sendable (_ frame: Int, _ pixels: UnsafeMutableRawPointer, _ bytesPerRow: Int) -> Void
+
+func makeVideo(
+  at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil,
+  framesPerSecond: Int = 10, everyFrameIsKey: Bool = false, paint: TestPicturePainter? = nil
+) async throws {
   try await Task.detached(priority: .userInitiated) {
-    try makeVideoImpl(at: url, duration: duration, size: size, fill: fill)
+    try makeVideoImpl(
+      at: url, duration: duration, size: size, fill: fill,
+      fps: framesPerSecond, everyFrameIsKey: everyFrameIsKey, paint: paint
+    )
   }.value
 }
 
-private func makeVideoImpl(at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil) throws {
+private func makeVideoImpl(
+  at url: URL, duration: Double, size: CGSize, fill: UInt8?, fps: Int, everyFrameIsKey: Bool, paint: TestPicturePainter?
+) throws {
   let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-  let settings: [String: Any] = [
+  var settings: [String: Any] = [
     AVVideoCodecKey: AVVideoCodecType.h264,
     AVVideoWidthKey: Int(size.width),
     AVVideoHeightKey: Int(size.height)
   ]
+  if everyFrameIsKey {
+    settings[AVVideoCompressionPropertiesKey] = [AVVideoMaxKeyFrameIntervalKey: 1, AVVideoAllowFrameReorderingKey: false] as [String: Any]
+  }
   let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
   input.expectsMediaDataInRealTime = false
   let adaptor = AVAssetWriterInputPixelBufferAdaptor(
@@ -2823,7 +2177,6 @@ private func makeVideoImpl(at url: URL, duration: Double, size: CGSize, fill: UI
   writer.startWriting()
   writer.startSession(atSourceTime: .zero)
 
-  let fps = 10
   let frameCount = max(1, Int(duration * Double(fps)))
   for frameIndex in 0..<frameCount {
     while !input.isReadyForMoreMediaData {
@@ -2850,6 +2203,7 @@ private func makeVideoImpl(at url: URL, duration: Double, size: CGSize, fill: UI
     CVPixelBufferLockBaseAddress(pixelBuffer, [])
     if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
       memset(base, Int32(fill ?? UInt8(frameIndex % 255)), CVPixelBufferGetDataSize(pixelBuffer))
+      paint?(frameIndex, base, CVPixelBufferGetBytesPerRow(pixelBuffer))
     }
     CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
 
@@ -2860,6 +2214,8 @@ private func makeVideoImpl(at url: URL, duration: Double, size: CGSize, fill: UI
   }
 
   input.markAsFinished()
+  // The last picture lasts as long as the others.
+  writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frameCount), timescale: CMTimeScale(fps)))
   let group = DispatchGroup()
   group.enter()
   writer.finishWriting {
@@ -2885,7 +2241,7 @@ func makeMp4WithTeslaSei(metadata: SeiMetadata) -> Data {
   return data
 }
 
-private func makeTeslaSeiNal(metadata: SeiMetadata) -> Data {
+func makeTeslaSeiNal(metadata: SeiMetadata) -> Data {
   var payload = Data()
   appendProtoVarint(field: 1, value: UInt64(metadata.version), to: &payload)
   appendProtoVarint(field: 2, value: UInt64(metadata.gearState.rawValue), to: &payload)
@@ -2993,10 +2349,9 @@ func waitForTerminalExport(
 
 @MainActor
 private func indexClipsOffMain(
-  inputURLs: [URL],
-  duplicatePolicy: DuplicateClipPolicy = .mergeByTime
+  inputURLs: [URL]
 ) async throws -> ClipIndex {
   try await Task.detached(priority: .userInitiated) {
-    try ClipIndexer.index(inputURLs: inputURLs, duplicatePolicy: duplicatePolicy) { _ in }
+    try ClipIndexer.index(inputURLs: inputURLs)
   }.value
 }

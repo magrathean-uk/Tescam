@@ -2,7 +2,6 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
-import Metal
 import Testing
 @testable import Tescam
 
@@ -175,12 +174,12 @@ struct ExportOrientationColourTests {
       cameraDurations: files.mapValues { _ in 2 }, naturalSizes: shown
     )
     let request = ExportRequest(
-      sets: [clip], outputURL: output, useSixCam: files.count > 4, preset: .editFriendlyProRes,
+      sets: [clip], outputURL: output, preset: .maxQualityH264,
       enabledCameras: Set(files.keys), trimStartSeconds: 0, trimEndSeconds: 1,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
       selectedRangeText: "synthetic", partialClipCount: 0
     )
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = forceCPU
     controller.export(request: request)
     _ = await waitForTerminalExport(controller)
@@ -227,10 +226,10 @@ struct ExportOrientationColourTests {
       files[camera] = try Self.makeMarksClip(variant, in: dir.url)
       shown[camera] = variant.shown
     }
-    let output = dir.url.appendingPathComponent("out.mov")
+    let output = dir.url.appendingPathComponent("out.mp4")
     let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
     // The path that was asked for is the one that composed the frames.
-    #expect(controller.log.contains(forceCPU ? "metal_frames=0" : "cpu_frames=0"), "composite path", sourceLocation: sourceLocation)
+    #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path", sourceLocation: sourceLocation)
     let frame = try firstFrame(of: output)
     for (camera, name) in assignments {
       let variant = try #require(Self.variants[name])
@@ -275,9 +274,8 @@ struct ExportOrientationColourTests {
     (.right, "rot90"), (.left_pillar, "anamorphic"), (.right_pillar, "rot90-mirror"),
   ]
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func metalExportShowsRotatedMirroredAndAnamorphicClipsUpright() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
     try await assertCells(Self.sixUpright, forceCPU: false)
   }
 
@@ -286,9 +284,8 @@ struct ExportOrientationColourTests {
     try await assertCells(Self.sixUpright, forceCPU: true)
   }
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func metalExportFitsPortraitAndLandscapePicturesIntoOneGrid() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
     try await assertCells(Self.sixMixed, forceCPU: false)
   }
 
@@ -320,7 +317,7 @@ struct ExportOrientationColourTests {
       let reader = try AVAssetReader(asset: asset)
       let output = PreviewOrientation.makeReaderOutput(
         track: track, settings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
-      )
+      ).output
       reader.add(output)
       #expect(reader.startReading())
       let sample = try #require(output.copyNextSampleBuffer(), "\(name) has a frame")
@@ -347,7 +344,7 @@ struct ExportOrientationColourTests {
   /// What the export promises (docs/architecture/domain-contract.md, "Orientation and colour"):
   /// limited-range BT.709 SDR, fully tagged; every source converts to it from its own tags and
   /// untagged sources are taken as BT.709. Values are read back as BGRA, within rounding of the
-  /// 4:2:0 / 4:2:2 conversion.
+  /// 4:2:0 conversion.
   private func assertColour(forceCPU: Bool) async throws {
     let dir = try TemporaryDirectory.make()
     defer { try? dir.remove() }
@@ -361,8 +358,9 @@ struct ExportOrientationColourTests {
       files[camera] = try Self.makePatchClip(named: name, matrix: matrix, fullRange: full, in: dir.url)
       shown[camera] = CGSize(width: 160, height: 180)
     }
-    let output = dir.url.appendingPathComponent("out.mov")
-    let (plan, _) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
+    let output = dir.url.appendingPathComponent("out.mp4")
+    let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
+    #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path")
 
     let keys = try await formatDescriptionKeys(of: output)
     #expect(keys.primaries == kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String)
@@ -382,9 +380,8 @@ struct ExportOrientationColourTests {
     }
   }
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func metalExportConvertsEverySourceMatrixAndRangeToTaggedRec709() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
     try await assertColour(forceCPU: false)
   }
 
@@ -432,7 +429,8 @@ struct PresentationSizeTests {
 }
 
 /// Export never minifies a source (#37): tiles are sized from the largest source, so the
-/// native compositor only ever draws at scale 1 or larger and needs no reduction filter.
+/// native compositor draws at scale 1 or larger. Only a canvas above the encoder's limit
+/// is scaled down as a whole.
 struct ExportTileScaleTests {
   private func clip(_ sizes: [Camera: CGSize]) -> ClipSet {
     ClipSet(
@@ -442,11 +440,11 @@ struct ExportTileScaleTests {
     )
   }
 
-  private func plan(_ sizes: [Camera: CGSize], sixCam: Bool) throws -> ExportPlan {
+  private func plan(_ sizes: [Camera: CGSize]) throws -> ExportPlan {
     let base = Date(timeIntervalSince1970: 0)
     return try ExportPlan(request: ExportRequest(
-      sets: [clip(sizes)], outputURL: URL(fileURLWithPath: "/tmp/never-written.mov"), useSixCam: sixCam,
-      preset: .editFriendlyProRes, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
+      sets: [clip(sizes)], outputURL: URL(fileURLWithPath: "/tmp/never-written.mp4"),
+      preset: .maxQualityHEVC, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(1), selectedRangeText: "synthetic", partialClipCount: 0
     ))
   }
@@ -454,10 +452,11 @@ struct ExportTileScaleTests {
   @Test func everyCellIsAtLeastAsLargeAsEverySourceItShows() throws {
     let mixed: [Camera: CGSize] = [
       .front: CGSize(width: 1448, height: 938), .back: CGSize(width: 1280, height: 960),
-      .left: CGSize(width: 2896, height: 1876), .right: CGSize(width: 960, height: 720),
+      .left: CGSize(width: 1920, height: 1440), .right: CGSize(width: 960, height: 720),
       .left_pillar: CGSize(width: 1280, height: 960), .right_pillar: CGSize(width: 640, height: 480),
     ]
-    let layout = try plan(mixed, sixCam: true)
+    let layout = try plan(mixed)
+    #expect(max(layout.canvasSize.width, layout.canvasSize.height) < 8192)
     for (camera, size) in mixed {
       let cell = try #require(layout.boundsByCamera[camera])
       let fit = min(cell.width / size.width, cell.height / size.height)
@@ -470,7 +469,7 @@ struct ExportTileScaleTests {
       .front: CGSize(width: 1448, height: 938), .back: CGSize(width: 1280, height: 960),
       .left_repeater: CGSize(width: 1280, height: 960), .right_repeater: CGSize(width: 1280, height: 960),
     ]
-    let layout = try plan(sizes, sixCam: false)
+    let layout = try plan(sizes)
     for (camera, size) in sizes {
       let cell = try #require(layout.boundsByCamera[camera])
       #expect(min(cell.width / size.width, cell.height / size.height) >= 1.0 - 1e-9, "\(camera)")

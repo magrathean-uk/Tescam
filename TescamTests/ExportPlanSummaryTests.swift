@@ -39,7 +39,6 @@ struct ExportPlanSummaryTests {
 
   private struct Built {
     let plan: ExportPlan
-    let coverage: ClockCoverage
   }
 
   private func build(
@@ -56,7 +55,6 @@ struct ExportPlanSummaryTests {
     let request = ExportRequest(
       sets: sets,
       outputURL: URL(fileURLWithPath: "/tmp/plan.\(preset.defaultExtension)"),
-      useSixCam: detected.count > 4,
       preset: preset,
       enabledCameras: selected,
       overlayOptions: overlay,
@@ -69,7 +67,7 @@ struct ExportPlanSummaryTests {
       evidenceFiles: evidence,
       evidenceTelemetry: evidenceTelemetry
     )
-    return Built(plan: try ExportPlan(request: request), coverage: ClockCoverage(sets: sets))
+    return Built(plan: try ExportPlan(request: request))
   }
 
   private func summary(
@@ -79,7 +77,6 @@ struct ExportPlanSummaryTests {
   ) -> ExportPlanSummary {
     ExportPlanSummary.make(
       plan: built.plan,
-      coverage: built.coverage,
       timeZone: utc,
       codecLabel: codec,
       environment: environment
@@ -244,7 +241,7 @@ struct ExportPlanSummaryTests {
     let plan = summary(overlapping)
     let notice = try #require(plan.notices.first { $0.kind == .clockGoesBack })
     #expect(notice.severity == .warning)
-    #expect(notice.message.contains("The clock goes back 20 s at 1:00.0 in the movie."))
+    #expect(notice.message.contains("The clock goes back 20 s at 1:00.0 in the video."))
     #expect(value(plan, "Footage")?.contains("2 min of footage · 1 min 40 s on the clock") == true)
     let preflight = ExportPreflight(fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: .max))
     #expect(preflight.summary(for: overlapping.plan).warnings.contains { $0.message.contains("goes back 20 s") })
@@ -357,12 +354,6 @@ struct ExportPlanSummaryTests {
     let hashesOnly = summary(try build(sets: [clipSet(four)], evidence: true))
     #expect(value(hashesOnly, "Evidence files")?.contains("without route or driving data") == true)
     #expect(value(hashesOnly, "Evidence files")?.contains("UTC+00:00") == true)
-
-    var privacy = ExportOverlayOptions()
-    privacy.privacyMask = true
-    let masked = summary(try build(sets: [clipSet(four)], overlay: privacy, evidence: true, evidenceTelemetry: true))
-    #expect(value(masked, "Telemetry") == "Not engraved: privacy mode is on.")
-    #expect(value(masked, "Evidence files")?.contains("no telemetry CSV or GPX") == true)
   }
 
   @Test func telemetryPlacementIsTheIndicativeBoundsFromTheTopLeft() {
@@ -396,7 +387,7 @@ struct ExportPlanSummaryTests {
 
     let key = ExportPlanKey(
       clipSetsRevision: 1, trimStartSeconds: 0, trimEndSeconds: 30, cameras: Set(four),
-      preset: .maxQualityHEVC, overlay: ExportOverlayOptions(), evidence: false, layout: .auto, hasCameraTrack: false
+      preset: .maxQualityHEVC, overlay: ExportOverlayOptions(), evidence: false
     )
     var moved = key
     moved.trimEndSeconds = 20

@@ -15,7 +15,7 @@ final class TescamUITestsLaunchTests: XCTestCase {
     app.launchEnvironment["TESCAM_UI_TEST_MODE"] = "blank"
     app.launch()
 
-    XCTAssertTrue(app.buttons["Choose Folder"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
 
     let attachment = XCTAttachment(screenshot: app.screenshot())
     attachment.name = "Tescam Onboarding"

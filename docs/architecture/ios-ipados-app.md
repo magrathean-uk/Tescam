@@ -32,7 +32,8 @@ size of the picture each one leaves, not by size class or orientation. It uses t
 whole camera grid, so opening one camera refits the picture but never swaps the arrangement, and it
 leaves the keyboard out, so the workspace keeps its shape while a time is typed.
 
-- **Stacked**: the system navigation bar carries the title and a cameras · duration subtitle.
+- **Stacked**: the system navigation bar carries the name of the open folder (or Demo) and a
+  cameras · duration subtitle.
   Below it the player card (sized to the picture) and the transport row stay put, and a grouped
   `Form` scrolls under them: Timeline → Export range → Cameras → Export. **Export video** and the
   line that sums up the plan sit in a system bottom bar above the home indicator via
@@ -51,15 +52,51 @@ edited survive a change of window size.
 - **Typing a time**: the player and the Export bar step aside in the stacked arrangement, and every
   pinned control does on a phone held sideways. The row being typed in scrolls into view, and
   **Done** above the keyboard brings everything back.
+- **Speed** is a menu with all six speeds beside the transport.
 - **Events** open in a sheet. They become a sidebar only in a window so wide that the picture beside
   it is still at least 700 points wide, which no iPad screen reaches in landscape.
 - **Notices** about a partial restore or a running scan are the first section of the form, and are
   repeated between the bars in full screen.
 
+When the app leaves the foreground, `AppState.leaveForeground()` ends a drag that is under way and
+saves the range, the playhead, the cameras that are off, the codec and the telemetry switch. iOS may
+end the app in the background; the next launch brings them back once the same folders have opened.
+Positions are stored as a clip and a time inside it. A position whose clip is gone is dropped, and
+the whole recording is selected. A folder that the user chooses starts with the whole recording and
+all cameras; the codec and the telemetry switch stay as they are on screen.
+
 The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorkspaceMetrics` /
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
 screen were **deleted**. Do not reintroduce a horizontally-scrolling control row: it pushed the
 Export button off-screen and left dead space.
+
+## Timeline and range
+
+Both platforms use the same views (`TimelinePanel`, `RangePresets`, `TrimTimeField` in
+`ContentView.swift`); only their measures differ.
+
+- The **lane above the track** belongs to the playhead. The ends of the selection are dragged on the
+  track itself and can be grabbed up to 32 points outside the selection (16 on the Mac). A tap on the
+  track moves the playhead.
+- The track shows events as dots, clock jumps as notched lines and each change of day as a thin line.
+  Under it are **recorded clock times**, with the date where the footage has several days. Positions
+  counted from the start are in the In and Out fields and beside the playhead.
+- A drag **slows down** as the pointer moves away from the track: half speed from 40 points, a quarter
+  from 90, a tenth from 140. The label above the track gives the clock time, the position and the length.
+- Recordings longer than 20 seconds have a **zoom** slider, down to ten seconds across the track. A bar
+  beside it shows and moves the part on the track, which also follows the playhead.
+- The range buttons select the whole timeline, the minute at the playhead, or 5 or 15 minutes around it.
+- **In and Out** accept a position from the start (`0:12`, `1:05:30`) or the recorded date and time
+  (`2026-12-23 14:32:00`). Hours, minutes and seconds without a date are a position, unless they lie past
+  the end of the timeline and were recorded on exactly one day. A time without footage is refused, and
+  the message names the next recording.
+- `TrimTimeEntry`, owned by `AppState`, holds what is typed. Every export applies it first and stops if it
+  is refused, so the range on screen is the range exported.
+- **Recorded**, the clock beside the picture, opens a date and time picker that moves the playhead. Where
+  nothing was recorded it goes to the next recording and says so.
+
+Playback time reaches only the small views that show it. Do not observe `PlaybackUIState` in the form or
+the Mac dock: each tick would build all controls again.
 
 ## Safe area / Dynamic Island
 
@@ -91,8 +128,16 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
   footage have a dark backing of their own, and so has **All cameras**, so both stay readable over
   bright frames.
 - Export progress and its result are one system sheet (`exportStatusSheet`) on both platforms. It
-  cannot be swiped away; its own buttons close it. On iPhone and iPad **Stop Export** stands below
+  cannot be swiped away; its own buttons close it. The result starts with a picture from the video, its
+  name, length, size and recorded time. On iPhone and iPad **Stop Export** stands below
   the progress and asks once before it stops.
+- An export needs the app on screen: iOS allows no GPU work in the background. When the app leaves
+  the screen, `stopForBackground` asks for background time and ends the export through the same path
+  as a stop, so the footage rendered so far is kept as a partial movie. The sheet says this while the
+  export runs, and the result gives the reason. Evidence files of a finished movie go on in that time.
+- A movie waits in `tmp/tescam_export` until Files has confirmed its copy and the result is closed,
+  or until **Delete Video**. Finished movies of an earlier launch are offered again.
+- The plan is worked out again when the app comes back on screen, so space freed in Settings counts.
 - The line under **Export video** says in words what blocks the export or what it warns about, and
   otherwise sums up the movie. It opens the whole plan in a sheet, and it stays, dimmed, while a new
   plan is worked out, so the button does not move.
@@ -112,21 +157,35 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
 
 Every tile carries its camera's name. On a tile under 200 points wide it is the name alone, small,
 with a crossed-out camera when the export leaves that camera out. The names fade out during playback
-and return on pause.
+and return on pause. The camera switches use the same full names; only the dense Mac dock shortens
+them.
+
+An opened camera has **Save picture…**. It writes the frame that is on screen as a PNG at its full
+recorded size, with the recorded time and the camera in the name, to a place the user chooses.
 
 The Demo has no footage: its tiles are placeholders, in the same grid, with the same names, and they
 open in the same way.
 
 ## Export controls + HUD
 
-- Manual export controls are preserved on iOS: the codec picker binds `state.exportPreset`
-  (`setExportPreset`), and the **Engrave telemetry** switch binds `exportOverlayOptions.telemetryHUD`
+- Manual export controls are preserved on iOS: the codec picker binds `state.exportPreset`,
+  and the **Engrave telemetry** switch binds `exportOverlayOptions.telemetryHUD`
   (default off). `Tescam/NativeExportController.swift` is the current export implementation and
   `docs/architecture/domain-contract.md` owns the shared preset contract.
 - **Export HUD flip fix:** the engraved telemetry HUD text rendered upside-down only on iOS.
-  `ExportOverlayDrawing.drawText` had an iOS-only branch that flipped the CoreText coordinate system
+  The text drawing had an iOS-only branch that flipped the CoreText coordinate system
   (`translateBy(y: canvasHeight)` + `scaleBy(1,-1)`). The pixel-buffer context is already y-up: the
   same space as the panel fill and the macOS AppKit path: so the flip was removed.
+
+- **Results:** a finished movie stays in temporary storage, and every one of this launch has a row in
+  the Export section with its recorded time, its size and whether Files has confirmed a copy. A tap
+  opens it again to save or share it, a swipe deletes it. A failed export offers **Try Again**, which
+  runs the same export once more. A later cancelled share does not undo a
+  confirmed copy.
+- **Copy Original Clips…** (on both platforms) copies the unchanged files of the selected range, from
+  every camera, with the `event.json` beside them, into a new folder at a place the user chooses.
+  Every copy is compared with the SHA-256 hash of its recording before it gets its name, no existing
+  file is replaced, and files that could not be copied are named.
 
 ## Orientation
 

@@ -19,7 +19,6 @@ from .process_tools import LimitedProcessTimeout, executable_regular_file, run_l
 from .scanner import printable
 
 DEFAULT_DURATION_SECONDS = 60.0
-DEFAULT_FPS = 36.027
 DEFAULT_FFPROBE_TIMEOUT_SECONDS = 20.0
 DEFAULT_TOOL_QUERY_TIMEOUT_SECONDS = 15.0
 # Decoding a whole clip takes far longer than reading its header.
@@ -145,10 +144,6 @@ class MediaProbe:
 
     def dimensions(self, ffprobe: Path, media_path: Path) -> Optional[Dimensions]:
         return _dimensions_of(self._metadata(ffprobe, media_path))
-
-    def fps(self, ffprobe: Path, media_path: Path) -> float:
-        fps = self.fps_metadata(ffprobe, media_path)
-        return fps if fps is not None else DEFAULT_FPS
 
     def fps_metadata(self, ffprobe: Path, media_path: Path) -> Optional[float]:
         return _fps_of(self._metadata(ffprobe, media_path))
@@ -692,15 +687,6 @@ def _parse_seconds(value: object) -> Optional[float]:
         return None
 
 
-def probe_fps_metadata(
-    ffprobe: Path,
-    media_path: Path,
-    timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
-) -> Optional[float]:
-    """The first video stream's declared rate, or ``None`` when it has none."""
-    return _fps_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
-
-
 def _fps_of(payload: Dict[str, Any]) -> Optional[float]:
     stream = _video_stream(payload)
     for key in ("avg_frame_rate", "r_frame_rate"):
@@ -709,15 +695,6 @@ def _fps_of(payload: Dict[str, Any]) -> Optional[float]:
         if fps is not None and fps > 0:
             return fps
     return None
-
-
-def probe_fps(
-    ffprobe: Path,
-    media_path: Path,
-    timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
-) -> float:
-    fps = probe_fps_metadata(ffprobe, media_path, timeout_seconds=timeout_seconds)
-    return fps if fps is not None else DEFAULT_FPS
 
 
 def _parse_rate(value: object) -> Optional[float]:

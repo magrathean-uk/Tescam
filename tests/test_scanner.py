@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from tescam_cli.clip_clock import ClipClock
 from tescam_cli.models import Camera, DuplicatePolicy, SelectedSet
 from tescam_cli.plan_report import clock_gaps
-from tescam_cli.scanner import normalize_camera, scan_clips, scan_source
+from tescam_cli.scanner import normalize_camera, scan_source
 
 
 class ScannerTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class ScannerTests(unittest.TestCase):
                 "2026-01-01_00-01-00-front.mp4",
             ]:
                 (root / name).write_bytes(b"x")
-            sets = scan_clips(root)
+            sets = scan_source(root).clip_sets
             self.assertEqual(len(sets), 2)
             self.assertIn(Camera.FRONT, sets[0].files)
             self.assertIn(Camera.BACK, sets[0].files)
@@ -56,7 +56,7 @@ class ScannerTests(unittest.TestCase):
                 "2026-01-01_00-00-00-right_pillar.mp4",
             ]:
                 (root / name).write_bytes(b"x")
-            sets = scan_clips(root)
+            sets = scan_source(root).clip_sets
             self.assertEqual(len(sets), 1)
             self.assertIn(Camera.LEFT, sets[0].files)
             self.assertIn(Camera.RIGHT, sets[0].files)

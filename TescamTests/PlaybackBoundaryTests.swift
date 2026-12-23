@@ -188,7 +188,6 @@ struct PlaybackBoundaryTests {
       _ = state.partialSelectedSetCount
     }
     let after = state.derivedWorkCounters
-    #expect(after.eventSorts == settled.eventSorts)
     #expect(after.eventFilters == settled.eventFilters)
     #expect(after.selectionSummaries == settled.selectionSummaries)
     #expect(after.eventOffsetBuilds == settled.eventOffsetBuilds)
@@ -205,16 +204,26 @@ struct PlaybackBoundaryTests {
     #expect(state.filteredEventSummaries.map(\.id) == ["e1"])
     #expect(state.derivedWorkCounters.eventFilters == first.eventFilters + 2)
 
-    _ = state.selectionSummary
-    let selections = state.derivedWorkCounters.selectionSummaries
+    // The back camera is missing from the second of the three clips.
+    state.camerasDetected = [.front, .back]
     state.selectedExportCameras = [.front, .back]
-    _ = state.selectionSummary
-    #expect(state.derivedWorkCounters.selectionSummaries >= selections)
-    #expect(state.applyTrimStartInput("00:00:30"))
+    state.clipSets = state.clipSets.enumerated().map { index, set in
+      var set = set
+      if index != 1 { set.files[.back] = URL(fileURLWithPath: "/tmp/tescam-boundary-\(index)-back.mp4") }
+      return set
+    }
+    state.rebuildTimelineForTesting()
+    #expect(state.selectionSummary.partialSetCount == 1)
+    #expect(state.selectionSummary.hiddenCameraCount == 0)
+    let selections = state.derivedWorkCounters.selectionSummaries
+    state.toggleExportCamera(.back, isEnabled: false)
+    #expect(state.selectionSummary.partialSetCount == 0)
+    #expect(state.selectionSummary.hiddenCameraCount == 1)
+    #expect(state.derivedWorkCounters.selectionSummaries == selections + 1)
+    #expect(state.applyTrimStartInput("00:01:30"))
     // Derived values are lazy: the recompute happens on the next read.
-    #expect(state.selectionSummary.selectedSpanCount >= 1)
-    #expect(state.derivedWorkCounters.selectionSummaries > selections)
-    #expect(state.selectionSummary.selectedSpanCount >= 1)
+    #expect(state.selectionSummary.selectedSpanCount == 2)
+    #expect(state.derivedWorkCounters.selectionSummaries == selections + 2)
   }
 
   @Test func currentEventStillFollowsThePlayheadAndPublishesOnlyWhenItChanges() {

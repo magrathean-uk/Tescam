@@ -101,9 +101,13 @@ public nonisolated struct TelemetryTimeline: Sendable {
   public static let nominalFramesPerSecond = 36.027
 
   public let frames: [TelemetryFrame]
+  /// False when reading stopped before the end of the video, at a damaged or
+  /// missing part, so there can have been more readings than `frames` holds.
+  public let isComplete: Bool
 
-  public init(frames: [TelemetryFrame]) {
+  public init(frames: [TelemetryFrame], isComplete: Bool = true) {
     self.frames = frames
+    self.isComplete = isComplete
   }
 
   /// The first message version in the clip that is newer than this decoder, if any.
@@ -157,7 +161,7 @@ public nonisolated final class TelemetryParser {
   }
 
   private static func parseTimeline(bytes: ClipBytes, shouldStop: () -> Bool) throws -> TelemetryTimeline {
-    TelemetryTimeline(frames: try DashcamMP4(bytes: bytes).parseSeiFrames(shouldStop: shouldStop))
+    try DashcamMP4(bytes: bytes).parseTimeline(shouldStop: shouldStop)
   }
 }
 
@@ -362,13 +366,13 @@ nonisolated private final class DashcamMP4 {
     self.bytes = bytes
   }
 
-  func parseSeiFrames(shouldStop: () -> Bool) throws -> [TelemetryFrame] {
+  func parseTimeline(shouldStop: () -> Bool) throws -> TelemetryTimeline {
     let mediaData = try findMediaData()
     let video = findVideoTrack()
     if case .unsupported = video { throw TelemetryParserError.unsupportedVideoFormat }
     guard case .h264(let media, let samples, let entry) = video,
           let durations = try? readDurations(media: media, samples: samples, entry: entry) else {
-      return try parseUntimedSeiFrames(in: mediaData, shouldStop: shouldStop)
+      return try parseUntimedTimeline(in: mediaData, shouldStop: shouldStop)
     }
     var frames: [TelemetryFrame] = []
     frames.reserveCapacity(1024)
@@ -377,7 +381,7 @@ nonisolated private final class DashcamMP4 {
     var currentTime: Double = 0
     var frameIndex = 0
 
-    try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
+    let reachedEnd = try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
       if type == Self.telemetryUnitType {
         pendingSei = try decodeSei(at: offset, length: length)
       } else if type == 5 || type == 1 {
@@ -393,32 +397,37 @@ nonisolated private final class DashcamMP4 {
       }
     }
 
-    return frames
+    // The table says how many pictures there are. Fewer were lost with a damaged
+    // part; what follows the last of them can be padding, which is no loss.
+    let isComplete = reachedEnd
+      ? frameIndex >= durations.count
+      : !durations.isEmpty && frameIndex == durations.count
+    return TelemetryTimeline(frames: frames, isComplete: isComplete)
   }
 
   private func requireRoom(for frames: [TelemetryFrame]) throws {
     guard frames.count < Self.maxFrames else { throw TelemetryParserError.tooManyReadings }
   }
 
-  private func parseUntimedSeiFrames(in mediaData: [Box], shouldStop: () -> Bool) throws -> [TelemetryFrame] {
+  private func parseUntimedTimeline(in mediaData: [Box], shouldStop: () -> Bool) throws -> TelemetryTimeline {
     var frames: [TelemetryFrame] = []
-    try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
+    let reachedEnd = try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
       guard type == Self.telemetryUnitType, let sei = try decodeSei(at: offset, length: length) else { return }
       try requireRoom(for: frames)
       let timestampMs = Double(frames.count) * Self.nominalFrameMs
       frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
     }
-    return frames
+    return TelemetryTimeline(frames: frames, isComplete: reachedEnd)
   }
 
   /// Calls `body` with the place, length and type of every unit. Only the header
   /// is read here, so pictures cost nothing. A length that cannot be right ends
-  /// the walk: the pictures after it could no longer be counted.
+  /// the walk, and the result is false: the pictures after it could no longer be counted.
   private func forEachUnit(
     in mediaData: [Box],
     shouldStop: () -> Bool,
     _ body: (_ offset: Int, _ length: Int, _ type: UInt8) throws -> Void
-  ) throws {
+  ) throws -> Bool {
     var count = 0
     for box in mediaData {
       var reader = try SafeBinaryReader(bytes: bytes, offset: box.start, end: box.end)
@@ -426,13 +435,14 @@ nonisolated private final class DashcamMP4 {
         if shouldStop() { throw TelemetryParserError.stopped }
         let length = Int(try reader.readUInt32BE())
         let offset = reader.offset
-        guard length >= 1, length <= reader.end - offset else { return }
+        guard length >= 1, length <= reader.end - offset else { return false }
         count += 1
         guard count <= Self.maxUnits else { throw TelemetryParserError.tooManyUnits }
         try body(offset, length, try reader.readUInt8() & 0x1F)
         reader = try SafeBinaryReader(bytes: bytes, offset: offset + length, end: box.end)
       }
     }
+    return true
   }
 
   private enum VideoTrack {

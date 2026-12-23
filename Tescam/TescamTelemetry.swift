@@ -33,7 +33,6 @@ enum TescamTelemetry {
     /// One export's settings and result. Never footage, places, times or car details; demo exports do not count.
     @MainActor
     static func recordExport(_ request: ExportRequest, ok: Bool) {
-        guard !request.isPreviewSample else { return }
         var data: [String: UsageValue] = [
             "cameras": .string(String(cameraCount(in: request))),
             "overlay": .bool(request.overlayOptions.telemetryHUD),
@@ -41,9 +40,7 @@ enum TescamTelemetry {
         ]
         switch request.preset {
         case .maxQualityH264: data["codec"] = "h264"
-        case .maxQualityHEVC, .fastHEVC, .socialShareHEVC, .proxyHEVC: data["codec"] = "hevc"
-        case .editFriendlyProRes: data["codec"] = "prores"
-        case .originalTracksMOV: break
+        case .maxQualityHEVC: data["codec"] = "hevc"
         }
         let seconds = max(0, request.trimEndSeconds - request.trimStartSeconds)
         data["clip"] = switch seconds {

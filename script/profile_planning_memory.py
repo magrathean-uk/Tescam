@@ -70,9 +70,6 @@ class StubMediaProbe:
     def dimensions(self, ffprobe, media_path):
         return STUB_DIMENSIONS
 
-    def fps(self, ffprobe, media_path):
-        return 36.027
-
     def fps_metadata(self, ffprobe, media_path):
         return 36.027
 

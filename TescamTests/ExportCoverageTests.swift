@@ -1,7 +1,6 @@
 import Foundation
 import AVFoundation
 import CoreVideo
-import Metal
 import Testing
 @testable import Tescam
 
@@ -87,7 +86,7 @@ struct ExportCoverageTests {
         camera: .front, setTimestamp: "a", loss: loss, expectedEnd: 60, clipSeconds: 30, start: 65.25, end: 120
       ).message
     }
-    #expect(message(.ended(at: 5)) == "Front camera in clip a ended at 5.0s of 60.0s; black in the movie from 1:05.3 to 2:00.0.")
+    #expect(message(.ended(at: 5)) == "Front camera in clip a ended at 5.0s of 60.0s; black in the video from 1:05.3 to 2:00.0.")
     #expect(message(.ended(at: nil)).contains("had already ended before 30.0s of 60.0s"))
   }
 
@@ -227,9 +226,8 @@ struct ExportCoverageTests {
     let base = clip.date
     let request = ExportRequest(
       sets: [clip],
-      outputURL: URL(fileURLWithPath: "/tmp/never-written.mov"),
-      useSixCam: true,
-      preset: .editFriendlyProRes,
+      outputURL: URL(fileURLWithPath: "/tmp/never-written.mp4"),
+      preset: .maxQualityH264,
       enabledCameras: Set(clip.files.keys),
       trimStartSeconds: 0,
       trimEndSeconds: 10,
@@ -274,9 +272,8 @@ struct ExportCoverageTests {
       )
       let request = ExportRequest(
         sets: [clip],
-        outputURL: root.url.appendingPathComponent("out.mov"),
-        useSixCam: true,
-        preset: .editFriendlyProRes,
+        outputURL: root.url.appendingPathComponent("out.mp4"),
+        preset: .maxQualityH264,
         enabledCameras: Set(Camera.hw4SixCamOrder),
         trimStartSeconds: 0,
         trimEndSeconds: 2,
@@ -334,7 +331,7 @@ struct ExportCoverageTests {
   private func assertEndpoints(forceCPU: Bool) async throws {
     let fixture = try await EndpointFixture.make()
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = forceCPU
     controller.export(request: fixture.request)
     _ = await waitForTerminalExport(controller)
@@ -360,10 +357,12 @@ struct ExportCoverageTests {
         #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
       }
     }
-    // The log names the cameras whose coverage was lost.
     let log = controller.log
+    // The path that was asked for composed every frame.
+    #expect(log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+    // The log names the cameras whose coverage was lost.
     #expect(log.contains("Back camera ended early: black from 0:01.3 to 0:02.0."))
-    #expect(log.contains("Front camera in clip synthetic_0 ended at 1.0s of 2.0s; black in the movie from 0:01.3 to 0:02.0."))
+    #expect(log.contains("Front camera in clip synthetic_0 ended at 1.0s of 2.0s; black in the video from 0:01.3 to 0:02.0."))
     // Front was not in the plan, so the result says it; Back was, and is not repeated.
     let job = try #require(controller.currentJob)
     #expect(job.missingFootage == ["Front: black from 0:01.3 to 0:02.0, its recording ended early."])
@@ -371,8 +370,8 @@ struct ExportCoverageTests {
     #expect(job.presentation.detail.contains(job.missingFootage[0]))
   }
 
-  @Test func metalExportBlacksOutShortAndTruncatedCameras() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func metalExportBlacksOutShortAndTruncatedCameras() async throws {
     try await assertEndpoints(forceCPU: false)
   }
 
@@ -433,11 +432,11 @@ struct ExportCoverageTests {
       cameraDurations: [.front: 2, .back: 2], naturalSizes: [.front: size, .back: size]
     )
     let request = ExportRequest(
-      sets: [clip], outputURL: root.url.appendingPathComponent("out.mov"), useSixCam: false,
-      preset: .editFriendlyProRes, enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 2,
+      sets: [clip], outputURL: root.url.appendingPathComponent("out.mp4"),
+      preset: .maxQualityH264, enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 2,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(2), selectedRangeText: "synthetic", partialClipCount: 0
     )
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
     _ = await waitForTerminalExport(controller)
 

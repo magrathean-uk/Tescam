@@ -98,7 +98,9 @@ nonisolated struct TelemetryReading: Equatable {
         : unreadable(source: source, requestedSeconds: requested)
     }
     guard let frame = timeline.closest(to: requested * 1000.0) else {
-      return unavailable(source: source, requestedSeconds: requested)
+      return timeline.isComplete
+        ? unavailable(source: source, requestedSeconds: requested)
+        : unreadable(source: source, requestedSeconds: requested)
     }
     let sampleSeconds = frame.timestampMs / 1000.0
     let status: TelemetryStatus
@@ -172,7 +174,7 @@ nonisolated enum TelemetryClock {
   }
 }
 
-extension TelemetryPanelRow {
+nonisolated extension TelemetryPanelRow {
   /// The rows engraved for one instant. Every row names what it shows, so the
   /// panel needs no icon column on either platform. Estimated and stale values
   /// are flagged on the clock row so they never read as exact.

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -40,6 +41,7 @@ struct ContentView: View {
       } message: {
         Text(state.errorMessage)
       }
+      .unfinishedExportAlert(state: state)
       .onDrop(of: PlatformFileAccess.droppedSourceTypes.map(\.identifier), isTargeted: $isDropTarget, perform: handleFileDrop(providers:))
       .overlay {
         if isDropTarget && !state.exporter.isExporting { DropTargetOverlay() }
@@ -97,7 +99,6 @@ struct ContentView: View {
       // Loaded footage needs a moment before the player takes the first frame.
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { state.togglePlay() }
     case "03-cameras":
-      state.setFocusedCamera(.front)
       // Show the camera choice: the front angle left out of the export.
       state.toggleExportCamera(.front, isEnabled: false)
     case "04-timeline":
@@ -106,7 +107,7 @@ struct ContentView: View {
     case "05-export":
       // Demo cannot export (#24): the scene shows the export controls and the Demo
       // explanation. With TESCAM_DEBUG_SOURCE footage the same scene is source-backed.
-      state.exportOverlayOptions.telemetryHUD = true
+      state.exportPreset = .maxQualityH264
     case "06-export-status":
       // Source-backed only: exports into TESCAM_DEBUG_EXPORT_DIR (or the temporary
       // folder) without a save panel. In Demo it is a no-op.
@@ -119,6 +120,16 @@ struct ContentView: View {
 }
 
 #if os(macOS)
+/// Which screen fills the main window. A scan behind a loaded recording keeps that recording.
+nonisolated enum MacScreen: Equatable {
+  case indexing, start, loaded
+
+  static func current(isIndexing: Bool, hasClips: Bool) -> MacScreen {
+    if hasClips { return .loaded }
+    return isIndexing ? .indexing : .start
+  }
+}
+
 private struct MacContentView: View {
   @ObservedObject var state: AppState
 
@@ -127,11 +138,12 @@ private struct MacContentView: View {
       TescamSceneBackground()
 
       Group {
-        if state.isIndexing && state.clipSets.isEmpty {
+        switch MacScreen.current(isIndexing: state.isIndexing, hasClips: !state.clipSets.isEmpty) {
+        case .indexing:
           IndexingScreen(state: state, scan: state.scanStatus)
-        } else if state.clipSets.isEmpty {
+        case .start:
           OnboardingScreen(state: state)
-        } else {
+        case .loaded:
           loadedScreen
         }
       }
@@ -217,6 +229,7 @@ private struct IOSContentView: View {
             state: state,
             playback: state.playback,
             playbackUI: state.playbackUI,
+            timeEntry: state.timeEntry,
             // The keyboard covers the controls; it does not shrink the picture.
             size: CGSize(width: proxy.size.width, height: proxy.size.height + keyboardOverlap),
             decision: decision,
@@ -234,13 +247,21 @@ private struct IOSContentView: View {
       .toolbarVisibility(hidesNavigationBar && showsWorkspace ? .hidden : .automatic, for: .navigationBar)
     }
     .background(TescamSceneBackground())
-    .navigationTitle("Tescam")
+    .navigationTitle(navigationTitle)
     .navigationSubtitle(navigationSubtitle)
     .navigationBarTitleDisplayMode(.inline)
   }
 
   private var showsWorkspace: Bool {
     !state.clipSets.isEmpty
+  }
+
+  /// What is open. The source menu beside it shows only a symbol in the bar.
+  private var navigationTitle: String {
+    guard showsWorkspace else { return "Tescam" }
+    return SourceMenuState.title(
+      isDemo: state.isDemo, folderName: state.rootURL?.lastPathComponent, sourceCount: state.sourceURLs.count
+    )
   }
 
   private var navigationSubtitle: String {
@@ -257,10 +278,14 @@ private struct IOSContentView: View {
 /// same form is the control column on the right. Either way the picture can take
 /// the whole screen. Safe areas are handled by the parent and the system
 /// containers: no manual inset math lives here.
+///
+/// Playback time is not observed here: only the small views that show it are, so a
+/// tick does not build the form again. Play and pause arrive through `state`.
 private struct IOSWorkspace: View {
   @ObservedObject var state: AppState
-  @ObservedObject var playback: MultiCamPlaybackController
-  @ObservedObject var playbackUI: PlaybackUIState
+  let playback: MultiCamPlaybackController
+  let playbackUI: PlaybackUIState
+  @ObservedObject var timeEntry: TrimTimeEntry
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.verticalSizeClass) private var verticalSizeClass
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -272,10 +297,8 @@ private struct IOSWorkspace: View {
   @Binding var fullScreenChoice: Bool?
   @State private var showsFullScreenControls = true
   @State private var isScrubbing = false
-  @State private var trimStartInput = ""
-  @State private var trimEndInput = ""
-  @FocusState private var focusedTrimField: TrimField?
-  @State private var lastFocusedTrimField: TrimField?
+  @State private var timelineWindow = TimelineWindow()
+  @FocusState private var focusedTrimField: TrimTimeEntry.Field?
   @AccessibilityFocusState private var exportActionFocused: Bool
 
   private var isWide: Bool { decision.arrangement.isSideColumn }
@@ -314,24 +337,11 @@ private struct IOSWorkspace: View {
     .sheet(isPresented: $state.isEventBrowserPresented) {
       EventBrowserSheet(state: state)
     }
-    .onAppear(perform: syncTrimInputs)
     .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
       if oldValue && !newValue { exportActionFocused = true }
     }
-    .onChange(of: state.trimStartSeconds) {
-      guard focusedTrimField != .start else { return }
-      trimStartInput = formatPreciseHMS(state.trimStartSeconds)
-    }
-    .onChange(of: state.trimEndSeconds) {
-      guard focusedTrimField != .end else { return }
-      trimEndInput = formatPreciseHMS(state.trimEndSeconds)
-    }
-    .onChange(of: focusedTrimField) {
-      let newValue = focusedTrimField
-      if lastFocusedTrimField == .start, newValue != .start { commitTrimStartInput() }
-      if lastFocusedTrimField == .end, newValue != .end { commitTrimEndInput() }
-      lastFocusedTrimField = newValue
-    }
+    .timeEntryFocus($focusedTrimField, state: state, entry: timeEntry)
+    .onChange(of: state.clockCoverage) { timelineWindow = TimelineWindow() }
     // Each orientation starts with its own view; a time being typed stays on screen.
     .onChange(of: verticalSizeClass) { fullScreenChoice = focusedTrimField == nil ? nil : false }
     .onChange(of: isFullScreen) { showsFullScreenControls = true }
@@ -448,6 +458,10 @@ private struct IOSWorkspace: View {
           HStack {
             leaveFullScreenButton
             Spacer(minLength: TescamTheme.Spacing.s)
+            if state.inspectedCamera != nil {
+              SavePictureButton(state: state, playbackUI: playbackUI)
+                .labelStyle(.iconOnly)
+            }
             fullScreenCameraMenu
           }
           LoadedSourceNotices(state: state)
@@ -514,19 +528,7 @@ private struct IOSWorkspace: View {
   private var fullScreenPlaybackBar: some View {
     VStack(spacing: TescamTheme.Spacing.xs) {
       RecordingClockLabel(state: state, playbackUI: playbackUI)
-      HStack(spacing: TescamTheme.Spacing.s) {
-        Text(formatHMS(playbackUI.currentSeconds))
-        Slider(value: positionBinding, in: 0...max(state.totalDuration, 1)) { editing in
-          isScrubbing = editing
-          if editing { state.beginSeek() } else { state.endSeek() }
-        }
-        .accessibilityLabel("Position")
-        .accessibilityValue(formatHMS(playbackUI.currentSeconds))
-        .accessibilityIdentifier("full-screen-position")
-        Text(formatHMS(state.totalDuration))
-          .foregroundStyle(.secondary)
-      }
-      .font(.caption.monospacedDigit())
+      FullScreenPosition(state: state, playbackUI: playbackUI, isScrubbing: $isScrubbing)
       transportRow
     }
     .padding(.horizontal, TescamTheme.Spacing.m)
@@ -540,19 +542,6 @@ private struct IOSWorkspace: View {
       get: { state.inspectedCamera },
       set: { camera in
         if let camera { state.inspectCamera(camera) } else { state.showAllCameras() }
-      }
-    )
-  }
-
-  /// Follows a finger on the slider; a single step (VoiceOver) is a whole seek.
-  private var positionBinding: Binding<Double> {
-    Binding(
-      get: { playbackUI.currentSeconds },
-      set: { seconds in
-        if !isScrubbing { state.beginSeek() }
-        playbackUI.currentSeconds = seconds
-        state.liveSeek(to: seconds)
-        if !isScrubbing { state.endSeek() }
       }
     )
   }
@@ -600,6 +589,8 @@ private struct IOSWorkspace: View {
       // under it takes the hard edge that HIG gives pinned content.
       .scrollEdgeEffectStyle(.hard, for: .top)
       .scrollDismissesKeyboard(.interactively)
+      // A finger that moves away from the track slows its handle down; it must not scroll.
+      .scrollDisabled(state.isDraggingTrim)
       // The plan beside Export follows every setting that changes the movie.
       .task(id: state.exportPlanKey) { await state.refreshExportPlanAfterSettling() }
       // Once the keyboard is up, the row being typed in is the one on screen.
@@ -698,101 +689,59 @@ private struct IOSWorkspace: View {
       .frame(width: 64)
       Spacer(minLength: 0)
       HStack(spacing: isWide ? TescamTheme.Spacing.m : TescamTheme.Spacing.l) {
-        transportButton("gobackward.5", label: "Back 5 seconds", id: "step-back-5") { state.stepPlayback(by: -5) }
+        transportButton("gobackward.5", label: "Back 5 seconds", id: "step-back-5") {
+          state.moveTimeEntry(to: nil)
+          state.stepPlayback(by: -5)
+        }
         transportButton(
           playback.isPlaying ? "pause.fill" : "play.fill",
           label: playback.isPlaying ? "Pause" : "Play",
           id: "toggle-playback",
           prominent: true
-        ) { state.togglePlay() }
-        transportButton("goforward.5", label: "Forward 5 seconds", id: "step-forward-5") { state.stepPlayback(by: 5) }
+        ) {
+          state.moveTimeEntry(to: nil)
+          state.togglePlay()
+        }
+        transportButton("goforward.5", label: "Forward 5 seconds", id: "step-forward-5") {
+          state.moveTimeEntry(to: nil)
+          state.stepPlayback(by: 5)
+        }
       }
       Spacer(minLength: 0)
-      rateButton
+      rateMenu
         .frame(width: 64)
     }
     .padding(.vertical, TescamTheme.Spacing.s)
   }
 
   private var scrubberSection: some View {
-    Section("Timeline") {
+    Section {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
-        timelineTimes
-
-        TimelineSelectionTrack(
-          currentSeconds: playbackSecondsBinding,
-          selectedStartSeconds: $state.trimStartSeconds,
-          selectedEndSeconds: $state.trimEndSeconds,
-          jumps: state.clockCoverage.jumps,
-          totalDuration: max(state.totalDuration, 1),
-          onSeekStart: { state.beginSeek() },
-          onSeekChange: { state.liveSeek(to: $0) },
-          onSeekEnd: { state.endSeek() },
-          onDragStart: { state.beginTrimDrag() },
-          onDragChange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) },
-          onDragEnd: { start, end in state.endTrimDrag(startSeconds: start, endSeconds: end) },
-          onAdjustRange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) }
-        )
-        .frame(height: 44)
+        TimelineTimes(playbackUI: playbackUI, totalDuration: state.totalDuration)
+        TimelinePanel(state: state, playbackUI: playbackUI, window: $timelineWindow)
       }
-    }
-  }
-
-  @ViewBuilder
-  private var timelineTimes: some View {
-    if dynamicTypeSize.isAccessibilitySize {
-      VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
-        timelineTime("Playhead", seconds: playbackUI.currentSeconds)
-        timelineTime("Duration", seconds: state.totalDuration)
-      }
-    } else {
-      HStack {
-        Text(formatHMS(playbackUI.currentSeconds))
-          .font(.title3.monospacedDigit().weight(.semibold))
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-        Spacer()
-        Text(formatHMS(state.totalDuration))
-          .font(.body.monospacedDigit())
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-      }
-    }
-  }
-
-  private func timelineTime(_ title: String, seconds: Double) -> some View {
-    LabeledContent(title) {
-      Text(formatHMS(seconds))
-        .font(.body.monospacedDigit())
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+    } header: {
+      Text("Timeline")
+    } footer: {
+      Text("Whole recording: \(state.clockCoverageLine)")
+        .font(.caption.monospacedDigit())
+        .accessibilityIdentifier("timeline-clock-coverage")
     }
   }
 
   private var rangeSection: some View {
     Section {
-      HStack(spacing: TescamTheme.Spacing.s) {
-        rangeButton("All", id: "range-whole-timeline") { state.setFullRange() }
-        rangeButton("1m", id: "range-current-minute") { state.setCurrentMinuteRange() }
-        rangeButton("5m", id: "range-last-5m") { state.setRecentRange(minutes: 5) }
-        rangeButton("15m", id: "range-last-15m") { state.setRecentRange(minutes: 15) }
-      }
+      RangePresets(state: state)
       SelectEventButton(state: state)
-      trimRow("In", text: $trimStartInput, field: .start)
-      trimRow("Out", text: $trimEndInput, field: .end)
+      trimRow("In", field: .start)
+      trimRow("Out", field: .end)
     } header: {
       Text("Export range")
     } footer: {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
-        Text("Selected \(formatHMS(state.selectedTrimDuration)) · \(state.selectionSummary.selectedSpanCount) \(state.selectionSummary.selectedSpanCount == 1 ? "span" : "spans")")
-          .monospacedDigit()
         Text(state.selectionClockLine)
-          .font(.caption.monospacedDigit())
+          .monospacedDigit()
           .accessibilityIdentifier("selection-clock")
-        Text(state.clockCoverageLine)
-          .font(.caption.monospacedDigit())
-          .accessibilityIdentifier("timeline-clock-coverage")
         CoverageWarningLabel(report: state.coverageReport)
         if let message = state.trimEditMessage {
           Label(message, systemImage: "exclamationmark.triangle.fill")
@@ -804,13 +753,18 @@ private struct IOSWorkspace: View {
     }
   }
 
-  private func trimRow(_ title: String, text: Binding<String>, field: TrimField) -> some View {
+  private func trimRow(_ title: String, field: TrimTimeEntry.Field) -> some View {
     let layout = dynamicTypeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: TescamTheme.Spacing.s))
       : AnyLayout(HStackLayout(spacing: TescamTheme.Spacing.s))
     return layout {
-      trimField(title, text: text, field: field)
+      LabeledContent(title) {
+        TrimTimeField(title: title, field: field, state: state, entry: timeEntry, focus: $focusedTrimField)
+          .keyboardType(.numbersAndPunctuation)
+          .multilineTextAlignment(.trailing)
+      }
       Button("At playhead") {
+        state.moveTimeEntry(to: nil)
         if field == .start { state.setTrimStartAtPlayhead() } else { state.setTrimEndAtPlayhead() }
       }
       .buttonStyle(.bordered)
@@ -842,13 +796,13 @@ private struct IOSWorkspace: View {
         .accessibilityIdentifier("engrave-telemetry-toggle")
         .accessibilityHint("Burns the telemetry HUD into the exported video.")
 
-      if state.effectiveExportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
+      if state.exportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
         LabeledContent("Placement") {
           TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 40)
         }
         .accessibilityIdentifier("telemetry-placement")
       }
-      if state.effectiveExportOverlayOptions.telemetryHUD {
+      if state.exportOverlayOptions.telemetryHUD {
         TelemetryPanelPickers(options: $state.exportOverlayOptions)
       }
 
@@ -869,21 +823,11 @@ private struct IOSWorkspace: View {
 
       // A finished movie waits in temporary storage until it is saved or shared;
       // closing its sheet must not lose it.
-      if let last = state.revealableExport, !state.exporter.isExporting {
-        let confirmed: Bool = {
-          if case .savedToFiles? = state.exportTransfers[last.id] { return true }
-          return false
-        }()
-        Button {
-          state.reopenExportResult()
-        } label: {
-          Label(
-            confirmed ? "Last video was saved to Files" : "Last video is ready to save",
-            systemImage: confirmed ? "checkmark.circle" : "tray.and.arrow.up"
-          )
-        }
-        .accessibilityIdentifier("reopen-export-result")
+      if !state.exporter.isExporting {
+        ForEach(state.openableExports) { FinishedVideoRow(state: state, job: $0) }
       }
+
+      OriginalClipsControl(state: state)
     } header: {
       Text("Export")
     } footer: {
@@ -916,45 +860,28 @@ private struct IOSWorkspace: View {
     }
   }
 
-  private var rateButton: some View {
-    Button {
-      state.cyclePlaybackRate()
+  /// Every speed is one choice away: slow motion must not pass through fast playback.
+  private var rateMenu: some View {
+    Menu {
+      Picker("Playback speed", selection: Binding(
+        get: { state.playbackRate },
+        set: { state.setPlaybackRate($0) }
+      )) {
+        ForEach(AppState.allowedPlaybackRates, id: \.self) { rate in
+          Text(rateText(rate)).tag(rate)
+        }
+      }
     } label: {
-      Text(rateText)
+      Text(rateText(state.playbackRate))
         .monospacedDigit()
     }
+    .menuStyle(.button)
     .buttonStyle(.bordered)
     .buttonBorderShape(.capsule)
     .disabled(state.clipSets.isEmpty)
     .accessibilityLabel("Playback speed")
-    .accessibilityValue(rateText)
-  }
-
-  private func rangeButton(_ title: String, id: String, action: @escaping () -> Void) -> some View {
-    Button(title, action: action)
-      .buttonStyle(.bordered)
-      .buttonSizing(.flexible)
-      .disabled(state.clipSets.isEmpty)
-      .accessibilityLabel(title)
-      .accessibilityIdentifier(id)
-  }
-
-  private func trimField(_ title: String, text: Binding<String>, field: TrimField) -> some View {
-    LabeledContent(title) {
-      TextField(title, text: text)
-        .keyboardType(.numbersAndPunctuation)
-        .monospacedDigit()
-        .multilineTextAlignment(.trailing)
-        .focused($focusedTrimField, equals: field)
-        .accessibilityLabel(field == .start ? "Export start" : "Export end")
-        .accessibilityHint("Enter hours, minutes and seconds.")
-        .accessibilityIdentifier(field == .start ? "trim-start-input" : "trim-end-input")
-        .onSubmit {
-          if field == .start { commitTrimStartInput() } else { commitTrimEndInput() }
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.72)
-    }
+    .accessibilityValue(rateText(state.playbackRate))
+    .accessibilityIdentifier("playback-speed")
   }
 
   // MARK: Derived values
@@ -982,8 +909,7 @@ private struct IOSWorkspace: View {
     IOSWorkspaceSizing.stackedCanvas(aspect: canvasAspect, usable: size, pagePadding: pagePadding)
   }
 
-  private var rateText: String {
-    let rate = state.playbackRate
+  private func rateText(_ rate: Double) -> String {
     let value = (rate == rate.rounded()) ? String(Int(rate)) : String(format: "%g", rate)
     return value + "×"
   }
@@ -995,41 +921,82 @@ private struct IOSWorkspace: View {
   private var exportPresetBinding: Binding<ExportPreset> {
     Binding(
       get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.setExportPreset($0) }
+      set: { state.exportPreset = $0 }
     )
   }
+}
 
-  private var playbackSecondsBinding: Binding<Double> {
+/// The position in full screen: a slider between the time reached and the length.
+private struct FullScreenPosition: View {
+  let state: AppState
+  @ObservedObject var playbackUI: PlaybackUIState
+  @Binding var isScrubbing: Bool
+
+  var body: some View {
+    HStack(spacing: TescamTheme.Spacing.s) {
+      Text(formatHMS(playbackUI.currentSeconds))
+      Slider(value: position, in: 0...max(state.totalDuration, 1)) { editing in
+        isScrubbing = editing
+        if editing { state.beginSeek() } else { state.endSeek() }
+      }
+      .accessibilityLabel("Position")
+      .accessibilityValue(formatHMS(playbackUI.currentSeconds))
+      .accessibilityIdentifier("full-screen-position")
+      Text(formatHMS(state.totalDuration))
+        .foregroundStyle(.secondary)
+    }
+    .font(.caption.monospacedDigit())
+  }
+
+  /// Follows a finger on the slider; a single step (VoiceOver) is a whole seek.
+  private var position: Binding<Double> {
     Binding(
       get: { playbackUI.currentSeconds },
-      set: { playbackUI.currentSeconds = $0 }
+      set: { seconds in
+        if !isScrubbing { state.beginSeek() }
+        playbackUI.currentSeconds = seconds
+        state.liveSeek(to: seconds)
+        if !isScrubbing { state.endSeek() }
+      }
     )
   }
+}
 
-  private func syncTrimInputs() {
-    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
-    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
-  }
+/// The time reached and the length above the track.
+private struct TimelineTimes: View {
+  @ObservedObject var playbackUI: PlaybackUIState
+  let totalDuration: Double
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-  // Leaving a field untouched must not re-parse its display text: that would
-  // quietly replace an exact range with its rounded form.
-  private func commitTrimStartInput() {
-    if trimStartInput != formatPreciseHMS(state.trimStartSeconds) {
-      _ = state.applyTrimStartInput(trimStartInput)
+  var body: some View {
+    if dynamicTypeSize.isAccessibilitySize {
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
+        time("Playhead", seconds: playbackUI.currentSeconds)
+        time("Duration", seconds: totalDuration)
+      }
+    } else {
+      HStack {
+        Text(formatHMS(playbackUI.currentSeconds))
+          .font(.title3.monospacedDigit().weight(.semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+        Spacer()
+        Text(formatHMS(totalDuration))
+          .font(.body.monospacedDigit())
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+      }
     }
-    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
   }
 
-  private func commitTrimEndInput() {
-    if trimEndInput != formatPreciseHMS(state.trimEndSeconds) {
-      _ = state.applyTrimEndInput(trimEndInput)
+  private func time(_ title: String, seconds: Double) -> some View {
+    LabeledContent(title) {
+      Text(formatHMS(seconds))
+        .font(.body.monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
     }
-    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
-  }
-
-  private enum TrimField: Hashable {
-    case start
-    case end
   }
 }
 
@@ -1037,7 +1004,6 @@ private struct IOSWorkspace: View {
 
 private struct DemoVideoWallPlaceholder: View {
   let cameras: [Camera]
-  let layoutRequest: CameraLayoutRequest
   let naturalSizes: [Camera: CGSize]
 
   var body: some View {
@@ -1103,7 +1069,7 @@ private struct DemoVideoWallPlaceholder: View {
   }
 
   private var usesHW4Layout: Bool {
-    layoutRequest == .sixcam || !Set(displayCameras).isDisjoint(with: Set([.left, .right, .left_pillar, .right_pillar]))
+    !Set(displayCameras).isDisjoint(with: Set([.left, .right, .left_pillar, .right_pillar]))
   }
 }
 
@@ -1138,8 +1104,8 @@ private struct DemoVideoWallTile: View {
 #if os(macOS)
 struct MacTimelineWorkspace: View {
   @ObservedObject var state: AppState
-  @ObservedObject var playback: MultiCamPlaybackController
-  @ObservedObject var playbackUI: PlaybackUIState
+  let playback: MultiCamPlaybackController
+  let playbackUI: PlaybackUIState
   let loadedContentMaxWidth: CGFloat
 
   var body: some View {
@@ -1160,7 +1126,8 @@ struct MacTimelineWorkspace: View {
       TimelineExportCard(
         state: state,
         playback: playback,
-        playbackUI: playbackUI
+        playbackUI: playbackUI,
+        timeEntry: state.timeEntry
       )
     }
     .padding(TescamTheme.Spacing.m)
@@ -1267,7 +1234,6 @@ private struct PreviewPanelCard: View {
                 } else {
                   DemoVideoWallPlaceholder(
                     cameras: state.gridPreviewCameras,
-                    layoutRequest: state.layoutRequest,
                     naturalSizes: state.currentPreviewNaturalSizes
                   )
                 }
@@ -1275,7 +1241,6 @@ private struct PreviewPanelCard: View {
                 MetalPlayerView(
                   playback: state.playback,
                   cameraOrder: state.gridPreviewCameras,
-                  layoutRequest: state.layoutRequest,
                   previewLayoutMode: state.inspectedCamera == nil ? .grid : .focus,
                   focusedCamera: state.inspectedCamera,
                   naturalSizes: state.currentPreviewNaturalSizes,
@@ -1337,6 +1302,7 @@ private struct PreviewPanelCard: View {
                 .fill(Color.clear)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                  state.moveTimeEntry(to: nil)
                   if let onPictureTap { onPictureTap() } else { state.inspectCamera(camera) }
                 }
               Button {
@@ -1381,6 +1347,7 @@ private struct PreviewPanelCard: View {
       Color.clear
         .contentShape(Rectangle())
         .onTapGesture {
+          state.moveTimeEntry(to: nil)
           if let onPictureTap { onPictureTap() } else { state.showAllCameras() }
         }
         .accessibilityHidden(true)
@@ -1415,6 +1382,8 @@ private struct PreviewPanelCard: View {
           .opacity(captionsVisible || previewState != .live ? 1 : 0)
           .animation(.easeInOut(duration: 0.25), value: captionsVisible)
           Spacer(minLength: 0)
+          // Full screen has it beside its camera menu.
+          if onPictureTap == nil { SavePictureButton(state: state, playbackUI: playbackUI) }
         }
       }
       .padding(TescamTheme.Spacing.l)
@@ -1429,7 +1398,7 @@ private struct PreviewPanelCard: View {
   private var gridLayout: CameraLayoutPlan {
     let cameras = Set(state.gridPreviewCameras)
     return CameraLayoutPlan.build(
-      requestedProfile: state.layoutRequest,
+      requestedProfile: .auto,
       detectedCameras: cameras,
       enabledCameras: cameras,
       naturalSizes: state.currentPreviewNaturalSizes
@@ -1484,28 +1453,189 @@ private struct PreviewPanelCard: View {
   }
 }
 
-/// The recording time of the picture, in one line beside it (never over the
-/// footage). Labelled so it is not mistaken for the playback position or the length
-/// of the selection. Digits keep their width while the clock runs.
-private struct RecordingClockLabel: View {
+/// Saves the picture of the opened camera at its full recorded size.
+private struct SavePictureButton: View {
   @ObservedObject var state: AppState
+  /// Ticks with playback, so the button follows a camera that ends.
   @ObservedObject var playbackUI: PlaybackUIState
 
   var body: some View {
-    let parts = RecordingClock.parts(overlayText: playbackUI.overlayText, privacyMode: state.privacyMode)
-    HStack(spacing: TescamTheme.Spacing.xs) {
-      Text("Recorded")
-        .foregroundStyle(.secondary)
-      Text(parts.date)
-        .fontWeight(.semibold)
-      Text(parts.time)
-        .fontWeight(.semibold)
-        .monospacedDigit()
+    if !state.isDemo {
+      Button {
+        state.saveCameraPicture()
+      } label: {
+        Label("Save picture…", systemImage: "square.and.arrow.down")
+      }
+      .overFootage()
+      #if os(iOS)
+      .controlSize(.large)
+      #endif
+      .disabled(!state.canSaveCameraPicture)
+      .help("Save this picture at full size, with the camera and the recorded time in its name")
+      .accessibilityIdentifier("save-picture")
     }
-    .font(.callout)
-    .lineLimit(1)
-    .minimumScaleFactor(0.8)
+  }
+}
+
+/// The recording time of the picture, in one line beside it (never over the
+/// footage). Labelled so it is not mistaken for the playback position or the length
+/// of the selection. Digits keep their width while the clock runs. It opens a picker
+/// that goes to another recorded time.
+private struct RecordingClockLabel: View {
+  @ObservedObject var state: AppState
+  @ObservedObject var playbackUI: PlaybackUIState
+  @State private var showsPicker = false
+
+  var body: some View {
+    let parts = RecordingClock.parts(overlayText: playbackUI.overlayText)
+    Button {
+      state.moveTimeEntry(to: nil)
+      showsPicker = true
+    } label: {
+      HStack(spacing: TescamTheme.Spacing.xs) {
+        Text("Recorded")
+          .foregroundStyle(.secondary)
+        Text(parts.date)
+          .fontWeight(.semibold)
+        Text(parts.time)
+          .fontWeight(.semibold)
+          .monospacedDigit()
+        Image(systemName: "calendar")
+          .imageScale(.small)
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+      }
+      .font(.callout)
+      .lineLimit(1)
+      .minimumScaleFactor(0.8)
+      // The line is lower than a finger needs.
+      .contentShape(Rectangle().inset(by: -10))
+    }
+    .buttonStyle(.plain)
+    .disabled(state.clipSets.isEmpty)
+    .help("Go to a recorded date and time")
+    .accessibilityHint("Goes to a recorded date and time.")
     .accessibilityIdentifier("recording-clock")
+    .popover(isPresented: $showsPicker) {
+      RecordedTimePicker(state: state, isPresented: $showsPicker)
+    }
+  }
+}
+
+/// Moves the playhead to a recorded date and time, within what was recorded.
+private struct RecordedTimePicker: View {
+  let state: AppState
+  @Binding var isPresented: Bool
+  @State private var date: Date
+  @State private var message: String?
+
+  init(state: AppState, isPresented: Binding<Bool>) {
+    self.state = state
+    _isPresented = isPresented
+    _date = State(initialValue: state.date(forGlobalSeconds: state.currentSeconds))
+  }
+
+  var body: some View {
+    let first = state.clockCoverage.start ?? date
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.m) {
+      DatePicker(
+        "Go to",
+        selection: $date,
+        in: first...max(first, state.clockCoverage.end ?? first),
+        displayedComponents: [.date, .hourAndMinute]
+      )
+      .environment(\.timeZone, state.indexTimeZone)
+      .accessibilityIdentifier("recorded-time-picker")
+
+      if let message {
+        Text(message)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("recorded-time-message")
+      }
+
+      HStack {
+        Spacer(minLength: 0)
+        Button("Cancel", role: .cancel) { isPresented = false }
+          .keyboardShortcut(.cancelAction)
+        Button("Go") {
+          message = state.goToRecordedTime(date)
+          if message == nil { isPresented = false }
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+        .accessibilityIdentifier("go-to-recorded-time")
+      }
+    }
+    .padding(TescamTheme.Spacing.l)
+    .frame(minWidth: 300)
+    .onChange(of: date) { message = nil }
+    #if os(iOS)
+    .presentationDetents([.medium])
+    #endif
+  }
+}
+
+/// The In or Out field. Its text belongs to `TrimTimeEntry`, so whatever starts an
+/// export applies it first.
+private struct TrimTimeField: View {
+  let title: String
+  let field: TrimTimeEntry.Field
+  let state: AppState
+  @ObservedObject var entry: TrimTimeEntry
+  var focus: FocusState<TrimTimeEntry.Field?>.Binding
+
+  var body: some View {
+    TextField(title, text: Binding(get: { entry.text(in: field) }, set: { entry.type($0, in: field) }))
+      .monospacedDigit()
+      .focused(focus, equals: field)
+      .onSubmit { state.submitTypedTime(in: field) }
+      .onKeyPress(.escape) {
+        state.cancelTimeEntry()
+        return .handled
+      }
+      .lineLimit(1)
+      .minimumScaleFactor(0.72)
+      .accessibilityLabel(field == .start ? "Export start" : "Export end")
+      .accessibilityHint("Enter hours, minutes and seconds from the start, or a recorded date and time.")
+      .accessibilityIdentifier(field == .start ? "trim-start-input" : "trim-end-input")
+  }
+}
+
+/// Quick choices for the export range, each named for what it selects.
+private struct RangePresets: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.tightGap) {
+      button("Whole timeline", label: "The whole timeline", id: "range-whole-timeline") { state.setFullRange() }
+      Text("Around the playhead")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      HStack(spacing: TescamTheme.Spacing.tightGap) {
+        button("1 min", label: "The minute at the playhead", id: "range-current-minute") { state.setCurrentMinuteRange() }
+        button("5 min", label: "5 minutes around the playhead", id: "range-last-5m") { state.setRangeAroundPlayhead(minutes: 5) }
+        button("15 min", label: "15 minutes around the playhead", id: "range-last-15m") { state.setRangeAroundPlayhead(minutes: 15) }
+      }
+    }
+    .disabled(state.clipSets.isEmpty)
+  }
+
+  private func button(_ title: String, label: String, id: String, action: @escaping () -> Void) -> some View {
+    Button {
+      state.moveTimeEntry(to: nil)
+      action()
+    } label: {
+      Text(title)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+    }
+    .buttonStyle(.bordered)
+    .buttonSizing(.flexible)
+    .help("Select \(label.prefix(1).lowercased() + label.dropFirst())")
+    .accessibilityLabel(label)
+    .accessibilityIdentifier(id)
   }
 }
 
@@ -1526,10 +1656,10 @@ private struct CoverageWarningLabel: View {
   }
 }
 
-private extension AppState {
-  /// Clock jumps inside the selection, from the covered source intervals.
+extension AppState {
+  /// Clock jumps inside the selection, between the selected passages.
   var selectedClockJumps: [ClockJump] {
-    clockCoverage.jumps(inSelection: trimStartSeconds, trimEndSeconds)
+    selectionSummary.clockJumps
   }
 
   var coverageReport: CoverageReport {
@@ -1552,12 +1682,12 @@ private extension AppState {
 
 private struct TimelineExportCard: View {
   @ObservedObject var state: AppState
-  @ObservedObject var playback: MultiCamPlaybackController
-  @ObservedObject var playbackUI: PlaybackUIState
-  @State private var trimStartInput = ""
-  @State private var trimEndInput = ""
-  @FocusState private var focusedTrimField: TrimField?
-  @State private var lastFocusedTrimField: TrimField?
+  /// Not observed, like the time below: play and pause arrive through `state`.
+  let playback: MultiCamPlaybackController
+  let playbackUI: PlaybackUIState
+  @ObservedObject var timeEntry: TrimTimeEntry
+  @State private var timelineWindow = TimelineWindow()
+  @FocusState private var focusedTrimField: TrimTimeEntry.Field?
   @AccessibilityFocusState private var exportActionFocused: ExportLayout?
   @State private var visibleExportLayout: ExportLayout = .wide
   @State private var showsDetailsPopover = false
@@ -1573,7 +1703,6 @@ private struct TimelineExportCard: View {
     }
     .padding(.vertical, TescamTheme.Spacing.xs)
     .task(id: state.exportPlanKey) { await state.refreshExportPlanAfterSettling() }
-    .onAppear(perform: syncTrimInputs)
     .onChange(of: state.exporter.isStatusPresented) { oldValue, newValue in
       if oldValue && !newValue {
         focusedTrimField = nil
@@ -1585,60 +1714,21 @@ private struct TimelineExportCard: View {
         }
       }
     }
-    .onChange(of: state.trimStartSeconds) {
-      guard focusedTrimField != .start else { return }
-      trimStartInput = formatPreciseHMS(state.trimStartSeconds)
-    }
-    .onChange(of: state.trimEndSeconds) {
-      guard focusedTrimField != .end else { return }
-      trimEndInput = formatPreciseHMS(state.trimEndSeconds)
-    }
-    .onChange(of: focusedTrimField) {
-      let newValue = focusedTrimField
-      if lastFocusedTrimField == .start, newValue != .start {
-        commitTrimStartInput()
-      }
-      if lastFocusedTrimField == .end, newValue != .end {
-        commitTrimEndInput()
-      }
-      lastFocusedTrimField = newValue
-    }
+    .timeEntryFocus($focusedTrimField, state: state, entry: timeEntry)
+    .onChange(of: state.clockCoverage) { timelineWindow = TimelineWindow() }
   }
 
   private func dock(detailsInline: Bool) -> some View {
     VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
-      timelineDock
+      TimelinePanel(state: state, playbackUI: playbackUI, window: $timelineWindow)
       macControlStack(detailsInline: detailsInline)
-    }
-  }
-
-  private var timelineDock: some View {
-    VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
-      TimelineSelectionTrack(
-        currentSeconds: playbackSecondsBinding,
-        selectedStartSeconds: $state.trimStartSeconds,
-        selectedEndSeconds: $state.trimEndSeconds,
-        jumps: state.clockCoverage.jumps,
-        totalDuration: max(state.totalDuration, 1),
-        onSeekStart: { state.beginSeek() },
-        onSeekChange: { state.liveSeek(to: $0) },
-        onSeekEnd: { state.endSeek() },
-        onDragStart: { state.beginTrimDrag() },
-        onDragChange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) },
-        onDragEnd: { start, end in state.endTrimDrag(startSeconds: start, endSeconds: end) },
-        onAdjustRange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) }
-      )
-      .frame(height: 36)
-
-      TimelineRuler(totalDuration: state.totalDuration, tickFractions: recordedTickFractions)
-        .padding(.top, 2)
-        .padding(.bottom, TescamTheme.Spacing.xs)
     }
   }
 
   private var transportButtonCluster: some View {
     HStack(spacing: TescamTheme.Spacing.tightGap) {
       Button {
+        state.moveTimeEntry(to: nil)
         state.stepPlayback(by: -5)
       } label: {
         Label("Back 5 seconds", systemImage: "gobackward.5")
@@ -1651,6 +1741,7 @@ private struct TimelineExportCard: View {
       .accessibilityIdentifier("step-back-5")
 
       Button {
+        state.moveTimeEntry(to: nil)
         state.togglePlay()
       } label: {
         Label(
@@ -1667,6 +1758,7 @@ private struct TimelineExportCard: View {
       .accessibilityIdentifier("toggle-playback")
 
       Button {
+        state.moveTimeEntry(to: nil)
         state.stepPlayback(by: 5)
       } label: {
         Label("Forward 5 seconds", systemImage: "goforward.5")
@@ -1680,43 +1772,39 @@ private struct TimelineExportCard: View {
     }
   }
 
-  private var inOutCluster: some View {
-    HStack(spacing: TescamTheme.Spacing.tightGap) {
-      Button("In") { state.setTrimStartAtPlayhead() }
-        .buttonStyle(.bordered)
-        .disabled(state.clipSets.isEmpty)
-        .accessibilityLabel("Set export start to playhead")
-        .accessibilityIdentifier("set-trim-start-at-playhead")
-
-      Button("Out") { state.setTrimEndAtPlayhead() }
-        .buttonStyle(.bordered)
-        .disabled(state.clipSets.isEmpty)
-        .accessibilityLabel("Set export end to playhead")
-        .accessibilityIdentifier("set-trim-end-at-playhead")
+  /// Beside its own field: moves that end of the range to the playhead.
+  private func markButton(_ field: TrimTimeEntry.Field) -> some View {
+    let title = field == .start ? "Set start to playhead" : "Set end to playhead"
+    return Button {
+      state.moveTimeEntry(to: nil)
+      if field == .start { state.setTrimStartAtPlayhead() } else { state.setTrimEndAtPlayhead() }
+    } label: {
+      Label(title, systemImage: field == .start ? "arrow.left.to.line" : "arrow.right.to.line")
+        .labelStyle(.iconOnly)
     }
+    .buttonStyle(.bordered)
+    .disabled(state.clipSets.isEmpty)
+    .help(title)
+    .accessibilityLabel(field == .start ? "Set export start to playhead" : "Set export end to playhead")
+    .accessibilityIdentifier(field == .start ? "set-trim-start-at-playhead" : "set-trim-end-at-playhead")
   }
 
   private var selectionLine: some View {
     HStack(alignment: .firstTextBaseline, spacing: TescamTheme.Spacing.m) {
       RecordingClockLabel(state: state, playbackUI: playbackUI)
-      Text("Selected \(formatHMS(state.selectedTrimDuration)) · \(state.selectionSummary.selectedSpanCount) \(state.selectionSummary.selectedSpanCount == 1 ? "span" : "spans")")
-        .font(.callout.monospacedDigit().weight(.semibold))
-        .lineLimit(1)
-        .accessibilityIdentifier("selection-summary")
       Spacer(minLength: 0)
       CoverageWarningLabel(report: state.coverageReport)
         .frame(maxWidth: 420, alignment: .trailing)
     }
   }
 
-  /// Clock bounds, footage length and jumps of the selection, then the whole
-  /// timeline's recorded duration against its clock span, then any refused edit.
+  /// Clock bounds, footage length and jumps of the selection, then any refused edit.
+  /// What the whole recording holds is in the details.
   private var clockLines: some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(state.selectionClockLine)
+        .foregroundStyle(.primary)
         .accessibilityIdentifier("selection-clock")
-      Text(state.clockCoverageLine)
-        .accessibilityIdentifier("timeline-clock-coverage")
       if let message = state.trimEditMessage {
         Label(message, systemImage: "exclamationmark.triangle.fill")
           .symbolRenderingMode(.multicolor)
@@ -1730,19 +1818,22 @@ private struct TimelineExportCard: View {
     .fixedSize(horizontal: false, vertical: true)
   }
 
-  private var cameraRangeAndVehicleDetails: some View {
+  /// The panel scrolls inside its own height, so neither a long list nor the vehicle
+  /// readings push the camera and range controls away or change which dock fits.
+  private func cameraRangeAndVehicleDetails(panelHeight: CGFloat) -> some View {
     HStack(alignment: .top, spacing: TescamTheme.Spacing.s) {
       MacCameraToggleGrid(state: state, showsExportSummary: false)
         .frame(width: state.camerasDetected.count > 4 ? 242 : 156, alignment: .topLeading)
 
-      MacRangeGrid(state: state)
-        .frame(width: 152, alignment: .topLeading)
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        RangePresets(state: state)
+        OriginalClipsControl(state: state)
+          .controlSize(.small)
+      }
+      .frame(width: 190, alignment: .topLeading)
 
-      ClipInformationPanel(
-        state: state,
-        playbackUI: playbackUI
-      )
-      .frame(maxWidth: .infinity, alignment: .topLeading)
+      ClipInformationPanel(state: state, playbackUI: playbackUI, height: panelHeight)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
   }
 
@@ -1758,19 +1849,18 @@ private struct TimelineExportCard: View {
       .frame(height: TescamTheme.Metrics.compactControlHeight)
 
       HStack(spacing: TescamTheme.Spacing.s) {
-        // Telemetry burn-in remains optional. The base export stays a regular
-        // encoded grid unless the user explicitly asks for original tracks.
+        // Telemetry burn-in remains optional.
         Toggle("Engrave telemetry", isOn: $state.exportOverlayOptions.telemetryHUD)
           .toggleStyle(.switch)
           .fixedSize()
           .accessibilityIdentifier("engrave-telemetry-toggle")
           .accessibilityHint("Burns the telemetry HUD into the exported video.")
 
-        if state.effectiveExportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
+        if state.exportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
           TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 26)
             .accessibilityIdentifier("telemetry-placement")
         }
-        if state.effectiveExportOverlayOptions.telemetryHUD {
+        if state.exportOverlayOptions.telemetryHUD {
           Menu("\(state.exportOverlayOptions.telemetryHUDMode.displayName), \(state.exportOverlayOptions.speedUnit.displayName)") {
             TelemetryPanelPickers(options: $state.exportOverlayOptions)
               .pickerStyle(.inline)
@@ -1814,7 +1904,7 @@ private struct TimelineExportCard: View {
       clockLines
 
       if detailsInline {
-        cameraRangeAndVehicleDetails
+        cameraRangeAndVehicleDetails(panelHeight: 96)
       } else {
         HStack {
           Button {
@@ -1824,9 +1914,9 @@ private struct TimelineExportCard: View {
           }
           .buttonStyle(.bordered)
           .popover(isPresented: $showsDetailsPopover, arrowEdge: .top) {
-            cameraRangeAndVehicleDetails
+            cameraRangeAndVehicleDetails(panelHeight: 220)
               .padding(TescamTheme.Spacing.m)
-              .frame(width: 640)
+              .frame(width: 680)
           }
           .accessibilityIdentifier("dock-details")
           Spacer(minLength: 0)
@@ -1837,13 +1927,13 @@ private struct TimelineExportCard: View {
 
   private func controlTopRow(timeWidth: CGFloat, exportWidth: CGFloat, layout: ExportLayout) -> some View {
     HStack(spacing: TescamTheme.Spacing.s) {
-      trimInputField("In", text: $trimStartInput, field: .start, width: timeWidth)
+      trimInputField("In", field: .start, width: timeWidth)
+      markButton(.start)
 
       transportButtonCluster
 
-      trimInputField("Out", text: $trimEndInput, field: .end, width: timeWidth)
-
-      inOutCluster
+      trimInputField("Out", field: .end, width: timeWidth)
+      markButton(.end)
 
       Spacer(minLength: 0)
 
@@ -1880,28 +1970,14 @@ private struct TimelineExportCard: View {
     .onAppear { visibleExportLayout = layout }
   }
 
-  private func trimInputField(_ title: String, text: Binding<String>, field: TrimField, width: CGFloat = 118) -> some View {
+  private func trimInputField(_ title: String, field: TrimTimeEntry.Field, width: CGFloat) -> some View {
     HStack(spacing: TescamTheme.Spacing.tightGap) {
       Text(title)
         .foregroundStyle(.secondary)
-      TextField(title, text: text)
+      TrimTimeField(title: title, field: field, state: state, entry: timeEntry, focus: $focusedTrimField)
         .textFieldStyle(.roundedBorder)
-        .monospacedDigit()
         .multilineTextAlignment(.leading)
-        .focused($focusedTrimField, equals: field)
-        .accessibilityLabel(field == .start ? "Export start" : "Export end")
-        .accessibilityHint("Enter hours, minutes and seconds.")
-        .accessibilityIdentifier(field == .start ? "trim-start-input" : "trim-end-input")
-        .onSubmit {
-          switch field {
-          case .start:
-            commitTrimStartInput()
-          case .end:
-            commitTrimEndInput()
-          }
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.72)
+        .help("A time from the start, for example 0:12, or the recorded date and time, for example 2026-12-23 14:32:00")
     }
     .frame(width: width, alignment: .leading)
   }
@@ -1965,49 +2041,12 @@ private struct TimelineExportCard: View {
   private var exportPresetBinding: Binding<ExportPreset> {
     Binding(
       get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.setExportPreset($0) }
+      set: { state.exportPreset = $0 }
     )
-  }
-
-  private func syncTrimInputs() {
-    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
-    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
-  }
-
-  // Leaving a field untouched must not re-parse its display text: that would
-  // quietly replace an exact range with its rounded form.
-  private func commitTrimStartInput() {
-    if trimStartInput != formatPreciseHMS(state.trimStartSeconds) {
-      _ = state.applyTrimStartInput(trimStartInput)
-    }
-    trimStartInput = formatPreciseHMS(state.trimStartSeconds)
-  }
-
-  private func commitTrimEndInput() {
-    if trimEndInput != formatPreciseHMS(state.trimEndSeconds) {
-      _ = state.applyTrimEndInput(trimEndInput)
-    }
-    trimEndInput = formatPreciseHMS(state.trimEndSeconds)
-  }
-
-  private var playbackSecondsBinding: Binding<Double> {
-    Binding(
-      get: { playbackUI.currentSeconds },
-      set: { playbackUI.currentSeconds = $0 }
-    )
-  }
-
-  private var recordedTickFractions: [Double] {
-    [0.2, 0.4, 0.6, 0.8]
   }
 
   private var exportButtonTitle: String {
     "Export"
-  }
-
-  private enum TrimField: Hashable {
-    case start
-    case end
   }
 
   private enum ExportLayout: Hashable {
@@ -2020,57 +2059,77 @@ private struct TimelineExportCard: View {
 
 private struct ClipInformationPanel: View {
   @ObservedObject var state: AppState
-  @ObservedObject var playbackUI: PlaybackUIState
+  let playbackUI: PlaybackUIState
+  /// The panel keeps this height and scrolls inside it.
+  let height: CGFloat
+  @State private var showsAllJumps = false
 
   var body: some View {
     GroupBox {
-      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
-        // Coverage first, in words: what is missing, then what is merely noted.
-        ForEach(state.coverageReport.items) { item in
-          Label(item.text, systemImage: icon(for: item.severity))
-            .font(.caption)
-            .foregroundStyle(color(for: item.severity))
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        // Each join on the timeline: how much clock time it skips, between which times.
-        Text(state.clockCoverageLine)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        ForEach(Array(state.clockCoverage.jumps.enumerated()), id: \.offset) { _, jump in
-          Text(state.jumpLabel(jump) + " (at \(formatHMS(jump.timelineSeconds)))")
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        Text(exportHUDText)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-
-        // Vehicle readings stay out of the way until asked for.
-        DisclosureGroup("Vehicle", isExpanded: $state.showsVehicleReadings) {
-          // One status for all tiles: each shows the same reading.
-          if !state.privacyMode, let caveat = state.telemetryReading.caveat {
-            Text(caveat)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .accessibilityIdentifier("vehicle-readings-status")
-          }
-          LazyVGrid(columns: infoColumns, alignment: .leading, spacing: TescamTheme.Spacing.xs) {
-            ClipInfoTile(title: "Speed", value: speedText)
-            ClipInfoTile(title: "GPS", value: gpsText)
-            ClipInfoTile(title: "Heading", value: headingText)
-            ClipInfoTile(title: "Gear", value: gearText)
-            ClipInfoTile(title: "Signal", value: signalText)
-          }
-          .padding(.top, TescamTheme.Spacing.xs)
-        }
-        .font(.caption)
+      ScrollView {
+        content
       }
-      .frame(maxWidth: .infinity, alignment: .topLeading)
+      .frame(height: height)
     } label: {
       Label("Coverage and vehicle", systemImage: "info.circle")
     }
+  }
+
+  private var content: some View {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+      // Coverage first, in words: what is missing, then what is merely noted.
+      ForEach(state.coverageReport.items) { item in
+        Label(item.text, systemImage: icon(for: item.severity))
+          .font(.caption)
+          .foregroundStyle(color(for: item.severity))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      // The first joins in the selection: how much clock time each skips, between which times.
+      ForEach(Array(state.selectedClockJumps.prefix(3).enumerated()), id: \.offset) { _, jump in
+        jumpRow(jump)
+      }
+      Text("Whole recording: \(state.clockCoverageLine)")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("timeline-clock-coverage")
+      if !state.clockCoverage.jumps.isEmpty {
+        Button("Show all jumps") { showsAllJumps = true }
+          .buttonStyle(.borderless)
+          .font(.caption)
+          .popover(isPresented: $showsAllJumps) { allJumps }
+          .accessibilityIdentifier("show-all-jumps")
+      }
+      Text(exportHUDText)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+
+      // Vehicle readings stay out of the way until asked for.
+      DisclosureGroup("Vehicle", isExpanded: $state.showsVehicleReadings) {
+        VehicleReadings(state: state, playbackUI: playbackUI)
+      }
+      .font(.caption)
+    }
+    .frame(maxWidth: .infinity, alignment: .topLeading)
+  }
+
+  private var allJumps: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        ForEach(Array(state.clockCoverage.jumps.enumerated()), id: \.offset) { _, jump in
+          jumpRow(jump)
+        }
+      }
+      .padding(TescamTheme.Spacing.m)
+    }
+    .frame(width: 420, height: 320)
+  }
+
+  private func jumpRow(_ jump: ClockJump) -> some View {
+    Text(state.jumpLabel(jump) + " (at \(formatHMS(jump.timelineSeconds)))")
+      .font(.caption.monospacedDigit())
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
   }
 
   private func icon(for severity: CoverageReport.Severity) -> String {
@@ -2088,45 +2147,61 @@ private struct ClipInformationPanel: View {
     }
   }
 
+  private var exportHUDText: String {
+    state.exportOverlayOptions.telemetryHUD ? "Telemetry is engraved in the export" : "Telemetry shows in the preview only"
+  }
+}
+
+/// The readings at the playhead, on their own because they change while it moves.
+private struct VehicleReadings: View {
+  @ObservedObject var state: AppState
+  @ObservedObject var playbackUI: PlaybackUIState
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      // One status for all tiles: each shows the same reading.
+      if let caveat = state.telemetryReading.caveat {
+        Text(caveat)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityIdentifier("vehicle-readings-status")
+      }
+      LazyVGrid(columns: infoColumns, alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        ClipInfoTile(title: "Speed", value: speedText)
+        ClipInfoTile(title: "GPS", value: gpsText)
+        ClipInfoTile(title: "Heading", value: headingText)
+        ClipInfoTile(title: "Gear", value: gearText)
+        ClipInfoTile(title: "Signal", value: signalText)
+      }
+      .padding(.top, TescamTheme.Spacing.xs)
+    }
+  }
+
   private var infoColumns: [GridItem] {
     [GridItem(.adaptive(minimum: 110), spacing: TescamTheme.Spacing.tightGap)]
   }
 
-  private var telemetryModel: TelemetryDisplayModel? {
-    state.privacyMode ? nil : state.telemetryModel
-  }
-
   private var speedText: String {
-    if state.privacyMode {
-      return "Hidden"
-    }
-    return state.telemetryReading.speedLabel(unit: state.exportOverlayOptions.speedUnit)
+    state.telemetryReading.speedLabel(unit: state.exportOverlayOptions.speedUnit)
   }
 
   private var gpsText: String {
-    if state.privacyMode {
-      return "Hidden"
-    }
-    return state.telemetryReading.locationLabel
+    state.telemetryReading.locationLabel
   }
 
   private var headingText: String {
-    telemetryModel?.headingText ?? "--"
+    state.telemetryModel?.headingText ?? "--"
   }
 
   private var gearText: String {
-    guard let model = telemetryModel else { return "--" }
+    guard let model = state.telemetryModel else { return "--" }
     return model.brakeApplied ? "\(model.gear) / Brake" : model.gear
   }
 
   private var signalText: String {
-    telemetryModel?.signalText ?? "--"
+    state.telemetryModel?.signalText ?? "--"
   }
-
-  private var exportHUDText: String {
-    state.effectiveExportOverlayOptions.telemetryHUD ? "Telemetry is engraved in the export" : "Telemetry shows in the preview only"
-  }
-
 }
 
 private struct ClipInfoTile: View {
@@ -2191,9 +2266,17 @@ private struct MacCameraToggleGrid: View {
       set: { state.toggleExportCamera(control.camera, isEnabled: $0) }
     )) {
       VStack(spacing: 0) {
+        #if os(macOS)
         Text(control.camera.shortName)
           .lineLimit(1)
           .minimumScaleFactor(0.72)
+        #else
+        // The same name as on the picture; the narrowest column breaks it in two.
+        Text(control.camera.displayName)
+          .multilineTextAlignment(.center)
+          .lineLimit(2)
+          .minimumScaleFactor(0.72)
+        #endif
         if let detail = control.detail {
           Text(detail)
             .font(.caption2)
@@ -2216,66 +2299,18 @@ private struct MacCameraToggleGrid: View {
   }
 }
 
-private struct MacRangeGrid: View {
-  @ObservedObject var state: AppState
-
-  var body: some View {
-    LazyVGrid(columns: columns, spacing: TescamTheme.Spacing.tightGap) {
-      Button {
-        state.setFullRange()
-      } label: {
-        Label("All", systemImage: "arrow.left.and.right")
-      }
-        .buttonStyle(.bordered)
-        .buttonSizing(.flexible)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Whole Timeline")
-        .accessibilityIdentifier("range-whole-timeline")
-
-      Button {
-        state.setCurrentMinuteRange()
-      } label: {
-        Label("1m", systemImage: "clock")
-      }
-        .buttonStyle(.bordered)
-        .buttonSizing(.flexible)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Current Minute")
-        .accessibilityIdentifier("range-current-minute")
-
-      Button {
-        state.setRecentRange(minutes: 5)
-      } label: {
-        Label("5m", systemImage: "clock.arrow.circlepath")
-      }
-        .buttonStyle(.bordered)
-        .buttonSizing(.flexible)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Last 5m")
-        .accessibilityIdentifier("range-last-5m")
-
-      Button {
-        state.setRecentRange(minutes: 15)
-      } label: {
-        Label("15m", systemImage: "clock.badge")
-      }
-        .buttonStyle(.bordered)
-        .buttonSizing(.flexible)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Last 15m")
-        .accessibilityIdentifier("range-last-15m")
-    }
-  }
-
-  private var columns: [GridItem] {
-    [
-      GridItem(.flexible(), spacing: TescamTheme.Spacing.tightGap),
-      GridItem(.flexible(), spacing: TescamTheme.Spacing.tightGap)
-    ]
-  }
-}
-
 extension View {
+  /// Keeps the cursor and the typed times in step: a field that loses the cursor is
+  /// applied, and an accepted time or another control takes the cursor away.
+  fileprivate func timeEntryFocus(
+    _ focus: FocusState<TrimTimeEntry.Field?>.Binding, state: AppState, entry: TrimTimeEntry
+  ) -> some View {
+    onChange(of: focus.wrappedValue) { _, field in state.moveTimeEntry(to: field) }
+      .onChange(of: entry.activeField) { _, field in
+        if focus.wrappedValue != field { focus.wrappedValue = field }
+      }
+  }
+
   /// The export progress and result as a system sheet over the workspace. It
   /// stays up for the whole export and closes only through its own buttons.
   fileprivate func exportStatusSheet(state: AppState) -> some View {
@@ -2283,7 +2318,19 @@ extension View {
       get: { state.exporter.currentJob != nil && (state.exporter.isExporting || state.exporter.isStatusPresented) },
       set: { _ in }
     )) {
-      ExportStatusSheet(state: state)
+      ExportStatusSheet(state: state, exporter: state.exporter)
+    }
+  }
+
+  /// Said once at launch when the app ended before an export did.
+  fileprivate func unfinishedExportAlert(state: AppState) -> some View {
+    alert("Last export not finished", isPresented: Binding(
+      get: { state.unfinishedExportNotice != nil },
+      set: { if !$0 { state.unfinishedExportNotice = nil } }
+    )) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(state.unfinishedExportNotice ?? "")
     }
   }
 
@@ -2371,6 +2418,48 @@ private struct ExportPlanCaption: View {
   }
 }
 
+/// One finished video of this launch: a tap opens it again to save or share it,
+/// a swipe deletes it.
+private struct FinishedVideoRow: View {
+  @ObservedObject var state: AppState
+  let job: ExportJobSnapshot
+  @State private var asksToDelete = false
+
+  var body: some View {
+    let isSaved = state.confirmedExportCopies[job.id] != nil
+    Button {
+      state.reopenExportResult(job)
+    } label: {
+      Label {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(job.resultTitle)
+            .monospacedDigit()
+          Text(job.resultDetail(isSavedToFiles: isSaved))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      } icon: {
+        Image(systemName: isSaved ? "checkmark.circle" : "tray.and.arrow.up")
+      }
+    }
+    .accessibilityHint("Opens the video to save or share it.")
+    .accessibilityIdentifier("reopen-export-result")
+    .swipeActions {
+      // The row leaves only once the question has been answered.
+      Button("Delete") { asksToDelete = true }
+        .tint(.red)
+    }
+    .alert("Delete this video?", isPresented: $asksToDelete) {
+      Button("Delete", role: .destructive) { state.deleteExportResult(job) }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(isSaved
+        ? "The copy you saved to Files stays."
+        : "It has not been saved to Files. To get it back you would have to export it again.")
+    }
+  }
+}
+
 private struct ExportPlanSheet: View {
   @ObservedObject var state: AppState
   @Environment(\.dismiss) private var dismiss
@@ -2429,7 +2518,7 @@ private struct ExportPlanDetails: View {
         }
         if !plan.blankSpans.isEmpty {
           VStack(alignment: .leading, spacing: 1) {
-            Text("Black in the movie")
+            Text("Black in the video")
               .font(.caption)
               .foregroundStyle(.secondary)
             ForEach(plan.blankSpans, id: \.self) { line in
@@ -2494,7 +2583,7 @@ private struct TelemetryPlacementDiagram: View {
       }
     }
     .frame(width: width, height: height)
-    .help("Indicative place of the engraved telemetry panel, top left of the movie")
+    .help("Indicative place of the engraved telemetry panel, top left of the video")
   }
 }
 
@@ -2530,16 +2619,92 @@ private struct PresenterAnchor: UIViewRepresentable {
 }
 #endif
 
+/// The finished or partial video: a picture from it, its name, length and size, and
+/// the recorded time it shows.
+private struct ExportResultRow: View {
+  let job: ExportJobSnapshot
+  @State private var picture: CGImage?
+  @State private var fileSize: Int?
+
+  var body: some View {
+    HStack(alignment: .top, spacing: TescamTheme.Spacing.m) {
+      Rectangle()
+        .fill(TescamTheme.Colors.footage)
+        .overlay {
+          if let picture {
+            Image(decorative: picture, scale: 1)
+              .resizable()
+              .scaledToFit()
+          }
+        }
+        .frame(width: 96, height: 72)
+        .clipShape(.rect(cornerRadius: 4))
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(job.outputURL.lastPathComponent)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("export-result-name")
+        Text(facts)
+          .font(.callout.monospacedDigit())
+          .foregroundStyle(.secondary)
+        if let recordedRange {
+          Text(recordedRange)
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .task(id: job.outputURL) { await load() }
+  }
+
+  private var seconds: Double { job.savedDuration ?? job.totalDuration }
+
+  private var facts: String {
+    let size = fileSize.map { Int64($0).formatted(.byteCount(style: .file)) }
+    return [seconds > 0 ? ClockText.length(seconds) : nil, size].compactMap { $0 }.joined(separator: " · ")
+  }
+
+  /// Only for a whole video: a partial one ends before the selection does.
+  private var recordedRange: String? {
+    let request = job.request
+    // Of a video from an earlier launch only the time of the export is known.
+    guard job.savedDuration == nil, request.trimEndDate > request.trimStartDate else { return nil }
+    let zone = request.evidenceTimeZone
+    let start = ClockText.timeOfDay(request.trimStartDate, timeZone: zone, withDate: true)
+    let end = ClockText.timeOfDay(
+      request.trimEndDate, timeZone: zone,
+      withDate: ClockText.spansDays(request.trimStartDate, request.trimEndDate, timeZone: zone)
+    )
+    return "\(start) → \(end)"
+  }
+
+  private func load() async {
+    let url = job.outputURL
+    fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 288, height: 288)
+    let time = CMTime(seconds: min(1, seconds / 2), preferredTimescale: 600)
+    picture = try? await generator.image(at: time).image
+  }
+}
+
 private struct ExportStatusSheet: View {
   @ObservedObject var state: AppState
+  /// Observed here and not through `state`, so progress redraws this sheet alone.
+  @ObservedObject var exporter: NativeExportController
   #if os(iOS)
   /// The sheet's own view, so Files and the share sheet open over it in its scene.
   @State private var presenter = ExportPresenterBox()
   @State private var asksToStop = false
+  @State private var asksToDelete = false
   #endif
 
   var body: some View {
-    if let job = state.exporter.currentJob {
+    if let job = exporter.currentJob {
       content(for: job)
         .interactiveDismissDisabled()
         // A container keeps the inner identifiers (the title) visible to UI tests.
@@ -2548,8 +2713,8 @@ private struct ExportStatusSheet: View {
     }
   }
 
-  /// No bar at all for a blocked, failed or cancelled job (an empty or full bar
-  /// would read as completed footage); an unfilled one while a stop settles.
+  /// Only while the job runs; an unfilled bar while a stop settles. An ended job
+  /// shows its file instead, if there is one.
   @ViewBuilder
   private func progress(for job: ExportJobSnapshot) -> some View {
     switch job.presentation.bar {
@@ -2571,26 +2736,31 @@ private struct ExportStatusSheet: View {
   private func content(for job: ExportJobSnapshot) -> some View {
     // The result lives in temporary storage until the user sends it somewhere, so
     // the wording follows what Files or the share sheet last reported.
-    let view = job.presentation(placement: .current, transfer: state.exportTransfers[job.id], listsFiles: false)
+    let view = job.presentation(placement: .current, transfer: state.exportTransfers[job.id],
+                                confirmedCopy: state.confirmedExportCopies[job.id], listsFiles: false)
     let files = job.savedOutputURLs
     return NavigationStack {
       Form {
-        Section {
-          progress(for: job)
+        if job.isTerminal, files.contains(job.outputURL) {
+          Section {
+            ExportResultRow(job: job)
+          }
         }
         if !job.isTerminal {
+          Section {
+            progress(for: job)
+          }
           Section {
             Button("Stop Export", role: .destructive) { asksToStop = true }
               .disabled(!job.presentation.cancelEnabled)
               .accessibilityIdentifier("stop-export")
           }
         }
-        Section {
-          Text(view.detail)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
+        if job.canRetry {
+          Section {
+            Button("Try Again", systemImage: "arrow.clockwise") { exporter.retry(job) }
+              .accessibilityIdentifier("retry-export")
+          }
         }
         if job.isTerminal, !files.isEmpty {
           Section {
@@ -2610,9 +2780,22 @@ private struct ExportStatusSheet: View {
               Label("Share…", systemImage: "square.and.arrow.up")
             }
             .accessibilityIdentifier("share-export")
+            Button("Delete Video", systemImage: "trash", role: .destructive) { asksToDelete = true }
+              .accessibilityIdentifier("delete-export")
           } footer: {
             Text("Save to Files copies \(files.count == 1 ? "the video" : "the video and its files") to a folder you choose. Share sends \(files.count == 1 ? "it" : "them") to another app. Either can be repeated.")
           }
+        }
+        if !view.detail.isEmpty {
+          Section {
+            Text(view.detail)
+              .font(.callout)
+              .foregroundStyle(.secondary)
+              .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        if job.isTerminal, files.contains(where: { $0 != job.outputURL }) {
           Section("Files") {
             ForEach(files, id: \.self) { url in
               VStack(alignment: .leading, spacing: 2) {
@@ -2642,10 +2825,20 @@ private struct ExportStatusSheet: View {
         }
       }
       .alert("Stop this export?", isPresented: $asksToStop) {
-        Button("Stop and Keep Partial Movie", role: .destructive) { state.cancelExport() }
+        Button(job.movieIsComplete ? "Stop Evidence Files" : "Stop and Keep Partial Video", role: .destructive) {
+          state.cancelExport()
+        }
         Button("Keep Exporting", role: .cancel) {}
       } message: {
-        Text("The footage rendered so far is kept as a partial movie. If nothing has been rendered yet, nothing is saved.")
+        Text(job.movieIsComplete
+          ? ExportEvidenceNotes.stopKeepsWholeMovie
+          : "The footage rendered so far is kept as a partial video. If nothing has been rendered yet, nothing is saved.")
+      }
+      .alert("Delete this video?", isPresented: $asksToDelete) {
+        Button("Delete Video", role: .destructive) { state.deleteExportResult(job) }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("It is removed from temporary storage. Copies you have saved or shared stay where they are.")
       }
       // Nothing is left to stop once the export has ended on its own.
       .onChange(of: job.isTerminal) { asksToStop = false }
@@ -2669,33 +2862,50 @@ private struct ExportStatusSheet: View {
         .accessibilityLabel(job.statusTitle)
         .accessibilityIdentifier("export-overlay-title")
 
-      progress(for: job)
-
-      ScrollView {
-        Text(job.statusDetail)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading)
+      if job.isTerminal {
+        if job.savedOutputURLs.contains(job.outputURL) { ExportResultRow(job: job) }
+      } else {
+        progress(for: job)
       }
-      .frame(maxHeight: 240)
+
+      // The result row names the video; its evidence files are listed here.
+      let listsFiles = job.savedOutputURLs != [job.outputURL]
+      let detail = job.presentation(placement: .current, transfer: nil, listsFiles: listsFiles).detail
+      if !detail.isEmpty {
+        ScrollView {
+          Text(detail)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 240)
+      }
 
       // A sheet's actions sit at its bottom trailing edge on the Mac.
       HStack(spacing: TescamTheme.Spacing.s) {
         Spacer(minLength: 0)
         if job.isTerminal {
+          let hasFiles = !job.savedOutputURLs.isEmpty
           Button(job.statusDismissLabel) {
             state.dismissExportStatus()
           }
+          .keyboardShortcut(hasFiles ? .cancelAction : .defaultAction)
           .accessibilityIdentifier("dismiss-export-status")
 
-          if !job.savedOutputURLs.isEmpty {
+          if job.canRetry {
+            Button("Try Again") { exporter.retry(job) }
+              .accessibilityIdentifier("retry-export")
+          }
+          if hasFiles {
             Button("Reveal File") {
               state.exporter.revealOutput(for: job)
             }
             .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
           }
         } else {
+          // No Escape here: a stray key must not stop a long export. Command-Period does.
           Button(job.presentation.cancelEnabled ? "Cancel Export" : "Stopping…", role: .cancel) {
             state.cancelExport()
           }
@@ -2710,92 +2920,331 @@ private struct ExportStatusSheet: View {
   #endif
 }
 
+/// The timeline as every arrangement shows it: the track with clock times under it,
+/// and for longer recordings a zoom with a bar that says which part is on the track.
+private struct TimelinePanel: View {
+  @ObservedObject var state: AppState
+  let playbackUI: PlaybackUIState
+  @Binding var window: TimelineWindow
+  @State private var days: [TimelineDayChange] = []
+
+  #if os(iOS)
+  private static let zoomHeight = TescamTheme.Metrics.touchTarget
+  private static let zoomWidth: CGFloat = 130
+  #else
+  private static let zoomHeight: CGFloat = 20
+  private static let zoomWidth: CGFloat = 160
+  #endif
+
+  var body: some View {
+    let total = max(state.totalDuration, 1)
+    let maximumZoom = TimelineWindow.maximumZoom(total: total)
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+      TimelineTrack(state: state, playbackUI: playbackUI, window: $window, days: days)
+        .frame(height: TimelineSelectionTrack.height)
+      TimelineRuler(state: state, window: window, totalDuration: total, days: days)
+      if maximumZoom > 2 {
+        HStack(spacing: TescamTheme.Spacing.s) {
+          if window.isZoomed {
+            TimelineScroller(window: $window, total: total)
+          } else {
+            Spacer(minLength: 0)
+          }
+          zoomSlider(maximum: maximumZoom, total: total)
+        }
+        .frame(height: Self.zoomHeight)
+      }
+    }
+    .onAppear { days = state.timelineDays() }
+    .onChange(of: state.clockCoverage) { days = state.timelineDays() }
+  }
+
+  /// Every step doubles the zoom, so a long drive is as easy to enlarge as a short one.
+  private func zoomSlider(maximum: Double, total: Double) -> some View {
+    HStack(spacing: TescamTheme.Spacing.xs) {
+      Image(systemName: "minus.magnifyingglass")
+        .accessibilityHidden(true)
+      Slider(
+        value: Binding(
+          get: { log2(window.zoom) },
+          set: { step in window.setZoom(exp2(step), around: playbackUI.currentSeconds, total: total) }
+        ),
+        in: 0...log2(maximum)
+      )
+      .controlSize(.small)
+      .help("Enlarge the timeline around the playhead")
+      .accessibilityLabel("Timeline zoom")
+      .accessibilityValue("\(String(format: "%.0f", window.zoom)) times")
+      .accessibilityIdentifier("timeline-zoom")
+      Image(systemName: "plus.magnifyingglass")
+        .accessibilityHidden(true)
+    }
+    .foregroundStyle(.secondary)
+    .frame(width: Self.zoomWidth)
+  }
+}
+
+/// Which part of an enlarged timeline is on the track: a bar to drag and a button for
+/// half a page either way.
+private struct TimelineScroller: View {
+  @Binding var window: TimelineWindow
+  let total: Double
+  /// Where the drag in progress began, and what the track showed then.
+  @State private var drag: (origin: CGPoint, start: Double)?
+
+  var body: some View {
+    HStack(spacing: TescamTheme.Spacing.xs) {
+      pageButton("Show earlier", systemImage: "chevron.left", pages: -0.5)
+      GeometryReader { proxy in
+        let width = Double(proxy.size.width)
+        let thumb = min(width, max(28, width / window.zoom))
+        let secondsPerPoint = (total - window.length(total: total)) / max(width - thumb, 1)
+        let thumbX = window.start / max(secondsPerPoint, 1e-9)
+        ZStack(alignment: .leading) {
+          Capsule()
+            .fill(TescamTheme.Colors.track)
+            .frame(height: 6)
+          Capsule()
+            .fill(.secondary)
+            .frame(width: CGFloat(thumb), height: 6)
+            .offset(x: CGFloat(thumbX))
+        }
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+          DragGesture(minimumDistance: 0)
+            .onChanged { value in
+              if drag?.origin != value.startLocation {
+                let x = Double(value.startLocation.x)
+                // A press beside the bar brings it under the pointer first.
+                if x < thumbX || x > thumbX + thumb { window.move(to: (x - thumb / 2) * secondsPerPoint, total: total) }
+                drag = (value.startLocation, window.start)
+              }
+              guard let drag else { return }
+              window.move(to: drag.start + Double(value.translation.width) * secondsPerPoint, total: total)
+            }
+            .onEnded { _ in drag = nil }
+        )
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Part of the timeline shown")
+      .accessibilityValue("\(formatHMS(window.start)) to \(formatHMS(window.start + window.length(total: total)))")
+      .accessibilityAdjustableAction { direction in
+        switch direction {
+        case .increment: turn(pages: 0.5)
+        case .decrement: turn(pages: -0.5)
+        @unknown default: break
+        }
+      }
+      .accessibilityIdentifier("timeline-scroller")
+      pageButton("Show later", systemImage: "chevron.right", pages: 0.5)
+    }
+  }
+
+  private func pageButton(_ title: String, systemImage: String, pages: Double) -> some View {
+    Button {
+      turn(pages: pages)
+    } label: {
+      Label(title, systemImage: systemImage)
+        .labelStyle(.iconOnly)
+        .frame(width: 30)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(.secondary)
+    .disabled(pages < 0 ? window.start <= 0 : window.start >= total - window.length(total: total) - 1e-6)
+    .help(title)
+  }
+
+  private func turn(pages: Double) {
+    window.move(to: window.start + window.length(total: total) * pages, total: total)
+  }
+}
+
+/// Connects the track to the recording. It alone is evaluated again with each playback
+/// tick, not the controls around it.
+private struct TimelineTrack: View {
+  @ObservedObject var state: AppState
+  @ObservedObject var playbackUI: PlaybackUIState
+  @Binding var window: TimelineWindow
+  let days: [TimelineDayChange]
+
+  var body: some View {
+    let total = max(state.totalDuration, 1)
+    TimelineSelectionTrack(
+      currentSeconds: playbackUI.currentSeconds,
+      selectedStartSeconds: state.trimStartSeconds,
+      selectedEndSeconds: state.trimEndSeconds,
+      jumps: state.clockCoverage.jumps,
+      events: state.eventTriggers.entries.map(\.seconds),
+      days: days,
+      window: window,
+      totalDuration: total,
+      startClock: { clock(state.trimStartDate, at: state.trimStartSeconds) },
+      endClock: { clock(state.trimEndDate, at: state.trimEndSeconds.nextDown) },
+      onSeekStart: {
+        state.moveTimeEntry(to: nil)
+        state.beginSeek()
+      },
+      onSeekChange: { seconds in
+        playbackUI.currentSeconds = seconds
+        state.liveSeek(to: seconds)
+      },
+      onSeekEnd: { state.endSeek() },
+      onDragStart: {
+        state.moveTimeEntry(to: nil)
+        state.beginTrimDrag()
+        return (state.trimStartSeconds, state.trimEndSeconds)
+      },
+      onDragChange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) },
+      onDragEnd: { start, end in state.endTrimDrag(startSeconds: start, endSeconds: end) },
+      onAdjustRange: { start, end in state.updateTrimRange(startSeconds: start, endSeconds: end) }
+    )
+    .onChange(of: playbackUI.currentSeconds) { old, new in
+      var next = window
+      next.follow(from: old, to: new, total: total)
+      if next != window { window = next }
+    }
+  }
+
+  /// "14:32:05", with the day before it when the recording has several.
+  private func clock(_ date: Date, at seconds: Double) -> String {
+    let time = ClockText.timeOfDay(date, timeZone: state.indexTimeZone)
+    guard let day = days.last(where: { $0.seconds <= seconds }) else { return time }
+    return "\(day.label) \(time)"
+  }
+}
+
+/// The track itself. The playhead is moved in a lane of its own above it, the ends of
+/// the selection on the track, so neither can take a drag meant for the other.
 private struct TimelineSelectionTrack: View {
   /// Inset of the track inside the view; the ruler uses the same value so marks line up.
   static let trackInset: Double = 20
+  #if os(iOS)
+  private static let laneHeight = TescamTheme.Metrics.touchTarget
+  private static let trackHeight = TescamTheme.Metrics.touchTarget
+  private static let gripWidth = TescamTheme.Metrics.touchTarget
+  private static let gripMark: CGFloat = 20
+  /// How far a handle can be grabbed outside the selection; inside it is 12 points.
+  private static let outerReach: Double = 32
+  #else
+  private static let laneHeight: CGFloat = 18
+  private static let trackHeight: CGFloat = 36
+  private static let gripWidth: CGFloat = 20
+  private static let gripMark: CGFloat = 12
+  private static let outerReach: Double = 16
+  #endif
+  static let height = laneHeight + trackHeight
   private static let coordinateSpaceName = "timeline-track"
 
-  @Binding var currentSeconds: Double
-  @Binding var selectedStartSeconds: Double
-  @Binding var selectedEndSeconds: Double
+  let currentSeconds: Double
+  let selectedStartSeconds: Double
+  let selectedEndSeconds: Double
   let jumps: [ClockJump]
+  let events: [Double]
+  let days: [TimelineDayChange]
+  let window: TimelineWindow
   let totalDuration: Double
+  /// Recorded clock times of the two ends of the selection.
+  let startClock: () -> String
+  let endClock: () -> String
   let onSeekStart: () -> Void
   let onSeekChange: (Double) -> Void
   let onSeekEnd: () -> Void
-  let onDragStart: () -> Void
+  /// Returns the range the drag begins with: a time that was being typed is in it.
+  let onDragStart: () -> (start: Double, end: Double)
   let onDragChange: (Double, Double) -> Void
   let onDragEnd: (Double, Double) -> Void
   let onAdjustRange: (Double, Double) -> Void
 
-  @State private var dragAnchor: DragAnchor?
-  @State private var isSeeking = false
+  @State private var drag: ActiveDrag?
+  /// SwiftUI resets this when a gesture is cancelled too, where `onEnded` never comes.
+  @GestureState private var isTouching = false
   @FocusState private var focusedControl: AccessibleControl?
 
   var body: some View {
     GeometryReader { proxy in
       let geometry = TrimTrackGeometry(
-        totalWidth: Double(proxy.size.width), inset: Self.trackInset, duration: max(totalDuration, 1)
+        totalWidth: Double(proxy.size.width), inset: Self.trackInset, duration: totalDuration,
+        windowStart: window.start, windowLength: window.length(total: totalDuration)
       )
-      let laneHeight: CGFloat = 36
       let trackWidth = CGFloat(geometry.trackWidth)
       let startX = CGFloat(geometry.x(forSeconds: selectedStartSeconds))
       let endX = CGFloat(geometry.x(forSeconds: selectedEndSeconds))
       let playheadX = CGFloat(geometry.x(forSeconds: currentSeconds))
-      let reach = TrimTrackGeometry.handleReach(startX: Double(startX), endX: Double(endX))
+      let reach = TrimTrackGeometry.handleReach(
+        startX: Double(startX), endX: Double(endX), outerReach: Self.outerReach
+      )
       let isFullRange = selectedStartSeconds <= 0.01 && selectedEndSeconds >= totalDuration - 0.01
 
       ZStack(alignment: .topLeading) {
-        RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
-          .fill(TescamTheme.Colors.surface)
-          .frame(width: trackWidth, height: laneHeight)
-          .offset(x: CGFloat(Self.trackInset))
+        // The lane above the track always moves the playhead.
+        Color.clear
+          .frame(width: proxy.size.width, height: Self.laneHeight)
           .contentShape(Rectangle())
-          .gesture(backgroundSeekGesture(geometry))
+          .gesture(dragGesture(.scrub, geometry))
+          .accessibilityHidden(true)
 
-        ForEach(Array(jumps.enumerated()), id: \.offset) { _, jump in
-          TimelineJumpMarker()
-            .frame(width: 7, height: laneHeight)
-            .offset(x: CGFloat(geometry.x(forSeconds: jump.timelineSeconds)) - 3.5)
-            .allowsHitTesting(false)
+        RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
+          .fill(TescamTheme.Colors.track)
+          .frame(width: trackWidth, height: Self.trackHeight)
+          .contentShape(Rectangle())
+          .gesture(dragGesture(.scrub, geometry))
+          .offset(x: CGFloat(Self.trackInset), y: Self.laneHeight)
+
+        if endX > startX {
+          RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
+            .fill(TescamTheme.Colors.accentSoft)
+            .frame(width: max(endX - startX, 1), height: Self.trackHeight)
+            .overlay(
+              RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
+                .stroke(TescamTheme.Colors.accent, lineWidth: 1.2)
+            )
+            .contentShape(Rectangle())
+            .gesture(selectionTapGesture(geometry))
+            .simultaneousGesture(dragGesture(.selection, geometry, minimumDistance: 8))
+            .offset(x: startX, y: Self.laneHeight)
+            .allowsHitTesting(!isFullRange)
         }
 
-        RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
-          .fill(TescamTheme.Colors.accentSoft)
-          .frame(width: max(endX - startX, 1), height: laneHeight)
-          .overlay(
-            RoundedRectangle(cornerRadius: TescamTheme.Metrics.compactCorner, style: .continuous)
-              .stroke(TescamTheme.Colors.accent, lineWidth: 1.2)
-          )
-          .offset(x: startX)
-          .contentShape(Rectangle())
-          .gesture(selectionTapGesture(geometry))
-          .simultaneousGesture(selectionDrag(geometry))
-          .allowsHitTesting(!isFullRange)
+        TimelineMarks(geometry: geometry, jumps: jumps, events: events, days: days)
+          .frame(width: proxy.size.width, height: Self.trackHeight)
+          .offset(y: Self.laneHeight)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
 
-        playhead
-          .offset(x: playheadX - 8)
-          .contentShape(Rectangle())
-          .gesture(playheadSeekGesture(geometry))
+        if geometry.shows(seconds: selectedStartSeconds) {
+          handle(kind: .start, reach: reach.start)
+            .gesture(dragGesture(.start, geometry))
+            .offset(x: startX - CGFloat(reach.start.left), y: Self.laneHeight)
+        }
 
-        // Handles sit above the playhead so a playhead parked on an edge
-        // never blocks that handle. Grab areas are centred on the visible bar
-        // and share the space between nearby handles.
-        handle(kind: .start, reach: reach.start)
-          .offset(x: startX - CGFloat(reach.start.left))
-          .contentShape(Rectangle())
-          .gesture(handleDrag(kind: .start, geometry))
+        if geometry.shows(seconds: selectedEndSeconds) {
+          handle(kind: .end, reach: reach.end)
+            .gesture(dragGesture(.end, geometry))
+            .offset(x: endX - CGFloat(reach.end.left), y: Self.laneHeight)
+        }
 
-        handle(kind: .end, reach: reach.end)
-          .offset(x: endX - CGFloat(reach.end.left))
-          .contentShape(Rectangle())
-          .gesture(handleDrag(kind: .end, geometry))
+        if geometry.shows(seconds: currentSeconds) {
+          RoundedRectangle(cornerRadius: 1, style: .continuous)
+            .fill(TescamTheme.Colors.accent)
+            .frame(width: 2, height: Self.height - Self.laneHeight / 2)
+            .offset(x: playheadX - 1, y: Self.laneHeight / 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
-        if let dragAnchor {
-          dragReadout(for: dragAnchor)
+          playheadGrip
+            .gesture(dragGesture(.playhead, geometry))
+            .offset(x: playheadX - Self.gripWidth / 2)
+        }
+
+        if let drag, drag.kind.movesRange {
+          let halfWidth = min(130, geometry.totalWidth / 2)
+          dragReadout(for: drag)
             .position(
-              x: CGFloat(max(Self.trackInset + 90, min(geometry.totalWidth - Self.trackInset - 90, Double((startX + endX) / 2)))),
-              y: -12
+              x: CGFloat(max(halfWidth, min(geometry.totalWidth - halfWidth, Double(startX + endX) / 2))),
+              y: Self.laneHeight / 2
             )
             .allowsHitTesting(false)
         }
@@ -2803,25 +3252,42 @@ private struct TimelineSelectionTrack: View {
       .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
       .coordinateSpace(name: Self.coordinateSpaceName)
     }
+    .onChange(of: isTouching) {
+      if !isTouching { finishDrag() }
+    }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("merged-timeline-track")
     .accessibilityLabel("Timeline")
     .accessibilityValue(formatHMS(currentSeconds))
   }
 
-  /// Exact times while a handle or the selection is being dragged.
-  private func dragReadout(for anchor: DragAnchor) -> some View {
-    Text("\(formatPreciseHMS(selectedStartSeconds)) – \(formatPreciseHMS(selectedEndSeconds)) · \(ClockText.duration(selectedEndSeconds - selectedStartSeconds))")
-      .font(.caption.monospacedDigit())
-      .padding(.horizontal, 6)
-      .padding(.vertical, 2)
-      .background(.regularMaterial, in: .rect(cornerRadius: 4))
-      .fixedSize()
+  /// The recorded time and the exact position while a handle or the selection is
+  /// dragged, and how much slower than the pointer it moves.
+  private func dragReadout(for drag: ActiveDrag) -> some View {
+    let length = ClockText.length(selectedEndSeconds - selectedStartSeconds)
+    let text: String
+    switch drag.kind {
+    case .start: text = "\(startClock()) · \(formatPreciseHMS(selectedStartSeconds)) · \(length)"
+    case .end: text = "\(endClock()) · \(formatPreciseHMS(selectedEndSeconds)) · \(length)"
+    case .selection, .playhead, .scrub: text = "\(startClock()) – \(endClock()) · \(length)"
+    }
+    return HStack(spacing: 6) {
+      Text(text)
+      if drag.fine.speed < 1 {
+        Text(drag.fine.speed == 0.5 ? "½ speed" : drag.fine.speed == 0.25 ? "¼ speed" : "Fine")
+          .foregroundStyle(.secondary)
+      }
+    }
+    .font(.caption.monospacedDigit())
+    .padding(.horizontal, 6)
+    .padding(.vertical, 2)
+    .background(.regularMaterial, in: .rect(cornerRadius: 4))
+    .fixedSize()
   }
 
-  private func handle(kind: HandleKind, reach: (left: Double, right: Double)) -> some View {
+  private func handle(kind: AccessibleControl, reach: (left: Double, right: Double)) -> some View {
     ZStack(alignment: .leading) {
-      Color.clear.frame(width: CGFloat(reach.left + reach.right), height: 36)
+      Color.clear.frame(width: CGFloat(reach.left + reach.right), height: Self.trackHeight)
       // The bar's centre is the handle's time; the grab area may be lopsided.
       RoundedRectangle(cornerRadius: 4, style: .continuous)
         .fill(TescamTheme.Colors.accent.opacity(0.95))
@@ -2835,6 +3301,7 @@ private struct TimelineSelectionTrack: View {
         // layout frame and draws a second, hollow handle beside the bar.
         .offset(x: CGFloat(reach.left) - 2)
     }
+    .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(kind == .start ? "Export start" : "Export end")
     .accessibilityValue(formatHMS(kind == .start ? selectedStartSeconds : selectedEndSeconds))
@@ -2849,31 +3316,24 @@ private struct TimelineSelectionTrack: View {
     }
     #if os(macOS)
     .focusable()
-    .focused($focusedControl, equals: kind == .start ? .start : .end)
+    .focused($focusedControl, equals: kind)
     .onKeyPress(.leftArrow) { adjustHandle(kind, by: -1); return .handled }
     .onKeyPress(.rightArrow) { adjustHandle(kind, by: 1); return .handled }
-    #endif
-    #if os(macOS)
     .help(kind == .start ? "Drag export start" : "Drag export end")
     #endif
   }
 
-  private var playhead: some View {
-    ZStack(alignment: .center) {
-      Color.clear.frame(width: 16, height: 36)
-      VStack(spacing: 0) {
-        Capsule(style: .continuous)
-          .fill(TescamTheme.Colors.accent)
-          .frame(width: 10, height: 4)
-        RoundedRectangle(cornerRadius: 1, style: .continuous)
-          .fill(TescamTheme.Colors.accent)
-          .frame(width: 2, height: 30)
-      }
-      .shadow(color: .black.opacity(0.16), radius: 1, x: 0, y: 1)
-      #if os(macOS)
-      .help("Drag playhead")
-      #endif
+  /// The part of the playhead that is grabbed, clear of the handles below it.
+  private var playheadGrip: some View {
+    ZStack {
+      Color.clear
+      Circle()
+        .fill(TescamTheme.Colors.accent)
+        .frame(width: Self.gripMark, height: Self.gripMark)
+        .shadow(color: .black.opacity(0.16), radius: 1, x: 0, y: 1)
     }
+    .frame(width: Self.gripWidth, height: Self.laneHeight)
+    .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Playhead")
     .accessibilityValue(formatHMS(currentSeconds))
@@ -2891,18 +3351,17 @@ private struct TimelineSelectionTrack: View {
     .focused($focusedControl, equals: .playhead)
     .onKeyPress(.leftArrow) { adjustPlayhead(by: -1); return .handled }
     .onKeyPress(.rightArrow) { adjustPlayhead(by: 1); return .handled }
+    .help("Drag playhead")
     #endif
   }
 
   private func adjustPlayhead(by seconds: Double) {
-    let next = max(0, min(totalDuration, currentSeconds + seconds))
     onSeekStart()
-    currentSeconds = next
-    onSeekChange(next)
+    onSeekChange(max(0, min(totalDuration, currentSeconds + seconds)))
     onSeekEnd()
   }
 
-  private func adjustHandle(_ kind: HandleKind, by seconds: Double) {
+  private func adjustHandle(_ kind: AccessibleControl, by seconds: Double) {
     let minimumRange = 1.0 / 30.0
     switch kind {
     case .start:
@@ -2915,7 +3374,7 @@ private struct TimelineSelectionTrack: View {
       let earliestEnd = selectedStartSeconds + minimumRange
       guard earliestEnd <= totalDuration else { return }
       onAdjustRange(selectedStartSeconds, max(earliestEnd, min(totalDuration, selectedEndSeconds + seconds)))
-    case .selection:
+    case .playhead:
       break
     }
   }
@@ -2936,187 +3395,200 @@ private struct TimelineSelectionTrack: View {
     #endif
   }
 
-  private func updateSeek(from x: CGFloat, _ geometry: TrimTrackGeometry) {
-    let seconds = geometry.seconds(forX: Double(x))
-    currentSeconds = seconds
-    onSeekChange(seconds)
-  }
-
-  private func backgroundSeekGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
-    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
-      .onChanged { value in
-        guard dragAnchor == nil else { return }
-        if !isSeeking {
-          isSeeking = true
-          onSeekStart()
-        }
-        updateSeek(from: value.location.x, geometry)
-      }
-      .onEnded { value in
-        guard isSeeking else { return }
-        updateSeek(from: value.location.x, geometry)
-        onSeekEnd()
-        isSeeking = false
-      }
-  }
-
-  private func playheadSeekGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
-    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
-      .onChanged { value in
-        if !isSeeking {
-          isSeeking = true
-          onSeekStart()
-        }
-        updateSeek(from: value.location.x, geometry)
-      }
-      .onEnded { value in
-        updateSeek(from: value.location.x, geometry)
-        onSeekEnd()
-        isSeeking = false
-      }
-  }
-
   private func selectionTapGesture(_ geometry: TrimTrackGeometry) -> some Gesture {
     SpatialTapGesture(coordinateSpace: .named(Self.coordinateSpaceName))
       .onEnded { value in
-        guard dragAnchor == nil else { return }
+        guard drag == nil else { return }
         onSeekStart()
-        updateSeek(from: value.location.x, geometry)
+        onSeekChange(geometry.seconds(forX: Double(value.location.x)))
         onSeekEnd()
       }
   }
 
-  private func handleDrag(kind: HandleKind, _ geometry: TrimTrackGeometry) -> some Gesture {
-    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
+  private func dragGesture(
+    _ kind: DragKind, _ geometry: TrimTrackGeometry, minimumDistance: CGFloat = 0
+  ) -> some Gesture {
+    DragGesture(minimumDistance: minimumDistance, coordinateSpace: .named(Self.coordinateSpaceName))
+      .updating($isTouching) { _, isTouching, _ in isTouching = true }
       .onChanged { value in
-        guard !isSeeking else { return }
-        if dragAnchor == nil {
-          // Remember where on the handle it was picked up, so it does not
-          // jump to the pointer.
-          let pickedUp = geometry.seconds(forX: Double(value.startLocation.x))
-          let grab = pickedUp - (kind == .start ? selectedStartSeconds : selectedEndSeconds)
-          dragAnchor = DragAnchor(
-            kind: kind, startSeconds: selectedStartSeconds, endSeconds: selectedEndSeconds, grabOffsetSeconds: grab
-          )
-          onDragStart()
-        }
-        guard let anchor = dragAnchor else { return }
-        let range = draggedRange(anchor, pointerX: value.location.x, geometry)
-        onDragChange(range.start, range.end)
+        if drag == nil { startDrag(kind, at: value.startLocation, geometry) }
+        guard drag?.kind == kind else { return }
+        followDrag(to: value.location, geometry)
       }
-      .onEnded { value in
-        if let anchor = dragAnchor {
-          let range = draggedRange(anchor, pointerX: value.location.x, geometry)
-          onDragEnd(range.start, range.end)
-        }
-        dragAnchor = nil
+      .onEnded { _ in
+        if drag?.kind == kind { finishDrag() }
       }
   }
 
-  private func draggedRange(_ anchor: DragAnchor, pointerX: CGFloat, _ geometry: TrimTrackGeometry) -> (start: Double, end: Double) {
-    TrimRules.draggedRange(
-      anchor.kind == .start ? .start : .end,
-      anchorStart: anchor.startSeconds,
-      anchorEnd: anchor.endSeconds,
-      pointerSeconds: geometry.seconds(forX: Double(pointerX)),
-      grabOffsetSeconds: anchor.grabOffsetSeconds,
-      totalDuration: totalDuration
+  private func startDrag(_ kind: DragKind, at location: CGPoint, _ geometry: TrimTrackGeometry) {
+    let pointer = pointerSeconds(at: location, geometry)
+    var range = (start: selectedStartSeconds, end: selectedEndSeconds)
+    if kind.movesRange { range = onDragStart() } else { onSeekStart() }
+    // Remember where on a grip it was picked up, so it does not jump to the pointer.
+    let grabOffset: Double
+    switch kind {
+    case .start: grabOffset = pointer - range.start
+    case .end: grabOffset = pointer - range.end
+    case .playhead: grabOffset = pointer - currentSeconds
+    case .selection: grabOffset = pointer
+    case .scrub: grabOffset = 0
+    }
+    drag = ActiveDrag(
+      kind: kind, startSeconds: range.start, endSeconds: range.end,
+      grabOffsetSeconds: grabOffset, fine: FineDrag(pointer: pointer)
     )
   }
 
-  private func selectionDrag(_ geometry: TrimTrackGeometry) -> some Gesture {
-    DragGesture(minimumDistance: 8, coordinateSpace: .named(Self.coordinateSpaceName))
-      .onChanged { value in
-        guard !isSeeking else { return }
-        if dragAnchor == nil {
-          dragAnchor = DragAnchor(
-            kind: .selection, startSeconds: selectedStartSeconds, endSeconds: selectedEndSeconds, grabOffsetSeconds: 0
-          )
-          onDragStart()
-        }
-        guard let anchor = dragAnchor else { return }
-        let range = TrimRules.movedRange(
-          anchorStart: anchor.startSeconds,
-          anchorEnd: anchor.endSeconds,
-          delta: geometry.seconds(forTranslation: Double(value.translation.width)),
-          totalDuration: totalDuration
-        )
-        onDragChange(range.start, range.end)
-      }
-      .onEnded { value in
-        if let anchor = dragAnchor {
-          let range = TrimRules.movedRange(
-            anchorStart: anchor.startSeconds,
-            anchorEnd: anchor.endSeconds,
-            delta: geometry.seconds(forTranslation: Double(value.translation.width)),
-            totalDuration: totalDuration
-          )
-          onDragEnd(range.start, range.end)
-        }
-        dragAnchor = nil
-      }
+  private func followDrag(to location: CGPoint, _ geometry: TrimTrackGeometry) {
+    guard var active = drag else { return }
+    let away = max(-Double(location.y), Double(location.y - Self.height), 0)
+    let moved = active.fine.move(pointer: pointerSeconds(at: location, geometry), distance: away) - active.grabOffsetSeconds
+    drag = active
+    // What is dragged stays on the part of the timeline that the track shows.
+    let target = max(geometry.windowStart, min(moved, geometry.windowEnd, totalDuration))
+    switch active.kind {
+    case .playhead, .scrub:
+      onSeekChange(target)
+    case .start, .end:
+      let range = TrimRules.draggedRange(
+        active.kind == .start ? .start : .end,
+        anchorStart: active.startSeconds,
+        anchorEnd: active.endSeconds,
+        pointerSeconds: target,
+        totalDuration: totalDuration
+      )
+      onDragChange(range.start, range.end)
+    case .selection:
+      let range = TrimRules.movedRange(
+        anchorStart: active.startSeconds, anchorEnd: active.endSeconds, delta: moved, totalDuration: totalDuration
+      )
+      onDragChange(range.start, range.end)
+    }
   }
 
-  private enum HandleKind {
+  private func finishDrag() {
+    guard let active = drag else { return }
+    drag = nil
+    if active.kind.movesRange { onDragEnd(selectedStartSeconds, selectedEndSeconds) } else { onSeekEnd() }
+  }
+
+  /// The time under the pointer, also where it has left the track.
+  private func pointerSeconds(at location: CGPoint, _ geometry: TrimTrackGeometry) -> Double {
+    geometry.windowStart + geometry.seconds(forTranslation: Double(location.x) - Self.trackInset)
+  }
+
+  private enum DragKind {
+    /// The playhead by its grip.
+    case playhead
+    /// The playhead from anywhere else on the lane or the track.
+    case scrub
     case start
     case end
     case selection
+
+    var movesRange: Bool {
+      switch self {
+      case .start, .end, .selection: return true
+      case .playhead, .scrub: return false
+      }
+    }
   }
 
   private enum AccessibleControl: Hashable {
     case playhead, start, end
   }
 
-  private struct DragAnchor {
-    let kind: HandleKind
+  private struct ActiveDrag {
+    let kind: DragKind
     let startSeconds: Double
     let endSeconds: Double
     let grabOffsetSeconds: Double
+    var fine: FineDrag
   }
 }
 
-/// A join on the compressed timeline where the clock skips unrecorded time: a
-/// notched line, not blank track, because the skipped time takes no space.
-private struct TimelineJumpMarker: View {
+/// What lies on the track: events, a line where another day begins, and the joins
+/// where the clock skips unrecorded time. A join is a notched line, not blank track,
+/// because the skipped time takes no space.
+private struct TimelineMarks: View {
+  let geometry: TrimTrackGeometry
+  let jumps: [ClockJump]
+  let events: [Double]
+  let days: [TimelineDayChange]
+
   var body: some View {
     Canvas { context, size in
-      let x = size.width / 2
-      var line = Path()
-      line.move(to: CGPoint(x: x, y: 0))
-      line.addLine(to: CGPoint(x: x, y: size.height))
-      context.stroke(line, with: .color(TescamTheme.Colors.gapAccent.opacity(0.9)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
-      var notch = Path()
-      notch.move(to: CGPoint(x: x - 3.5, y: 0))
-      notch.addLine(to: CGPoint(x: x + 3.5, y: 0))
-      notch.addLine(to: CGPoint(x: x, y: 5))
-      notch.closeSubpath()
-      context.fill(notch, with: .color(TescamTheme.Colors.gapAccent))
+      func line(at x: CGFloat) -> Path {
+        var line = Path()
+        line.move(to: CGPoint(x: x, y: 0))
+        line.addLine(to: CGPoint(x: x, y: size.height))
+        return line
+      }
+      for day in days where day.seconds > 0 && geometry.shows(seconds: day.seconds) {
+        context.stroke(line(at: position(day.seconds)), with: .color(.secondary), lineWidth: 1)
+      }
+      for jump in jumps where geometry.shows(seconds: jump.timelineSeconds) {
+        let x = position(jump.timelineSeconds)
+        context.stroke(
+          line(at: x), with: .color(TescamTheme.Colors.gapAccent.opacity(0.9)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 2])
+        )
+        var notch = Path()
+        notch.move(to: CGPoint(x: x - 3.5, y: 0))
+        notch.addLine(to: CGPoint(x: x + 3.5, y: 0))
+        notch.addLine(to: CGPoint(x: x, y: 5))
+        notch.closeSubpath()
+        context.fill(notch, with: .color(TescamTheme.Colors.gapAccent))
+      }
+      for seconds in events where geometry.shows(seconds: seconds) {
+        let dot = Path(ellipseIn: CGRect(x: position(seconds) - 4, y: size.height - 11, width: 8, height: 8))
+        context.fill(dot, with: .color(TescamTheme.Colors.eventMark))
+        context.stroke(dot, with: .color(TescamTheme.Colors.surface), lineWidth: 1)
+      }
     }
+  }
+
+  private func position(_ seconds: Double) -> CGFloat {
+    CGFloat(geometry.x(forSeconds: seconds))
   }
 }
 
-/// Tick labels laid out with the same geometry as the selection track, so each
-/// tick sits under the matching mark. The end labels hang inward from their ticks.
+/// Recorded clock times laid out with the same geometry as the selection track, so
+/// each tick sits under the matching mark, and the date under the start of each day
+/// when there are several. The end labels hang inward from their ticks.
 private struct TimelineRuler: View {
+  @ObservedObject var state: AppState
+  let window: TimelineWindow
   let totalDuration: Double
-  let tickFractions: [Double]
+  let days: [TimelineDayChange]
 
   private let labelWidth: CGFloat = 72
 
   var body: some View {
     GeometryReader { proxy in
       let geometry = TrimTrackGeometry(
-        totalWidth: Double(proxy.size.width), inset: TimelineSelectionTrack.trackInset, duration: max(totalDuration, 1)
+        totalWidth: Double(proxy.size.width), inset: TimelineSelectionTrack.trackInset, duration: totalDuration,
+        windowStart: window.start, windowLength: window.length(total: totalDuration)
       )
+      let intervals = max(2, min(6, Int(geometry.trackWidth / 110)))
       ZStack(alignment: .topLeading) {
-        mark(geometry, seconds: 0, alignment: .leading)
-        ForEach(tickFractions, id: \.self) { fraction in
-          mark(geometry, seconds: totalDuration * fraction, alignment: .center)
+        ForEach(0...intervals, id: \.self) { index in
+          mark(
+            geometry,
+            seconds: geometry.windowStart + window.length(total: totalDuration) * Double(index) / Double(intervals),
+            alignment: index == 0 ? .leading : (index == intervals ? .trailing : .center)
+          )
         }
-        mark(geometry, seconds: totalDuration, alignment: .trailing)
+        ForEach(Array(shownDays(geometry).enumerated()), id: \.offset) { _, day in
+          Text(day.label)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .offset(x: day.x, y: 18)
+        }
       }
     }
-    .frame(height: 18)
+    .frame(height: days.isEmpty ? 18 : 34)
+    .accessibilityHidden(true)
   }
 
   private func mark(_ geometry: TrimTrackGeometry, seconds: Double, alignment: Alignment) -> some View {
@@ -3127,11 +3599,31 @@ private struct TimelineRuler: View {
         .fill(.secondary.opacity(0.6))
         .frame(width: 1, height: 4)
         .offset(x: x - 0.5)
-      Text(formatHMS(seconds))
+      Text(ClockText.timeOfDay(state.date(forGlobalSeconds: seconds), timeZone: state.indexTimeZone))
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
         .frame(width: labelWidth, alignment: alignment)
         .offset(x: left, y: 4)
     }
+  }
+
+  /// The day at the left edge and each day that begins further right. A label without
+  /// room gives way to the one that marks a change of day.
+  private func shownDays(_ geometry: TrimTrackGeometry) -> [(label: String, x: CGFloat)] {
+    var shown: [(label: String, x: CGFloat)] = []
+    if let first = days.last(where: { $0.seconds <= geometry.windowStart }) {
+      shown.append((first.label, CGFloat(geometry.inset)))
+    }
+    for day in days where day.seconds > geometry.windowStart && geometry.shows(seconds: day.seconds) {
+      let x = min(CGFloat(geometry.x(forSeconds: day.seconds)), CGFloat(geometry.totalWidth) - labelWidth)
+      if let last = shown.last, x - last.x < labelWidth {
+        guard shown.count == 1 else { continue }
+        shown.removeLast()
+      }
+      shown.append((day.label, x))
+    }
+    return shown
   }
 }

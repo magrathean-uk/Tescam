@@ -19,7 +19,7 @@ Planning and rendering need `ffmpeg` and `ffprobe` on `PATH`, or explicit `--ffm
 ./tescam-cli /path/to/Tescam --dry-run-json manifest.json
 ```
 
-This scans and writes a plan without rendering. The CLI defaults to `evidence-hevc`. Native Original passthrough, camera-track cuts and telemetry engraving remain app features.
+This scans and writes a plan without rendering. The CLI defaults to `evidence-hevc`. Telemetry engraving is an app feature.
 
 ## Validation
 
@@ -58,6 +58,14 @@ TESCAM_NO_SIGNING=1 script/build_and_run.sh
 
 `TESCAM_NO_SIGNING=1` turns signing off with the same build settings as the native workflow. Leave it out to sign with the project's team. An unsigned build has no sandbox entitlements, so it does not establish signed-app behaviour.
 
+Native tests that need something the computer lacks are shown as skipped, with the reason: a Metal device, a hardware encoder for H.265 and H.264, FFmpeg, or real recordings. Real recordings are private and have no default folder. Name one for a run, with the `TEST_RUNNER_` prefix that `xcodebuild` needs to pass a variable to the tests:
+
+```sh
+TEST_RUNNER_TESCAM_REAL_FOOTAGE_SOURCE=/path/to/recordings TEST_RUNNER_TESCAM_REAL_FOOTAGE_NATIVE_EXPORT=1 script/test_native.sh
+```
+
+The folder alone scans it. `TESCAM_REAL_FOOTAGE_NATIVE_EXPORT=1` also exports up to 10 seconds as H.265. `TESCAM_REAL_FOOTAGE_SCALE_EXPORT=1` renders 12 clip sets, about 12 minutes of footage, which takes a while; `TESCAM_REAL_FOOTAGE_SCALE_SET_LIMIT` changes that number (6 to 60). Each of them needs the same prefix.
+
 Both native scripts source `TESCAM_BUILD_ENV` when set, and stop if that file does not exist. Otherwise they source `.cache/build-env.sh` in the checkout when it exists; Git ignores that folder. Build output goes to `TESCAM_DERIVED_DATA`, then a folder inside `XCODE_DERIVED_DATA_PATH`, then a folder inside `build/`, which Git ignores.
 
 The test script invokes Xcode once and defaults to `TescamTests`. Supply a selector to run only a test or target. For example, `script/test_native.sh TescamUITests/TescamUITests/testSampleMacEventBrowserNavigates` runs the named Mac interaction test. The run script stops an existing Tescam process, builds the macOS app and launches it.
@@ -74,7 +82,7 @@ After a change to scrubbing or to the preview's frame cache, compare the numbers
 
 App Store sets use synthetic road footage, never real recordings: `python3 script/make_store_demo_footage.py <new folder outside Git>` draws six camera views of an empty three-lane road with FFmpeg (no people, plates, places or brands). Capture the five scenes with `TESCAM_DEBUG_SOURCE` pointing at that folder and `TESCAM_SCREENSHOT_SCENE` set, as opaque PNGs into `marketing/screenshots/raw/{iphone,ipad,mac}`: the iPhone 17 Pro Max simulator gives 1320x2868 and the iPad Pro 13-inch 2064x2752, with the footage copied into the app's Documents folder. On the Mac, build Debug with `CODE_SIGN_ENTITLEMENTS= ENABLE_APP_SANDBOX=NO` so the capture build can read the folder, launch it with `-AppleAccentColor 4 -AppleAquaColorVariant 1` so a Graphite system accent still renders the active window in colour, and take the window by its ID with `screencapture -o -l`, so other windows on the screen never enter the image. Then frame and check them with the shared `asc-screens` tool: `asc-screens --config marketing/screenshots/asc-screens.json` and `asc-screens --check marketing/screenshots/asc_out/en-GB/<family>`. Captions live in `marketing/screenshots/copy.json` and name no third-party brand.
 
-Debug builds accept `TESCAM_DEBUG_SOURCE` for a local source folder. `TESCAM_UI_TEST_MODE=blank` exercises onboarding; `TESCAM_UI_TEST_MODE=sample` supplies the sample timeline. Keep diagnostics local. After a failed or cancelled export read the export log: on the Mac in View > Application Logs, where **Reveal Export Log** shows the file in Finder; on iPhone and iPad under Support > Export Log, in the source menu and on the start screen, where it can be shared. The file is `Tescam/native-export.log` in the app's caches folder and holds the last export only.
+Debug builds accept `TESCAM_DEBUG_SOURCE` for a local source folder. `TESCAM_UI_TEST_MODE=blank` exercises onboarding; `TESCAM_UI_TEST_MODE=sample` supplies the sample timeline. Keep diagnostics local. After a failed or cancelled export read the export log: on the Mac in View > Application Logs, where **Reveal Export Log** shows the file in Finder; on iPhone and iPad under Support > Export Log, in the source menu and on the start screen, where it can be shared. The file is `Tescam/native-export.log` in the app's caches folder and holds the last export only. It names files, cameras and recording times, but no folders.
 
 For moving, shareable acceptance footage, install FFmpeg with `libx264` and run:
 
@@ -102,7 +110,7 @@ Keep release records in [docs/development/](.). Compare the Xcode project's vers
 
 Signing, uploads, publication and production access require their existing authority. Keep platform bundle identifiers, screenshots and App Store Connect operations separate. Do not replace owner holds with historical instructions.
 
-Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs still use Xcode 26.6, so run `script/test_native.sh` once with the release Xcode for each version and note the result in the release record. Move `DEVELOPER_DIR` in the native workflow to the release Xcode once the hosted image has it.
+Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs still use Xcode 26.6, so run `script/test_native.sh` and `script/test_native.sh TescamUITests` once with the release Xcode for each version and note the results in the release record. No hosted run covers the UI tests. Move `DEVELOPER_DIR` in the native workflow to the release Xcode once the hosted image has it.
 
 The version of sentry-cocoa that the apps contain is recorded in `Tescam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. To raise it, choose File > Packages > Update to Latest Package Versions in Xcode, read the changes of the new version, and commit the file on its own.
 

@@ -43,6 +43,8 @@ from tescam_cli.models import (
     SelectedSet,
 )
 from tescam_cli.scanner import parse_clip_timestamp, scan_source
+from tests.test_cli import FakeMediaProbe
+from tests.test_cli_plan_output import run_cli
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = REPO_ROOT / "fixtures" / "domain" / "cases"
@@ -73,9 +75,6 @@ class _StubMediaProbe:
 
     def dimensions(self, ffprobe, media_path):
         return None
-
-    def fps(self, ffprobe, media_path):
-        return 36.027
 
     def fps_metadata(self, ffprobe, media_path):
         return 36.027
@@ -119,6 +118,31 @@ class DomainFixtureParityTests(unittest.TestCase):
                 )
                 frames = part_frame_counts([item.rendered_duration for item in selected], fixture["fps"])
                 self.assertEqual(sum(frames), case["cli_frames"])
+
+    def test_the_grid_follows_the_selected_clip_sets(self):
+        fixture = json.loads((FIXTURE_DIR.parent / "selected_grid.json").read_text(encoding="utf-8"))
+        for case in fixture["cases"]:
+            with self.subTest(case["name"]), TemporaryDirectory() as temp_dir:
+                sizes = {
+                    f"{item['timestamp']}-{camera}.mp4": Dimensions(*size)
+                    for item in case["sets"] for camera, size in item["sizes"].items()
+                }
+                for name in sizes:
+                    (Path(temp_dir) / name).write_bytes(b"x")
+                probe = FakeMediaProbe()
+                probe.dimensions = lambda _ffprobe, path: sizes[path.name]
+                start, end = case["clock_range"]
+                code, out, err = run_cli([temp_dir, "--dry-run-json", "--start", start, "--end", end], probe=probe)
+                self.assertEqual(code, 0, err)
+                layout = json.loads(out)["layout"]
+                self.assertEqual(layout["kind"], case["kind"])
+                self.assertEqual([layout["canvas"]["width"], layout["canvas"]["height"]], case["canvas"])
+                cells = {
+                    camera: [cell["x"], cell["y"], cell["width"], cell["height"]]
+                    for camera, cell in layout["cells"].items()
+                }
+                self.assertEqual(cells, case["cells"])
+                self.assertEqual(layout["hidden_cameras"], [])
 
     def test_auto_profile_chooses_the_layout_by_the_cameras(self):
         classic = {Camera.FRONT, Camera.BACK, Camera.LEFT_REPEATER, Camera.RIGHT_REPEATER}

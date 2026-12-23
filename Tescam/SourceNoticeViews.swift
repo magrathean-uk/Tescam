@@ -133,6 +133,41 @@ struct DemoBadge: View {
   }
 }
 
+/// Copies the unchanged clips of the selected range; the progress and the outcome
+/// stand where the button is.
+struct OriginalClipsControl: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    if !state.isDemo {
+      VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
+        if case .running(let done, let total)? = state.originalsCopy {
+          ProgressView(value: Double(done), total: Double(max(total, 1))) {
+            Text("Copying \(done) of \(total) files")
+              .font(.caption.monospacedDigit())
+          }
+          Button("Cancel", role: .cancel) { state.cancelCopyingOriginals() }
+            .accessibilityLabel("Cancel Copying")
+            .accessibilityIdentifier("cancel-copy-originals")
+        } else {
+          Button("Copy Original Clips…") { state.copyOriginalClips() }
+            .disabled(state.isCopyingOriginals)
+            .help("Copies the unchanged files of the selected range, from every camera, to a place you choose.")
+            .accessibilityHint("Copies the unchanged files of the selected range, from every camera, to a place you choose.")
+            .accessibilityIdentifier("copy-originals")
+          if case .finished(let message, let isComplete)? = state.originalsCopy {
+            Label(message, systemImage: isComplete ? "checkmark.circle" : "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(isComplete ? Color.secondary : TescamTheme.Colors.warning)
+              .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("copy-originals-result")
+          }
+        }
+      }
+    }
+  }
+}
+
 /// Notices for a loaded workspace: the report of what did not open and a
 /// replacement scan in progress. Empty (zero height) when there is neither. Over
 /// the window on the Mac, first in the controls on iPhone and iPad.

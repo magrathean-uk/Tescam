@@ -79,13 +79,6 @@ struct TelemetryPanelTests {
     }
   }
 
-  @Test func geometryIsIdenticalForEveryRenderPath() {
-    // Both the GPU path and the CPU fallback call the same layout with the same inputs.
-    let a = TelemetryPanelGeometry.make(canvas: sixCamera, rows: rows(detailed), measure: measure)
-    let b = TelemetryPanelGeometry.make(canvas: sixCamera, rows: rows(detailed), measure: measure)
-    #expect(a == b)
-  }
-
   // MARK: Rows
 
   private func model(speedMps: Float = 15) -> TelemetryReading {

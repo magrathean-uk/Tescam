@@ -108,5 +108,9 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build
 
+      # Xcode writes the package versions it used into this file.
+      - name: Check that the recorded package versions were used
+        run: git diff --exit-code -- Tescam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
       - name: Check that the app carries its privacy manifest
         run: test -f build/Build/Products/Release-iphoneos/*.app/PrivacyInfo.xcprivacy

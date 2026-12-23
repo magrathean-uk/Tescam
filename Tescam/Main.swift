@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
   private let state = AppState()
   private var didLaunch = false
   private var isTerminatingAfterExport = false
+  private var isAskingToWait = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     launchIfNeeded()
@@ -64,11 +65,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     if state.exporter.isExporting {
       return terminateAfterStoppingExport(sender)
     }
+    if state.isWritingOriginals {
+      let prompt = ExportQuitPrompt.copying
+      guard asks(prompt, first: prompt.stopLabel, second: prompt.keepLabel) else { return .terminateCancel }
+      return terminateAfterStoppingCopy(sender)
+    }
     state.shutdownForTermination()
     if sender.modalWindow != nil {
       sender.abortModal()
     }
     return .terminateNow
+  }
+
+  private func asks(_ prompt: ExportQuitPrompt, first: String, second: String) -> Bool {
+    window?.makeKeyAndOrderFront(nil)
+    return answer(to: prompt, first: first, second: second) == .alertFirstButtonReturn
+  }
+
+  private func answer(to prompt: ExportQuitPrompt, first: String, second: String) -> NSApplication.ModalResponse {
+    let alert = NSAlert()
+    alert.messageText = prompt.title
+    alert.informativeText = prompt.message
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: first)
+    alert.addButton(withTitle: second)
+    return alert.runModal()
+  }
+
+  /// A copy of original clips takes its unfinished folder away before the app ends.
+  /// A drive that does not answer holds Quit up for ten seconds at most; the name of
+  /// the folder then says that it is incomplete.
+  private func terminateAfterStoppingCopy(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard state.isWritingOriginals else {
+      state.shutdownForTermination()
+      return .terminateNow
+    }
+    isTerminatingAfterExport = true
+    finishCopy { [weak self] in
+      self?.isTerminatingAfterExport = false
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+
+  private func finishCopy(then done: @escaping () -> Void) {
+    var isDone = false
+    let once = {
+      guard !isDone else { return }
+      isDone = true
+      done()
+    }
+    state.stopCopyingOriginals(then: once)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 10) { once() }
   }
 
   /// Quit during an export: ask first, say what a stop keeps, then stop the job,
@@ -79,24 +127,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     let prompt = ExportQuitPrompt.make(
       phaseLabel: job?.phaseLabel ?? "exporting",
       progressPercent: Int(((job?.progress ?? 0) * 100).rounded()),
-      queuedCount: state.exporter.queuedRequests.count,
       writesEvidence: job?.request.evidenceFiles ?? false,
       movieIsComplete: job?.movieIsComplete ?? false
     )
-    window?.makeKeyAndOrderFront(nil)
-    let alert = NSAlert()
-    alert.messageText = prompt.title
-    alert.informativeText = prompt.message
-    alert.alertStyle = .warning
-    alert.addButton(withTitle: prompt.stopLabel)
-    alert.addButton(withTitle: prompt.keepLabel)
-    guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+    guard asks(prompt, first: prompt.stopLabel, second: prompt.keepLabel) else { return .terminateCancel }
 
     // The export may have finished while the alert was up.
-    guard state.exporter.isExporting else {
-      state.shutdownForTermination()
-      return .terminateNow
-    }
+    guard state.exporter.isExporting else { return terminateAfterStoppingCopy(sender) }
     isTerminatingAfterExport = true
     state.cancelExport()
     state.exporter.isStatusPresented = true
@@ -104,8 +141,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     let reply = { [weak self] in
       guard !replied else { return }
       replied = true
-      self?.isTerminatingAfterExport = false
-      sender.reply(toApplicationShouldTerminate: true)
+      let quit = {
+        self?.isTerminatingAfterExport = false
+        sender.reply(toApplicationShouldTerminate: true)
+      }
+      if let self { self.finishCopy(then: quit) } else { quit() }
     }
     state.exporter.whenSettled { [weak self] in
       // A partial movie under the name of the whole one is offered its own name first.
@@ -113,12 +153,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let state = self?.state else { return reply() }
         state.offerPartialName(for: state.exporter.currentJob, then: reply)
       }
+      // The question whether to wait any longer has answered itself. The alert looks
+      // at its answer only after an event, so it gets one.
+      if self?.isAskingToWait == true {
+        NSApp.stopModal(withCode: .abort)
+        if let event = NSEvent.otherEvent(
+          with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0
+        ) { NSApp.postEvent(event, atStart: true) }
+      }
     }
-    // A writer that never settles must not leave Quit hanging for good.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
-      if self?.state.exporter.isExporting != false { reply() }
-    }
+    askAgainWhenOverdue(quit: reply)
     return .terminateLater
+  }
+
+  /// A writer that never settles must not leave Quit hanging for good, and the
+  /// promised partial movie must not be given up without a word.
+  private func askAgainWhenOverdue(quit: @escaping () -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+      guard let self, self.state.exporter.isExporting else { return }
+      let prompt = ExportQuitPrompt.overdue(movieIsComplete: self.state.exporter.currentJob?.movieIsComplete ?? false)
+      self.isAskingToWait = true
+      let answer = self.answer(to: prompt, first: prompt.keepLabel, second: prompt.stopLabel)
+      self.isAskingToWait = false
+      switch answer {
+      case .alertSecondButtonReturn: quit()
+      case .alertFirstButtonReturn: self.askAgainWhenOverdue(quit: quit)
+      default: break // The export has settled, which quits by itself.
+      }
+    }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -286,9 +349,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     own(rangeMenu, "Set Out at Playhead", #selector(setRangeEnd), "o")
     rangeMenu.addItem(NSMenuItem.separator())
     own(rangeMenu, "Whole Timeline", #selector(chooseWholeTimeline))
-    own(rangeMenu, "Current Minute", #selector(chooseCurrentMinute))
-    own(rangeMenu, "Last 5 Minutes", #selector(chooseLast5Minutes))
-    own(rangeMenu, "Last 15 Minutes", #selector(chooseLast15Minutes))
+    own(rangeMenu, "Minute at Playhead", #selector(chooseCurrentMinute))
+    own(rangeMenu, "5 Minutes Around Playhead", #selector(choose5Minutes))
+    own(rangeMenu, "15 Minutes Around Playhead", #selector(choose15Minutes))
     rangeMenuItem.submenu = rangeMenu
 
     let windowMenuItem = NSMenuItem()
@@ -355,12 +418,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     state.setCurrentMinuteRange()
   }
 
-  @objc private func chooseLast5Minutes() {
-    state.setRecentRange(minutes: 5)
+  @objc private func choose5Minutes() {
+    state.setRangeAroundPlayhead(minutes: 5)
   }
 
-  @objc private func chooseLast15Minutes() {
-    state.setRecentRange(minutes: 15)
+  @objc private func choose15Minutes() {
+    state.setRangeAroundPlayhead(minutes: 15)
   }
 
   @objc private func findEvents() {
@@ -501,7 +564,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     case #selector(setRangeStart): return .setRangeStart
     case #selector(setRangeEnd): return .setRangeEnd
     case #selector(chooseWholeTimeline), #selector(chooseCurrentMinute),
-         #selector(chooseLast5Minutes), #selector(chooseLast15Minutes):
+         #selector(choose5Minutes), #selector(choose15Minutes):
       return .chooseRange
     case #selector(findEvents): return .findEvents
     case #selector(showAllCameras), #selector(showCamera(_:)): return .chooseCamera
@@ -510,8 +573,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
   }
 
   private func commandContext() -> MacCommandContext {
-    let keyWindow = NSApp.keyWindow
-    return MacCommandContext(
+    MacCommandContext(state: state, mainWindow: window, keyWindow: NSApp.keyWindow)
+  }
+}
+
+extension MacCommandContext {
+  /// What the menu bar goes by: the state of the app and which window has the keys.
+  @MainActor
+  init(state: AppState, mainWindow: NSWindow?, keyWindow: NSWindow?) {
+    self.init(
       hasClips: !state.clipSets.isEmpty,
       isDemo: state.isDemo,
       hasSource: !state.sourceURLs.isEmpty,
@@ -524,8 +594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       isEventBrowserVisible: state.isEventBrowserVisible,
       // The field editor is an editable NSText while a search or time field has focus.
       isTextEditing: (keyWindow?.firstResponder as? NSText)?.isEditable == true,
-      isMainWindowKey: keyWindow != nil && keyWindow === window,
-      isSheetPresented: window?.attachedSheet != nil
+      isMainWindowKey: keyWindow != nil && keyWindow === mainWindow,
+      isSheetPresented: mainWindow?.attachedSheet != nil
     )
   }
 }

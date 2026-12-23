@@ -27,7 +27,7 @@ struct EventFileTests {
   private func scan(_ root: URL) async throws -> ClipIndex {
     let zone = newYork
     return try await Task.detached {
-      try ClipIndexer.index(inputURLs: [root], timeZone: zone) { _ in }
+      try ClipIndexer.index(inputURLs: [root], timeZone: zone)
     }.value
   }
 
@@ -232,8 +232,8 @@ struct EventFileTests {
   @Test func theSourceSummaryFitsASmallRecording() {
     let utc = TimeZone(identifier: "UTC")!
     let start = Date(timeIntervalSince1970: 1_700_000_000)
-    #expect(SourceText.counts(spans: 1, clips: 1) == "1 span, 1 clip")
-    #expect(SourceText.counts(spans: 2, clips: 8) == "2 spans, 8 clips")
+    #expect(SourceText.counts(spans: 1, clips: 1) == "1 clip, 1 file")
+    #expect(SourceText.counts(spans: 2, clips: 8) == "2 clips, 8 files")
     #expect(SourceText.dateRange(from: start, to: start.addingTimeInterval(40), timeZone: utc) == "14 Nov 2023")
     #expect(SourceText.dateRange(from: start, to: start.addingTimeInterval(86_400), timeZone: utc) == "14 Nov 2023 – 15 Nov 2023")
     #expect(EventListText.count(1, query: " ", reason: "all") == "1 event")

@@ -64,18 +64,14 @@ nonisolated enum PreviewOrientation {
   /// presentation size; BGRA values are whatever AVFoundation resolves from the
   /// file's own matrix and range.
   ///
+  /// `bound` reduces the frames to cover no more than that size (`.zero` keeps the
+  /// native one); `reduced` tells whether they are smaller than the presentation size.
+  ///
   /// Blocks while the track properties load: call it from a decode thread.
-  static func makeReaderOutput(track: AVAssetTrack, settings: [String: Any]) -> AVAssetReaderOutput {
-    makeScaledReaderOutput(track: track, settings: settings, bound: .zero).output
-  }
-
-  /// The same output with its frames reduced to cover no more than `bound`
-  /// (`.zero` keeps the native size). `reduced` tells whether they are smaller
-  /// than the presentation size.
-  static func makeScaledReaderOutput(
+  static func makeReaderOutput(
     track: AVAssetTrack,
     settings: [String: Any],
-    bound: CGSize
+    bound: CGSize = .zero
   ) -> (output: AVAssetReaderOutput, reduced: Bool) {
     guard let geometry = loadGeometry(track) else {
       return (AVAssetReaderTrackOutput(track: track, outputSettings: settings), false)
@@ -129,22 +125,16 @@ nonisolated enum PreviewOrientation {
   }
 
   private static func loadGeometry(_ track: AVAssetTrack) -> (stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)? {
-    let semaphore = DispatchSemaphore(value: 0)
-    var result: (stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)?
-    Task.detached(priority: .userInitiated) {
-      if let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange, .formatDescriptions) {
-        var stored = loaded.0
-        if let description = loaded.4.first {
-          let dimensions = CMVideoFormatDescriptionGetDimensions(description)
-          if dimensions.width > 0, dimensions.height > 0 {
-            stored = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
-          }
+    BlockingLoad.value {
+      guard let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange, .formatDescriptions) else { return nil }
+      var stored = loaded.0
+      if let description = loaded.4.first {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(description)
+        if dimensions.width > 0, dimensions.height > 0 {
+          stored = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
         }
-        result = (stored, loaded.0, loaded.1, loaded.2, loaded.3)
       }
-      semaphore.signal()
+      return (stored, loaded.0, loaded.1, loaded.2, loaded.3)
     }
-    semaphore.wait()
-    return result
   }
 }

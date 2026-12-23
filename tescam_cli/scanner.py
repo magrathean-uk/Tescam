@@ -260,10 +260,6 @@ def _second_passes(clips: Sequence[_NamedClip], clock: ClipClock) -> List[int]:
     ]
 
 
-def scan_clips(root: Path) -> List[ClipSet]:
-    return scan_source(root).clip_sets
-
-
 def cameras_in_sets(clip_sets: Iterable[ClipSet]) -> Set[Camera]:
     cameras: Set[Camera] = set()
     for clip_set in clip_sets:

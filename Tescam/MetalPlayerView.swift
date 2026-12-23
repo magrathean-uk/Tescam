@@ -7,7 +7,6 @@ import MetalKit
 struct MetalPlayerView: NSViewRepresentable {
   @ObservedObject var playback: MultiCamPlaybackController
   var cameraOrder: [Camera]
-  var layoutRequest: CameraLayoutRequest = .auto
   var previewLayoutMode: PreviewLayoutMode = .grid
   var focusedCamera: Camera?
   var naturalSizes: [Camera: CGSize] = [:]
@@ -57,7 +56,6 @@ struct MetalPlayerView: NSViewRepresentable {
 
   private func applyState(to renderer: MetalRenderer) {
     renderer.cameraOrder = cameraOrder
-    renderer.layoutRequest = layoutRequest
     renderer.previewLayoutMode = previewLayoutMode
     renderer.focusedCamera = focusedCamera
     renderer.naturalSizes = naturalSizes

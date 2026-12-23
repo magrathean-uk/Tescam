@@ -74,23 +74,26 @@ struct ClockJumpTests {
     #expect(ClockCoverage(sets: sets) == ClockCoverage(sets: demoSets))
   }
 
-  @Test func healthSummaryCountsJumpsNotNeighbourDifferences() {
+  @Test func aClipThatFollowsALongerOneMakesNoJump() {
     let overlapping = [clip("a", at: 0, length: 100), clip("b", at: 10, length: 10), clip("c", at: 100, length: 10)]
-    let summary = TelemetryProcessor.buildHealthSummary(from: overlapping, layoutProfile: .hw4SixCam)
-    #expect(summary.gapCount == 0)
+    #expect(ClockCoverage(sets: overlapping).jumps.isEmpty)
 
-    let demo = TelemetryProcessor.buildHealthSummary(from: demoSets, layoutProfile: .hw4SixCam)
-    #expect(demo.gapCount == 2)
+    let demo = ClockCoverage(sets: demoSets)
+    #expect(demo.jumps.count == 2)
     #expect(demo.recordedSeconds == 30)
     #expect(demo.clockSpanSeconds == 130)
   }
 
   @Test func jumpsInsideASelectionExcludeTheEdges() {
-    let coverage = ClockCoverage(sets: demoSets)
-    #expect(coverage.jumps(inSelection: 0, 30).count == 2)
-    #expect(coverage.jumps(inSelection: 0, 10).isEmpty)   // ends at the join
-    #expect(coverage.jumps(inSelection: 10, 20).isEmpty)  // starts at one, ends at the next
-    #expect(coverage.jumps(inSelection: 5, 15).count == 1)
+    var store = TimelineStore()
+    store.load(sets: demoSets)
+    func jumps(_ start: Double, _ end: Double) -> [ClockJump] {
+      ClockJump.all(in: ResolvedClipInterval.resolve(store.selectedIntervals(startSeconds: start, endSeconds: end), sets: demoSets))
+    }
+    #expect(jumps(0, 30) == store.clockCoverage.jumps)
+    #expect(jumps(0, 10).isEmpty)   // ends at the join
+    #expect(jumps(10, 20).isEmpty)  // starts at one, ends at the next
+    #expect(jumps(5, 15) == [store.clockCoverage.jumps[0]])
   }
 
   @Test func timelineStoreExposesTheJumpsForTheDemoClips() {
@@ -154,12 +157,40 @@ struct ClockJumpTests {
     #expect(line == "2026-03-08 01:59:50 → 2026-03-08 03:00:10 · 20 s of footage · clock change -05:00 → -04:00")
   }
 
-  @Test @MainActor func exportRangeDescriptionUsesTheIndexedZone() {
-    let state = AppState()
-    state.loadDemoTimeline()
-    let zone = state.indexTimeZone
-    let expectedStart = ClockText.timeOfDay(state.trimStartDate, timeZone: zone, withDate: true)
-    #expect(state.selectedRangeDescription.hasPrefix(expectedStart))
+  /// The footage was indexed in a zone that is not the one of this computer.
+  @Test @MainActor func everyClockInTheAppUsesTheIndexedZone() async throws {
+    let start = Self.date("2026-04-08T12:30:00Z")
+    let zone = zoneUnlikeThisComputers(at: start)
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clip = root.url.appendingPathComponent("synthetic.mp4")
+    try Data("clip".utf8).write(to: clip)
+    let set = ClipSet(timestamp: "a", date: start, duration: 60, files: [.front: clip])
+    let index = ClipIndex(
+      sets: [set], minDate: start, maxDate: set.endDate, totalDuration: 60, camerasFound: [.front], layoutProfile: .mixedUnknown,
+      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0),
+      timeZone: zone
+    )
+    let suite = "TescamTests.zone.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in finish(.success(index)) })
+    defer { state.shutdownForTermination() }
+    state.indexSources([root.url])
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+
+    #expect(state.indexTimeZone == zone)
+    func clock(_ date: Date, _ zone: TimeZone) -> String {
+      TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: zone).string(from: date)
+    }
+    #expect(clock(start, zone) != clock(start, .current))
+    // Over the preview, for the range and in the export, which engraves with this zone.
+    #expect(state.overlayText == clock(start, zone))
+    #expect(state.selectedRangeDescription == "\(clock(start, zone))  ->  \(clock(set.endDate, zone))")
+    let request = try #require(state.prepareExport())
+    state.exporter.releaseSourceAccess(for: request)
+    #expect(try ExportPlan(request: request).evidenceTimeZone == zone)
   }
 
   @Test func coverageReportExplainsJumpsAsClockTimeNotRecorded() {

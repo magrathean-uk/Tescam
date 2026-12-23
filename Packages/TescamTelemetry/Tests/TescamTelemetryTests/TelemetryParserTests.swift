@@ -132,6 +132,28 @@ struct TelemetryParserTests {
     #expect(frames.allSatisfy { $0.isTimeEstimated == !hasIndex })
   }
 
+  /// A damaged length ends the reading. What was found before it stays, and the timeline says that it stopped.
+  @Test(arguments: [true, false])
+  func aClipDamagedHalfwaySaysThatItStopped(hasIndex: Bool) throws {
+    func clip(after good: ClosedRange<UInt8>, trailer: Data) -> Data {
+      let media = good.reduce(into: Data()) { $0 += Clip.unit(Clip.telemetry(sequence: $1)) + Clip.unit(Clip.picture()) } + trailer
+      let box = Clip.boxedMediaData(media)
+      return hasIndex ? Clip.timed(durations: [(4, 1_000)], units: []) + box : box
+    }
+
+    let whole = try TelemetryParser.parseTimeline(data: clip(after: 1...4, trailer: Data()))
+    #expect(whole.frames.count == 4 && whole.isComplete)
+
+    let damaged = try TelemetryParser.parseTimeline(data: clip(after: 1...2, trailer: Clip.unitHeader(length: 1 << 30)))
+    #expect(damaged.frames.map(\.sei.frameSeqNo) == [1, 2])
+    #expect(!damaged.isComplete)
+
+    // Zeros after the last picture of the table are padding. Without a table nobody can tell.
+    let padded = try TelemetryParser.parseTimeline(data: clip(after: 1...4, trailer: Data(count: 64)))
+    #expect(padded.frames.count == 4)
+    #expect(padded.isComplete == hasIndex)
+  }
+
   /// 200,000 readings are more than an hour and a half; more would only fill the memory.
   @Test(arguments: [true, false])
   func aClipWithTooManyReadingsIsRefused(hasIndex: Bool) throws {
@@ -285,8 +307,10 @@ private enum Clip {
   }
 
   static func mediaData(_ units: [Data]) -> Data {
-    box("mdat", units.reduce(into: Data()) { $0 += unit($1) })
+    boxedMediaData(units.reduce(into: Data()) { $0 += unit($1) })
   }
+
+  static func boxedMediaData(_ payload: Data) -> Data { box("mdat", payload) }
 
   static func unit(_ bytes: Data) -> Data { unitHeader(length: bytes.count) + bytes }
 

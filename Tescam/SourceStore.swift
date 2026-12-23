@@ -14,6 +14,7 @@ final class SourceStore {
 
   private let bookmarkKey: String
   private let openingKey: String
+  private let sessionKey: String
   private let userDefaults: UserDefaults
   private let fileExists: (String) -> Bool
   private let bookmarkCreationOptions: URL.BookmarkCreationOptions
@@ -53,6 +54,7 @@ final class SourceStore {
     self.startSecurityScopedAccess = startSecurityScopedAccess
     self.stopSecurityScopedAccess = stopSecurityScopedAccess
     openingKey = bookmarkKey + ".opening"
+    sessionKey = bookmarkKey + ".session"
     stoppedWhileOpening = userDefaults.bool(forKey: bookmarkKey + ".opening")
   }
 
@@ -96,7 +98,36 @@ final class SourceStore {
 
   /// Whether two URLs name the same place, also when one path goes through a link.
   static func isSamePlace(_ first: URL, _ second: URL) -> Bool {
-    first.resolvingSymlinksInPath().standardizedFileURL.path == second.resolvingSymlinksInPath().standardizedFileURL.path
+    place(of: first) == place(of: second)
+  }
+
+  /// The places of several sources, in an order that does not depend on theirs.
+  static func places(of urls: [URL]) -> [String] {
+    urls.map(place(of:)).sorted()
+  }
+
+  private static func place(of url: URL) -> String {
+    url.resolvingSymlinksInPath().standardizedFileURL.path
+  }
+
+  // MARK: Session
+
+  /// What was chosen for the remembered folders when the app last left the
+  /// foreground. Nil when nothing was saved or another version wrote it.
+  var savedSession: SavedSession? {
+    get {
+      guard let data = userDefaults.data(forKey: sessionKey),
+            let session = try? JSONDecoder().decode(SavedSession.self, from: data),
+            session.version == SavedSession.currentVersion else { return nil }
+      return session
+    }
+    set {
+      if let data = newValue.flatMap({ try? JSONEncoder().encode($0) }) {
+        userDefaults.set(data, forKey: sessionKey)
+      } else {
+        userDefaults.removeObject(forKey: sessionKey)
+      }
+    }
   }
 
   // MARK: Unfinished opening
@@ -153,6 +184,8 @@ final class SourceStore {
       )
     }
     userDefaults.set(bookmarks, forKey: bookmarkKey)
+    // A new choice starts with the whole recording.
+    savedSession = nil
   }
 
   /// What reopening the remembered folders found.
@@ -227,11 +260,6 @@ final class SourceStore {
     return BookmarkRestoration(urls: restored, missingNames: missing, failedRefreshCount: failedRefreshCount)
   }
 
-  /// The live URLs that survived resolution (empty if nothing usable persists).
-  func restoreBookmarkedURLs() -> [URL] {
-    restoreBookmarks().urls
-  }
-
   /// A scan owns its own access until it finishes, independent of the session.
   /// Each export takes and returns its own access through the same two calls.
   func beginScanAccess(for urls: [URL]) -> [URL] {
@@ -245,14 +273,6 @@ final class SourceStore {
   func adoptScanAccess(_ urls: [URL]) {
     deactivateSecurityScope()
     activeSecurityScopedURLs = urls
-  }
-
-  /// Starts security-scoped access for the supplied URLs and remembers which
-  /// ones succeeded so they can be released later. Idempotent: any previously
-  /// active scope is released first.
-  func activateSecurityScope(for urls: [URL]) {
-    deactivateSecurityScope()
-    activeSecurityScopedURLs = urls.filter { startSecurityScopedAccess($0) }
   }
 
   /// Releases all currently held security-scoped access.
@@ -274,8 +294,213 @@ final class SourceStore {
   }
 }
 
-/// What earlier scans read from the clips (length, picture size, frame rate and
-/// codec), kept in the caches folder so that a launch or a reload opens only new
+/// The range, position and export settings of an open recording. Times belong to a
+/// clip and not to the timeline, so new or missing clips do not move them.
+nonisolated struct SavedSession: Codable, Equatable {
+  static let currentVersion = 1
+
+  nonisolated struct Position: Codable, Equatable {
+    var clipID: String
+    var seconds: Double
+  }
+
+  var version = SavedSession.currentVersion
+  var sourcePaths: [String]
+  /// Both nil when the whole recording is selected.
+  var rangeStart: Position?
+  var rangeEnd: Position?
+  var playhead: Position?
+  var camerasOff: [Camera]
+  var exportPreset: String
+  var engravesTelemetry: Bool
+}
+
+/// What became of copying the original clips of a range.
+nonisolated enum OriginalsCopyStatus: Equatable {
+  case running(done: Int, total: Int)
+  case finished(message: String, isComplete: Bool)
+}
+
+/// Copies recordings unchanged. Each copy gets its name only after its SHA-256 hash
+/// matched what was read from the recording, and no existing file is replaced.
+nonisolated enum OriginalClips {
+  nonisolated struct File: Equatable {
+    let source: URL
+    /// Place in the new folder: the folder opened in the app, then the path inside it.
+    let relativePath: String
+  }
+
+  nonisolated enum Problem: LocalizedError {
+    case differs, exists, changed
+
+    var errorDescription: String? {
+      switch self {
+      case .differs: return "The copy differs from the recording."
+      case .exists: return "A file with this name already exists."
+      case .changed: return "The recording changed while it was copied."
+      }
+    }
+  }
+
+  /// Every camera file of `sets` and the event file beside them, once each.
+  static func files(of sets: [ClipSet], sources: [URL]) -> [File] {
+    var roots: [(path: [String], name: String)] = []
+    func addRoot(_ folder: URL) {
+      let path = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+      guard !roots.contains(where: { $0.path == path }) else { return }
+      // Two sources can have the same name; their files must not meet.
+      let base = path.last == "/" ? "Recordings" : path.last ?? "Recordings"
+      var name = base
+      var number = 2
+      while roots.contains(where: { $0.name.lowercased() == name.lowercased() }) {
+        name = "\(base) \(number)"
+        number += 1
+      }
+      roots.append((path, name))
+    }
+    for source in folders(of: sources) { addRoot(source) }
+
+    var files: [File] = []
+    var seen = Set<[String]>()
+    func add(_ url: URL) {
+      let folder = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+      let path = folder.pathComponents + [url.lastPathComponent]
+      guard seen.insert(path).inserted else { return }
+      if !roots.contains(where: { path.starts(with: $0.path) }) { addRoot(folder) }
+      guard let root = roots.first(where: { path.starts(with: $0.path) }) else { return }
+      files.append(File(source: url, relativePath: ([root.name] + path.dropFirst(root.path.count)).joined(separator: "/")))
+    }
+    var folders = Set<String>()
+    for set in sets {
+      for (_, clip) in set.files.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+        add(clip)
+        let folder = clip.deletingLastPathComponent()
+        let event = folder.appendingPathComponent("event.json")
+        if folders.insert(folder.path).inserted, FileManager.default.fileExists(atPath: event.path) { add(event) }
+      }
+    }
+    return files
+  }
+
+  /// The folders that were opened, and those of clips that were opened one by one.
+  static func folders(of sources: [URL]) -> [URL] {
+    sources.map { isFolder($0) ? $0 : $0.deletingLastPathComponent() }
+  }
+
+  /// A folder of recordings that was opened as a whole; a clip opened by itself has none.
+  static func isInside(_ folder: URL, sources: [URL]) -> Bool {
+    let path = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+    return sources.contains { isFolder($0) && path.starts(with: $0.resolvingSymlinksInPath().standardizedFileURL.pathComponents) }
+  }
+
+  /// Stands in the folder's name until every file is copied and checked, so that a
+  /// copy that was cut short is never taken for the whole set.
+  static let incompleteMark = "_incomplete"
+
+  /// A new folder, marked as incomplete, with a number behind its name when that is taken.
+  static func makeFolder(named name: String, in parent: URL) throws -> URL {
+    try withFreeName(name + incompleteMark, in: parent) {
+      try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: false)
+    }
+  }
+
+  /// Gives a folder that holds every file the name without the mark.
+  static func finish(_ folder: URL, as name: String) throws -> URL {
+    try withFreeName(name, in: folder.deletingLastPathComponent()) {
+      try FileManager.default.moveItem(at: folder, to: $0)
+    }
+  }
+
+  private static func withFreeName(_ name: String, in parent: URL, _ use: (URL) throws -> Void) throws -> URL {
+    var number = 1
+    while true {
+      let folder = parent.appendingPathComponent(number == 1 ? name : "\(name)-\(number)", isDirectory: true)
+      do {
+        try use(folder)
+        return folder
+      } catch CocoaError.fileWriteFileExists where number < 1000 {
+        number += 1
+      }
+    }
+  }
+
+  /// Bytes that are missing on the volume of `folder`; nil when the files fit or
+  /// the volume does not say.
+  static func missingBytes(for files: [File], in folder: URL) -> Int64? {
+    let needed = files.reduce(Int64(0)) { sum, file in
+      sum + Int64((try? file.source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+    }
+    guard let free = (try? FileManager.default.attributesOfFileSystem(forPath: folder.path))?[.systemFreeSize] as? NSNumber,
+          needed > free.int64Value else { return nil }
+    return needed - free.int64Value
+  }
+
+  /// Returns the files that could not be copied; the others are complete. Throws
+  /// only when `isCancelled` says so.
+  static func copy(
+    _ files: [File], to folder: URL, onFile: (Int) -> Void = { _ in }, isCancelled: () -> Bool = { false }
+  ) throws -> [File] {
+    var failed: [File] = []
+    for (index, file) in files.enumerated() {
+      do {
+        try copy(file.source, to: folder.appendingPathComponent(file.relativePath), isCancelled: isCancelled)
+      } catch {
+        if isCancelled() { throw CancellationError() }
+        failed.append(file)
+      }
+      onFile(index + 1)
+    }
+    return failed
+  }
+
+  private static func copy(_ source: URL, to target: URL, isCancelled: () -> Bool) throws {
+    let manager = FileManager.default
+    try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    guard !manager.fileExists(atPath: target.path) else { throw Problem.exists }
+    let partial = target.appendingPathExtension("partial")
+    try Data().write(to: partial, options: .withoutOverwriting)
+    var isInPlace = false
+    defer { if !isInPlace { try? manager.removeItem(at: partial) } }
+
+    func state() throws -> [NSObject?] {
+      let values = try manager.attributesOfItem(atPath: source.path)
+      return [values[.size] as? NSNumber, values[.modificationDate] as? NSDate]
+    }
+    let before = try state()
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close() }
+    let output = try FileHandle(forWritingTo: partial)
+    defer { try? output.close() }
+    var hasher = SHA256()
+    while true {
+      if isCancelled() { throw CancellationError() }
+      let isAtEnd = try autoreleasepool { () -> Bool in
+        guard let chunk = try input.read(upToCount: FileHasher.defaultChunkSize), !chunk.isEmpty else { return true }
+        hasher.update(data: chunk)
+        try output.write(contentsOf: chunk)
+        return false
+      }
+      if isAtEnd { break }
+    }
+    try output.synchronize()
+    guard try FileHasher.fingerprint(of: partial, shouldCancel: isCancelled).sha256 == FileHasher.hex(hasher.finalize()) else {
+      throw Problem.differs
+    }
+    guard try state() == before else { throw Problem.changed }
+    if let dates = try? manager.attributesOfItem(atPath: source.path).filter({ $0.key == .creationDate || $0.key == .modificationDate }) {
+      try? manager.setAttributes(dates, ofItemAtPath: partial.path)
+    }
+    try manager.moveItem(at: partial, to: target) // Refuses an existing file.
+    isInPlace = true
+  }
+
+  private static func isFolder(_ url: URL) -> Bool {
+    (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+  }
+}
+
+/// What earlier scans read from the clips (length, picture size and frame rate),
+/// kept in the caches folder so that a launch or a reload opens only new
 /// and changed files. The file names no clip: paths and times stay out of it. The
 /// system may delete it at any time; the next scan then reads the clips again.
 nonisolated final class ClipDetailsCache: @unchecked Sendable {

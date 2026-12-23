@@ -18,22 +18,21 @@ struct ExportCancellationTests {
     phase: ExportJobPhase = .renderingParts,
     terminal: Bool = false,
     cancelRequested: Bool = false,
-    output: URL = URL(fileURLWithPath: "/tmp/never.mov"),
+    output: URL = URL(fileURLWithPath: "/tmp/never.mp4"),
     canReveal: Bool = false,
     reason: String? = nil
   ) -> ExportJobSnapshot {
     let base = Date(timeIntervalSince1970: 100)
     let request = ExportRequest(
-      sets: [], outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [.front],
+      sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: base, trimEndDate: base.addingTimeInterval(10),
       selectedRangeText: "range", partialClipCount: 0
     )
     return ExportJobSnapshot(
       id: UUID(), request: request, phase: phase, progress: 0.4, phaseLabel: "Rendering timeline", startedAt: base,
       finishedAt: terminal ? base : nil, outputURL: output, logFileURL: URL(fileURLWithPath: "/tmp/log.txt"),
-      workingDirectoryURL: nil, failureCategory: nil, failureReason: reason, completedParts: 0, totalParts: 1,
-      completedDuration: 4, totalDuration: 10, isIndeterminate: false, isTerminal: terminal, canRevealOutput: canReveal,
-      canRevealWorkingFiles: false, canRetry: terminal, isCancelled: false, cancelRequested: cancelRequested
+      failureReason: reason, completedParts: 0, totalParts: 1,
+      completedDuration: 4, totalDuration: 10, isTerminal: terminal, canRevealOutput: canReveal, cancelRequested: cancelRequested
     )
   }
 
@@ -44,7 +43,7 @@ struct ExportCancellationTests {
     #expect(view.title == "Exporting Video")
     #expect(view.bar == .determinate(0.4))
     #expect(view.detail.contains("0:04 / 0:10"))
-    #expect(view.detail.contains("partial movie"))
+    #expect(view.detail.contains("partial video"))
     #expect(view.showsCancel && view.cancelEnabled)
   }
 
@@ -65,10 +64,26 @@ struct ExportCancellationTests {
     #expect(view.title == "Export Blocked")
     #expect(view.bar == .none)
     #expect(view.detail.contains("Select at least one camera to export."))
-    #expect(view.detail.contains("No movie was created."))
+    #expect(view.detail.contains("No video was created."))
     #expect(!view.showsCancel)
     #expect(job.statusDismissLabel == "Back to export settings")
     #expect(job.savedOutputURLs.isEmpty)
+  }
+
+  @Test func onlyAFailureThatLeavesTheChosenNameFreeCanBeTriedAgain() {
+    let output = URL(fileURLWithPath: "/tmp/never.mp4")
+    #expect(snapshot(phase: .failed, terminal: true).canRetry)
+    #expect(!snapshot(phase: .cancelled, terminal: true).canRetry)
+    #expect(!snapshot(phase: .completed, terminal: true, canReveal: true).canRetry)
+    // The whole movie was finished and kept somewhere else.
+    var kept = snapshot(phase: .failed, terminal: true, output: output, canReveal: true)
+    kept.outputURL = URL(fileURLWithPath: "/tmp/never-2.mp4")
+    #expect(!kept.canRetry)
+    // A partial movie has a name of its own, or the one that a new attempt needs.
+    kept.savedDuration = 3
+    #expect(kept.canRetry)
+    kept.outputURL = output
+    #expect(!kept.canRetry)
   }
 
   @Test func savedPartialIsNamedWithItsActualDurationAndOnlyWhileTheFileExists() throws {
@@ -80,9 +95,9 @@ struct ExportCancellationTests {
                        reason: "Export cancelled. A partial video was saved.")
     job.savedDuration = 3
     let view = job.presentation
-    #expect(view.title == "Partial Movie Saved")
-    #expect(view.detail.contains("0:03 long"))
-    #expect(view.detail.contains("0:10"))
+    #expect(view.title == "Partial Video Saved")
+    #expect(view.detail.contains("3 s long"))
+    #expect(view.detail.contains("the selection was 10 s."))
     #expect(view.detail.contains("Saved: partial.mov"))
     #expect(view.bar == .none)
     #expect(job.savedOutputURLs == [movie])
@@ -104,7 +119,7 @@ struct ExportCancellationTests {
     #expect(job.presentation.title == "Export Complete")
     #expect(job.presentation.bar == .determinate(1))
     try FileManager.default.removeItem(at: movie)
-    #expect(job.presentation.title == "Movie Not Found")
+    #expect(job.presentation.title == "Video Not Found")
     #expect(job.presentation.bar == .none)
   }
 
@@ -120,10 +135,10 @@ struct ExportCancellationTests {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let base = Date(timeIntervalSince1970: 100)
-    let output = root.url.appendingPathComponent("blocked.mov")
-    let controller = NativeExportController()
+    let output = root.url.appendingPathComponent("blocked.mp4")
+    let controller = NativeExportController.forTests()
     controller.export(request: ExportRequest(
-      sets: [], outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [],
+      sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [],
       trimStartSeconds: 0, trimEndSeconds: 2, trimStartDate: base, trimEndDate: base.addingTimeInterval(2),
       selectedRangeText: "blocked", partialClipCount: 0
     ))
@@ -146,7 +161,7 @@ struct ExportCancellationTests {
   @Test func cancelBeforeTheFirstFrameSavesNothingAndShowsPendingFirst() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     let capture = Capture()
     controller.exportTestHook = { stage in
       guard stage == "afterWriter" else { return }
@@ -179,7 +194,7 @@ struct ExportCancellationTests {
   @Test func cancelMidRenderPublishesAPartialWithItsRealDuration() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 3)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     let capture = Capture()
     controller.exportTestHook = { stage in
       guard stage == "afterFirstFrame" else { return }
@@ -201,7 +216,7 @@ struct ExportCancellationTests {
     #expect(job.canRevealOutput)
     let partial = try #require(job.savedOutputURLs.first)
     #expect(partial.lastPathComponent.contains("partial"))
-    #expect(job.presentation.title == "Partial Movie Saved")
+    #expect(job.presentation.title == "Partial Video Saved")
     let saved = try #require(job.savedDuration)
     let onDisk = try await duration(of: partial)
     #expect(abs(saved - onDisk) < 0.05, "published duration \(saved) against the file's \(onDisk)")
@@ -214,7 +229,7 @@ struct ExportCancellationTests {
   @Test func cancelDuringFinalisationKeepsTheWholeMovieAndSaysSo() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     let capture = Capture()
     controller.exportTestHook = { stage in
       guard stage == "beforePublish" else { return }
@@ -231,9 +246,9 @@ struct ExportCancellationTests {
     #expect(pending.phase == .finishing, "the real phase stays visible while the stop settles")
 
     let job = try #require(controller.currentJob)
-    #expect(job.phase == .completed && job.isCancelled == false)
+    #expect(job.phase == .completed)
     #expect(job.presentation.title == "Export Complete")
-    #expect(job.presentation.detail.contains("stop request arrived after the movie was finished"))
+    #expect(job.presentation.detail.contains("stop request arrived after the video was finished"))
     #expect(job.savedOutputURLs == [fixture.outputURL])
     let onDisk = try await duration(of: fixture.outputURL)
     #expect(onDisk > 0.9, "the whole second, not a partial: \(onDisk)")
@@ -243,7 +258,7 @@ struct ExportCancellationTests {
   @Test func repeatedCancelAfterTheJobSettledNeverRewritesIt() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: fixture.request)
     #expect(await waitForTerminalExport(controller))
     let before = try #require(controller.currentJob)
@@ -251,7 +266,7 @@ struct ExportCancellationTests {
     controller.cancelExport()
     controller.cancelExport()
     let after = try #require(controller.currentJob)
-    #expect(after.phase == .completed && !after.cancelRequested && !after.isCancelled)
+    #expect(after.phase == .completed && !after.cancelRequested)
     #expect(after.presentation == before.presentation)
     #expect(FileManager.default.fileExists(atPath: fixture.outputURL.path))
   }
@@ -267,7 +282,7 @@ struct ExportCancellationTests {
     return ExportRequest(
       sets: [ClipSet(timestamp: stamp, date: date, duration: 1, files: [.front: clip],
                      cameraDurations: [.front: 1], naturalSizes: [.front: size])],
-      outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [.front],
+      outputURL: output, preset: .maxQualityH264, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 1, trimStartDate: date, trimEndDate: date.addingTimeInterval(1),
       selectedRangeText: "evidence", partialClipCount: 0, evidenceFiles: true, evidenceSourceRoots: [recordings]
     )
@@ -276,9 +291,9 @@ struct ExportCancellationTests {
   @Test func cancelWhileWritingEvidenceKeepsTheVideoAndReportsTheEvidenceStop() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let output = root.url.appendingPathComponent("evidence.mov")
+    let output = root.url.appendingPathComponent("evidence.mp4")
     let request = try await evidenceRequest(root: root.url, output: output)
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     let capture = Capture()
     controller.exportTestHook = { stage in
       guard stage == "beforeEvidenceWrite" else { return }
@@ -307,11 +322,11 @@ struct ExportCancellationTests {
   @Test func evidenceFailureLeavesTheCompletedVideoAvailable() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let output = root.url.appendingPathComponent("evidence-fails.mov")
+    let output = root.url.appendingPathComponent("evidence-fails.mp4")
     let request = try await evidenceRequest(root: root.url, output: output)
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
-      if stage == "beforeEvidenceWrite" { throw NSError(domain: "TescamTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "disk full"]) }
+      if stage == "beforeEvidenceWrite" { throw NSError(domain: "TescamTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "evidence refused"]) }
     }
     controller.export(request: request)
     #expect(await waitForTerminalExport(controller, timeout: 90))

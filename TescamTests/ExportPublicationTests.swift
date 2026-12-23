@@ -17,7 +17,7 @@ struct ExportPublicationTests {
     let base = Date(timeIntervalSince1970: 1_775_650_200)
     var request = ExportRequest(
       sets: [ClipSet(timestamp: "sample", date: base, duration: 1, files: clip.map { [.front: $0] } ?? [:])],
-      outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [.front],
+      outputURL: output, preset: .maxQualityH264, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 1, trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
       selectedRangeText: "sample", partialClipCount: 0, evidenceSourceRoots: roots
     )
@@ -34,10 +34,10 @@ struct ExportPublicationTests {
   @Test func agreedReplacementPutsTheNewMovieInPlaceOfTheOldFile() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let output = root.url.appendingPathComponent("movie.mov")
+    let output = root.url.appendingPathComponent("movie.mp4")
     try old.write(to: output)
     let atPublish = Box<Data?>(nil)
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "beforePublish" { atPublish.value = try? Data(contentsOf: output) }
     }
@@ -47,16 +47,16 @@ struct ExportPublicationTests {
     #expect(controller.currentJob?.phase == .completed)
     #expect(atPublish.value == old, "the old file stays until the whole movie is finished")
     #expect(try Data(contentsOf: output) != old)
-    #expect(try names(in: root.url) == ["movie.mov"])
+    #expect(try names(in: root.url) == ["movie.mp4"])
   }
 
   @Test func occupiedDestinationWithoutAgreementStopsBeforeRendering() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let output = root.url.appendingPathComponent("movie.mov")
+    let output = root.url.appendingPathComponent("movie.mp4")
     try old.write(to: output)
     let writerStarted = Box(false)
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "afterWriter" { writerStarted.value = true }
     }
@@ -67,7 +67,7 @@ struct ExportPublicationTests {
     #expect(controller.currentJob?.failureReason?.contains("already exists") == true)
     #expect(!writerStarted.value)
     #expect(try Data(contentsOf: output) == old)
-    #expect(try names(in: root.url) == ["movie.mov"])
+    #expect(try names(in: root.url) == ["movie.mp4"])
   }
 
   @Test func aSourceRecordingIsNeverReplacedUnderWhateverPath() throws {
@@ -77,7 +77,7 @@ struct ExportPublicationTests {
     try old.write(to: clip)
     let link = root.url.appendingPathComponent("other-name.mov")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: clip)
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
 
     controller.export(request: request(output: link, clip: clip, replaces: true))
     #expect(controller.currentJob?.isBlocked == true)
@@ -101,13 +101,13 @@ struct ExportPublicationTests {
     let eventMovie = event.appendingPathComponent("event.mp4")
     for file in [duplicate, eventMovie] {
       try old.write(to: file)
-      let controller = NativeExportController()
+      let controller = NativeExportController.forTests()
       controller.export(request: request(output: file, roots: [source], replaces: true))
       #expect(controller.currentJob?.isBlocked == true, "\(file.lastPathComponent)")
       #expect(try Data(contentsOf: file) == old)
     }
 
-    let ordinary = root.url.appendingPathComponent("movie.mov")
+    let ordinary = root.url.appendingPathComponent("movie.mp4")
     try old.write(to: ordinary)
     #expect(ExportDestinationCheck.recordingConflict(for: request(output: ordinary, roots: [source], replaces: true)) == nil)
   }
@@ -115,9 +115,9 @@ struct ExportPublicationTests {
   @Test func aStoppedExportNeverReplacesTheOldFile() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let output = root.url.appendingPathComponent("movie.mov")
+    let output = root.url.appendingPathComponent("movie.mp4")
     try old.write(to: output)
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "afterFirstFrame" { DispatchQueue.main.sync { controller.cancelExport() } }
     }
@@ -128,7 +128,7 @@ struct ExportPublicationTests {
     #expect(try Data(contentsOf: output) == old)
     let partial = try #require(controller.currentJob?.savedOutputURLs.first?.lastPathComponent)
     #expect(partial.hasPrefix("movie_partial_"))
-    #expect(try names(in: root.url) == ["movie.mov", partial])
+    #expect(try names(in: root.url) == ["movie.mp4", partial])
   }
 
   // MARK: Keep the movie
@@ -136,9 +136,9 @@ struct ExportPublicationTests {
   @Test func aFileThatArrivesDuringTheRenderDoesNotCostTheMovie() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let output = root.url.appendingPathComponent("movie.mov")
+    let output = root.url.appendingPathComponent("movie.mp4")
     let late = old
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportTestHook = { stage in
       if stage == "beforePublish" { try late.write(to: output) }
     }
@@ -147,8 +147,8 @@ struct ExportPublicationTests {
 
     let job = try #require(controller.currentJob)
     #expect(job.phase == .failed)
-    #expect(job.failureReason?.contains("movie-2.mov") == true)
-    #expect(job.savedOutputURLs.map(\.lastPathComponent) == ["movie-2.mov"])
+    #expect(job.failureReason?.contains("movie-2.mp4") == true)
+    #expect(job.savedOutputURLs.map(\.lastPathComponent) == ["movie-2.mp4"])
     #expect(try Data(contentsOf: output) == old)
   }
 
@@ -156,7 +156,7 @@ struct ExportPublicationTests {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let staging = try NativeMovieStaging(
-      destination: root.url.appendingPathComponent("movie.mov"), exclusiveRename: { _, _ in EPERM }
+      destination: root.url.appendingPathComponent("movie.mp4"), exclusiveRename: { _, _ in EPERM }
     )
     try Data("movie".utf8).write(to: staging.movieURL)
     #expect(throws: (any Error).self) { try staging.publish() }
@@ -170,7 +170,7 @@ struct ExportPublicationTests {
   @Test func driveWithoutExclusiveRenameStillPublishesWithoutReplacing() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    let output = root.url.appendingPathComponent("movie.mov")
+    let output = root.url.appendingPathComponent("movie.mp4")
     for code in [ENOTSUP, EINVAL] {
       let staging = try NativeMovieStaging(destination: output, exclusiveRename: { _, _ in code })
       try Data("movie".utf8).write(to: staging.movieURL)
@@ -182,7 +182,7 @@ struct ExportPublicationTests {
       try staging.publish()
       staging.cleanup()
       #expect(try Data(contentsOf: output) == Data("movie".utf8))
-      #expect(try names(in: root.url) == ["movie.mov"])
+      #expect(try names(in: root.url) == ["movie.mp4"])
     }
   }
 
@@ -191,7 +191,7 @@ struct ExportPublicationTests {
     defer { try? root.remove() }
     let code = ExclusiveMove.move(
       from: root.url.appendingPathComponent("missing.mov"),
-      to: root.url.appendingPathComponent("movie.mov"),
+      to: root.url.appendingPathComponent("movie.mp4"),
       rename: { _, _ in ENOTSUP }
     )
     #expect(code == ENOENT)
@@ -200,7 +200,7 @@ struct ExportPublicationTests {
 
   // MARK: Source access
 
-  @Test func runningAndQueuedExportsReturnExactlyTheAccessTheyTook() async throws {
+  @Test func runningAndRefusedExportsReturnExactlyTheAccessTheyTook() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let refused = root.url.appendingPathComponent("refused", isDirectory: true)
@@ -221,17 +221,24 @@ struct ExportPublicationTests {
         }
       }
     )
+    controller.exportFaults.allowSoftwareEncoder = true
     let roots = [root.url, refused]
-    controller.export(request: request(output: root.url.appendingPathComponent("one.mov"), roots: roots))
-    controller.enqueue(request: request(output: root.url.appendingPathComponent("two.mov"), roots: roots))
+    let running = request(output: root.url.appendingPathComponent("one.mp4"), roots: roots)
+    controller.export(request: running)
+    // The save panel of a second export holds access before that export is refused.
+    let second = request(output: root.url.appendingPathComponent("two.mp4"), roots: roots)
+    controller.holdSourceAccess(for: second)
     #expect(active.value == [root.url, root.url])
-
-    controller.cancelExport()   // drops the queued export
+    controller.export(request: second)
     #expect(active.value == [root.url])
+    controller.export(request: running)
+    #expect(active.value == [root.url], "the running export keeps its access")
+
+    controller.cancelExport()
     #expect(await waitForTerminalExport(controller))
     #expect(active.value.isEmpty)
 
-    controller.export(request: request(output: root.url.appendingPathComponent("three.mov"), roots: roots))
+    controller.export(request: request(output: root.url.appendingPathComponent("three.mp4"), roots: roots))
     #expect(await waitForTerminalExport(controller))
     #expect(controller.currentJob?.phase == .completed)
     #expect(active.value.isEmpty)
@@ -275,15 +282,16 @@ struct ExportPublicationTests {
       stopSecurityScopedAccess: { active.value[$0.lastPathComponent, default: 0] -= 1 }
     )
     let completions = Box<[(Result<ClipIndex, Error>) -> Void]>([])
-    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in completions.value.append(finish) })
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in completions.value.append(finish) })
     state.indexSources([a])
     completions.value[0](.success(index(a, date: 100)))
     await settle()
-    state.exportPreset = .editFriendlyProRes
+    state.exportPreset = .maxQualityH264
+    state.exporter.exportFaults.allowSoftwareEncoder = true
 
     // One panel is cancelled, the other confirmed after the new source is loaded.
-    let cancelled = try #require(state.prepareExport(previewOnly: false))
-    let prepared = try #require(state.prepareExport(previewOnly: false))
+    let cancelled = try #require(state.prepareExport())
+    let prepared = try #require(state.prepareExport())
     #expect(active.value["a"] == 3)
     state.exporter.releaseSourceAccess(for: cancelled)
     state.indexSources([b])
@@ -292,8 +300,8 @@ struct ExportPublicationTests {
     #expect(state.clipSets.map(\.timestamp) == ["b"])
     #expect(active.value["a"] == 1, "the export still holds its own source")
 
-    let output = root.url.appendingPathComponent("movie.mov")
-    state.startPreparedExport(prepared, at: output, inFolder: false, queued: false)
+    let output = root.url.appendingPathComponent("movie.mp4")
+    state.startPreparedExport(prepared, at: output, inFolder: false)
     #expect(state.exporter.currentJob?.request.sets.map(\.timestamp) == ["a"])
     #expect(state.exporter.currentJob?.request.trimStartDate == Date(timeIntervalSince1970: 100))
     #expect(state.exporter.currentJob?.outputURL == output)
@@ -314,9 +322,9 @@ struct ExportPublicationTests {
       if !Thread.isMainThread { changedElsewhere.value = true }
     }
     defer { observer.cancel() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.debugLog = log
-    controller.export(request: request(output: root.url.appendingPathComponent("movie.mov")))
+    controller.export(request: request(output: root.url.appendingPathComponent("movie.mp4")))
     #expect(await waitForTerminalExport(controller))
     #expect(log.events.contains { $0.message.hasPrefix("layout cameras=") })
     #expect(!changedElsewhere.value)

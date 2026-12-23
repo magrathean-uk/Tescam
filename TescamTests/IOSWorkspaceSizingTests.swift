@@ -95,14 +95,6 @@ struct IOSWorkspaceSizingTests {
     }
   }
 
-  @Test func windowSizeNotTheNavigationBarDecidesTheArrangement() {
-    // The same window and insets give the same answer; nothing in the inputs
-    // depends on whether the navigation bar is currently showing.
-    let a = decide(834, 1194, aspect: six, insets: padInsets, padding: 24)
-    let b = decide(834, 1194, aspect: six, insets: padInsets, padding: 24)
-    #expect(a == b)
-  }
-
   @Test func theKeyboardDoesNotChangeTheArrangement() {
     // Six cameras of the 2896 x 1876 shape on the smallest phone, and four 4:3
     // cameras on a current one: above a keyboard neither has room for a stacked picture.
