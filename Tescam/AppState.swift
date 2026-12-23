@@ -255,6 +255,7 @@ struct ExportStore {
     cameraTrack: CameraTrack = .empty,
     isPreviewSample: Bool = false,
     evidenceFiles: Bool = false,
+    evidenceTelemetry: Bool = false,
     evidenceSourceRoots: [URL] = [],
     evidenceTimeZone: TimeZone = .current,
     preserveChosenFileURL: Bool = false
@@ -298,6 +299,7 @@ struct ExportStore {
       cameraTrack: cameraTrack,
       isPreviewSample: isPreviewSample,
       evidenceFiles: evidenceFiles,
+      evidenceTelemetry: evidenceTelemetry,
       evidenceSourceRoots: evidenceSourceRoots,
       evidenceTimeZone: evidenceTimeZone
     )
@@ -447,12 +449,23 @@ final class AppState: ObservableObject {
     includeReport: false,
     includeScreenshot: false
   )
-  /// Opt-in evidence files (manifest with SHA-256 hashes, telemetry CSV, GPX)
-  /// written next to each export. Persisted; off by default.
+  /// Opt-in evidence files (a manifest with SHA-256 hashes) written next to each
+  /// export. Persisted; off by default.
   @Published var evidenceFilesEnabled: Bool = UserDefaults.standard.bool(forKey: AppState.evidenceFilesDefaultsKey) {
     didSet { UserDefaults.standard.set(evidenceFilesEnabled, forKey: Self.evidenceFilesDefaultsKey) }
   }
   static let evidenceFilesDefaultsKey = "tescam.exportEvidenceFiles"
+  /// Adds the telemetry CSV and GPX track, which hold the route and driving data,
+  /// to the evidence files. A choice of its own; persisted, off by default.
+  @Published var evidenceTelemetryEnabled: Bool = UserDefaults.standard.bool(forKey: AppState.evidenceTelemetryDefaultsKey) {
+    didSet { UserDefaults.standard.set(evidenceTelemetryEnabled, forKey: Self.evidenceTelemetryDefaultsKey) }
+  }
+  static let evidenceTelemetryDefaultsKey = "tescam.exportEvidenceTelemetry"
+
+  /// Shown with the evidence options: clip names hold no time zone.
+  var evidenceTimeZoneNote: String {
+    "Times assume \(EvidenceFormat.zoneText(indexTimeZone, at: trimStartDate)), this device's time zone when the footage was opened."
+  }
 
   let playback = MultiCamPlaybackController()
   let exporter: NativeExportController
@@ -1409,6 +1422,7 @@ final class AppState: ObservableObject {
       preset: effectiveExportPreset,
       overlay: effectiveExportOverlayOptions,
       evidence: evidenceFilesEnabled,
+      evidenceTelemetry: evidenceTelemetryEnabled,
       layout: layoutRequest,
       hasCameraTrack: !cameraTrack.isEmpty
     )
@@ -2080,6 +2094,7 @@ final class AppState: ObservableObject {
       cameraTrack: cameraTrack,
       isPreviewSample: previewOnly,
       evidenceFiles: evidenceFilesEnabled && !previewOnly,
+      evidenceTelemetry: evidenceTelemetryEnabled,
       evidenceSourceRoots: sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs,
       evidenceTimeZone: indexTimeZone,
       preserveChosenFileURL: preserveChosenFileURL

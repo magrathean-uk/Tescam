@@ -870,8 +870,10 @@ struct ExportRequest: Identifiable {
   let partialClipCount: Int
   let cameraTrack: CameraTrack
   let isPreviewSample: Bool
-  /// Write the manifest, telemetry CSV and GPX next to the video.
+  /// Write the manifest next to the video.
   let evidenceFiles: Bool
+  /// With the manifest, also write the telemetry CSV and GPX: route and driving data.
+  let evidenceTelemetry: Bool
   /// Folders the user chose; source clip paths in the manifest are relative to them.
   let evidenceSourceRoots: [URL]
   let evidenceTimeZone: TimeZone
@@ -899,6 +901,7 @@ struct ExportRequest: Identifiable {
     cameraTrack: CameraTrack = .empty,
     isPreviewSample: Bool = false,
     evidenceFiles: Bool = false,
+    evidenceTelemetry: Bool = false,
     evidenceSourceRoots: [URL] = [],
     evidenceTimeZone: TimeZone = .current
   ) {
@@ -919,6 +922,7 @@ struct ExportRequest: Identifiable {
     self.cameraTrack = cameraTrack.normalized
     self.isPreviewSample = isPreviewSample
     self.evidenceFiles = evidenceFiles
+    self.evidenceTelemetry = evidenceTelemetry
     self.evidenceSourceRoots = evidenceSourceRoots
     self.evidenceTimeZone = evidenceTimeZone
   }
@@ -966,6 +970,7 @@ nonisolated struct ExportPlanKey: Equatable {
   var preset: ExportPreset
   var overlay: ExportOverlayOptions
   var evidence: Bool
+  var evidenceTelemetry = false
   var layout: CameraLayoutRequest
   var hasCameraTrack: Bool
 }
@@ -2103,6 +2108,10 @@ struct ExportJobSnapshot: Identifiable {
   var isCancelled: Bool
   /// Evidence files written next to `outputURL`, if the option was on.
   var evidenceFileURLs: [URL] = []
+  /// Source clips that could not be read to the end, so they have no hash.
+  var evidenceUnreadableClips: [String] = []
+  /// The whole movie is at its destination; only its evidence files are missing.
+  var movieIsComplete: Bool = false
   /// A stop was requested and the job has not settled yet. The phase stays the
   /// real work phase; the destination decides the outcome.
   var cancelRequested: Bool = false
@@ -2140,10 +2149,19 @@ nonisolated struct ExportQuitPrompt: Equatable {
   let stopLabel: String
   let keepLabel: String
 
-  static func make(phaseLabel: String, progressPercent: Int, queuedCount: Int) -> ExportQuitPrompt {
+  static func make(
+    phaseLabel: String, progressPercent: Int, queuedCount: Int,
+    writesEvidence: Bool = false, movieIsComplete: Bool = false
+  ) -> ExportQuitPrompt {
     var message = "An export is still running (\(phaseLabel.lowercased()), \(progressPercent)%). "
-      + "Stopping keeps the footage rendered so far as a partial movie at the place you chose. "
-      + "If nothing has been rendered yet, nothing is saved. Tescam quits once the export has stopped."
+    if movieIsComplete {
+      message += ExportEvidenceNotes.stopKeepsWholeMovie
+    } else {
+      message += "Stopping keeps the footage rendered so far as a partial movie at the place you chose. "
+        + "If nothing has been rendered yet, nothing is saved."
+      if writesEvidence { message += " " + ExportEvidenceNotes.stopWritesNone }
+    }
+    message += " Tescam quits once the export has stopped."
     if queuedCount > 0 {
       message += " \(queuedCount) queued \(queuedCount == 1 ? "export" : "exports") will not run."
     }
@@ -2200,6 +2218,15 @@ nonisolated enum ExportTransferOutcome: Equatable {
 }
 
 nonisolated enum ExportEvidenceNotes {
+  static let stopKeepsWholeMovie = "The movie is complete. Stopping now leaves it without evidence files."
+  static let stopWritesNone = "No evidence files are written if you stop."
+
+  /// "a.mp4, b.mp4, c.mp4 and 2 more".
+  static func clipList(_ names: [String]) -> String {
+    let shown = names.prefix(3).joined(separator: ", ")
+    return names.count > 3 ? "\(shown) and \(names.count - 3) more" : shown
+  }
+
   /// "Manifest", "Telemetry CSV", "GPS track" or a generic name for a companion file.
   static func role(ofCompanion url: URL) -> String {
     let name = url.lastPathComponent.lowercased()
@@ -2254,11 +2281,16 @@ extension ExportJobSnapshot {
   /// Companion files that were asked for and are missing, with the reason.
   var evidenceOmissionNotes: [String] {
     guard phase == .completed, failureReason == nil else { return [] }
-    return ExportEvidenceNotes.omissions(
-      requested: request.evidenceFiles,
+    let files = evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+    var notes = ExportEvidenceNotes.omissions(
+      requested: request.evidenceFiles && request.evidenceTelemetry,
       privacyMask: request.overlayOptions.privacyMask,
-      files: evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+      files: files
     )
+    if !files.isEmpty, !evidenceUnreadableClips.isEmpty {
+      notes.append("Could not be read to the end, so the manifest lists no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).")
+    }
+    return notes
   }
 
   var presentation: ExportStatusPresentation {
@@ -2301,13 +2333,27 @@ extension ExportJobSnapshot {
       if cancelRequested {
         return ExportStatusPresentation(
           title: "Stopping Export",
-          detail: "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.\(queueNote)",
+          detail: movieIsComplete
+            ? "The movie is complete. Waiting for the evidence files to stop.\(queueNote)"
+            : "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.\(queueNote)",
           bar: .indeterminate, showsCancel: true, cancelEnabled: false
         )
       }
+      var lines = [detailText]
+      if !evidenceUnreadableClips.isEmpty {
+        lines.append("Could not be read to the end, so the evidence files will have no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).\(movieIsComplete ? "" : " Cancel the export if you need it.")")
+      }
+      if movieIsComplete {
+        lines.append(ExportEvidenceNotes.stopKeepsWholeMovie)
+      } else {
+        var stop = "Stopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved."
+        if request.evidenceFiles { stop += " " + ExportEvidenceNotes.stopWritesNone }
+        lines.append(stop)
+      }
+      if temporary { lines.append("Keep Tescam open and on screen until the export has finished.") }
       return ExportStatusPresentation(
         title: "Exporting Video",
-        detail: "\(detailText)\nStopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved.\(temporary ? "\nKeep Tescam open and on screen until the export has finished." : "")",
+        detail: lines.joined(separator: "\n"),
         bar: .determinate(max(0, min(progress, 1))), showsCancel: true, cancelEnabled: true
       )
     }
@@ -2322,12 +2368,15 @@ extension ExportJobSnapshot {
 
     switch phase {
     case .completed:
-      if !saved {
+      if !savedOutputURLs.contains(outputURL) {
+        var missing = temporary
+          ? "The export finished, but \(outputURL.lastPathComponent) is no longer in temporary storage. Export again to get a new copy."
+          : "The export finished, but \(outputURL.lastPathComponent) is no longer where it was saved."
+        if let failureReason { missing += "\n\(failureReason)" }
+        if saved { missing += "\nOnly these files are left: \(names.joined(separator: ", "))" }
         return ExportStatusPresentation(
           title: "Movie Not Found",
-          detail: temporary
-            ? "The export finished, but \(outputURL.lastPathComponent) is no longer in temporary storage. Export again to get a new copy."
-            : "The export finished, but \(outputURL.lastPathComponent) is no longer where it was saved.",
+          detail: missing,
           bar: .none, showsCancel: false, cancelEnabled: false
         )
       }
@@ -2423,6 +2472,8 @@ struct MutableExportSession {
   var canRetry: Bool
   var isCancelled: Bool
   var evidenceFileURLs: [URL] = []
+  var evidenceUnreadableClips: [String] = []
+  var movieIsComplete: Bool = false
   var cancelRequested: Bool = false
   var isBlocked: Bool = false
   var savedDuration: Double?
@@ -2453,6 +2504,8 @@ struct MutableExportSession {
       canRetry: canRetry,
       isCancelled: isCancelled,
       evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) },
+      evidenceUnreadableClips: evidenceUnreadableClips,
+      movieIsComplete: movieIsComplete,
       cancelRequested: cancelRequested,
       isBlocked: isBlocked,
       savedDuration: savedDuration,

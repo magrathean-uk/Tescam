@@ -47,7 +47,8 @@ struct ExportPlanSummaryTests {
     enabled: Set<Camera>? = nil,
     preset: ExportPreset = .maxQualityHEVC,
     overlay: ExportOverlayOptions = ExportOverlayOptions(),
-    evidence: Bool = false
+    evidence: Bool = false,
+    evidenceTelemetry: Bool = false
   ) throws -> Built {
     let detected = Set(sets.flatMap { $0.files.keys })
     let selected = enabled ?? detected
@@ -65,7 +66,8 @@ struct ExportPlanSummaryTests {
       trimEndDate: end,
       selectedRangeText: "range",
       partialClipCount: 0,
-      evidenceFiles: evidence
+      evidenceFiles: evidence,
+      evidenceTelemetry: evidenceTelemetry
     )
     let plan = try ExportPlan(request: request)
     let layout = CameraLayoutPlan.build(
@@ -305,14 +307,18 @@ struct ExportPlanSummaryTests {
 
     var overlay = ExportOverlayOptions()
     overlay.telemetryHUD = true
-    let on = summary(try build(sets: [clipSet(four)], overlay: overlay, evidence: true))
+    let on = summary(try build(sets: [clipSet(four)], overlay: overlay, evidence: true, evidenceTelemetry: true))
     #expect(value(on, "Telemetry")?.hasPrefix("Engraved in the top left corner, up to") == true)
     #expect(value(on, "Evidence files")?.contains("telemetry CSV and GPX track where the clips carry telemetry and GPS") == true)
     #expect(value(on, "Evidence files")?.contains("folder you name") == true)
 
+    let hashesOnly = summary(try build(sets: [clipSet(four)], evidence: true))
+    #expect(value(hashesOnly, "Evidence files")?.contains("without route or driving data") == true)
+    #expect(value(hashesOnly, "Evidence files")?.contains("UTC+00:00") == true)
+
     var privacy = ExportOverlayOptions()
     privacy.privacyMask = true
-    let masked = summary(try build(sets: [clipSet(four)], overlay: privacy, evidence: true))
+    let masked = summary(try build(sets: [clipSet(four)], overlay: privacy, evidence: true, evidenceTelemetry: true))
     #expect(value(masked, "Telemetry") == "Not engraved: privacy mode is on.")
     #expect(value(masked, "Evidence files")?.contains("no telemetry CSV or GPX") == true)
   }
