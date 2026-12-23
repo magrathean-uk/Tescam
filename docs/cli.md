@@ -10,10 +10,12 @@ metadata and does not apply native camera-track cuts.
 
 ## Requirements
 
-Use Python 3.9 or newer, plus `ffmpeg` and `ffprobe` installed separately (the repository
+Use Python 3.11 or newer (3.9 and 3.10 can still run the CLI, but no longer get security
+fixes), plus `ffmpeg` and `ffprobe` installed separately (the repository
 does not ship them) and on `PATH`, or passed with `--ffmpeg`/`--ffprobe` or the
-`TESCAM_FFMPEG`/`TESCAM_FFPROBE` environment variables. The CLI test suite and package build
-are verified with Python 3.14.7. Evidence and lossless HEVC modes require an ffmpeg build
+`TESCAM_FFMPEG`/`TESCAM_FFPROBE` environment variables. The hosted test suite runs on
+Linux with Python 3.10, 3.12 and 3.14. On macOS and Windows only the quick tests run, without
+rendering a movie. Evidence and lossless HEVC modes require an ffmpeg build
 with `libx265`.
 
 ## Quick start

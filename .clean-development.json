@@ -6,10 +6,10 @@
   "buildDirs": [],
   "depDirs": [],
   "lanes": {
-    "cli-tests-linux": {
+    "cli-planning-tests-linux": {
       "host": "linux",
       "cmd": "python3 -m unittest discover tests",
-      "reason": "dependency-light Python CLI, CI already runs it on ubuntu; 2 Dec 2026 first Hostman run: 134 of 141 pass, ffmpeg absent on the box (FFmpeg tests skip) and 5 Swift-invariant tests need Tescam/ sources synced; the WSL run at f4d9d90 is the full-gate evidence"
+      "reason": "planning only: this machine has no FFmpeg, so the rendering tests are skipped; the hosted Python workflow covers rendering"
     },
     "cli-tests-windows": {
       "host": "windows",

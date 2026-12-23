@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# The image's default Xcode changes without a commit, so the version is named here.
+# Releases use a newer one: see "Releases" in docs/development/runbook.md.
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
 # A newer push cancels the outdated run of a pull request. Runs on main each get
 # their own group, because GitHub also drops waiting runs that share one.
 concurrency:
@@ -63,11 +68,21 @@ jobs:
             -parallel-testing-enabled NO \
             -maximum-parallel-testing-workers 1 \
             -only-testing:TescamTests \
+            -resultBundlePath build/TescamTests.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             test-without-building
+
+      - name: Keep the test results of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: TescamTests-xcresult
+          path: build/TescamTests.xcresult
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Test the telemetry parser package
         run: swift test --package-path Packages/TescamTelemetry

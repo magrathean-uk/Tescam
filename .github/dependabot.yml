@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+
+# sentry-cocoa is not listed: it is requested by Packages/magrathean-telemetry, a copy
+# that is not edited here. Its version is raised by hand, see "Releases" in
+# docs/development/runbook.md.

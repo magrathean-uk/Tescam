@@ -2,7 +2,7 @@
 # Uploads an archive's dSYMs, with sources, to GlitchTip so crash frames symbolicate.
 # Usage: upload-dsyms.sh <glitchtip-project> <path/to/App.xcarchive>
 # Token: SENTRY_AUTH_TOKEN, else `op-cached "$SENTRY_TOKEN_REF"` (a 1Password reference set by the caller).
-# Set SKIP_DSYM_UPLOAD=1 to skip on purpose; any other failure stops the release script.
+# Set SKIP_DSYM_UPLOAD=1 to skip on purpose; any other failure stops script/release.sh.
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: $0 <project> <archive>" >&2; exit 2; }
 project=$1 archive=$2
@@ -17,7 +17,7 @@ if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
   SENTRY_AUTH_TOKEN=$(op-cached "$SENTRY_TOKEN_REF")
   export SENTRY_AUTH_TOKEN
 fi
-export SENTRY_URL=${SENTRY_URL:-https://crash.data.magrathean.uk}
+export SENTRY_URL=${SENTRY_URL:-https://crash.magrathean.uk}
 export SENTRY_ORG=${SENTRY_ORG:-magrathean} SENTRY_PROJECT=$project
 if command -v sentry-cli >/dev/null; then
   sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$project" --include-sources --wait "$archive/dSYMs"

@@ -26,13 +26,13 @@ and the legal notes. The [CLI guide](docs/cli.md) has requirements and options;
 lanes. Rules for contributors are in [AGENTS.md](AGENTS.md); see also
 [contributing](.github/CONTRIBUTING.md) and [support](.github/SUPPORT.md).
 
-Getting started with the CLI needs Python 3.9 or newer plus `ffmpeg` and `ffprobe` on
+Getting started with the CLI needs Python 3.11 or newer plus `ffmpeg` and `ffprobe` on
 `PATH`. From the repository root:
 
 ```sh
 ./tescam-cli
 ./tescam-cli /path/to/Tescam --list-events
-./tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o event.mp4
+./tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o ~/event.mp4
 ```
 
 For the app, install it from the App Store, or open `Tescam.xcodeproj` in Xcode and run

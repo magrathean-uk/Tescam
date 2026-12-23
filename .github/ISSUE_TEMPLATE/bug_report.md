@@ -6,7 +6,7 @@ labels: ""
 assignees: ""
 ---
 
-For security findings, use SECURITY.md instead of a public issue. Do not attach private footage or unredacted diagnostics.
+For security findings, follow the [security policy](https://github.com/magrathean-uk/Tescam/security/policy) instead of opening a public issue. Do not attach private footage or unredacted diagnostics.
 
 ## Environment
 
