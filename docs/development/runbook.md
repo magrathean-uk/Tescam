@@ -4,9 +4,10 @@ These instructions are for maintainers authorised to work on Tescam under the [r
 
 ## Python CLI
 
-Use Python 3.9 or newer. The package declares no runtime Python dependencies. Install into an active virtual environment when package installation is needed:
+Use Python 3.9 or newer. The package declares no runtime Python dependencies. Install into an active virtual environment when package installation is needed. An editable install needs pip 21.3 or newer:
 
 ```sh
+python3 -m pip install --upgrade pip
 python3 -m pip install -e .
 ```
 

@@ -228,14 +228,15 @@ class SmallerRepairsTests(unittest.TestCase):
             plan = RunPlanBuilder(FakeMediaProbe(), folders_reported=True).build(options)
         self.assertEqual(plan.output_file, root / "out.mp4")
 
-    def test_a_time_outside_the_calendar_is_an_error_message(self):
+    def test_a_clip_whose_end_is_no_date_does_not_stop_the_others(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             source, _clips = make_source(root)
             (source / "9999-12-31_23-59-59-front.mp4").write_bytes(b"x")
-            code, _out, err = run_main([str(source), "-o", str(root / "out.mp4")], PartRunner())
-        self.assertEqual(code, 1)
-        self.assertIn("ERROR: A time lies outside the years 1 to 9999", err)
+            runner = PartRunner()
+            code, _out, err = run_main([str(source), "-o", str(root / "out.mp4")], runner)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(runner.parts, 3)
 
 
 if __name__ == "__main__":

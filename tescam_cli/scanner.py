@@ -33,7 +33,11 @@ def printable(value: object, keep_line_breaks: bool = False) -> str:
 
 
 def parse_clip_timestamp(value: str) -> datetime:
-    return datetime.strptime(value, _TIMESTAMP_FORMAT)
+    parsed = datetime.strptime(value, _TIMESTAMP_FORMAT)
+    # The end of a clip, and its time in another zone, must be a time as well.
+    if not datetime(1, 1, 2) <= parsed < datetime(9999, 12, 31):
+        raise ValueError(f"No clip can have been recorded at {value}")
+    return parsed
 
 
 def format_clip_timestamp(value: datetime) -> str:

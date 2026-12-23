@@ -104,7 +104,9 @@ def atomic_output_target(
     policy: OutputConflictPolicy = OutputConflictPolicy.OVERWRITE,
     protected_sources: Sequence[Path] = (),
     published: list[Path] | None = None,
+    occupied: list[Path] | None = None,
 ) -> Iterator[Path]:
+    """``occupied`` gets the names that were taken at publication: skipped ones, or the replaced one."""
     # Resolve the directory, but never follow the final component: in particular,
     # a dangling symlink must count as an occupied destination.
     final_path = final_path.parent.resolve() / final_path.name
@@ -120,12 +122,16 @@ def atomic_output_target(
             if counter == 1 or policy != OutputConflictPolicy.UNIQUE:
                 protect_sources(candidate, protected_sources)
             if policy == OutputConflictPolicy.OVERWRITE:
+                if occupied is not None and os.path.lexists(candidate):
+                    occupied.append(candidate)
                 os.replace(temp_path, candidate)
             else:
                 try:
                     _publish_without_replacing(temp_path, candidate)
                 except FileExistsError:
                     if policy == OutputConflictPolicy.UNIQUE:
+                        if occupied is not None:
+                            occupied.append(candidate)
                         continue
                     raise RuntimeError(f"Output file already exists: {candidate}")
             if published is not None:

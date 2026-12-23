@@ -459,9 +459,11 @@ def compose(
     protected_sources: Sequence[Path] = (),
     output_base: Optional[Path] = None,
     published: Optional[List[Path]] = None,
+    occupied: Optional[List[Path]] = None,
 ) -> Path:
     """Render and publish. ``published`` (optional) receives the path actually
-    published, so a caller interrupted right after publication can still say so."""
+    published, so a caller interrupted right after publication can still say so.
+    ``occupied`` (optional) receives the names that were taken at that moment."""
     media_probe = plan.media_probe or MediaProbe()
     runner = plan.ffmpeg_runner or FfmpegRunner()
     reporter = plan.render_reporter
@@ -567,7 +569,7 @@ def compose(
         published = []
     with atomic_output_target(
         output_base or plan.output_file, suffix=plan.output_file.suffix or ".tmp",
-        policy=output_conflict, protected_sources=protected_sources, published=published,
+        policy=output_conflict, protected_sources=protected_sources, published=published, occupied=occupied,
     ) as temp_output_file:
         concat_command = [
             str(plan.ffmpeg),

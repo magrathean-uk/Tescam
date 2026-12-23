@@ -104,7 +104,7 @@ Default CLI output names use:
 tescam_MODE_START_to_END.mp4
 ```
 
-where `START` and `END` are contract timestamps. A directory output argument receives the default filename. A non-`.mp4` CLI output path is normalized to `.mp4`.
+where `START` and `END` are contract timestamps. A directory output argument receives the default filename. A CLI output path with another movie ending (`.mov`, `.m4v`, `.mkv`, `.avi`, `.webm`, `.mpg`, `.mpeg`) gets `.mp4` instead; any other path that does not end in `.mp4` gets `.mp4` added.
 
 Output conflicts are handled by policy:
 
@@ -116,7 +116,7 @@ Output conflicts are handled by policy:
 
 ## Dry-run manifest
 
-Dry-run manifests are JSON objects with `schema_version: 1`. They are intended for fixture parity checks and user-visible preflight output. They include scan summary, duplicate counts, selected range, selected clip sets, layout, dimensions, output path, duplicate policy, output conflict policy, and telemetry capability notes.
+Dry-run manifests are JSON objects with `schema_version: 1`. They are intended for fixture parity checks and user-visible preflight output. They include scan summary, duplicate counts, selected range, selected clip sets, layout, dimensions, output path, duplicate policy, output conflict policy, and telemetry capability notes. The additive `coverage` object lists unreadable clips and black camera intervals on the movie's clock, and `tools` names the CLI and FFmpeg versions.
 
 Telemetry notes are explicit because the app and CLI intentionally differ here: the native app can burn timestamp, speed, AP, pedal/brake, steering, heading, and route overlays into exports, while the dependency-light CLI does not inspect SEI metadata or render telemetry overlays.
 

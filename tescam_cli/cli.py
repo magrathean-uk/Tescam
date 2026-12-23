@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import math
+import os
+import re
+import shlex
 import shutil
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional, Sequence, Union
 
+from . import __version__
 from .composer import (
+    CoverageGap,
     RenderConcatStarted,
     RenderCoverageGaps,
     RenderEvent,
@@ -18,13 +24,16 @@ from .composer import (
     RenderUnreadableClips,
     _concurrent_probe,
     clip_set_duration,
+    collect_clip_durations,
+    collect_clip_readability,
     compose,
+    coverage_gaps,
     prepare_workdir,
     probe_dimensions_for_selection,
     resolve_selection_fps,
     select_clip_sets,
 )
-from .domain_contract import dry_run_manifest, write_manifest_json
+from .domain_contract import dry_run_manifest, path_for_manifest, write_manifest_json
 from .events import CamEvent, scan_events
 from .frame_rate import ResolvedFrameRate
 from .ffmpeg_tools import FfmpegRunner, FfmpegRuntimeError, MediaProbe, ToolResolutionError, resolve_tools
@@ -42,10 +51,18 @@ from .models import (
 )
 from .plan_report import FileState, plan_lines, reason_cell, unfinished_lines
 from .probe_cache import RunProbeCache
+from .process_tools import LimitedProcessTimeout, run_limited_process
 from .scanner import cameras_in_sets, format_clip_timestamp, printable, require_source_folder, scan_source
 from .safe_output import protect_sources
 
 UNREADABLE_FOLDERS_SHOWN = 10
+
+# Footage on each side of the trigger moment with --event, and the most that can be asked for.
+DEFAULT_EVENT_MARGIN_SECONDS = 30.0
+MAX_EVENT_MARGIN_SECONDS = 86_400.0
+
+# Endings of other movie formats, which .mp4 replaces. Any other ending is part of the name: "trip.v2".
+OTHER_VIDEO_SUFFIXES = frozenset({".mov", ".m4v", ".mkv", ".avi", ".webm", ".mpg", ".mpeg"})
 
 
 @dataclass(frozen=True)
@@ -91,6 +108,9 @@ class RunPlan:
     protected_sources: list[Path]
     output_base: Path
     frame_rate: Optional[ResolvedFrameRate] = None
+    black_intervals: Sequence[CoverageGap] = ()
+    unreadable_clips: Sequence[Path] = ()
+    ffmpeg_version: Optional[str] = None
 
     def to_compose_plan(
         self,
@@ -118,7 +138,7 @@ class RunPlan:
         )
 
     def dry_run_manifest(self) -> dict:
-        return dry_run_manifest(
+        manifest = dry_run_manifest(
             source_dir=self.source_dir,
             output_file=self.output_file,
             start_time=self.start_time,
@@ -135,6 +155,22 @@ class RunPlan:
             encoder_label=self.encoder.label,
             frame_rate=self.frame_rate,
         )
+        # Additive, like "frame_rate". Consumers of schema 1 may ignore both.
+        manifest["tools"] = {"tescam_cli": __version__, "ffmpeg": self.ffmpeg_version}
+        manifest["coverage"] = {
+            "unreadable_clips": [path_for_manifest(path, self.source_dir) for path in self.unreadable_clips],
+            "black_intervals": [
+                {
+                    "camera": gap.camera.value,
+                    "clip": gap.clip_timestamp,
+                    "reason": gap.reason,
+                    "start": round(gap.start, 6),
+                    "end": round(gap.end, 6),
+                }
+                for gap in self.black_intervals
+            ],
+        }
+        return manifest
 
 
 class RunPlanBuilder:
@@ -193,6 +229,10 @@ class RunPlanBuilder:
         )
         fps = frame_rate.fps
         encoder = self.media_probe.choose_encoder(options.ffmpeg, options.mode, options.x265_preset)
+        readability = collect_clip_readability(options.ffprobe, selected_sets, media_probe=self.media_probe)
+        clip_durations = collect_clip_durations(
+            options.ffprobe, selected_sets, readability, media_probe=self.media_probe
+        )
 
         return RunPlan(
             source_dir=options.source_dir,
@@ -218,7 +258,20 @@ class RunPlanBuilder:
             protected_sources=protected_sources,
             output_base=output_base,
             frame_rate=frame_rate,
+            black_intervals=coverage_gaps(selected_sets, layout.cameras, readability, clip_durations),
+            unreadable_clips=sorted(path for path, readable in readability.items() if not readable),
+            ffmpeg_version=ffmpeg_version(options.ffmpeg),
         )
+
+
+def ffmpeg_version(ffmpeg: Path) -> Optional[str]:
+    """The version FFmpeg reports for itself, or ``None`` when it does not say."""
+    try:
+        result = run_limited_process([str(ffmpeg), "-version"], timeout_seconds=15.0, stdout_limit_bytes=16_384)
+    except (OSError, LimitedProcessTimeout):
+        return None
+    match = re.match(r"ffmpeg version (\S+)", result.stdout)
+    return match.group(1) if match else None
 
 
 class CliPresenter:
@@ -244,8 +297,11 @@ class CliPresenter:
             fps=plan.fps,
             frame_rate=plan.frame_rate,
             encoder=plan.encoder,
+            black_intervals=plan.black_intervals,
+            unreadable_clips=plan.unreadable_clips,
         ):
             print(line)
+        print(f"  Tools:  tescam-cli {__version__}, FFmpeg {printable(plan.ffmpeg_version or 'version unknown')}")
 
     def print_done(
         self,
@@ -253,16 +309,27 @@ class CliPresenter:
         workdir: Path,
         keep_workdir: bool,
         planned_output: Optional[Path] = None,
-        replaced: bool = False,
+        occupied: Sequence[Path] = (),
     ) -> None:
-        """``keep_workdir`` means the work directory still exists after the run."""
+        """``keep_workdir`` means the work directory still exists after the run.
+
+        ``occupied`` holds the names that were taken when the movie was published.
+        """
+        if planned_output is not None:
+            # The folder of a published path has its links resolved.
+            planned_output = planned_output.parent.resolve() / planned_output.name
         print(f"Done: {printable(output)}")
-        if planned_output is not None and output != planned_output:
+        if planned_output in occupied and output != planned_output:
             print(
                 f"Note: {printable(planned_output)} was planned but is taken, so this run published {printable(output)}. "
                 "The existing file was not changed."
             )
-        elif replaced:
+        elif planned_output is not None and output != planned_output:
+            print(
+                f"Note: {printable(planned_output)} was planned, but {printable(output)} had become free, "
+                "so this run used that name."
+            )
+        elif output in occupied:
             print(f"Note: replaced the file that was already at {printable(output)}.")
         if keep_workdir:
             print(f"Workdir kept: {printable(workdir)}")
@@ -299,6 +366,18 @@ class CliPresenter:
             print("Concatenating final MP4...")
 
 
+def event_margin(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not 0.0 <= value <= MAX_EVENT_MARGIN_SECONDS:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a number of seconds from 0 to {MAX_EVENT_MARGIN_SECONDS:.0f}"
+        )
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tescam-cli",
@@ -308,11 +387,19 @@ def build_parser() -> argparse.ArgumentParser:
             "converted to 8-bit 4:2:0 first. 'lossless' is lossless for that grid, not a copy of the "
             "original streams. Original tracks, audio, SEI telemetry and telemetry overlays are not kept; "
             "the original clips themselves are the unaltered copy. "
-            "Exit codes: 0 done, 1 error, 130 interrupted."
+            "Exit codes: 0 done, 1 error, 2 wrong options, 130 interrupted."
         ),
     )
     parser.add_argument("source", nargs="?", help="Tescam source folder")
-    parser.add_argument("-o", "--output", help="Output MP4 path or output directory")
+    parser.add_argument("--version", action="version", version=f"tescam-cli {__version__}")
+    parser.add_argument(
+        "-o",
+        "--output",
+        help=(
+            "Output MP4 path or output directory. A path that ends in a slash is a directory and is created "
+            "when needed. Default: the folder 'output' inside the source."
+        ),
+    )
     parser.add_argument("--start", help="Start time. Accepts DD/MM/YYYY-HH:MM:SS, YYYY-MM-DD HH:MM:SS, YYYY-MM-DD_HH-MM-SS")
     parser.add_argument("--end", help="End time. Accepts DD/MM/YYYY-HH:MM:SS, YYYY-MM-DD HH:MM:SS, YYYY-MM-DD_HH-MM-SS")
     parser.add_argument(
@@ -373,15 +460,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--pre",
-        type=float,
-        default=30.0,
-        help="Seconds of footage before the trigger moment when using --event (default: 30).",
+        type=event_margin,
+        metavar="SECONDS",
+        help="Seconds of footage before the trigger moment when using --event (default: 30, at most 86400).",
     )
     parser.add_argument(
         "--post",
-        type=float,
-        default=30.0,
-        help="Seconds of footage after the trigger moment when using --event (default: 30).",
+        type=event_margin,
+        metavar="SECONDS",
+        help="Seconds of footage after the trigger moment when using --event (default: 30, at most 86400).",
     )
     parser.add_argument("--dry-run", action="store_true", help="Scan and print resolved plan without rendering")
     parser.add_argument(
@@ -393,6 +480,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     return parser
 
+
+def check_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Stop at options that contradict each other, and name those without an effect."""
+
+    def refuse_with(option: str, others: dict[str, bool]) -> None:
+        for other, given in others.items():
+            if given:
+                parser.error(f"{option} cannot be used together with {other}")
+
+    has_range = {"--start": args.start is not None, "--end": args.end is not None}
+    if args.list_events:
+        refuse_with("--list-events", {
+            "--event": args.event is not None,
+            "--interactive": args.interactive,
+            "--dry-run-json": args.dry_run_json is not None,
+            **has_range,
+        })
+    if args.event is not None:
+        refuse_with("--event", {"--interactive": args.interactive, **has_range})
+    elif args.pre is not None or args.post is not None:
+        print_note("--pre and --post have an effect only with --event.")
+    if args.full_reasons and not args.list_events:
+        print_note("--full-reasons has an effect only with --list-events.")
+
+    if args.source is None:
+        if args.dry_run_json not in (None, "-") and os.path.isdir(os.path.expanduser(args.dry_run_json)):
+            parser.error(
+                "--dry-run-json took the folder as the name of its own file. Name the source first: "
+                "tescam-cli SOURCE --dry-run-json"
+            )
+        if args.list_events or args.event is not None:
+            parser.error("--list-events and --event need a source folder")
+        if not args.interactive and (sys.stdin is None or not sys.stdin.isatty()):
+            parser.error("name the source folder: there is no terminal to ask for it")
+
+
+def print_note(text: str) -> None:
+    """Standard error, because standard output can hold the JSON manifest."""
+    print(f"Note: {text}", file=sys.stderr)
 
 
 @dataclass
@@ -412,31 +538,33 @@ def main(argv: Optional[list[str]] = None) -> int:
             reconfigure(errors="backslashreplace")
     parser = build_parser()
     args = parser.parse_args(argv)
+    check_options(parser, args)
     run_state: Optional[RunState] = None
     presenter = CliPresenter()
 
     try:
         interactive = args.interactive or args.source is None
+        selected_event: Optional[tuple[int, CamEvent]] = None
+        if args.list_events or args.event is not None:
+            source_dir = Path(args.source).expanduser().resolve()
+            require_source_folder(source_dir)
+            events = scan_events_with_warnings(source_dir, name_folders=args.list_events)
+            if args.list_events:
+                print_events_table(events, full_reasons=args.full_reasons)
+                return 0
+            args.start, args.end = resolve_event_window(
+                events,
+                args.event,
+                DEFAULT_EVENT_MARGIN_SECONDS if args.pre is None else args.pre,
+                DEFAULT_EVENT_MARGIN_SECONDS if args.post is None else args.post,
+            )
+            selected_event = (args.event, events[args.event - 1])
+
+        # Listing events reads small text files only, so the tools are not needed before this point.
         media_probe = MediaProbe(probe_cache=RunProbeCache())
         ffmpeg, ffprobe = resolve_tools(args.ffmpeg, args.ffprobe)
         duplicate_policy = DuplicatePolicy(args.duplicate_policy)
         output_conflict = OutputConflictPolicy(args.output_conflict)
-
-        selected_event: Optional[tuple[int, CamEvent]] = None
-        if args.list_events or args.event is not None:
-            if args.source is None:
-                raise RuntimeError("--list-events / --event require a source folder.")
-            source_dir = Path(args.source).expanduser().resolve()
-            require_source_folder(source_dir)
-            events = scan_events(source_dir)
-            if args.list_events:
-                print_events_table(events, full_reasons=args.full_reasons)
-                return 0
-            event_start, event_end = resolve_event_window(events, args.event, args.pre, args.post)
-            selected_event = (args.event, events[args.event - 1])
-            args.start = event_start
-            args.end = event_end
-            interactive = False
 
         if interactive:
             options = prompt_run_options(
@@ -445,6 +573,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 duplicate_policy=duplicate_policy,
                 output_conflict=output_conflict,
                 media_probe=media_probe,
+                given=args,
             )
         else:
             options = RunOptions(
@@ -470,6 +599,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             if selected_event is not None:
                 print(describe_event(*selected_event))
             presenter.print_plan(plan)
+        if plan.x265_preset != parser.get_default("x265_preset") and "libx265" not in plan.encoder.args:
+            print_note(f"the x265 preset has no effect: {plan.encoder.label} does not use x265 on this computer.")
 
         if args.dry_run or args.dry_run_json is not None:
             if args.dry_run_json is not None:
@@ -489,27 +620,28 @@ def main(argv: Optional[list[str]] = None) -> int:
             before={path: FileState.of(path) for path in watched},
             published=[],
         )
+        occupied: list[Path] = []
         compose_plan = plan.to_compose_plan(workdir, media_probe, render_reporter=presenter)
         try:
             output = compose(
                 compose_plan, plan.output_conflict, plan.protected_sources, plan.output_base,
-                published=run_state.published,
+                published=run_state.published, occupied=occupied,
             )
         finally:
             if not plan.keep_workdir and workdir.exists():
                 shutil.rmtree(workdir, ignore_errors=True)
-        replaced = (
-            plan.output_conflict == OutputConflictPolicy.OVERWRITE
-            and run_state.before.get(output, FileState(False)).exists
-        )
         presenter.print_done(
-            output, workdir, workdir.exists(), planned_output=plan.output_file, replaced=replaced
+            output, workdir, workdir.exists(), planned_output=plan.output_file, occupied=occupied
         )
         run_state = None
         return 0
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         report_unfinished("interrupted", run_state, presenter)
+        return 130
+    except EOFError:
+        # Only the prompts read standard input: Ctrl-D, or fewer answers than questions.
+        print("\nCancelled: the input ended before every question was answered.", file=sys.stderr)
         return 130
     except (RuntimeError, OSError, ToolResolutionError, OverflowError) as exc:
         if isinstance(exc, OverflowError):
@@ -543,7 +675,7 @@ def selected_sets_to_clip_sets(selected_sets):
 
 def print_events_table(events: list[CamEvent], full_reasons: bool = False) -> None:
     if not events:
-        print("No Sentry/Saved events found (no event.json under SentryClips/ or SavedClips/).")
+        print("No Sentry/Saved events found (no readable event.json in this folder or below it).")
         return
     print(f"{len(events)} event(s):")
     print(f"  {'#':>3}  {'When':19}  {'Kind':6}  {'Reason':32}  Location")
@@ -617,6 +749,29 @@ def scan_source_with_warnings(source_dir: Path, duplicate_policy: DuplicatePolic
             print("Warning: time shown as having no footage may be recorded in these folders.", file=sys.stderr)
 
 
+def scan_events_with_warnings(source_dir: Path, name_folders: bool) -> list[CamEvent]:
+    """Find the events, and name on standard error what could not be read.
+
+    ``name_folders`` is off when a clip scan follows, which names the same folders.
+    """
+    skipped: list[tuple[Path, str]] = []
+
+    def skip(path: Path, reason: str) -> None:
+        if name_folders or path.name == "event.json":
+            skipped.append((path, reason))
+
+    events = scan_events(source_dir, on_unreadable=skip)
+    for path, reason in skipped[:UNREADABLE_FOLDERS_SHOWN]:
+        print(f"Warning: could not be read for events: {printable(path)} ({printable(reason)})", file=sys.stderr)
+    if len(skipped) > UNREADABLE_FOLDERS_SHOWN:
+        print(
+            f"Warning: {len(skipped) - UNREADABLE_FOLDERS_SHOWN} more event file(s) or folder(s) could not be read "
+            f"({len(skipped)} in total).",
+            file=sys.stderr,
+        )
+    return events
+
+
 def resolve_time_arg(value: Union[str, datetime]) -> datetime:
     return value if isinstance(value, datetime) else parse_user_datetime(value)
 
@@ -681,25 +836,34 @@ def resolve_output_path(
     if output_arg:
         raw_path = Path(output_arg).expanduser()
         raw_path = raw_path.parent.resolve() / raw_path.name
-        if raw_path.exists() and raw_path.is_dir():
+        if raw_path.is_dir() or output_arg.endswith(("/", os.sep)):
+            if raw_path.exists() and not raw_path.is_dir():
+                raise RuntimeError(f"The output folder is a file: {raw_path}. Choose a new output path.")
             path = raw_path / default_output_filename(mode, start_time, end_time)
         else:
             protect_sources(raw_path, sources)
             path = raw_path
     else:
         output_dir = source_dir / "output"
-        if output_dir.is_symlink():
+        resolved_dir = output_dir.resolve()
+        if output_dir.is_symlink() or resolved_dir.parent != source_dir.resolve():
             raise RuntimeError(
                 f"The default output folder is a symbolic link: {output_dir}. "
                 "Give the source folder on the command line and name the destination with -o."
             )
-        path = output_dir.resolve() / default_output_filename(mode, start_time, end_time)
+        path = resolved_dir / default_output_filename(mode, start_time, end_time)
+        if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
+            raise RuntimeError(
+                f"The default output file is a symbolic link: {path}. "
+                "It is replaced only when you name the destination with -o."
+            )
 
     if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
         protect_sources(path, sources)
         path = path.resolve()
     if path.suffix.lower() != ".mp4":
-        path = path.with_suffix(".mp4")
+        other_format = path.suffix.lower() in OTHER_VIDEO_SUFFIXES
+        path = path.with_suffix(".mp4") if other_format else path.with_name(f"{path.name}.mp4")
     protect_sources(path, sources)
     if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
         # Normalising a name can reveal another alias. Keep an MP4 alias
@@ -735,28 +899,52 @@ def unique_output_path(path: Path) -> Path:
 
 
 
+def typed_path(text: str) -> str:
+    """A path from a prompt. Terminals insert a dragged file with quotation marks or escapes."""
+    text = text.strip()
+    if not text or Path(text).expanduser().exists():
+        return text
+    if os.name == "nt":
+        return text[1:-1] if len(text) > 2 and text[0] == text[-1] and text[0] in "\"'" else text
+    try:
+        words = shlex.split(text)
+    except ValueError:  # an apostrophe in an ordinary name
+        return text
+    return words[0] if len(words) == 1 and words[0] else text
+
+
 def prompt_run_options(
     ffmpeg: Path,
     ffprobe: Path,
     duplicate_policy: DuplicatePolicy,
     output_conflict: OutputConflictPolicy,
     media_probe: MediaProbe,
+    given: Optional[argparse.Namespace] = None,
 ) -> RunOptions:
+    """Ask for the run options. Those ``given`` on the command line are the defaults."""
+    if given is None:
+        given = build_parser().parse_args([])
+    given_start = resolve_time_arg(given.start) if given.start else None
+    given_end = resolve_time_arg(given.end) if given.end else None
+
+    source_hint = f" [{printable(given.source)}]" if given.source else ""
     while True:
-        raw_source = input("Tescam source folder: ").strip()
-        if raw_source:
-            source_dir = Path(raw_source).expanduser().resolve()
-            if source_dir.exists() and source_dir.is_dir():
-                break
-        print("Invalid folder.")
+        raw_source = typed_path(input(f"Tescam source folder{source_hint}: ")) or given.source
+        if not raw_source:
+            print("Enter a folder.")
+            continue
+        source_dir = Path(raw_source).expanduser().resolve()
+        if source_dir.is_dir():
+            break
+        print(f"Not a folder: {printable(source_dir)}")
 
     scan_result = scan_source_with_warnings(source_dir, duplicate_policy)
     clip_sets = scan_result.clip_sets
-    start_default, end_default = dataset_range(clip_sets, ffprobe, media_probe)
+    first_start, last_end = dataset_range(clip_sets, ffprobe, media_probe)
     cameras = cameras_in_sets(clip_sets)
     print(
         f"Found {len(clip_sets)} clip sets | "
-        f"Range: {start_default} -> {end_default} | "
+        f"Range: {first_start} -> {last_end} | "
         f"Cameras: {', '.join(camera.display_name for camera in sorted(cameras, key=lambda item: item.value))}"
     )
     if scan_result.has_conflicts:
@@ -771,9 +959,12 @@ def prompt_run_options(
     print("  1) auto    - Auto-detect from clips")
     print("  2) legacy4 - Tesla legacy 4-camera layout")
     print("  3) sixcam  - Tesla 6-camera layout")
-    profile = prompt_choice("Profile [auto]: ", default="auto", allowed={"auto", "legacy4", "sixcam", "1", "2", "3"})
+    profile = prompt_choice(
+        f"Profile [{given.profile}]: ", default=given.profile, allowed={"auto", "legacy4", "sixcam", "1", "2", "3"}
+    )
     profile = {"1": "auto", "2": "legacy4", "3": "sixcam"}.get(profile, profile)
 
+    start_default, end_default = given_start or first_start, given_end or last_end
     start_time = prompt_datetime(
         prompt=f"Start [{start_default.strftime('%d/%m/%Y-%H:%M:%S')}]: ",
         default=start_default,
@@ -790,8 +981,8 @@ def prompt_run_options(
     print("  3) review        - near-source quality, much smaller (VideoToolbox/x265 CRF 23)")
     print("  4) share         - small, messageable files (VideoToolbox/x265 CRF 28)")
     mode = prompt_choice(
-        "Mode [evidence-hevc]: ",
-        default="evidence-hevc",
+        f"Mode [{given.mode}]: ",
+        default=given.mode,
         allowed={"evidence-hevc", "lossless", "quality", "review", "share", "1", "2", "3", "4"},
     )
     mode = {"1": "evidence-hevc", "2": "lossless", "3": "review", "4": "share"}.get(mode, mode)
@@ -800,7 +991,7 @@ def prompt_run_options(
     try:
         default_output = resolve_output_path(
             source_dir,
-            None,
+            given.output,
             mode,
             start_time,
             end_time,
@@ -815,26 +1006,28 @@ def prompt_run_options(
     if default_output is None:
         raw_output = ""
         while not raw_output:
-            raw_output = input("Output MP4: ").strip()
+            raw_output = typed_path(input("Output MP4: "))
     else:
         replaces = output_conflict == OutputConflictPolicy.OVERWRITE and default_output.exists()
         replace_note = " (exists and will be replaced)" if replaces else ""
-        raw_output = input(f"Output MP4 [{printable(default_output)}]{replace_note}: ").strip()
+        raw_output = typed_path(input(f"Output MP4 [{printable(default_output)}]{replace_note}: "))
     if not raw_output and output_conflict == OutputConflictPolicy.ERROR:
         # The plan would go back to the taken name and stop; use the free one shown.
         raw_output = str(default_output)
 
-    raw_workdir = input("Workdir [temporary]: ").strip()
+    raw_workdir = typed_path(input(f"Workdir [{printable(given.workdir or 'temporary')}]: ")) or given.workdir
     workdir_arg = Path(raw_workdir).expanduser().resolve() if raw_workdir else None
 
-    raw_keep = input("Keep intermediate files? [N]: ").strip().lower()
-    keep_workdir = workdir_arg is not None or raw_keep in {"y", "yes"}
+    keep_workdir = workdir_arg is not None  # a named work directory is always kept
+    if not keep_workdir:
+        raw_keep = input(f"Keep intermediate files? [{'Y' if given.keep_workdir else 'N'}]: ").strip().lower()
+        keep_workdir = raw_keep in {"y", "yes"} if raw_keep else given.keep_workdir
 
-    raw_preset = input("x265 preset [medium]: ").strip() or "medium"
+    raw_preset = input(f"x265 preset [{given.x265_preset}]: ").strip() or given.x265_preset
 
     return RunOptions(
         source_dir=source_dir,
-        output_arg=raw_output or None,
+        output_arg=raw_output or given.output,
         start_arg=start_time,
         end_arg=end_time,
         profile=profile,
@@ -844,7 +1037,7 @@ def prompt_run_options(
         workdir_arg=workdir_arg,
         keep_workdir=keep_workdir,
         x265_preset=raw_preset,
-        loglevel="info",
+        loglevel=given.loglevel,
         duplicate_policy=duplicate_policy,
         output_conflict=output_conflict,
     )
