@@ -193,17 +193,21 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         # Justification: the iOS app is a proper portrait-first phone/pad app with
         # a dedicated vertical workspace (IOSPhoneWorkspace) plus a landscape review
         # workspace, so portrait and both landscape orientations are all unlocked.
+        # The target names its own property list, so only that file has an effect.
         text = XCODE_PROJECT_FILE.read_text(encoding="utf-8")
-        orientation_lines = [
-            line.strip()
-            for line in text.splitlines()
-            if "INFOPLIST_KEY_UISupportedInterfaceOrientations" in line
-        ]
-        self.assertTrue(orientation_lines, "expected supported-orientation build settings in project file")
-        orientation_text = "\n".join(orientation_lines)
-        self.assertIn("UIInterfaceOrientationPortrait", orientation_text)
-        self.assertIn("UIInterfaceOrientationLandscapeLeft", orientation_text)
-        self.assertIn("UIInterfaceOrientationLandscapeRight", orientation_text)
+        with IPAD_INFO_PLIST.open("rb") as fh:
+            plist = plistlib.load(fh)
+        phone = {
+            "UIInterfaceOrientationPortrait",
+            "UIInterfaceOrientationLandscapeLeft",
+            "UIInterfaceOrientationLandscapeRight",
+        }
+        self.assertEqual(set(plist["UISupportedInterfaceOrientations"]), phone)
+        # A window that can be resized on iPad needs all four.
+        self.assertEqual(
+            set(plist["UISupportedInterfaceOrientations~ipad"]),
+            phone | {"UIInterfaceOrientationPortraitUpsideDown"},
+        )
         self.assertIn('TARGETED_DEVICE_FAMILY = "1,2";', text)
 
     def test_ios_target_registers_folder_documents(self):

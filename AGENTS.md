@@ -40,7 +40,7 @@ Do not run `script/build_and_run.sh` while someone is using the app: it stops ev
 - An unfinished export never looks finished. Publish the movie only when it is complete, and the evidence manifest after everything it describes.
 - Telemetry carries its status. A missing value stays missing and is never shown as zero; a stale or estimated one says so.
 - Clips are untrusted input. Check every size and offset read from a file, and return an error instead of trapping.
-- Location leaves the app only when the user asks for it: the engraved telemetry and the evidence files stay off by default. System logs and usage events carry no path, file name, time of recording or position; the export log, which does, stays on the device.
+- Location leaves the app only when the user asks for it: the engraved telemetry and the evidence files stay off by default. System logs and usage events carry no path, file name, time of recording or position; the export log, which does, stays on the device unless the user shares it.
 - The app keeps the manual codec choice and the telemetry switch.
 - Everything shipped must be compatible with GPL-3.0-only. Keep licences with the resources they cover. Use no other company's marks in names, subtitles or promotional text.
 

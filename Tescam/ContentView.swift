@@ -157,7 +157,7 @@ private struct MacContentView: View {
       .disabled(state.exporter.isExporting)
       .safeAreaInset(edge: .top, spacing: 0) { LoadedSourceNotices(state: state) }
     }
-    .frame(minWidth: 1100, minHeight: 760)
+    .frame(minWidth: MacWindowGeometry.minimumSize.width, minHeight: MacWindowGeometry.minimumSize.height)
     .exportStatusSheet(state: state)
   }
 
@@ -1018,6 +1018,13 @@ private struct OnboardingScreen: View {
           .accessibilityIdentifier("load-demo")
       }
       .controlSize(.large)
+
+      HStack(spacing: TescamTheme.Spacing.xl) {
+        AppHelpLinks(state: state, minHeight: TescamTheme.Metrics.touchTarget)
+      }
+      .labelStyle(.titleOnly)
+      .font(.callout)
+      .padding(.bottom, TescamTheme.Spacing.s)
     }
     .accessibilityIdentifier("onboarding-screen")
   }
@@ -1500,6 +1507,8 @@ private struct TimelineExportCard: View {
         controlTopRow(timeWidth: 118, exportWidth: 176, layout: .wide)
         controlTopRow(timeWidth: 104, exportWidth: 132, layout: .medium)
         controlTopRow(timeWidth: 88, exportWidth: 112, layout: .compact)
+        // The smallest window with the event browser open.
+        controlTopRow(timeWidth: 80, exportWidth: 96, layout: .narrow)
       }
       .frame(height: TescamTheme.Metrics.compactControlHeight)
 
@@ -1565,7 +1574,17 @@ private struct TimelineExportCard: View {
 
       Spacer(minLength: 0)
 
-      codecPickerField
+      if layout == .narrow {
+        Picker("Codec", selection: exportPresetBinding) {
+          Text("H.265").tag(ExportPreset.maxQualityHEVC)
+          Text("H.264").tag(ExportPreset.maxQualityH264)
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize()
+      } else {
+        codecPickerField
+      }
 
       Button {
         state.exportRange()
@@ -1722,6 +1741,7 @@ private struct TimelineExportCard: View {
     case wide
     case medium
     case compact
+    case narrow
   }
 }
 

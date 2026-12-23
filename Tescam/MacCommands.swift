@@ -1,12 +1,14 @@
 import Foundation
+import SwiftUI
 
 /// The app's own menu commands (the standard Edit and Window items are handled
-/// by the responder chain and are not listed here).
+/// by the responder chain and are not listed here). The iPad menu asks the same rules.
 nonisolated enum MacCommand: CaseIterable {
   case openFolder, leaveDemo, reload
   case exportRange, cancelExport, revealLastExport
   case togglePlay, stepBack, stepForward, previousEvent, nextEvent, restart
-  case toggleEventBrowser, showLogs
+  case setRangeStart, setRangeEnd, chooseRange
+  case toggleEventBrowser, findEvents, chooseCamera, showLogs
 }
 
 /// Everything the menu needs to know, gathered once per validation.
@@ -16,6 +18,8 @@ nonisolated struct MacCommandContext: Equatable {
   var hasSource = false
   var isExporting = false
   var isIndexing = false
+  /// The export plan has a problem that Export would refuse.
+  var isExportBlocked = false
   /// A saved or existing export output the Reveal command could select.
   var hasRevealableExport = false
   var canGoToPreviousEvent = false
@@ -32,11 +36,17 @@ nonisolated struct MacCommandContext: Equatable {
     SourceMenuState(isDemo: isDemo, hasSource: hasSource, isExporting: isExporting, isIndexing: isIndexing)
   }
 
-  /// Space, the arrows and Restart reach playback only when nothing else is using
-  /// the keys: not while a field is being edited, not under a sheet, not when
-  /// another window is key. Disabled, the menu leaves the key to the field.
+  /// Space, the arrows, I, O and Restart reach playback only when nothing else is
+  /// using the keys: not while a field is being edited, not under a sheet or an
+  /// export, not when another window is key. Disabled, the menu leaves the key to
+  /// the field.
   var transportKeysAvailable: Bool {
-    hasClips && isMainWindowKey && !isSheetPresented && !isTextEditing
+    isWorkspaceAvailable && isMainWindowKey && !isTextEditing
+  }
+
+  /// A recording is open and nothing covers it.
+  var isWorkspaceAvailable: Bool {
+    hasClips && !isSheetPresented && !isExporting
   }
 }
 
@@ -57,8 +67,8 @@ nonisolated enum MacCommandAvailability {
       return !context.isSheetPresented && context.sourceMenu.canReload
     case .exportRange:
       let availability = ExportAvailability(hasClips: context.hasClips, isDemo: context.isDemo, isExporting: context.isExporting)
-      return !context.isSheetPresented && availability.canExport
-    case .togglePlay, .stepBack, .stepForward, .restart:
+      return !context.isSheetPresented && availability.canExport && !context.isExportBlocked
+    case .togglePlay, .stepBack, .stepForward, .restart, .setRangeStart, .setRangeEnd:
       return context.transportKeysAvailable
     case .previousEvent:
       return context.transportKeysAvailable && context.canGoToPreviousEvent
@@ -66,6 +76,8 @@ nonisolated enum MacCommandAvailability {
       return context.transportKeysAvailable && context.canGoToNextEvent
     case .toggleEventBrowser:
       return context.hasClips && !context.isSheetPresented
+    case .chooseRange, .findEvents, .chooseCamera:
+      return context.isWorkspaceAvailable
     }
   }
 
@@ -105,5 +117,82 @@ nonisolated enum ExportHistoryPolicy {
     }
     if let job, !savedFiles(job).isEmpty { result.insert(job, at: 0) }
     return result
+  }
+}
+
+/// Where the app sends people for help, and what it tells them about itself.
+nonisolated enum AppHelp {
+  static let supportAddress = "contact+tescam@magrathean.uk"
+  static let supportURL = URL(string: "mailto:contact+tescam@magrathean.uk")!
+  static let websiteURL = URL(string: "https://magrathean.uk/solutions/tescam/")!
+  static let privacyURL = URL(string: "https://magrathean.uk/solutions/tescam/privacy/")!
+
+  /// Version and build as the support page asks for them, for example "2027.1.1 (15)".
+  static func versionText(info: [String: Any]? = Bundle.main.infoDictionary) -> String {
+    let version = info?["CFBundleShortVersionString"] as? String ?? "unknown"
+    let build = info?["CFBundleVersion"] as? String ?? "unknown"
+    return "\(version) (\(build))"
+  }
+
+  /// The bundled licence texts, split at blank lines so that only the visible part is laid out.
+  static func licenceParagraphs(in bundle: Bundle = .main) -> [String] {
+    guard let url = bundle.url(forResource: "LICENSES", withExtension: "md"),
+          let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    return text.components(separatedBy: "\n\n").filter { !$0.isEmpty }
+  }
+}
+
+/// Support and the privacy notice, for the start screen, the source menu and the iPad Help menu.
+struct AppHelpLinks: View {
+  let state: AppState
+  /// Room for a finger where the links stand on a page instead of in a menu.
+  var minHeight: CGFloat?
+
+  var body: some View {
+    #if os(iOS)
+    Button {
+      state.isSupportPresented = true
+    } label: {
+      label("Support", systemImage: "questionmark.circle")
+    }
+    .accessibilityIdentifier("support")
+    #else
+    Link(destination: AppHelp.supportURL) {
+      label("Support", systemImage: "questionmark.circle")
+    }
+    .help(AppHelp.supportAddress)
+    .accessibilityIdentifier("support")
+    #endif
+    Link(destination: AppHelp.privacyURL) {
+      label("Privacy Notice", systemImage: "hand.raised")
+    }
+    .accessibilityIdentifier("privacy-notice")
+  }
+
+  private func label(_ title: String, systemImage: String) -> some View {
+    Label(title, systemImage: systemImage)
+      .frame(minHeight: minHeight)
+      .contentShape(Rectangle())
+  }
+}
+
+/// The licence texts that have to accompany the app, as they are in the bundled file.
+struct AcknowledgementsView: View {
+  @State private var paragraphs: [String] = []
+
+  var body: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: TescamTheme.Spacing.m) {
+        ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+          Text(verbatim: paragraph)
+            .font(.callout)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      .padding(TescamTheme.Spacing.l)
+    }
+    .onAppear { paragraphs = AppHelp.licenceParagraphs() }
+    .accessibilityIdentifier("acknowledgements")
   }
 }

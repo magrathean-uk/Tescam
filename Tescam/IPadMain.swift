@@ -13,6 +13,9 @@ struct TescamIPadApp: App {
     WindowGroup {
       ContentView()
         .environmentObject(state)
+        .sheet(isPresented: $state.isSupportPresented) {
+          SupportSheet(exporter: state.exporter)
+        }
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active { TescamTelemetry.sceneBecameActive() }
@@ -28,6 +31,7 @@ struct TescamIPadApp: App {
           state.togglePlay()
         }
         .keyboardShortcut(.space, modifiers: [])
+        .disabled(!isEnabled(.togglePlay))
 
         Button("Back 5s") {
           state.stepPlayback(by: -5)
@@ -35,30 +39,141 @@ struct TescamIPadApp: App {
         // Command chords, as on the Mac: bare arrows belong to the focused
         // list or text field, so they are not global shortcuts.
         .keyboardShortcut(.leftArrow, modifiers: [.command])
+        .disabled(!isEnabled(.stepBack))
 
         Button("Forward 5s") {
           state.stepPlayback(by: 5)
         }
         .keyboardShortcut(.rightArrow, modifiers: [.command])
+        .disabled(!isEnabled(.stepForward))
 
         Button("Next Event") {
           state.jumpToNextEvent(direction: 1)
         }
         .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
-        .disabled(!state.canJumpToEvent(direction: 1))
+        .disabled(!isEnabled(.nextEvent))
 
         Button("Previous Event") {
           state.jumpToNextEvent(direction: -1)
         }
         .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
-        .disabled(!state.canJumpToEvent(direction: -1))
+        .disabled(!isEnabled(.previousEvent))
 
         Button("Playback Speed") {
           state.cyclePlaybackRate()
         }
         .keyboardShortcut("]", modifiers: [])
+        .disabled(!isEnabled(.togglePlay))
+      }
+      CommandGroup(replacing: .help) {
+        AppHelpLinks(state: state)
+          .disabled(commandContext.isSheetPresented)
       }
     }
+  }
+
+  private func isEnabled(_ command: MacCommand) -> Bool {
+    MacCommandAvailability.isEnabled(command, in: commandContext)
+  }
+
+  private var commandContext: MacCommandContext {
+    MacCommandContext(
+      hasClips: !state.clipSets.isEmpty,
+      isDemo: state.isDemo,
+      hasSource: !state.sourceURLs.isEmpty,
+      isExporting: state.exporter.isExporting,
+      isIndexing: state.isIndexing,
+      canGoToPreviousEvent: state.canJumpToEvent(direction: -1),
+      canGoToNextEvent: state.canJumpToEvent(direction: 1),
+      isSheetPresented: state.exporter.isExporting || state.exporter.isStatusPresented
+        || state.isEventBrowserPresented || state.isSupportPresented || state.isFileImporterPresented
+    )
+  }
+}
+
+/// What a support request needs: the version, where to write, and the last export
+/// log, which is shown in full before it can be shared.
+private struct SupportSheet: View {
+  let exporter: NativeExportController
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      List {
+        Section {
+          LabeledContent("Version", value: AppHelp.versionText())
+            .textSelection(.enabled)
+            .accessibilityIdentifier("app-version")
+          NavigationLink("Export Log") { ExportLogView(exporter: exporter) }
+            .accessibilityIdentifier("export-log")
+        }
+
+        Section {
+          Link("Email Support", destination: AppHelp.supportURL)
+          Link("Website", destination: AppHelp.websiteURL)
+          Link("Privacy Notice", destination: AppHelp.privacyURL)
+        } footer: {
+          // To copy, where no mail app is set up.
+          Text(AppHelp.supportAddress)
+            .textSelection(.enabled)
+        }
+
+        Section {
+          NavigationLink("Acknowledgements") {
+            AcknowledgementsView()
+              .navigationTitle("Acknowledgements")
+              .navigationBarTitleDisplayMode(.inline)
+          }
+        }
+      }
+      .navigationTitle("About and Support")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Done") { dismiss() }
+        }
+      }
+    }
+  }
+}
+
+private struct ExportLogView: View {
+  let exporter: NativeExportController
+  @State private var text = ""
+
+  var body: some View {
+    Group {
+      if text.isEmpty {
+        ContentUnavailableView(
+          "No export log yet", systemImage: "doc.text", description: Text("The log of your last export appears here.")
+        )
+      } else {
+        List {
+          Section {
+            // One row per line: a long log is laid out only as far as it is read.
+            ForEach(Array(text.split(separator: "\n").enumerated()), id: \.offset) { _, line in
+              Text(verbatim: String(line))
+                .font(.footnote.monospaced())
+                .listRowSeparator(.hidden)
+            }
+          } header: {
+            Text("This log contains file names and recording times. Read it before you share it.")
+              .textCase(nil)
+          }
+        }
+        .listStyle(.plain)
+      }
+    }
+    .navigationTitle("Export Log")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .primaryAction) {
+        ShareLink(item: text)
+          .disabled(text.isEmpty)
+          .accessibilityIdentifier("share-export-log")
+      }
+    }
+    .onAppear { text = exporter.savedLogText }
   }
 }
 #endif

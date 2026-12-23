@@ -221,6 +221,8 @@ struct SourceMenuButton: View {
         Divider()
         Text(reason)
       }
+      Divider()
+      AppHelpLinks(state: state)
     } label: {
       Label(title, systemImage: state.isDemo ? "play.rectangle" : "externaldrive")
         .lineLimit(1)
