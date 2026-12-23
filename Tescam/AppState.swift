@@ -515,7 +515,10 @@ final class AppState: ObservableObject {
         })
       }
     }
-    exporter = NativeExportController()
+    exporter = NativeExportController(
+      beginSourceAccess: { sourceStore.beginScanAccess(for: $0) },
+      endSourceAccess: { sourceStore.endScanAccess($0) }
+    )
     exporter.debugLog = debugLog
     exporter.objectWillChange
       .sink { [weak self] _ in
@@ -1109,25 +1112,32 @@ final class AppState: ObservableObject {
     // files on, the panel names an export folder instead and the video and its
     // evidence files are written inside it, where the app may create them all.
     let exportsFolder = evidenceFilesEnabled && !previewOnly
+    // A scan can finish while the panel is open, so what is exported is fixed now.
+    guard let prepared = prepareExport(previewOnly: previewOnly) else {
+      reportEmptyExportRange()
+      return
+    }
     PlatformFileAccess.presentSavePanel(
       title: exportsFolder ? "Save Export Folder" : "Save Export",
       nameFieldStringValue: exportsFolder
         ? (defaultExportFilename() as NSString).deletingPathExtension
         : defaultExportFilename(),
       allowedContentTypes: exportsFolder ? [] : PlatformFileAccess.contentTypes(for: effectiveExportPreset),
-      directoryURL: rootURL?.deletingLastPathComponent() ?? sourceURLs.first?.deletingLastPathComponent()
+      directoryURL: rootURL?.deletingLastPathComponent() ?? sourceURLs.first?.deletingLastPathComponent(),
+      onCancel: { [weak self] in self?.exporter.releaseSourceAccess(for: prepared) }
     ) { [weak self] url in
       guard let self else { return }
       if exportsFolder {
         do {
           try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         } catch {
+          self.exporter.releaseSourceAccess(for: prepared)
           self.errorMessage = "Could not create the export folder: \(error.localizedDescription)"
           self.showError = true
           return
         }
       }
-      self.exportRange(to: url, previewOnly: previewOnly, queued: queued, preserveChosenFileURL: !exportsFolder)
+      self.startPreparedExport(prepared, at: url, inFolder: exportsFolder, queued: queued)
     }
     #else
     // On iPad, export to app scratch space, then offer share.
@@ -1937,12 +1947,58 @@ final class AppState: ObservableObject {
     return preset
   }
 
-  private func exportRange(to chosenURL: URL, previewOnly: Bool, queued: Bool, preserveChosenFileURL: Bool = false) {
-    guard let request = makeExportRequest(for: chosenURL, previewOnly: previewOnly, preserveChosenFileURL: preserveChosenFileURL) else {
-      errorMessage = "No clips found in the selected range."
-      showError = true
+  /// The export as it is before the save panel opens, holding its own access to
+  /// the recordings. Only the destination is missing: pass the result to
+  /// `startPreparedExport`, or release its access if the user cancels.
+  func prepareExport(previewOnly: Bool) -> ExportRequest? {
+    let placeholder = FileManager.default.temporaryDirectory.appendingPathComponent(defaultExportFilename())
+    guard var request = makeExportRequest(for: placeholder, previewOnly: previewOnly, preserveChosenFileURL: true) else {
+      return nil
+    }
+    request.protectedRecordings = clipSets.flatMap { $0.files.values }
+    exporter.holdSourceAccess(for: request)
+    return request
+  }
+
+  /// `inFolder`: the panel named an export folder and the movie gets a free name
+  /// in it. Otherwise it named the movie, and if that file exists the system has
+  /// already asked whether to replace it.
+  func startPreparedExport(_ prepared: ExportRequest, at chosenURL: URL, inFolder: Bool, queued: Bool) {
+    var request = prepared
+    if inFolder {
+      request.outputURL = exportStore.resolvedOutputURL(
+        chosenURL: chosenURL,
+        preferredFilename: exportStore.defaultFilename(
+          sets: request.sets,
+          preset: request.preset,
+          trimStartDate: request.trimStartDate,
+          trimEndDate: request.trimEndDate
+        ),
+        preset: request.preset
+      )
+    } else {
+      request.outputURL = chosenURL
+      request.replacesExistingFile = FileManager.default.fileExists(atPath: chosenURL.path)
+    }
+    // The source on screen may be another one by now; its recordings count too.
+    request.protectedRecordings += clipSets.flatMap { $0.files.values }
+    submitExport(request, queued: queued)
+  }
+
+  private func reportEmptyExportRange() {
+    errorMessage = "No clips found in the selected range."
+    showError = true
+  }
+
+  private func exportRange(to chosenURL: URL, previewOnly: Bool, queued: Bool) {
+    guard let request = makeExportRequest(for: chosenURL, previewOnly: previewOnly) else {
+      reportEmptyExportRange()
       return
     }
+    submitExport(request, queued: queued)
+  }
+
+  private func submitExport(_ request: ExportRequest, queued: Bool) {
     let preflight = exporter.preflightSummary(request: request)
     if !preflight.canExport {
       exporter.export(request: request)

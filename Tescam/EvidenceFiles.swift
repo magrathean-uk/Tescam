@@ -244,8 +244,9 @@ nonisolated final class EvidenceStreamFile {
   }
 
   func promote() throws {
-    guard renamex_np(tempURL.path, finalURL.path, UInt32(RENAME_EXCL)) == 0 else {
-      let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    let code = ExclusiveMove.move(from: tempURL, to: finalURL)
+    guard code == 0 else {
+      let error = NSError(domain: NSPOSIXErrorDomain, code: Int(code))
       throw EvidenceError.writeFailed(file: finalURL.lastPathComponent, detail: error.localizedDescription)
     }
   }
@@ -1038,6 +1039,40 @@ nonisolated enum EvidenceExporter {
   }
 }
 
+// MARK: - Publishing without replacing
+
+/// Moves a finished file to its public name on the same volume and never
+/// replaces what is already there.
+nonisolated enum ExclusiveMove {
+  /// Renames without replacing; returns 0 or the error number.
+  typealias Rename = (_ source: String, _ destination: String) -> Int32
+
+  static let kernelRename: Rename = { source, destination in
+    renamex_np(source, destination, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+  }
+
+  /// Returns 0 or the error number (`EEXIST` when the name is taken).
+  static func move(from source: URL, to destination: URL, rename exclusiveRename: Rename = kernelRename) -> Int32 {
+    let code = exclusiveRename(source.path, destination.path)
+    guard code == ENOTSUP || code == EINVAL else { return code }
+    return moveOverReservation(from: source.path, to: destination.path)
+  }
+
+  /// exFAT and FAT32 have no exclusive rename. An exclusive create takes the
+  /// name instead, and the file then replaces that empty reservation.
+  private static func moveOverReservation(from source: String, to destination: String) -> Int32 {
+    let reservation = open(destination, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+    guard reservation >= 0 else { return errno }
+    close(reservation)
+    guard Darwin.rename(source, destination) != 0 else { return 0 }
+    let code = errno
+    // Remove the reservation only while it is still the empty file made above.
+    var info = stat()
+    if lstat(destination, &info) == 0, info.st_size == 0 { _ = unlink(destination) }
+    return code
+  }
+}
+
 // MARK: - Sidecar files (poster, report)
 
 /// Writes one file through a hidden temp name next to its final name and moves
@@ -1057,8 +1092,8 @@ nonisolated enum ExportSidecarFile {
     if FileManager.default.fileExists(atPath: finalURL.path) { throw Conflict(name: finalURL.lastPathComponent) }
     do {
       try body(tempURL)
-      guard renamex_np(tempURL.path, finalURL.path, UInt32(RENAME_EXCL)) == 0 else {
-        let code = errno
+      let code = ExclusiveMove.move(from: tempURL, to: finalURL)
+      guard code == 0 else {
         if code == EEXIST { throw Conflict(name: finalURL.lastPathComponent) }
         throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
       }

@@ -1,0 +1,301 @@
+import Combine
+import Foundation
+import Testing
+@testable import Tescam
+
+/// Where a finished or stopped export ends up, and what it holds on to until then.
+@MainActor
+struct ExportPublicationTests {
+  private final class Box<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+  }
+
+  private let old = Data("old".utf8)
+
+  private func request(output: URL, clip: URL? = nil, roots: [URL] = [], replaces: Bool = false) -> ExportRequest {
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    var request = ExportRequest(
+      sets: [ClipSet(timestamp: "sample", date: base, duration: 1, files: clip.map { [.front: $0] } ?? [:])],
+      outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [.front],
+      trimStartSeconds: 0, trimEndSeconds: 1, trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
+      selectedRangeText: "sample", partialClipCount: 0, evidenceSourceRoots: roots
+    )
+    request.replacesExistingFile = replaces
+    return request
+  }
+
+  private func names(in folder: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+  }
+
+  // MARK: Replace
+
+  @Test func agreedReplacementPutsTheNewMovieInPlaceOfTheOldFile() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let output = root.url.appendingPathComponent("movie.mov")
+    try old.write(to: output)
+    let atPublish = Box<Data?>(nil)
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      if stage == "beforePublish" { atPublish.value = try? Data(contentsOf: output) }
+    }
+    controller.export(request: request(output: output, replaces: true))
+    #expect(await waitForTerminalExport(controller))
+
+    #expect(controller.currentJob?.phase == .completed)
+    #expect(atPublish.value == old, "the old file stays until the whole movie is finished")
+    #expect(try Data(contentsOf: output) != old)
+    #expect(try names(in: root.url) == ["movie.mov"])
+  }
+
+  @Test func occupiedDestinationWithoutAgreementStopsBeforeRendering() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let output = root.url.appendingPathComponent("movie.mov")
+    try old.write(to: output)
+    let writerStarted = Box(false)
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      if stage == "afterWriter" { writerStarted.value = true }
+    }
+    controller.export(request: request(output: output))
+    #expect(await waitForTerminalExport(controller))
+
+    #expect(controller.currentJob?.phase == .failed)
+    #expect(controller.currentJob?.failureReason?.contains("already exists") == true)
+    #expect(!writerStarted.value)
+    #expect(try Data(contentsOf: output) == old)
+    #expect(try names(in: root.url) == ["movie.mov"])
+  }
+
+  @Test func aSourceRecordingIsNeverReplacedUnderWhateverPath() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clip = root.url.appendingPathComponent("clip.mov")
+    try old.write(to: clip)
+    let link = root.url.appendingPathComponent("other-name.mov")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: clip)
+    let controller = NativeExportController()
+
+    controller.export(request: request(output: link, clip: clip, replaces: true))
+    #expect(controller.currentJob?.isBlocked == true)
+
+    // A recording of the loaded source that lies outside the exported range.
+    var outside = request(output: clip, replaces: true)
+    outside.protectedRecordings = [clip]
+    controller.export(request: outside)
+    #expect(controller.currentJob?.isBlocked == true)
+    #expect(try Data(contentsOf: clip) == old)
+  }
+
+  @Test func aStoppedExportNeverReplacesTheOldFile() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let output = root.url.appendingPathComponent("movie.mov")
+    try old.write(to: output)
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      if stage == "afterFirstFrame" { DispatchQueue.main.sync { controller.cancelExport() } }
+    }
+    controller.export(request: request(output: output, replaces: true))
+    #expect(await waitForTerminalExport(controller))
+
+    #expect(controller.currentJob?.phase == .cancelled)
+    #expect(try Data(contentsOf: output) == old)
+    #expect(controller.currentJob?.savedOutputURLs.map(\.lastPathComponent) == ["movie-2.mov"])
+    #expect(try names(in: root.url) == ["movie-2.mov", "movie.mov"])
+  }
+
+  // MARK: Keep the movie
+
+  @Test func aFileThatArrivesDuringTheRenderDoesNotCostTheMovie() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let output = root.url.appendingPathComponent("movie.mov")
+    let late = old
+    let controller = NativeExportController()
+    controller.exportTestHook = { stage in
+      if stage == "beforePublish" { try late.write(to: output) }
+    }
+    controller.export(request: request(output: output))
+    #expect(await waitForTerminalExport(controller))
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .failed)
+    #expect(job.failureReason?.contains("movie-2.mov") == true)
+    #expect(job.savedOutputURLs.map(\.lastPathComponent) == ["movie-2.mov"])
+    #expect(try Data(contentsOf: output) == old)
+  }
+
+  @Test func cleanupKeepsAFinishedMovieThatCouldNotBePublished() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let staging = try NativeMovieStaging(
+      destination: root.url.appendingPathComponent("movie.mov"), exclusiveRename: { _, _ in EPERM }
+    )
+    try Data("movie".utf8).write(to: staging.movieURL)
+    #expect(throws: (any Error).self) { try staging.publish() }
+    #expect(throws: (any Error).self) { try staging.publishUnderFreeName() }
+    staging.cleanup()
+    #expect(try Data(contentsOf: staging.movieURL) == Data("movie".utf8))
+  }
+
+  // MARK: Drives without exclusive rename
+
+  @Test func driveWithoutExclusiveRenameStillPublishesWithoutReplacing() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let output = root.url.appendingPathComponent("movie.mov")
+    for code in [ENOTSUP, EINVAL] {
+      let staging = try NativeMovieStaging(destination: output, exclusiveRename: { _, _ in code })
+      try Data("movie".utf8).write(to: staging.movieURL)
+      try old.write(to: output)
+      #expect(throws: (any Error).self) { try staging.publish() }
+      #expect(try Data(contentsOf: output) == old)
+
+      try FileManager.default.removeItem(at: output)
+      try staging.publish()
+      staging.cleanup()
+      #expect(try Data(contentsOf: output) == Data("movie".utf8))
+      #expect(try names(in: root.url) == ["movie.mov"])
+    }
+  }
+
+  @Test func aFailedMoveLeavesNoEmptyReservation() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let code = ExclusiveMove.move(
+      from: root.url.appendingPathComponent("missing.mov"),
+      to: root.url.appendingPathComponent("movie.mov"),
+      rename: { _, _ in ENOTSUP }
+    )
+    #expect(code == ENOENT)
+    #expect(try names(in: root.url).isEmpty)
+  }
+
+  // MARK: Source access
+
+  @Test func runningAndQueuedExportsReturnExactlyTheAccessTheyTook() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let refused = root.url.appendingPathComponent("refused", isDirectory: true)
+    let active = Box<[URL]>([])
+    let controller = NativeExportController(
+      beginSourceAccess: { urls in
+        let started = urls.filter { $0 != refused }
+        active.value += started
+        return started
+      },
+      endSourceAccess: { urls in
+        for url in urls {
+          if let index = active.value.firstIndex(of: url) {
+            active.value.remove(at: index)
+          } else {
+            Issue.record("released access that was not held")
+          }
+        }
+      }
+    )
+    let roots = [root.url, refused]
+    controller.export(request: request(output: root.url.appendingPathComponent("one.mov"), roots: roots))
+    controller.enqueue(request: request(output: root.url.appendingPathComponent("two.mov"), roots: roots))
+    #expect(active.value == [root.url, root.url])
+
+    controller.cancelExport()   // drops the queued export
+    #expect(active.value == [root.url])
+    #expect(await waitForTerminalExport(controller))
+    #expect(active.value.isEmpty)
+
+    controller.export(request: request(output: root.url.appendingPathComponent("three.mov"), roots: roots))
+    #expect(await waitForTerminalExport(controller))
+    #expect(controller.currentJob?.phase == .completed)
+    #expect(active.value.isEmpty)
+  }
+
+  private func index(_ folder: URL, date seconds: TimeInterval) -> ClipIndex {
+    let date = Date(timeIntervalSince1970: seconds)
+    let size = CGSize(width: 160, height: 120)
+    return ClipIndex(
+      sets: [ClipSet(
+        timestamp: folder.lastPathComponent, date: date, duration: 1,
+        files: [.front: folder.appendingPathComponent("synthetic.mp4")],
+        cameraDurations: [.front: 1], naturalSizes: [.front: size]
+      )],
+      minDate: date, maxDate: date.addingTimeInterval(1), totalDuration: 1, camerasFound: [.front],
+      layoutProfile: .mixedUnknown,
+      duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapMinuteCount: 0)
+    )
+  }
+
+  private func settle() async {
+    await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+  }
+
+  @Test func aScanThatFinishesBehindTheSavePanelChangesNeitherTheExportNorItsAccess() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let a = root.url.appendingPathComponent("a", isDirectory: true)
+    let b = root.url.appendingPathComponent("b", isDirectory: true)
+    for folder in [a, b] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data("clip".utf8).write(to: folder.appendingPathComponent("synthetic.mp4"))
+    }
+    let suite = "TescamTests.publication.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let active = Box<[String: Int]>([:])
+    let store = SourceStore(
+      userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+      startSecurityScopedAccess: { active.value[$0.lastPathComponent, default: 0] += 1; return true },
+      stopSecurityScopedAccess: { active.value[$0.lastPathComponent, default: 0] -= 1 }
+    )
+    let completions = Box<[(Result<ClipIndex, Error>) -> Void]>([])
+    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in completions.value.append(finish) })
+    state.indexSources([a])
+    completions.value[0](.success(index(a, date: 100)))
+    await settle()
+    state.exportPreset = .editFriendlyProRes
+
+    // One panel is cancelled, the other confirmed after the new source is loaded.
+    let cancelled = try #require(state.prepareExport(previewOnly: false))
+    let prepared = try #require(state.prepareExport(previewOnly: false))
+    #expect(active.value["a"] == 3)
+    state.exporter.releaseSourceAccess(for: cancelled)
+    state.indexSources([b])
+    completions.value[1](.success(index(b, date: 200)))
+    await settle()
+    #expect(state.clipSets.map(\.timestamp) == ["b"])
+    #expect(active.value["a"] == 1, "the export still holds its own source")
+
+    let output = root.url.appendingPathComponent("movie.mov")
+    state.startPreparedExport(prepared, at: output, inFolder: false, queued: false)
+    #expect(state.exporter.currentJob?.request.sets.map(\.timestamp) == ["a"])
+    #expect(state.exporter.currentJob?.request.trimStartDate == Date(timeIntervalSince1970: 100))
+    #expect(state.exporter.currentJob?.outputURL == output)
+    #expect(await waitForTerminalExport(state.exporter))
+    #expect(active.value["a"] == 0)
+    #expect(active.value["b"] == 1)
+    state.shutdownForTermination()
+  }
+
+  // MARK: Logs
+
+  @Test func theInAppLogChangesOnlyOnTheMainThread() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let log = DebugLogSink()
+    let changedElsewhere = AtomicFlag()
+    let observer = log.$events.sink { _ in
+      if !Thread.isMainThread { changedElsewhere.value = true }
+    }
+    defer { observer.cancel() }
+    let controller = NativeExportController()
+    controller.debugLog = log
+    controller.export(request: request(output: root.url.appendingPathComponent("movie.mov")))
+    #expect(await waitForTerminalExport(controller))
+    #expect(log.events.contains { $0.message.hasPrefix("layout cameras=") })
+    #expect(!changedElsewhere.value)
+  }
+}
