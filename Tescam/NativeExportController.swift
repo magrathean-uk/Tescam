@@ -254,11 +254,13 @@ final class NativeMovieStaging {
   private var cleaned = false
   private let note: ExportFolderNote?
 
-  /// With `noteDirectory`, the next launch can remove the folder after a crash.
+  /// With `noteDirectory`, the next launch can remove the folder after a crash, and
+  /// the folder around it when the app `madeParent` for this export.
   init(
     destination: URL,
     useReplacementDirectory: Bool = false,
     replacesExistingFile: Bool = false,
+    madeParent: Bool = false,
     noteDirectory: URL? = nil,
     exclusiveRename: @escaping ExclusiveMove.Rename = ExclusiveMove.kernelRename
   ) throws {
@@ -288,7 +290,9 @@ final class NativeMovieStaging {
     movieURL = directory.appendingPathComponent("\(ExportLeftovers.movieBaseName).\(destination.pathExtension)")
     let folder = directory
     note = noteDirectory.flatMap {
-      ExportFolderNote(folder: folder, movieName: destination.lastPathComponent, isEvidence: false, in: $0)
+      ExportFolderNote(
+        folder: folder, movieName: destination.lastPathComponent, isEvidence: false, madeParent: madeParent, in: $0
+      )
     }
   }
 
@@ -370,7 +374,7 @@ final class NativeMovieStaging {
     }
     if !movieConsumed { _ = unlink(movieURL.path) }
     // What cannot be removed now, for example because the drive is gone, keeps its note.
-    if rmdir(directory.path) == 0 { note?.remove() }
+    if rmdir(directory.path) == 0 { note?.remove() } else { note?.keepForNextLaunch() }
   }
 }
 
@@ -1488,7 +1492,7 @@ final class NativeExportController: ObservableObject {
       }
       let staging = try NativeMovieStaging(
         destination: plan.outputURL, replacesExistingFile: request.replacesExistingFile,
-        noteDirectory: ExportFolderNote.defaultDirectory
+        madeParent: request.createdOutputFolder, noteDirectory: ExportFolderNote.defaultDirectory
       )
       defer { staging.cleanup() }
       runOnMain { self.keepScreenAwake() }

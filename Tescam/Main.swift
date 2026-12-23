@@ -65,11 +65,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     if state.exporter.isExporting {
       return terminateAfterStoppingExport(sender)
     }
+    if state.isWritingOriginals {
+      let prompt = ExportQuitPrompt.copying
+      guard asks(prompt, first: prompt.stopLabel, second: prompt.keepLabel) else { return .terminateCancel }
+      return terminateAfterStoppingCopy(sender)
+    }
     state.shutdownForTermination()
     if sender.modalWindow != nil {
       sender.abortModal()
     }
     return .terminateNow
+  }
+
+  private func asks(_ prompt: ExportQuitPrompt, first: String, second: String) -> Bool {
+    window?.makeKeyAndOrderFront(nil)
+    return answer(to: prompt, first: first, second: second) == .alertFirstButtonReturn
+  }
+
+  private func answer(to prompt: ExportQuitPrompt, first: String, second: String) -> NSApplication.ModalResponse {
+    let alert = NSAlert()
+    alert.messageText = prompt.title
+    alert.informativeText = prompt.message
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: first)
+    alert.addButton(withTitle: second)
+    return alert.runModal()
+  }
+
+  /// A copy of original clips takes its unfinished folder away before the app ends.
+  /// A drive that does not answer holds Quit up for ten seconds at most; the name of
+  /// the folder then says that it is incomplete.
+  private func terminateAfterStoppingCopy(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard state.isWritingOriginals else {
+      state.shutdownForTermination()
+      return .terminateNow
+    }
+    isTerminatingAfterExport = true
+    finishCopy { [weak self] in
+      self?.isTerminatingAfterExport = false
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+
+  private func finishCopy(then done: @escaping () -> Void) {
+    var isDone = false
+    let once = {
+      guard !isDone else { return }
+      isDone = true
+      done()
+    }
+    state.stopCopyingOriginals(then: once)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 10) { once() }
   }
 
   /// Quit during an export: ask first, say what a stop keeps, then stop the job,
@@ -84,20 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       writesEvidence: job?.request.evidenceFiles ?? false,
       movieIsComplete: job?.movieIsComplete ?? false
     )
-    window?.makeKeyAndOrderFront(nil)
-    let alert = NSAlert()
-    alert.messageText = prompt.title
-    alert.informativeText = prompt.message
-    alert.alertStyle = .warning
-    alert.addButton(withTitle: prompt.stopLabel)
-    alert.addButton(withTitle: prompt.keepLabel)
-    guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+    guard asks(prompt, first: prompt.stopLabel, second: prompt.keepLabel) else { return .terminateCancel }
 
     // The export may have finished while the alert was up.
-    guard state.exporter.isExporting else {
-      state.shutdownForTermination()
-      return .terminateNow
-    }
+    guard state.exporter.isExporting else { return terminateAfterStoppingCopy(sender) }
     isTerminatingAfterExport = true
     state.cancelExport()
     state.exporter.isStatusPresented = true
@@ -105,16 +142,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     let reply = { [weak self] in
       guard !replied else { return }
       replied = true
-      self?.isTerminatingAfterExport = false
-      sender.reply(toApplicationShouldTerminate: true)
+      let quit = {
+        self?.isTerminatingAfterExport = false
+        sender.reply(toApplicationShouldTerminate: true)
+      }
+      if let self { self.finishCopy(then: quit) } else { quit() }
     }
     state.exporter.whenSettled { [weak self] in
-      // The question whether to wait any longer has answered itself.
-      if self?.isAskingToWait == true { NSApp.abortModal() }
       // A partial movie under the name of the whole one is offered its own name first.
       DispatchQueue.main.async {
         guard let state = self?.state else { return reply() }
         state.offerPartialName(for: state.exporter.currentJob, then: reply)
+      }
+      // The question whether to wait any longer has answered itself. The alert looks
+      // at its answer only after an event, so it gets one.
+      if self?.isAskingToWait == true {
+        NSApp.stopModal(withCode: .abort)
+        if let event = NSEvent.otherEvent(
+          with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0
+        ) { NSApp.postEvent(event, atStart: true) }
       }
     }
     askAgainWhenOverdue(quit: reply)
@@ -127,14 +174,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
       guard let self, self.state.exporter.isExporting else { return }
       let prompt = ExportQuitPrompt.overdue(movieIsComplete: self.state.exporter.currentJob?.movieIsComplete ?? false)
-      let alert = NSAlert()
-      alert.messageText = prompt.title
-      alert.informativeText = prompt.message
-      alert.alertStyle = .warning
-      alert.addButton(withTitle: prompt.keepLabel)
-      alert.addButton(withTitle: prompt.stopLabel)
       self.isAskingToWait = true
-      let answer = alert.runModal()
+      let answer = self.answer(to: prompt, first: prompt.keepLabel, second: prompt.stopLabel)
       self.isAskingToWait = false
       switch answer {
       case .alertSecondButtonReturn: quit()

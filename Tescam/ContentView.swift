@@ -2678,13 +2678,14 @@ private struct ExportResultRow: View {
 
   private var facts: String {
     let size = fileSize.map { Int64($0).formatted(.byteCount(style: .file)) }
-    return [ClockText.length(seconds), size].compactMap { $0 }.joined(separator: " · ")
+    return [seconds > 0 ? ClockText.length(seconds) : nil, size].compactMap { $0 }.joined(separator: " · ")
   }
 
   /// Only for a whole video: a partial one ends before the selection does.
   private var recordedRange: String? {
-    guard job.savedDuration == nil else { return nil }
     let request = job.request
+    // Of a video from an earlier launch only the time of the export is known.
+    guard job.savedDuration == nil, request.trimEndDate > request.trimStartDate else { return nil }
     let zone = request.evidenceTimeZone
     let start = ClockText.timeOfDay(request.trimStartDate, timeZone: zone, withDate: true)
     let end = ClockText.timeOfDay(
@@ -2832,10 +2833,14 @@ private struct ExportStatusSheet: View {
         }
       }
       .alert("Stop this export?", isPresented: $asksToStop) {
-        Button("Stop and Keep Partial Video", role: .destructive) { state.cancelExport() }
+        Button(job.movieIsComplete ? "Stop Evidence Files" : "Stop and Keep Partial Video", role: .destructive) {
+          state.cancelExport()
+        }
         Button("Keep Exporting", role: .cancel) {}
       } message: {
-        Text("The footage rendered so far is kept as a partial video. If nothing has been rendered yet, nothing is saved.")
+        Text(job.movieIsComplete
+          ? ExportEvidenceNotes.stopKeepsWholeMovie
+          : "The footage rendered so far is kept as a partial video. If nothing has been rendered yet, nothing is saved.")
       }
       .alert("Delete this video?", isPresented: $asksToDelete) {
         Button("Delete Video", role: .destructive) { state.deleteExportResult(job) }

@@ -1450,7 +1450,7 @@ final class AppState: ObservableObject {
       guard let self else { return }
       // The car keeps a picture of its own beside the clips of an event.
       if FileManager.default.fileExists(atPath: url.path),
-         OriginalClips.isInside(url.deletingLastPathComponent(), sources: self.sourceURLs) {
+         OriginalClips.isInside(url.deletingLastPathComponent(), sources: OriginalClips.folders(of: self.sourceURLs)) {
         self.reportPictureError("The file to replace is in the folder of the recordings. Choose another name or folder.")
         return
       }
@@ -1483,8 +1483,16 @@ final class AppState: ObservableObject {
   /// A copy of the original clips that runs, or how the last one ended.
   @Published private(set) var originalsCopy: OriginalsCopyStatus?
   private var originalsCopyCancel: AtomicFlag?
+  private var afterCopyingOriginals: [() -> Void] = []
 
+  /// Also true while the place for the copy is being chosen.
   var isCopyingOriginals: Bool { originalsCopyCancel != nil }
+
+  /// Files are being copied now.
+  var isWritingOriginals: Bool {
+    if case .running? = originalsCopy { return true }
+    return false
+  }
 
   /// Copies the unchanged files of the selected range, from every camera, into a
   /// new folder at a place the user chooses.
@@ -1522,14 +1530,24 @@ final class AppState: ObservableObject {
     originalsCopyCancel?.value = true
   }
 
+  /// Cancels the copy and calls `handler` once its folder is gone.
+  func stopCopyingOriginals(then handler: @escaping () -> Void) {
+    guard isWritingOriginals else { return handler() }
+    afterCopyingOriginals.append(handler)
+    cancelCopyingOriginals()
+  }
+
   private func finishCopyingOriginals(_ status: OriginalsCopyStatus?, access: [URL]) {
     sourceStore.endScanAccess(access)
     originalsCopyCancel = nil
     originalsCopy = status
+    let handlers = afterCopyingOriginals
+    afterCopyingOriginals = []
+    handlers.forEach { $0() }
   }
 
-  /// Runs in the background. Returns nil when the copy was cancelled; the new
-  /// folder is gone then.
+  /// Runs in the background. Returns nil when the copy was cancelled and the new
+  /// folder is gone.
   nonisolated private static func copyOriginals(
     of sets: [ClipSet], sources: [URL], into destination: URL, named name: String, cancel: AtomicFlag,
     progress: @escaping (Int, Int) -> Void
@@ -1553,11 +1571,13 @@ final class AppState: ObservableObject {
         failed = try OriginalClips.copy(files, to: folder, onFile: { progress($0, files.count) }, isCancelled: { cancel.value })
       } catch {
         try? FileManager.default.removeItem(at: folder)
-        return nil
+        guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+        return failure("The copy was stopped, but “\(folder.lastPathComponent)” could not be removed.")
       }
-      let copied = files.count - failed.count
-      let result = "\(copied) of \(files.count) files copied to “\(folder.lastPathComponent)” and checked."
-      guard !failed.isEmpty else { return .finished(message: result, isComplete: true) }
+      let isComplete = failed.isEmpty
+      let place = isComplete ? try OriginalClips.finish(folder, as: name) : folder
+      let result = "\(files.count - failed.count) of \(files.count) files copied to “\(place.lastPathComponent)” and checked."
+      guard !isComplete else { return .finished(message: result, isComplete: true) }
       return failure("\(result) Not copied: \(ExportEvidenceNotes.clipList(failed.map { $0.source.lastPathComponent })).")
     } catch {
       return failure("Nothing was copied. \(error.localizedDescription)")

@@ -87,10 +87,19 @@ struct OriginalClipsTests {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let (source, _) = try drive(in: root.url)
-    _ = try OriginalClips.makeFolder(named: "copies", in: root.url)
-    #expect(try OriginalClips.makeFolder(named: "copies", in: root.url).lastPathComponent == "copies-2")
+    // Until every file is there the name says so, and no folder takes the place of another.
+    let first = try OriginalClips.makeFolder(named: "copies", in: root.url)
+    let second = try OriginalClips.makeFolder(named: "copies", in: root.url)
+    #expect([first, second].map(\.lastPathComponent) == ["copies_incomplete", "copies_incomplete-2"])
+    #expect(try OriginalClips.finish(first, as: "copies").lastPathComponent == "copies")
+    #expect(try OriginalClips.finish(second, as: "copies").lastPathComponent == "copies-2")
+    #expect(!FileManager.default.fileExists(atPath: first.path))
     #expect(OriginalClips.isInside(source.appendingPathComponent("SavedClips"), sources: [source]))
     #expect(!OriginalClips.isInside(root.url, sources: [source]))
+    // A clip opened by itself: its folder counts for a picture that would replace a file.
+    let clip = source.appendingPathComponent("SavedClips/one/minute-front.mp4")
+    #expect(!OriginalClips.isInside(clip.deletingLastPathComponent(), sources: [clip]))
+    #expect(OriginalClips.isInside(clip.deletingLastPathComponent(), sources: OriginalClips.folders(of: [clip])))
   }
 
   // MARK: Picture

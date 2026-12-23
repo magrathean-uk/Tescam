@@ -344,12 +344,13 @@ nonisolated enum OriginalClips {
   }
 
   nonisolated enum Problem: LocalizedError {
-    case differs, exists
+    case differs, exists, changed
 
     var errorDescription: String? {
       switch self {
       case .differs: return "The copy differs from the recording."
       case .exists: return "A file with this name already exists."
+      case .changed: return "The recording changed while it was copied."
       }
     }
   }
@@ -370,7 +371,7 @@ nonisolated enum OriginalClips {
       }
       roots.append((path, name))
     }
-    for source in sources { addRoot(isFolder(source) ? source : source.deletingLastPathComponent()) }
+    for source in folders(of: sources) { addRoot(source) }
 
     var files: [File] = []
     var seen = Set<[String]>()
@@ -394,18 +395,41 @@ nonisolated enum OriginalClips {
     return files
   }
 
+  /// The folders that were opened, and those of clips that were opened one by one.
+  static func folders(of sources: [URL]) -> [URL] {
+    sources.map { isFolder($0) ? $0 : $0.deletingLastPathComponent() }
+  }
+
+  /// A folder of recordings that was opened as a whole; a clip opened by itself has none.
   static func isInside(_ folder: URL, sources: [URL]) -> Bool {
     let path = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
     return sources.contains { isFolder($0) && path.starts(with: $0.resolvingSymlinksInPath().standardizedFileURL.pathComponents) }
   }
 
-  /// A new folder, with a number behind its name when that is taken.
+  /// Stands in the folder's name until every file is copied and checked, so that a
+  /// copy that was cut short is never taken for the whole set.
+  static let incompleteMark = "_incomplete"
+
+  /// A new folder, marked as incomplete, with a number behind its name when that is taken.
   static func makeFolder(named name: String, in parent: URL) throws -> URL {
+    try withFreeName(name + incompleteMark, in: parent) {
+      try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: false)
+    }
+  }
+
+  /// Gives a folder that holds every file the name without the mark.
+  static func finish(_ folder: URL, as name: String) throws -> URL {
+    try withFreeName(name, in: folder.deletingLastPathComponent()) {
+      try FileManager.default.moveItem(at: folder, to: $0)
+    }
+  }
+
+  private static func withFreeName(_ name: String, in parent: URL, _ use: (URL) throws -> Void) throws -> URL {
     var number = 1
     while true {
       let folder = parent.appendingPathComponent(number == 1 ? name : "\(name)-\(number)", isDirectory: true)
       do {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try use(folder)
         return folder
       } catch CocoaError.fileWriteFileExists where number < 1000 {
         number += 1
@@ -451,6 +475,11 @@ nonisolated enum OriginalClips {
     var isInPlace = false
     defer { if !isInPlace { try? manager.removeItem(at: partial) } }
 
+    func state() throws -> [NSObject?] {
+      let values = try manager.attributesOfItem(atPath: source.path)
+      return [values[.size] as? NSNumber, values[.modificationDate] as? NSDate]
+    }
+    let before = try state()
     let input = try FileHandle(forReadingFrom: source)
     defer { try? input.close() }
     let output = try FileHandle(forWritingTo: partial)
@@ -470,6 +499,7 @@ nonisolated enum OriginalClips {
     guard try FileHasher.fingerprint(of: partial, shouldCancel: isCancelled).sha256 == FileHasher.hex(hasher.finalize()) else {
       throw Problem.differs
     }
+    guard try state() == before else { throw Problem.changed }
     if let dates = try? manager.attributesOfItem(atPath: source.path).filter({ $0.key == .creationDate || $0.key == .modificationDate }) {
       try? manager.setAttributes(dates, ofItemAtPath: partial.path)
     }

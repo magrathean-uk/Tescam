@@ -1540,11 +1540,16 @@ nonisolated enum ExclusiveMove {
 nonisolated final class ExportFolderNote {
   struct Contents: Codable {
     var folder: String
-    /// Reaches the folder around it after a new launch, where the system allows that.
-    var parentBookmark: Data?
+    /// Reaches the place after a new launch, where the system allows that: the
+    /// folder around one that the app made, or a folder that the system made itself.
+    var bookmark: Data?
     var movieName: String
     /// The movie was finished and only its evidence files were being written.
     var isEvidence: Bool
+    /// The app also made the folder around it, which goes when nothing is in it.
+    var madeParent = false
+    /// The export ended while the app was open and said so; only its folder stayed.
+    var isReported = false
   }
 
   static var defaultDirectory: URL? {
@@ -1560,15 +1565,18 @@ nonisolated final class ExportFolderNote {
 
   private let path: String
   private let descriptor: Int32
+  private var contents: Contents
 
-  init?(folder: URL, movieName: String, isEvidence: Bool, in directory: URL) {
-    let contents = Contents(
+  init?(folder: URL, movieName: String, isEvidence: Bool, madeParent: Bool = false, in directory: URL) {
+    let marked = ExportLeftovers.isNamedByApp(folder) ? folder.deletingLastPathComponent() : folder
+    contents = Contents(
       folder: folder.path,
-      parentBookmark: try? folder.deletingLastPathComponent().bookmarkData(
+      bookmark: try? marked.bookmarkData(
         options: Self.bookmarkOptions, includingResourceValuesForKeys: nil, relativeTo: nil
       ),
       movieName: movieName,
-      isEvidence: isEvidence
+      isEvidence: isEvidence,
+      madeParent: madeParent
     )
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     path = directory.appendingPathComponent("\(UUID().uuidString).json").path
@@ -1585,6 +1593,17 @@ nonisolated final class ExportFolderNote {
     _ = unlink(path)
   }
 
+  /// The folder could not be removed, for example because its drive is gone. The next
+  /// launch removes it without a word: this one has said how the export ended.
+  func keepForNextLaunch() {
+    contents.isReported = true
+    guard let data = try? JSONEncoder().encode(contents) else { return }
+    // The new text is one character shorter, so the end of the old one is cut off.
+    let written = data.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, $0.count, 0) }
+    if written == data.count { _ = ftruncate(descriptor, off_t(data.count)) }
+    _ = fsync(descriptor)
+  }
+
   deinit {
     if descriptor >= 0 { close(descriptor) }
   }
@@ -1596,6 +1615,17 @@ nonisolated enum ExportLeftovers {
   struct Interrupted: Equatable {
     let movieName: String
     let isEvidence: Bool
+    /// Its unfinished files are gone.
+    var isRemoved = true
+  }
+
+  private enum Outcome {
+    /// The folder is gone, now or since earlier.
+    case removed
+    /// Something else is in its place, which is left alone.
+    case notOurs
+    /// It is still there or cannot be reached, so another launch tries again.
+    case unreachable
   }
 
   static let folderPrefix = ".tescam-export-"
@@ -1626,8 +1656,13 @@ nonisolated enum ExportLeftovers {
         _ = unlink(note.path)
         continue
       }
-      if removeFolder(contents) {
-        interrupted.append(Interrupted(movieName: contents.movieName, isEvidence: contents.isEvidence))
+      let outcome = removeFolder(contents)
+      if outcome != .unreachable {
+        if !contents.isReported {
+          interrupted.append(Interrupted(
+            movieName: contents.movieName, isEvidence: contents.isEvidence, isRemoved: outcome == .removed
+          ))
+        }
         _ = unlink(note.path)
       } else {
         var info = stat()
@@ -1645,39 +1680,47 @@ nonisolated enum ExportLeftovers {
     return interrupted.map { export in
       export.isEvidence
         ? "Tescam closed while the evidence files for \(export.movieName) were being written. The video was finished, but its evidence files may be missing."
-        : "Tescam closed before \(export.movieName) was finished. The unfinished files were removed. Export the range again to get the video."
+        : "Tescam closed before \(export.movieName) was finished. "
+          + (export.isRemoved ? "The unfinished files were removed. " : "") + "Export the range again to get the video."
     }.joined(separator: "\n\n")
   }
 
-  /// False while the folder is still there or cannot be reached.
-  private static func removeFolder(_ contents: ExportFolderNote.Contents) -> Bool {
-    let noted = URL(fileURLWithPath: contents.folder, isDirectory: true)
-    var parent = noted.deletingLastPathComponent()
-    if let bookmark = contents.parentBookmark {
-      var isStale = false
-      guard let resolved = try? URL(
-        resolvingBookmarkData: bookmark, options: bookmarkOptions, relativeTo: nil, bookmarkDataIsStale: &isStale
-      ) else { return false }
-      parent = resolved
-    }
-    let hasAccess = parent.startAccessingSecurityScopedResource()
-    defer { if hasAccess { parent.stopAccessingSecurityScopedResource() } }
-
-    let folder = parent.appendingPathComponent(noted.lastPathComponent, isDirectory: true)
-    var info = stat()
-    guard lstat(folder.path, &info) == 0 else {
-      return errno == ENOENT && access(parent.path, F_OK) == 0
-    }
-    guard (info.st_mode & S_IFMT) == S_IFDIR, isExportFolder(folder) else { return true }
-    try? FileManager.default.removeItem(at: folder)
-    return access(folder.path, F_OK) != 0
+  /// Whether the app gave the folder its name. The other ones are made by the system.
+  static func isNamedByApp(_ folder: URL) -> Bool {
+    let name = folder.lastPathComponent
+    return name.hasPrefix(folderPrefix) && UUID(uuidString: String(name.dropFirst(folderPrefix.count))) != nil
   }
 
-  private static func isExportFolder(_ folder: URL) -> Bool {
-    let name = folder.lastPathComponent
-    if name.hasPrefix(folderPrefix), UUID(uuidString: String(name.dropFirst(folderPrefix.count))) != nil { return true }
-    guard let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
-    return files.allSatisfy { $0.hasPrefix(movieBaseName + ".") }
+  private static func removeFolder(_ contents: ExportFolderNote.Contents) -> Outcome {
+    let noted = URL(fileURLWithPath: contents.folder, isDirectory: true)
+    let hasOwnName = isNamedByApp(noted)
+    var isStale = false
+    let marked = contents.bookmark.flatMap {
+      try? URL(resolvingBookmarkData: $0, options: bookmarkOptions, relativeTo: nil, bookmarkDataIsStale: &isStale)
+    }
+    let hasAccess = marked?.startAccessingSecurityScopedResource() ?? false
+    defer { if hasAccess { marked?.stopAccessingSecurityScopedResource() } }
+
+    // Without a bookmark that works, the path is tried as it was noted.
+    let folder = marked.map {
+      hasOwnName ? $0.appendingPathComponent(noted.lastPathComponent, isDirectory: true) : $0
+    } ?? noted
+    let parent = folder.deletingLastPathComponent()
+    var info = stat()
+    guard lstat(folder.path, &info) == 0 else {
+      return errno == ENOENT && access(parent.path, F_OK) == 0 ? .removed : .unreachable
+    }
+    guard (info.st_mode & S_IFMT) == S_IFDIR else { return .notOurs }
+    guard let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return .unreachable }
+    guard hasOwnName || files.allSatisfy({ $0.hasPrefix(movieBaseName + ".") }) else { return .notOurs }
+    files.forEach { try? FileManager.default.removeItem(at: folder.appendingPathComponent($0)) }
+    // An empty folder that only the system may remove holds nothing of the export.
+    if rmdir(folder.path) != 0 {
+      let left = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
+      guard !hasOwnName, left?.isEmpty == true else { return .unreachable }
+    }
+    if contents.madeParent, hasOwnName { _ = rmdir(parent.path) }
+    return .removed
   }
 }
 
@@ -1706,7 +1749,7 @@ nonisolated final class EvidenceWorkFolder {
   /// Removes the folder once its files are published or discarded. The note stays
   /// when that fails, for example because the drive is gone.
   func remove() {
-    if rmdir(url.path) == 0 { note?.remove() }
+    if rmdir(url.path) == 0 { note?.remove() } else { note?.keepForNextLaunch() }
   }
 }
 

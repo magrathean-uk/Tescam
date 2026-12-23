@@ -86,8 +86,67 @@ struct ExportLeftoverTests {
     #expect(note != nil)
     note = nil
 
-    _ = ExportLeftovers.remove(in: notes)
+    let interrupted = ExportLeftovers.remove(in: notes)
     #expect(exists(photo))
+    #expect(interrupted.map(\.isRemoved) == [false])
+    #expect(ExportLeftovers.message(for: interrupted)?.contains("removed") == false)
+  }
+
+  @Test func aFolderThatCannotBeOpenedKeepsItsNoteAndIsNotCalledRemoved() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let notes = try folder("notes", in: root)
+    var staging: NativeMovieStaging? = try NativeMovieStaging(
+      destination: root.url.appendingPathComponent("drive.mov"), noteDirectory: notes
+    )
+    let unfinished = try #require(staging?.movieURL)
+    try movie.write(to: unfinished)
+    staging = nil
+    let place = unfinished.deletingLastPathComponent().path
+
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: place)
+    #expect(ExportLeftovers.remove(in: notes).isEmpty)
+    #expect(try names(in: notes).count == 1)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: place)
+    #expect(ExportLeftovers.remove(in: notes).map(\.movieName) == ["drive.mov"])
+    #expect(!exists(unfinished))
+    #expect(try names(in: notes).isEmpty)
+  }
+
+  @Test func aFolderThatAFailedExportCouldNotRemoveGoesWithoutAWord() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let notes = try folder("notes", in: root)
+    var staging: NativeMovieStaging? = try NativeMovieStaging(
+      destination: root.url.appendingPathComponent("drive.mov"), noteDirectory: notes
+    )
+    let work = try #require(staging?.movieURL.deletingLastPathComponent())
+    // Stands for a drive that went away: the folder is not empty, so it stays.
+    try movie.write(to: work.appendingPathComponent("other"))
+    staging?.cleanup()
+    staging = nil
+    #expect(exists(work))
+
+    #expect(ExportLeftovers.remove(in: notes).isEmpty)
+    #expect(!exists(work))
+    #expect(try names(in: notes).isEmpty)
+  }
+
+  @Test func aFolderMadeForAnInterruptedExportGoesWithIt() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let notes = try folder("notes", in: root)
+    for (name, isMade) in [("made", true), ("chosen", false)] {
+      let place = try folder(name, in: root)
+      var staging: NativeMovieStaging? = try NativeMovieStaging(
+        destination: place.appendingPathComponent("drive.mov"), madeParent: isMade, noteDirectory: notes
+      )
+      #expect(staging != nil)
+      staging = nil
+      #expect(ExportLeftovers.remove(in: notes).count == 1)
+      #expect(exists(place) == !isMade)
+    }
   }
 
   @Test func aDriveThatIsAwayIsTriedAgainButNotForever() throws {

@@ -2245,6 +2245,14 @@ nonisolated struct ExportQuitPrompt: Equatable {
     )
   }
 
+  /// Asked when the app is about to quit while original clips are being copied.
+  static let copying = ExportQuitPrompt(
+    title: "Stop copying and quit?",
+    message: "The original clips are still being copied. If you quit now, the unfinished copy is removed. "
+      + "The recordings themselves are not changed.",
+    stopLabel: "Stop and Quit", keepLabel: "Keep Copying"
+  )
+
   /// Asked when a stopped export has not settled for a long time.
   static func overdue(movieIsComplete: Bool) -> ExportQuitPrompt {
     ExportQuitPrompt(
@@ -2496,7 +2504,7 @@ extension ExportJobSnapshot {
       }
       if temporary {
         lines.append("Keep Tescam open and on screen until the export has finished."
-          + (movieIsComplete ? "" : " If you leave it, the export stops and keeps the footage rendered so far."))
+          + (movieIsComplete ? "" : " If you leave it, the export stops and tries to keep the footage rendered so far."))
       }
       return ExportStatusPresentation(
         title: "Exporting Video",

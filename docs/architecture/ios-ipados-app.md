@@ -62,7 +62,8 @@ When the app leaves the foreground, `AppState.leaveForeground()` ends a drag tha
 saves the range, the playhead, the cameras that are off, the codec and the telemetry switch. iOS may
 end the app in the background; the next launch brings them back once the same folders have opened.
 Positions are stored as a clip and a time inside it. A position whose clip is gone is dropped, and
-the whole recording is selected. A folder that the user chooses always starts afresh.
+the whole recording is selected. A folder that the user chooses starts with the whole recording and
+all cameras; the codec and the telemetry switch stay as they are on screen.
 
 The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorkspaceMetrics` /
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
