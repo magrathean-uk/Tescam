@@ -421,6 +421,14 @@ nonisolated struct EvidenceSourceRecord: Equatable {
   var sha256: String
 }
 
+/// A stretch in which one camera's cell is black. Seconds on the movie's own clock.
+nonisolated struct EvidenceMissingFootage {
+  var camera: String
+  var start: Double
+  var end: Double
+  var reason: String
+}
+
 nonisolated struct EvidenceManifestInput {
   var appName = "Tescam"
   var appVersion = "unknown"
@@ -444,6 +452,8 @@ nonisolated struct EvidenceManifestInput {
   var sources: [EvidenceSourceRecord]
   var output: EvidenceFileRecord
   var companions: [(kind: String, file: EvidenceFileRecord)]
+  /// Where a camera is black in the movie, planned or found while rendering.
+  var missingFootage: [EvidenceMissingFootage] = []
   /// Clips the telemetry was read from (may be outside the exported cameras).
   var telemetrySources: [EvidenceSourceRecord] = []
   var telemetrySampleCount = 0
@@ -532,6 +542,11 @@ nonisolated enum EvidenceManifest {
         ]
       ] as [String: Any],
       "source_clips": clips(input.sources),
+      "missing_footage": input.missingFootage
+        .sorted { ($0.start, $0.camera) < ($1.start, $1.camera) }
+        .map { gap -> [String: Any] in
+          ["camera": gap.camera, "start_seconds": ms(gap.start), "end_seconds": ms(gap.end), "reason": gap.reason]
+        },
       "telemetry": [
         "samples": input.telemetrySampleCount,
         "estimated_time_samples": input.telemetryEstimatedCount,
@@ -580,6 +595,7 @@ nonisolated struct EvidenceExportInput {
   /// telemetry or GPS leaves the app.
   var includeTelemetryFiles: Bool
   var timeZone = TimeZone.current
+  var missingFootage: [EvidenceMissingFootage] = []
 }
 
 extension ExportPlan {
@@ -962,6 +978,7 @@ nonisolated enum EvidenceExporter {
           sha256: outputFingerprint.sha256
         ),
         companions: companions,
+        missingFootage: input.missingFootage,
         telemetrySources: telemetrySources,
         telemetrySampleCount: telemetry.sampleCount,
         telemetryEstimatedCount: telemetry.estimatedCount,

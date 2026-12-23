@@ -628,7 +628,7 @@ struct TescamTests {
     #expect(summary.canExport)
   }
 
-  @Test func exportPreflightBlocksOversizedHevcCanvasButAllowsProRes() async throws {
+  @Test func exportScalesAnOversizedHevcCanvasButNotProRes() async throws {
     let cameras: Set<Camera> = [.front]
     let oversized = CGSize(width: 9000, height: 2400)
     let hevcPlan = try ExportPlan(
@@ -652,11 +652,10 @@ struct TescamTests {
     let hevc = preflight.summary(for: hevcPlan)
     let proRes = preflight.summary(for: proResPlan)
 
-    let width = Int(hevcPlan.canvasSize.width.rounded(.up))
-    let height = Int(hevcPlan.canvasSize.height.rounded(.up))
-    #expect(hevc.blockingIssues.map(\.message) == [
-      "Composite canvas \(width)×\(height) exceeds the hardware HEVC encoder ceiling (8192 px per side). No camera or codec setting brings it under the limit."
-    ])
+    #expect(proResPlan.canvasSize == CGSize(width: 18_000, height: 4800))
+    #expect(hevcPlan.canvasSize == CGSize(width: 8192, height: 2184))
+    #expect(hevc.canExport)
+    #expect(hevc.warnings.contains { $0.message.contains("scaled down, from 18000 × 4800 px") })
     #expect(proRes.canExport)
   }
 
@@ -2344,11 +2343,13 @@ struct TescamTests {
     #expect(partialController.currentJob?.phase == .cancelled)
     #expect(partialController.currentJob?.canRevealOutput == true)
     #expect(partialController.currentJob?.failureReason == "Export cancelled. A partial video was saved.")
-    #expect(FileManager.default.fileExists(atPath: outputURL.path))
+    // It never takes the name chosen for the whole movie.
+    let partialURL = try #require(partialController.currentJob?.savedOutputURLs.first)
+    #expect(partialURL.lastPathComponent.hasPrefix("sample_export_partial_"))
+    #expect(!FileManager.default.fileExists(atPath: outputURL.path))
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
 
     // Cancellation during finalisation retains the fully rendered movie.
-    try FileManager.default.removeItem(at: outputURL)
     let flushController = NativeExportController()
     flushController.exportTestHook = { stage in
       if stage == "beforePublish" {

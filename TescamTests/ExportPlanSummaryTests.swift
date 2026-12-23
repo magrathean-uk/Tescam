@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Testing
@@ -38,7 +39,6 @@ struct ExportPlanSummaryTests {
 
   private struct Built {
     let plan: ExportPlan
-    let controls: CameraControlPlan
     let coverage: ClockCoverage
   }
 
@@ -67,18 +67,7 @@ struct ExportPlanSummaryTests {
       partialClipCount: 0,
       evidenceFiles: evidence
     )
-    let plan = try ExportPlan(request: request)
-    let layout = CameraLayoutPlan.build(
-      requestedProfile: .auto,
-      detectedCameras: detected,
-      enabledCameras: selected,
-      naturalSizes: sets.first?.naturalSizes ?? [:]
-    )
-    return Built(
-      plan: plan,
-      controls: CameraControlPlan.make(layout: layout, recorded: detected, selected: selected),
-      coverage: ClockCoverage(sets: sets)
-    )
+    return Built(plan: try ExportPlan(request: request), coverage: ClockCoverage(sets: sets))
   }
 
   private func summary(
@@ -88,7 +77,6 @@ struct ExportPlanSummaryTests {
   ) -> ExportPlanSummary {
     ExportPlanSummary.make(
       plan: built.plan,
-      cameras: built.controls,
       coverage: built.coverage,
       timeZone: utc,
       codecLabel: codec,
@@ -176,51 +164,99 @@ struct ExportPlanSummaryTests {
     #expect(withoutBack.tileSize == tile)
   }
 
-  // MARK: Warnings
+  // MARK: Cell sizes
 
-  @Test func oversizedCanvasIsBlockingAndOffersOnlyTheCameraSwitchThatWorks() throws {
-    var sizes = Dictionary(uniqueKeysWithValues: four.map { ($0, tile) })
-    sizes[.back] = CGSize(width: 9000, height: 960)
-    let built = try build(sets: [clipSet(four, sizes: sizes)])
+  @Test func aDamagedOrSmallerFirstClipDoesNotShrinkACamera() throws {
+    let large = CGSize(width: 2896, height: 1876)
+    let small = CGSize(width: 1448, height: 938)
+    func sizes(front: CGSize) -> [Camera: CGSize] {
+      Dictionary(uniqueKeysWithValues: four.map { ($0, $0 == .front ? front : small) })
+    }
+    let good = clipSet(four, offset: 10, sizes: sizes(front: large))
+    let expected = try build(sets: [good]).plan.canvasSize
+    #expect(expected == CGSize(width: 4344, height: 2814))
+
+    // The index gives a clip it cannot read a made-up 1280 x 960.
+    let damaged = clipSet(four, sizes: sizes(front: tile), unreadable: [.front])
+    #expect(try build(sets: [damaged, good]).plan.canvasSize == expected)
+    let smaller = clipSet(four, sizes: sizes(front: small))
+    #expect(try build(sets: [smaller, good]).plan.canvasSize == expected)
+  }
+
+  // MARK: Encoder limit
+
+  @Test func canvasIsScaledToTheEncoderLimitLikeInTheCommandLine() throws {
+    struct Fixture: Decodable {
+      struct Case: Decodable {
+        let name: String
+        let sizes: [String: [Double]]
+        let canvas: [Double]
+        let fullCanvas: [Double]?
+        enum CodingKeys: String, CodingKey {
+          case name, sizes, canvas
+          case fullCanvas = "full_canvas"
+        }
+      }
+      let maxSide: Int
+      let cases: [Case]
+      enum CodingKeys: String, CodingKey {
+        case maxSide = "max_side"
+        case cases
+      }
+    }
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("fixtures/domain/canvas_limit.json")
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    #expect(ExportPreset.maxQualityHEVC.maximumCanvasSide == fixture.maxSide)
+    for item in fixture.cases {
+      var sizes: [Camera: CGSize] = [:]
+      for (name, size) in item.sizes {
+        sizes[try #require(Camera(rawValue: name))] = CGSize(width: size[0], height: size[1])
+      }
+      let plan = try build(sets: [clipSet(Array(sizes.keys), sizes: sizes)]).plan
+      #expect([Double(plan.canvasSize.width), Double(plan.canvasSize.height)] == item.canvas, "\(item.name)")
+      #expect(plan.fullCanvasSize.map { [Double($0.width), Double($0.height)] } == item.fullCanvas, "\(item.name)")
+    }
+  }
+
+  @Test func sixCamerasWithALargerFrontCameraExportAndThePlanSaysItIsScaled() throws {
+    let sizes = Dictionary(uniqueKeysWithValues: six.map {
+      ($0, $0 == .front ? CGSize(width: 2896, height: 1876) : CGSize(width: 1448, height: 938))
+    })
+    let built = try build(sets: [clipSet(six, sizes: sizes)])
     let plan = summary(built)
 
-    let notice = try #require(plan.notices.first { $0.kind == .oversizedOutput })
-    #expect(notice.severity == .blocking)
-    #expect(plan.isBlocked)
-    #expect(notice.remedy == "Switch off Back in Cameras to bring it under the limit.")
-    // Neither text offers a preset the controls do not have.
-    #expect(!(notice.message + (notice.remedy ?? "")).contains("ProRes"))
-    // Doing exactly that clears it.
-    let fixed = summary(try build(sets: [clipSet(four, sizes: sizes)], enabled: [.front, .left_repeater, .right_repeater]))
-    #expect(fixed.notices.allSatisfy { $0.kind != .oversizedOutput })
+    #expect(!plan.isBlocked)
+    #expect(value(plan, "Output")?.hasPrefix("8190 × 3536 px · 3 × 2 grid") == true)
+    #expect(value(plan, "Scaled down") == "From 8688 × 3752 px, because the H.265 encoder takes at most 8192 px per side.")
+    #expect(value(plan, "Cameras") == six.map(\.displayName).joined(separator: ", "))
+    let preflight = ExportPreflight(fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: .max)).summary(for: built.plan)
+    #expect(preflight.canExport)
   }
 
-  @Test func oversizedCanvasWithNoWorkingCorrectionOffersNone() throws {
-    let sizes: [Camera: CGSize] = [.front: CGSize(width: 9000, height: 2400)]
-    let plan = summary(try build(sets: [clipSet([.front], sizes: sizes)]))
+  // MARK: Overlapping recordings
 
-    let notice = try #require(plan.notices.first { $0.kind == .oversizedOutput })
-    #expect(notice.remedy == nil)
+  @Test func overlappingRecordingsWarnThatTheClockGoesBack() throws {
+    let overlapping = try build(sets: [clipSet(four, duration: 60), clipSet(four, offset: 40, duration: 60)])
+    let plan = summary(overlapping)
+    let notice = try #require(plan.notices.first { $0.kind == .clockGoesBack })
+    #expect(notice.severity == .warning)
+    #expect(notice.message.contains("The clock goes back 20 s at 1:00.0 in the movie."))
+    #expect(value(plan, "Footage")?.contains("2 min of footage · 1 min 40 s on the clock") == true)
     let preflight = ExportPreflight(fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: .max))
-    let message = preflight.summary(for: try build(sets: [clipSet([.front], sizes: sizes)]).plan).blockingIssues.first?.message
-    #expect(message?.hasSuffix("No camera or codec setting brings it under the limit.") == true)
+    #expect(preflight.summary(for: overlapping.plan).warnings.contains { $0.message.contains("goes back 20 s") })
+
+    // Clips that meet, or overlap by less than a second, are ordinary.
+    let ordinary = summary(try build(sets: [clipSet(four, duration: 60), clipSet(four, offset: 59.5, duration: 60)]))
+    #expect(ordinary.isClean)
   }
 
-  @Test func preflightMessageNamesTheCameraSwitchThatBringsTheCanvasUnderTheLimit() throws {
-    var sizes = Dictionary(uniqueKeysWithValues: four.map { ($0, tile) })
-    sizes[.back] = CGSize(width: 9000, height: 960)
-    let plan = try build(sets: [clipSet(four, sizes: sizes)]).plan
-    let preflight = ExportPreflight(fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: .max))
-
-    let message = preflight.summary(for: plan).blockingIssues.first?.message
-
-    #expect(message?.hasSuffix("Switch off Back in Cameras to bring it under the limit.") == true)
-    #expect(message?.contains("ProRes") == false)
-  }
+  // MARK: Warnings
 
   @Test func fullDestinationIsBlockingOnPhoneAndAWarningWithSavePanelOnMac() throws {
     let built = try build(sets: [clipSet(four, duration: 60)], preset: .maxQualityH264)
-    let low: Int64 = 800 * 1024 * 1024
+    let low: Int64 = 1100 * 1024 * 1024
 
     let phone = summary(built, codec: "H.264", environment: ExportPlanEnvironment(destination: .temporaryStorage, availableBytes: low))
     let mac = summary(built, codec: "H.264", environment: ExportPlanEnvironment(destination: .chosenInSavePanel, availableBytes: low))
@@ -360,17 +396,51 @@ struct ExportPlanSummaryTests {
     #expect(key != moved && key != switched && key != evidence)
   }
 
-  @Test func requiredBytesAndFittingSecondsAgree() {
-    let required = ExportPreflight.requiredBytes(preset: .maxQualityHEVC, seconds: 60)
-    let fits = ExportPreflight.fittingSeconds(preset: .maxQualityHEVC, availableBytes: required)
-    #expect(abs(fits - 60) < 0.001)
-    #expect(ExportPreflight.fittingSeconds(preset: .maxQualityHEVC, availableBytes: 1) == 0)
+  @Test func requiredSpaceFollowsTheBitRateOfTheCanvas() {
+    let fourCameras = CGSize(width: 2560, height: 1920)
+    let sixCameras = CGSize(width: 4344, height: 1876)
+    // An hour at 89.8 Mbit/s is 40.4 GB.
+    #expect(ExportPreflight.requiredBytes(preset: .maxQualityHEVC, canvas: fourCameras, seconds: 3600) > 40_390_000_000)
+    for canvas in [fourCameras, sixCameras] {
+      for preset in [ExportPreset.maxQualityHEVC, .maxQualityH264] {
+        let required = ExportPreflight.requiredBytes(preset: preset, canvas: canvas, seconds: 60)
+        let bitRate = preset.nativeCompressionProperties(for: canvas)[AVVideoAverageBitRateKey] as? Int ?? .max
+        #expect(Double(required) >= Double(bitRate) / 8 * 60)
+        #expect(abs(ExportPreflight.fittingSeconds(preset: preset, canvas: canvas, availableBytes: required) - 60) < 0.001)
+      }
+    }
+    #expect(ExportPreflight.fittingSeconds(preset: .maxQualityHEVC, canvas: fourCameras, availableBytes: 1) == 0)
+  }
+
+  /// FAT32 holds at most 4 GiB minus one byte in a file: 6 min 23 s at 89.8 Mbit/s.
+  @Test func aMovieLargerThanTheDriveTakesIsBlockedAndACloseOneWarns() throws {
+    let limit: Int64 = 4_294_967_295
+    func issues(_ duration: Double) throws -> (preflight: ExportPreflightSummary, plan: ExportPlanSummary) {
+      let built = try build(sets: [clipSet(four, duration: duration)])
+      let access = PlanStubFileAccess(canWrite: true, availableCapacity: .max, largestFile: limit)
+      let environment = ExportPlanEnvironment(destination: .chosenInSavePanel, availableBytes: .max, maximumFileBytes: limit)
+      return (ExportPreflight(fileAccess: access).summary(for: built.plan), summary(built, environment: environment))
+    }
+    let long = try issues(600)
+    #expect(!long.preflight.canExport)
+    #expect(long.preflight.blockingIssues.first?.message.contains("Choose another drive, or shorten the range") == true)
+    // Another drive can still be chosen in the save panel.
+    #expect(long.plan.notices.map(\.kind) == [.fileTooLarge] && !long.plan.isBlocked)
+
+    let close = try issues(370)
+    #expect(close.preflight.canExport)
+    #expect(close.preflight.warnings.contains { $0.message.contains("close to") })
+
+    let short = try issues(300)
+    #expect(short.preflight.warnings.isEmpty && short.plan.isClean)
   }
 }
 
 private struct PlanStubFileAccess: ExportPreflightFileAccess {
   var canWrite: Bool
   var availableCapacity: Int64?
+  var largestFile: Int64?
   func canWrite(to outputURL: URL) -> Bool { canWrite }
   func availableCapacity(forWritingTo outputURL: URL) -> Int64? { availableCapacity }
+  func maximumFileSize(forWritingTo outputURL: URL) -> Int64? { largestFile }
 }

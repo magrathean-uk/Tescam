@@ -152,8 +152,8 @@ struct PreviewFailedReaderTests {
     renderer.previewLayoutMode = .focus
     renderer.cameraOrder = Camera.hw4SixCamOrder
 
-    renderer.focusedCamera = .left_repeater
-    #expect(renderer.previewViewports(in: size).map { $0.0 } == [.left_repeater])
+    renderer.focusedCamera = .left
+    #expect(renderer.previewViewports(in: size).map { $0.0 } == [.left])
     renderer.focusedCamera = .back
     #expect(renderer.previewViewports(in: size).map { $0.0 } == [.back])
     renderer.focusedCamera = nil

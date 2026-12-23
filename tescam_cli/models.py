@@ -41,15 +41,18 @@ HW3_CAMERA_ORDER = [
 HW4_CAMERA_ORDER = [
     Camera.FRONT,
     Camera.BACK,
-    Camera.LEFT,
-    Camera.RIGHT,
+    Camera.LEFT_REPEATER,
+    Camera.RIGHT_REPEATER,
     Camera.LEFT_PILLAR,
     Camera.RIGHT_PILLAR,
 ]
 
 MIXED_CAMERA_ORDER = [
     *HW3_CAMERA_ORDER,
-    *HW4_CAMERA_ORDER,
+    Camera.LEFT,
+    Camera.RIGHT,
+    Camera.LEFT_PILLAR,
+    Camera.RIGHT_PILLAR,
 ]
 
 
@@ -132,6 +135,8 @@ class LayoutSpec:
     profile: str = "auto"
     expected_cameras: Optional[List[Camera]] = None
     hidden_cameras: Optional[List[Camera]] = None
+    # Canvas before it was scaled down to the encoder limit; None when it was not.
+    full_canvas: Optional[Dimensions] = None
 
 
 @dataclass(frozen=True)

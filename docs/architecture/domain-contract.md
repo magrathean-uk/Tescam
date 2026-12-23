@@ -44,11 +44,17 @@ Layouts use the canonical camera order from **Camera vocabulary**. The three pro
 
 `legacy4` / forced 4-camera uses `front, back, left_repeater, right_repeater` in a two-by-two layout.
 
-`sixcam` / forced 6-camera uses `front, back, left, right, left_pillar, right_pillar` in a two-by-three layout.
+`sixcam` / forced 6-camera uses `front, back, left side, right side, left_pillar, right_pillar` in a two-by-three layout, filled row by row. Six-camera cars write `left_repeater` and `right_repeater`, so these are the side cameras. Where the footage has `left` or `right` and not the repeater of that side, as in some older folders, that camera takes the side cell. With neither, the side cell belongs to the repeater, or to `left`/`right` when only the other one of the pair was recorded.
 
-`auto` chooses the 6-camera layout when any of `left`, `right`, `left_pillar`, or `right_pillar` are present. Otherwise it chooses the 4-camera layout.
+`auto` chooses the 6-camera layout when `left_pillar` or `right_pillar` is present, or when `left` or `right` is present without the repeater of its side. Otherwise it chooses the 4-camera layout.
 
-Layout plans expose a requested profile, expected cameras, render order, hidden cameras, canvas size, and cell rectangles. Missing expected cameras render as black placeholders. Present cameras outside the selected profile are listed as hidden cameras instead of silently changing the grid. For mixed HW3/HW4 inputs, `auto` uses the 6-camera layout and records classic repeater cameras as hidden.
+"Present" means a file in at least one of the **selected** clip sets, not anywhere in the source: a four-camera range of a library that also holds six-camera recordings gets the 4-camera layout with both repeaters. Cameras that are switched off in the app still count, so the grid does not change with the switches. The app decides the layout once, in `CameraLayoutPlan`; the movie, the export plan, the camera switches and the preview all follow it.
+
+Layout plans expose a requested profile, expected cameras, render order, hidden cameras, canvas size, and cell rectangles. Missing expected cameras render as black placeholders. Present cameras outside the selected profile are listed as hidden cameras instead of silently changing the grid. When a selection has both `left` and `left_repeater`, the repeater is shown and `left` is recorded as hidden; the right side follows the same rule.
+
+Cell sizes come from the largest width and height of each camera over all selected clips. A clip that cannot be read has no size; without any size a camera takes the largest known one, and 1280 x 960 applies only when no clip gives a size.
+
+Hardware encoders take at most 8192 pixels per side. A canvas with a longer side is scaled down as a whole: every column width and row height becomes `size * 8192 / longest side` in whole numbers, rounded down to an even one. The export plan of both implementations names the size before scaling. ProRes and the original tracks in the app have no such limit. Pinned by `fixtures/domain/canvas_limit.json`.
 
 Native preview/export can layer camera-track cuts over this base layout. A camera-track cut is a timeline second plus camera id; during native export, the latest cut at or before the render second focuses that camera full-frame. Without cuts, export uses the base grid layout above. The portable CLI does not currently apply camera-track cuts.
 
@@ -70,9 +76,12 @@ Intentional adapter difference: the app renders one continuous frame sequence at
 
 No renderer may show a camera's last picture indefinitely after that camera's footage ends, is absent, unreadable or fails. A camera is covered from the start of its clip to the end of its last sample plus the **normal end grace of 0.25 s** (`grace_seconds` in `fixtures/domain/end_grace.json`); beyond that its cell is black while the other cameras keep playing and the movie keeps its full duration. Warnings name the camera and the interval on the movie's clock.
 
+Start of a clip (app): when the first sample comes up to 0.25 s after the first requested time, it is shown from the start, so an ordinary offset is no black flash. A later start is black until the first sample and is reported.
+
 Normal end grace: real clip sets routinely differ per camera by tens of milliseconds (for example 60.03 s front, 59.98 s repeater), and a black frame at every clip boundary would be a visible regression. A stream that ends early therefore holds its last valid sample for 0.25 s past its own end as an ordinary sample hold, which is not reported as a gap. Past the grace the cell is black and the interval (starting at end + 0.25 s) is reported. Truncated or unreadable streams follow the same rule from the point where decoding actually stopped. A camera 0.05 s short is held to the end; one 1.0 s short is black from 0.25 s after its end.
 
-- App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`). The planner stops requesting a camera 0.25 s after its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than the 0.25 s grace) are reported in preflight and the export log; endings found while decoding (truncated media) are reported in the log after the render.
+- App: decoders hold a sample only for its own duration once the reader has ended or failed (`ExportSampleHold`). The planner stops requesting a camera 0.25 s after its indexed end. Gaps known up front (absent, unreadable, shorter than the clip set by more than the 0.25 s grace) are reported in preflight and the export log; losses found while decoding (truncated or damaged media, a late start, a picture that cannot be used) are reported in the log after the render, in the result of the export and, with the planned gaps, in the evidence manifest. The log gives the end of the last sample, without the grace.
+- App, source gone: a clip that fails and is no longer on disk stops the export instead of rendering black to the end. The footage rendered before is kept as a partial movie and the result says that the recording can no longer be found. A clip that is present but damaged stays a black cell.
 - CLI tail policy (`SHORT_STREAM_TAIL_POLICY = "black-after-eof"`): each readable camera is overlaid on a black source of exactly the part duration with `overlay eof_action=pass`, after resampling to the part rate and padding the clip with `tpad=stop_mode=clone:stop_duration=0.25` (the grace). Missing or unreadable cameras are black inputs. The run prints the same warnings.
 
 ## Orientation, pixel aspect and colour

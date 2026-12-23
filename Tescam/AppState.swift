@@ -260,17 +260,7 @@ struct ExportStore {
     preserveChosenFileURL: Bool = false
   ) -> ExportRequest? {
     guard !sets.isEmpty else { return nil }
-    let useExpandedGrid: Bool
-    switch layoutRequest {
-    case .legacy4:
-      useExpandedGrid = false
-    case .sixcam:
-      useExpandedGrid = true
-    case .auto:
-      useExpandedGrid = enabledCameras.count > 4 || sets.contains { set in
-        !Set(set.files.keys).intersection([.left, .right, .left_pillar, .right_pillar]).isEmpty
-      }
-    }
+    let recorded = Set(sets.flatMap { $0.files.keys })
     return ExportRequest(
       sets: sets,
       outputURL: preserveChosenFileURL ? chosenURL : resolvedOutputURL(
@@ -283,7 +273,7 @@ struct ExportStore {
         ),
         preset: preset
       ),
-      useSixCam: useExpandedGrid,
+      useSixCam: CameraLayoutPlan.layoutKind(requestedProfile: layoutRequest, cameras: recorded) == .sixUp,
       preset: preset,
       enabledCameras: enabledCameras,
       layoutRequest: layoutRequest,
@@ -497,6 +487,11 @@ final class AppState: ObservableObject {
   private var eventsRevision = 0
   private var clipSetsRevision = 0
   private let derived = DerivedBrowsingCache()
+  #if os(macOS)
+  private var offeredPartialJob: UUID?
+  private var isNamingPartial = false
+  private var partialNameWaiters: [() -> Void] = []
+  #endif
   /// Recomputation counts of the derived collections (test seam).
   var derivedWorkCounters: DerivedWorkCounters { derived.counters }
 
@@ -520,6 +515,9 @@ final class AppState: ObservableObject {
       endSourceAccess: { sourceStore.endScanAccess($0) }
     )
     exporter.debugLog = debugLog
+    exporter.onPartialNeedsName = { [weak self] job in
+      DispatchQueue.main.async { self?.offerPartialName(for: job) }
+    }
     exporter.objectWillChange
       .sink { [weak self] _ in
         self?.objectWillChange.send()
@@ -1007,16 +1005,26 @@ final class AppState: ObservableObject {
     )
   }
 
-  /// One plan for the picture cells, the switches and the export summary.
+  /// One plan for the picture cells and the switches, from the cameras of the
+  /// selected range like the export itself.
   var cameraControlPlan: CameraControlPlan {
-    let detected = Set(camerasDetected)
+    makeCameraControlPlan(recorded: exportRangeCameras)
+  }
+
+  private func makeCameraControlPlan(recorded: Set<Camera>) -> CameraControlPlan {
     let layout = CameraLayoutPlan.build(
       requestedProfile: layoutRequest,
-      detectedCameras: detected,
-      enabledCameras: activeExportCameras,
+      detectedCameras: recorded,
+      enabledCameras: [],
       naturalSizes: currentPreviewNaturalSizes
     )
-    return CameraControlPlan.make(layout: layout, recorded: detected, selected: selectedExportCameras)
+    return CameraControlPlan.make(layout: layout, recorded: recorded, selected: selectedExportCameras)
+  }
+
+  /// The cameras recorded in the selected range; all of them while nothing is selected.
+  private var exportRangeCameras: Set<Camera> {
+    let recorded = selectionSummary.recordedCameras
+    return recorded.isEmpty ? Set(camerasDetected) : recorded
   }
 
   /// The expanded camera, nil while the grid shows.
@@ -1154,6 +1162,46 @@ final class AppState: ObservableObject {
   func cancelExport() {
     debug("export cancel requested", category: "export")
     exporter.cancelExport()
+  }
+
+  /// On the Mac a save panel grants only the name chosen for the whole movie. A
+  /// partial movie that had to take it is offered its own name, once;
+  /// `completion` runs when the panel has closed, or at once without one.
+  func offerPartialName(for job: ExportJobSnapshot?, then completion: @escaping () -> Void = {}) {
+    #if os(macOS)
+    guard let job, let name = job.suggestedPartialName else { return completion() }
+    guard offeredPartialJob != job.id else {
+      if isNamingPartial { partialNameWaiters.append(completion) } else { completion() }
+      return
+    }
+    offeredPartialJob = job.id
+    isNamingPartial = true
+    partialNameWaiters.append(completion)
+    let finish: () -> Void = { [weak self] in
+      guard let self else { return }
+      self.isNamingPartial = false
+      let waiters = self.partialNameWaiters
+      self.partialNameWaiters = []
+      waiters.forEach { $0() }
+    }
+    PlatformFileAccess.presentSavePanel(
+      title: "Save Partial Movie",
+      nameFieldStringValue: name,
+      allowedContentTypes: PlatformFileAccess.contentTypes(for: job.request.preset),
+      directoryURL: job.outputURL.deletingLastPathComponent(),
+      onCancel: finish
+    ) { [weak self] url in
+      do {
+        try self?.exporter.movePartial(job, to: url)
+      } catch {
+        self?.errorMessage = "The partial movie could not be renamed: \(error.localizedDescription)"
+        self?.showError = true
+      }
+      finish()
+    }
+    #else
+    completion()
+    #endif
   }
 
   /// The newest finished export whose output file still exists. A failed or
@@ -1371,18 +1419,21 @@ final class AppState: ObservableObject {
       trimStartSeconds: trimStartSeconds,
       trimEndSeconds: trimEndSeconds,
       enabledCameras: enabled,
-      detectedCameras: camerasDetected
+      detectedCameras: camerasDetected,
+      layoutRequest: layoutRequest
     )
     return derived.selectionSummary(key: key) {
       let selected = selectedSetsForExport
-      var partial = 0
-      if !enabled.isEmpty {
-        for set in selected where Set(set.files.keys).intersection(enabled).count < enabled.count { partial += 1 }
-      }
+      let recorded = Set(selected.flatMap { $0.files.keys })
+      // Only a camera that has a cell and is switched on can be missing from a span.
+      let plan = makeCameraControlPlan(recorded: recorded)
+      let exported = Set(plan.exported)
       return SelectionSummary(
         selectedSpanCount: selected.count,
-        partialSetCount: partial,
-        hiddenCameraCount: camerasDetected.filter { !enabled.contains($0) }.count
+        partialSetCount: selected.filter { !exported.isSubset(of: $0.files.keys) }.count,
+        hiddenCameraCount: plan.excludedFromExport.count,
+        recordedCameras: recorded,
+        clockRewinds: ClockRewind.all(in: ResolvedClipInterval.resolve(selectedIntervalsForExport, sets: selected))
       )
     }
   }
@@ -1448,7 +1499,6 @@ final class AppState: ObservableObject {
       exportPlan = ExportPlanResult(key: key, summary: nil)
       return
     }
-    let controls = cameraControlPlan
     let coverage = clockCoverage
     let zone = indexTimeZone
     let codec = exportCodecLabel
@@ -1478,7 +1528,6 @@ final class AppState: ObservableObject {
         )
         continuation.resume(returning: ExportPlanSummary.make(
           plan: plan,
-          cameras: controls,
           coverage: coverage,
           timeZone: zone,
           codecLabel: codec,
@@ -2111,15 +2160,16 @@ final class AppState: ObservableObject {
     TelemetryProcessor.buildEventSummaries(from: sets)
   }
 
+  /// The preview shows the grid of the selected range, like the export.
   private func camerasForCurrentLayout() -> [Camera] {
-    let detected = Set(camerasDetected)
+    let recorded = exportRangeCameras
     let plan = CameraLayoutPlan.build(
       requestedProfile: layoutRequest,
-      detectedCameras: detected,
-      enabledCameras: activeExportCameras,
+      detectedCameras: recorded,
+      enabledCameras: [],
       naturalSizes: [:]
     )
-    let ordered = plan.renderOrder.filter { detected.contains($0) }
+    let ordered = plan.renderOrder.filter { recorded.contains($0) }
     return ordered.isEmpty ? camerasDetected : ordered
   }
 

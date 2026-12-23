@@ -107,7 +107,7 @@ def main() -> int:
 
     cases = {
         'four-camera': ['front', 'back', 'left_repeater', 'right_repeater'],
-        'six-camera': ['front', 'back', 'left', 'right', 'left_pillar', 'right_pillar'],
+        'six-camera': ['front', 'back', 'left_repeater', 'right_repeater', 'left_pillar', 'right_pillar'],
     }
     colours = [b'\xf0\x60\x50', b'\x50\xb0\xf0', b'\xf0\xb0\x40',
                b'\x80\xd0\x70', b'\xc0\x80\xe0', b'\x40\xd0\xc0']

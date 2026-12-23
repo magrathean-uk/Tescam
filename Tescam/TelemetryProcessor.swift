@@ -57,22 +57,21 @@ nonisolated enum TelemetryProcessor {
     return "\(hours)h \(minutes)m total"
   }
 
-  /// Cameras that should be present for a clip set based on which side cameras
-  /// were captured (HW3 repeaters vs HW4 wide/pillar). When the set is fully
-  /// mixed or empty, falls back to the supplied profile.
+  /// Cameras that should be present for a clip set based on which cameras were
+  /// captured: a pillar camera, or Left/Right without repeaters, means a
+  /// six-camera car, repeaters alone a four-camera one. Without any of them the
+  /// supplied profile decides.
   static func expectedCoverageCameras(for set: ClipSet, layoutProfile: CameraLayoutProfile) -> Set<Camera> {
     let present = Set(set.files.keys)
     let containsClassicSides = !present.intersection([.left_repeater, .right_repeater]).isEmpty
-    let containsSixCamMarkers = !present.intersection([.left, .right, .left_pillar, .right_pillar]).isEmpty
+    let containsPlainSides = !present.intersection([.left, .right]).isEmpty
+    let containsPillars = !present.intersection([.left_pillar, .right_pillar]).isEmpty
 
-    if containsClassicSides && !containsSixCamMarkers {
-      return Set(Camera.hw3ClassicOrder)
+    if containsPillars || (containsPlainSides && !containsClassicSides) {
+      return Set(Camera.sixCamOrder(present: present))
     }
-    if containsSixCamMarkers && !containsClassicSides {
-      return Set(Camera.hw4SixCamOrder)
-    }
-    if containsClassicSides && containsSixCamMarkers {
-      return present
+    if containsClassicSides {
+      return containsPlainSides ? present : Set(Camera.hw3ClassicOrder)
     }
 
     switch layoutProfile {
@@ -104,7 +103,7 @@ nonisolated enum TelemetryProcessor {
 
       if expected == Set(Camera.hw3ClassicOrder) {
         four += 1
-      } else if expected == Set(Camera.hw4SixCamOrder) {
+      } else if !expected.isDisjoint(with: [.left_pillar, .right_pillar]) {
         six += 1
       }
 

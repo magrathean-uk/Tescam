@@ -1,33 +1,36 @@
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
-from .models import Camera, CellSpec, Dimensions, HW3_CAMERA_ORDER, HW4_CAMERA_ORDER, LayoutKind, LayoutSpec
+from .models import (
+    Camera,
+    CellSpec,
+    Dimensions,
+    HW3_CAMERA_ORDER,
+    HW4_CAMERA_ORDER,
+    LayoutKind,
+    LayoutSpec,
+    MIXED_CAMERA_ORDER,
+)
 
 PROFILE_LABELS = {
     "auto": "Auto-detect from clips",
     "legacy4": "Tesla legacy 4-camera layout",
-    "sixcam": "Tesla 6-camera layout (new side + pillar clips)",
+    "sixcam": "Tesla 6-camera layout (side + pillar clips)",
 }
 
-_LAYOUT_GRIDS: Dict[LayoutKind, Dict[Camera, Tuple[int, int]]] = {
-    LayoutKind.FOUR_UP: {
-        Camera.FRONT: (0, 0),
-        Camera.BACK: (0, 1),
-        Camera.LEFT_REPEATER: (1, 0),
-        Camera.RIGHT_REPEATER: (1, 1),
-    },
-    LayoutKind.SIX_UP: {
-        Camera.FRONT: (0, 0),
-        Camera.BACK: (0, 1),
-        Camera.LEFT: (0, 2),
-        Camera.RIGHT: (1, 0),
-        Camera.LEFT_PILLAR: (1, 1),
-        Camera.RIGHT_PILLAR: (1, 2),
-    },
-}
+# The cells are filled row by row with the cameras of the layout, in their order.
+_LAYOUT_COLUMNS: Dict[LayoutKind, int] = {LayoutKind.FOUR_UP: 2, LayoutKind.SIX_UP: 3}
+
+_SIDES = (
+    (Camera.LEFT, Camera.LEFT_REPEATER),
+    (Camera.RIGHT, Camera.RIGHT_REPEATER),
+)
 
 _DEFAULT_DIMENSIONS = Dimensions(width=1280, height=960)
+
+# Hardware encoders refuse a picture that is wider or taller than this.
+MAX_CANVAS_SIDE = 8192
 
 
 def build_camera_layout_plan(
@@ -37,9 +40,9 @@ def build_camera_layout_plan(
 ) -> LayoutSpec:
     available = set(available_cameras)
     layout_kind = detect_layout_kind(profile, available)
-    dimensions = fill_missing_dimensions(layout_kind, probed_dimensions)
+    dimensions = fill_missing_dimensions(layout_kind, probed_dimensions, available)
     layout = build_layout(layout_kind, dimensions)
-    expected = expected_cameras(layout_kind)
+    expected = expected_cameras(layout_kind, available)
     hidden = sorted(
         available.difference(expected),
         key=lambda item: _camera_sort_key(item),
@@ -53,6 +56,7 @@ def build_camera_layout_plan(
         profile=profile,
         expected_cameras=expected,
         hidden_cameras=hidden,
+        full_canvas=layout.full_canvas,
     )
 
 
@@ -63,26 +67,46 @@ def detect_layout_kind(profile: str, available_cameras: Iterable[Camera]) -> Lay
         return LayoutKind.FOUR_UP
     if profile == "sixcam":
         return LayoutKind.SIX_UP
-    if Camera.LEFT in camera_set or Camera.RIGHT in camera_set or Camera.LEFT_PILLAR in camera_set or Camera.RIGHT_PILLAR in camera_set:
+    if Camera.LEFT_PILLAR in camera_set or Camera.RIGHT_PILLAR in camera_set:
         return LayoutKind.SIX_UP
+    # Left and right without their repeater need the six-camera grid's side cells.
+    for plain, repeater in _SIDES:
+        if plain in camera_set and repeater not in camera_set:
+            return LayoutKind.SIX_UP
     return LayoutKind.FOUR_UP
 
 
+def expected_cameras(layout: LayoutKind, available_cameras: Iterable[Camera] = ()) -> List[Camera]:
+    """The cameras of the layout in cell order.
 
-def expected_cameras(layout: LayoutKind) -> List[Camera]:
-    if layout == LayoutKind.SIX_UP:
-        return list(HW4_CAMERA_ORDER)
-    return list(HW3_CAMERA_ORDER)
+    Six-camera cars write repeater files. ``left`` and ``right`` take the side
+    cells only where the footage has them and not the repeater.
+    """
+    if layout == LayoutKind.FOUR_UP:
+        return list(HW3_CAMERA_ORDER)
+    present = set(available_cameras)
+    without_repeaters = not any(repeater in present for _, repeater in _SIDES)
+    has_plain = any(plain in present for plain, _ in _SIDES)
+    cameras = list(HW4_CAMERA_ORDER)
+    for plain, repeater in _SIDES:
+        if repeater not in present and (plain in present or (has_plain and without_repeaters)):
+            cameras[cameras.index(repeater)] = plain
+    return cameras
 
 
 def _camera_sort_key(camera: Camera) -> tuple[int, str]:
-    order = {item: index for index, item in enumerate(HW3_CAMERA_ORDER + HW4_CAMERA_ORDER)}
+    order = {item: index for index, item in enumerate(MIXED_CAMERA_ORDER)}
     return (order.get(camera, 999), camera.value)
 
 
 
-def fill_missing_dimensions(layout: LayoutKind, probed: Dict[Camera, Dimensions]) -> Dict[Camera, Dimensions]:
-    cameras = expected_cameras(layout)
+def fill_missing_dimensions(
+    layout: LayoutKind,
+    probed: Dict[Camera, Dimensions],
+    available_cameras: Optional[Iterable[Camera]] = None,
+) -> Dict[Camera, Dimensions]:
+    """A size for every camera of the layout; ``available_cameras`` defaults to the probed ones."""
+    cameras = expected_cameras(layout, probed if available_cameras is None else available_cameras)
     if probed:
         fallback = Dimensions(
             width=max(value.width for value in probed.values()),
@@ -97,58 +121,53 @@ def fill_missing_dimensions(layout: LayoutKind, probed: Dict[Camera, Dimensions]
 
 
 
+def _fit_to_encoder(widths: List[int], heights: List[int]) -> Tuple[List[int], List[int]]:
+    """Scales the columns and rows by one factor, to even sizes, when a side is too long."""
+    longest = max(sum(widths), sum(heights))
+    if longest <= MAX_CANVAS_SIDE:
+        return widths, heights
+
+    def scaled(length: int) -> int:
+        return max(2, length * MAX_CANVAS_SIDE // longest // 2 * 2)
+
+    return [scaled(width) for width in widths], [scaled(height) for height in heights]
+
+
 def build_layout(layout: LayoutKind, dimensions_by_camera: Dict[Camera, Dimensions]) -> LayoutSpec:
-    grid = _LAYOUT_GRIDS[layout]
-    row_count = max(position[0] for position in grid.values()) + 1
-    col_count = max(position[1] for position in grid.values()) + 1
+    cameras = expected_cameras(layout, dimensions_by_camera)
+    col_count = _LAYOUT_COLUMNS[layout]
+    row_count = len(cameras) // col_count
+    grid = {camera: divmod(index, col_count) for index, camera in enumerate(cameras)}
 
     if layout == LayoutKind.SIX_UP:
-        tile_width = max(dim.width for dim in dimensions_by_camera.values())
-        tile_height = max(dim.height for dim in dimensions_by_camera.values())
-        cell_by_camera: Dict[Camera, CellSpec] = {}
+        col_widths = [max(dimensions_by_camera[camera].width for camera in cameras)] * col_count
+        row_heights = [max(dimensions_by_camera[camera].height for camera in cameras)] * row_count
+    else:
+        row_heights = [0 for _ in range(row_count)]
+        col_widths = [0 for _ in range(col_count)]
         for camera, (row, col) in grid.items():
-            cell_by_camera[camera] = CellSpec(
-                width=tile_width,
-                height=tile_height,
-                x=col * tile_width,
-                y=row * tile_height,
-            )
-        return LayoutSpec(
-            kind=layout,
-            cameras=expected_cameras(layout),
-            cell_by_camera=cell_by_camera,
-            canvas_width=tile_width * col_count,
-            canvas_height=tile_height * row_count,
-        )
+            dims = dimensions_by_camera[camera]
+            row_heights[row] = max(row_heights[row], dims.height)
+            col_widths[col] = max(col_widths[col], dims.width)
 
-    row_heights = [0 for _ in range(row_count)]
-    col_widths = [0 for _ in range(col_count)]
-
-    for camera, (row, col) in grid.items():
-        dims = dimensions_by_camera[camera]
-        row_heights[row] = max(row_heights[row], dims.height)
-        col_widths[col] = max(col_widths[col], dims.width)
-
-    x_offsets = [0]
-    for width in col_widths[:-1]:
-        x_offsets.append(x_offsets[-1] + width)
-    y_offsets = [0]
-    for height in row_heights[:-1]:
-        y_offsets.append(y_offsets[-1] + height)
+    full_canvas = Dimensions(width=sum(col_widths), height=sum(row_heights))
+    col_widths, row_heights = _fit_to_encoder(col_widths, row_heights)
+    canvas = Dimensions(width=sum(col_widths), height=sum(row_heights))
 
     cell_by_camera: Dict[Camera, CellSpec] = {}
     for camera, (row, col) in grid.items():
         cell_by_camera[camera] = CellSpec(
             width=col_widths[col],
             height=row_heights[row],
-            x=x_offsets[col],
-            y=y_offsets[row],
+            x=sum(col_widths[:col]),
+            y=sum(row_heights[:row]),
         )
 
     return LayoutSpec(
         kind=layout,
-        cameras=expected_cameras(layout),
+        cameras=cameras,
         cell_by_camera=cell_by_camera,
-        canvas_width=sum(col_widths),
-        canvas_height=sum(row_heights),
+        canvas_width=canvas.width,
+        canvas_height=canvas.height,
+        full_canvas=full_canvas if full_canvas != canvas else None,
     )

@@ -102,9 +102,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       self?.isTerminatingAfterExport = false
       sender.reply(toApplicationShouldTerminate: true)
     }
-    state.exporter.whenSettled(reply)
+    state.exporter.whenSettled { [weak self] in
+      // A partial movie under the name of the whole one is offered its own name first.
+      DispatchQueue.main.async {
+        guard let state = self?.state else { return reply() }
+        state.offerPartialName(for: state.exporter.currentJob, then: reply)
+      }
+    }
     // A writer that never settles must not leave Quit hanging for good.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { reply() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+      if self?.state.exporter.isExporting != false { reply() }
+    }
     return .terminateLater
   }
 

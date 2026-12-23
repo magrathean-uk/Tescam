@@ -50,6 +50,7 @@ nonisolated struct CoverageReport: Equatable {
   static func make(
     gapCount: Int,
     skippedSeconds: Double = 0,
+    clockRewinds: [ClockRewind] = [],
     incompleteSpanCount: Int,
     excludedCameraCount: Int,
     duplicateFileCount: Int = 0,
@@ -67,6 +68,13 @@ nonisolated struct CoverageReport: Equatable {
       } else {
         items.append(Item(severity: .warning, text: "\(gapCount) \(gapCount == 1 ? "gap" : "gaps") with no recording"))
       }
+    }
+    if !clockRewinds.isEmpty {
+      let seconds = clockRewinds.reduce(0) { $0 + $1.seconds }
+      items.append(Item(
+        severity: .warning,
+        text: "\(clockRewinds.count) \(clockRewinds.count == 1 ? "recording overlaps" : "recordings overlap") the one before · clock goes back \(ClockText.duration(seconds))"
+      ))
     }
     if incompleteSpanCount > 0 {
       items.append(Item(

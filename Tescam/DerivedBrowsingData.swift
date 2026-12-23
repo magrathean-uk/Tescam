@@ -14,6 +14,10 @@ nonisolated struct SelectionSummary: Equatable {
   var selectedSpanCount = 0
   var partialSetCount = 0
   var hiddenCameraCount = 0
+  /// Cameras with a file in at least one selected clip set. They choose the grid.
+  var recordedCameras = Set<Camera>()
+  /// Joins of the selection where the clock goes back because recordings overlap.
+  var clockRewinds: [ClockRewind] = []
 }
 
 /// Inputs of the selection summary; the summary is recomputed only when one changes.
@@ -23,6 +27,7 @@ nonisolated struct SelectionSummaryKey: Equatable {
   var trimEndSeconds: Double
   var enabledCameras: Set<Camera>
   var detectedCameras: [Camera]
+  var layoutRequest: CameraLayoutRequest
 }
 
 nonisolated struct EventFilterKey: Equatable {

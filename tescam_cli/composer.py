@@ -371,31 +371,23 @@ def probe_dimensions_for_selection(
     selected_sets: Iterable[SelectedSet],
     media_probe: Optional[MediaProbe] = None,
 ) -> Dict[Camera, Dimensions]:
-    """Probe per-camera dimensions across the selection in parallel.
+    """The largest width and height of each camera over the selection, probed in parallel.
 
-    The first clip that gives a size wins per camera. The cameras are probed
-    concurrently, one clip each; a camera whose clip gives no size goes on to
-    its next clip.
+    A clip that gives no size does not count, and a small clip never decides the
+    cell of a larger one.
     """
     probe = media_probe or MediaProbe()
-    pending: Dict[Camera, List[Path]] = {}
+    jobs: List[Tuple[Tuple[Camera, Path], Callable[[], Optional[Dimensions]]]] = []
     for selected in selected_sets:
         for camera, clip_path in selected.clip_set.files.items():
-            pending.setdefault(camera, []).append(clip_path)
+            if clip_path.exists():
+                jobs.append(((camera, clip_path), (lambda p=clip_path: probe.dimensions(ffprobe, p))))
     dimensions: Dict[Camera, Dimensions] = {}
-    while pending:
-        jobs: List[Tuple[Camera, Callable[[], Optional[Dimensions]]]] = []
-        for camera in list(pending):
-            path = next((item for item in pending[camera] if item.exists()), None)
-            if path is None:
-                del pending[camera]
-                continue
-            pending[camera] = pending[camera][pending[camera].index(path) + 1:]
-            jobs.append((camera, (lambda p=path: probe.dimensions(ffprobe, p))))
-        for camera, result in _concurrent_probe(jobs).items():
-            if result is not None:
-                dimensions[camera] = result
-                del pending[camera]
+    for (camera, _), size in _concurrent_probe(jobs).items():
+        if size is None:
+            continue
+        known = dimensions.get(camera, size)
+        dimensions[camera] = Dimensions(max(known.width, size.width), max(known.height, size.height))
     return dimensions
 
 
