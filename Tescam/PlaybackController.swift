@@ -108,7 +108,8 @@ final class MultiCamPlaybackController: ObservableObject {
     publishRedrawTick()
     lastTickHostTime = timeProvider()
     let timer = Timer(timeInterval: uiUpdateInterval, repeats: true) { [weak self] _ in
-      self?.advancePlayback()
+      // The timer is on the main run loop.
+      MainActor.assumeIsolated { self?.advancePlayback() }
     }
     RunLoop.main.add(timer, forMode: .common)
     self.timer = timer

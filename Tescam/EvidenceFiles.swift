@@ -1484,7 +1484,7 @@ nonisolated enum EvidenceExporter {
 /// replaces what is already there.
 nonisolated enum ExclusiveMove {
   /// Renames without replacing; returns 0 or the error number.
-  typealias Rename = (_ source: String, _ destination: String) -> Int32
+  typealias Rename = @Sendable (_ source: String, _ destination: String) -> Int32
 
   static let kernelRename: Rename = { source, destination in
     renamex_np(source, destination, UInt32(RENAME_EXCL)) == 0 ? 0 : errno

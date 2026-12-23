@@ -18,9 +18,9 @@ final class ClipIndexer {
   static nonisolated func index(
     inputURLs: [URL],
     timeZone: TimeZone = .current,
-    phase: ((ScanProgress) -> Void)? = nil,
+    phase: (@Sendable (ScanProgress) -> Void)? = nil,
     clipDetails: ClipDetailsCache? = nil,
-    isCancelled: () -> Bool = { false },
+    isCancelled: @Sendable () -> Bool = { false },
     probe: (@Sendable (URL) -> ClipAssetProbe)? = nil
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
@@ -361,7 +361,7 @@ final class ClipIndexer {
 
   /// Loads one clip's duration + natural size. Marks the clip unreadable when
   /// the asset has no valid duration or no video track (corrupt/truncated).
-  private static nonisolated func computeMetadata(for fileURL: URL, isCancelled: () -> Bool) -> ClipAssetProbe {
+  private static nonisolated func computeMetadata(for fileURL: URL, isCancelled: @Sendable () -> Bool) -> ClipAssetProbe {
     let asset = SourceAsset.open(fileURL, preciseTiming: true)
     let loaded = loadAssetMetadata(for: asset, isCancelled: isCancelled)
     let seconds = CMTimeGetSeconds(loaded.duration)
@@ -388,9 +388,9 @@ final class ClipIndexer {
     _ urls: [URL],
     cache: inout [String: ClipAssetProbe],
     clipDetails: ClipDetailsCache?,
-    isCancelled: () -> Bool,
+    isCancelled: @Sendable () -> Bool,
     using probe: (@Sendable (URL) -> ClipAssetProbe)?,
-    probed progress: @escaping (Int) -> Void = { _ in }
+    probed progress: @escaping @Sendable (Int) -> Void = { _ in }
   ) {
     var toProbe: [URL] = []
     var seen = Set<String>()
@@ -419,20 +419,20 @@ final class ClipIndexer {
       return
     }
 
-    let lock = NSLock()
-    var results: [String: ClipAssetProbe] = [:]
-    results.reserveCapacity(toProbe.count)
-    DispatchQueue.concurrentPerform(iterations: toProbe.count) { index in
+    let pending = toProbe
+    let results = LockedBox<[String: ClipAssetProbe]>([:])
+    DispatchQueue.concurrentPerform(iterations: pending.count) { index in
       if isCancelled() { return }
-      let url = toProbe[index]
+      let url = pending[index]
       let result = readDetails(of: url, clipDetails: clipDetails, isCancelled: isCancelled, using: probe)
-      lock.lock()
-      results[url.path] = result
-      let done = known + results.count
-      lock.unlock()
+      var done = known
+      results.update {
+        $0[url.path] = result
+        done += $0.count
+      }
       progress(done)
     }
-    for (path, result) in results {
+    for (path, result) in results.value {
       cache[path] = result
     }
   }
@@ -442,7 +442,7 @@ final class ClipIndexer {
   private static nonisolated func readDetails(
     of url: URL,
     clipDetails: ClipDetailsCache?,
-    isCancelled: () -> Bool,
+    isCancelled: @Sendable () -> Bool,
     using probe: (@Sendable (URL) -> ClipAssetProbe)?
   ) -> ClipAssetProbe {
     let key = clipDetails == nil ? nil : ClipDetailsCache.Key(url)
@@ -453,7 +453,7 @@ final class ClipIndexer {
 
   private static nonisolated func computeMetadataAwayFromMainThread(
     for fileURL: URL,
-    isCancelled: () -> Bool = { false }
+    isCancelled: @Sendable () -> Bool = { false }
   ) -> ClipAssetProbe {
     if Thread.isMainThread {
       return DispatchQueue.global(qos: .userInitiated).sync {
@@ -473,7 +473,7 @@ final class ClipIndexer {
   /// a drive that stops answering cannot hold a scan for ever.
   private static nonisolated let probeTimeLimit: DispatchTimeInterval = .seconds(60)
 
-  private static nonisolated func loadAssetMetadata(for asset: AVURLAsset, isCancelled: () -> Bool) -> LoadedAssetMetadata {
+  private static nonisolated func loadAssetMetadata(for asset: AVURLAsset, isCancelled: @Sendable () -> Bool) -> LoadedAssetMetadata {
     let semaphore = DispatchSemaphore(value: 0)
     // Read by the waiting thread, which may have given up by then.
     let result = LockedBox(LoadedAssetMetadata())
@@ -488,12 +488,11 @@ final class ClipIndexer {
         if let track = try await tracks.first {
           // Pictures kept in another file are not read, so there is nothing to show.
           guard try await track.load(.isSelfContained) else { return }
-          async let naturalSize = track.load(.naturalSize)
-          async let preferredTransform = track.load(.preferredTransform)
-          async let nominalFrameRate = track.load(.nominalFrameRate)
-          let transformed = try await naturalSize.applying(preferredTransform)
+          let (naturalSize, preferredTransform, frameRate) = try await track.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate
+          )
+          let transformed = naturalSize.applying(preferredTransform)
           loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
-          let frameRate = try await nominalFrameRate
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
         }
         result.update { $0 = loaded }

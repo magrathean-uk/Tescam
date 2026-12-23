@@ -54,12 +54,12 @@ struct ExportOrientationColourTests {
     return Dictionary(uniqueKeysWithValues: list.map { ($0.name, $0) })
   }()
 
-  private static let marksSource = "color=c=0x808080:s=480x270:r=30:d=2,"
+  private nonisolated static let marksSource = "color=c=0x808080:s=480x270:r=30:d=2,"
     + "drawbox=x=0:y=0:w=60:h=40:color=0xff0000:t=fill,drawbox=x=460:y=0:w=20:h=20:color=0x00ff00:t=fill,"
     + "drawbox=x=0:y=250:w=30:h=20:color=0x0000ff:t=fill,drawbox=x=440:y=260:w=40:h=10:color=0xffffff:t=fill"
 
-  private static let patchLevels = [0, 16, 32, 64, 128, 192, 219, 235, 255]
-  private static let patchColours = [
+  private nonisolated static let patchLevels = [0, 16, 32, 64, 128, 192, 219, 235, 255]
+  private nonisolated static let patchColours = [
     [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255],
     [255, 0, 255], [200, 40, 40], [224, 172, 105], [40, 120, 200],
   ]
@@ -124,14 +124,7 @@ struct ExportOrientationColourTests {
 
   private func firstFrame(of movie: URL) throws -> Frame {
     let asset = AVURLAsset(url: movie)
-    let semaphore = DispatchSemaphore(value: 0)
-    var loaded: AVAssetTrack?
-    Task.detached {
-      loaded = try? await asset.loadTracks(withMediaType: .video).first
-      semaphore.signal()
-    }
-    semaphore.wait()
-    let track = try #require(loaded)
+    let track = try #require(BlockingLoad.value { try? await asset.loadTracks(withMediaType: .video).first })
     let reader = try AVAssetReader(asset: asset)
     let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
     reader.add(output)

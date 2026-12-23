@@ -75,13 +75,13 @@ nonisolated struct ScanProgressCoalescer {
 nonisolated final class ScanProgressReporter: @unchecked Sendable {
   private let lock = NSLock()
   private var coalescer: ScanProgressCoalescer
-  private let sink: (ScanProgress) -> Void
-  private let clock: () -> TimeInterval
+  private let sink: @Sendable (ScanProgress) -> Void
+  private let clock: @Sendable () -> TimeInterval
 
   init(
     minimumInterval: TimeInterval = 0.1,
-    clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-    sink: @escaping (ScanProgress) -> Void
+    clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    sink: @escaping @Sendable (ScanProgress) -> Void
   ) {
     coalescer = ScanProgressCoalescer(minimumInterval: minimumInterval)
     self.clock = clock
@@ -100,7 +100,7 @@ nonisolated final class ScanProgressReporter: @unchecked Sendable {
 /// it reports. A cancelled or replaced scan reaches nobody any more.
 nonisolated final class SourceScan: @unchecked Sendable {
   private let lock = NSLock()
-  private var handler: ((ScanProgress) -> Void)?
+  private var handler: (@Sendable (ScanProgress) -> Void)?
   private var cancelled = false
 
   var isCancelled: Bool {
@@ -108,7 +108,7 @@ nonisolated final class SourceScan: @unchecked Sendable {
     return cancelled
   }
 
-  func setHandler(_ handler: @escaping (ScanProgress) -> Void) {
+  func setHandler(_ handler: @escaping @Sendable (ScanProgress) -> Void) {
     lock.lock(); self.handler = handler; lock.unlock()
   }
 

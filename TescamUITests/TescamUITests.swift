@@ -311,6 +311,7 @@ final class TescamUITests: XCTestCase {
     try capture(app, named: "06-export-status")
   }
 
+  @MainActor
   private func launchApp(mode: String) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment["TESCAM_UI_TEST_MODE"] = mode
@@ -320,6 +321,7 @@ final class TescamUITests: XCTestCase {
     return app
   }
 
+  @MainActor
   private func dismissCrashRecoveryIfNeeded(in app: XCUIApplication) {
     let button = app.buttons["action-button--999"]
     if button.waitForExistence(timeout: 1) {
@@ -327,6 +329,7 @@ final class TescamUITests: XCTestCase {
     }
   }
 
+  @MainActor
   private func activate(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertTrue(element.waitForExistence(timeout: 5), "missing: \(element)", file: file, line: line)
     element.click()
@@ -367,6 +370,7 @@ final class TescamUITests: XCTestCase {
     waitForExpectations(timeout: 5)
   }
 
+  @MainActor
   private func capture(_ app: XCUIApplication, named name: String) throws {
     let screenshot = app.windows.firstMatch.screenshot()
     let attachment = XCTAttachment(screenshot: screenshot)

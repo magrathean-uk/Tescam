@@ -84,7 +84,7 @@ struct ClockJumpTests {
     #expect(demo.clockSpanSeconds == 130)
   }
 
-  @Test func jumpsInsideASelectionExcludeTheEdges() {
+  @Test @MainActor func jumpsInsideASelectionExcludeTheEdges() {
     var store = TimelineStore()
     store.load(sets: demoSets)
     func jumps(_ start: Double, _ end: Double) -> [ClockJump] {
@@ -96,7 +96,7 @@ struct ClockJumpTests {
     #expect(jumps(5, 15) == [store.clockCoverage.jumps[0]])
   }
 
-  @Test func timelineStoreExposesTheJumpsForTheDemoClips() {
+  @Test @MainActor func timelineStoreExposesTheJumpsForTheDemoClips() {
     var store = TimelineStore()
     store.load(sets: demoSets)
     #expect(store.totalDuration == 30)

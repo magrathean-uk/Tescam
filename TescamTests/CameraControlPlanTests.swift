@@ -205,7 +205,7 @@ struct CameraControlPlanTests {
     }
   }
 
-  @Test func expandingACameraChangesNothingButTheView() {
+  @Test @MainActor func expandingACameraChangesNothingButTheView() {
     let state = AppState()
     state.camerasDetected = [.front, .back, .left_repeater, .right_repeater]
     state.selectedExportCameras = [.front, .back]
@@ -227,7 +227,7 @@ struct CameraControlPlanTests {
     }
   }
 
-  @Test func inspectingAnUnrecordedCameraIsIgnored() {
+  @Test @MainActor func inspectingAnUnrecordedCameraIsIgnored() {
     let state = AppState()
     state.camerasDetected = [.front, .back]
     state.inspectCamera(.left)
@@ -237,7 +237,7 @@ struct CameraControlPlanTests {
     #expect(state.inspectedCamera == nil)
   }
 
-  @Test func appStateKeepsTheLastExportedCameraSwitchedOn() {
+  @Test @MainActor func appStateKeepsTheLastExportedCameraSwitchedOn() {
     let state = AppState()
     state.camerasDetected = [.front, .back, .left_repeater, .right_repeater]
     state.selectedExportCameras = Set(state.camerasDetected)
