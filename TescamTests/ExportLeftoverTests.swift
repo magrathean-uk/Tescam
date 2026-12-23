@@ -169,18 +169,21 @@ struct ExportLeftoverTests {
   @Test func aFolderMadeForAnExportGoesWhenNothingWasSavedInIt() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
+    // A request of its own, because the same one asked for twice is left alone.
+    let other = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
+    defer { try? other.root.remove() }
     let controller = NativeExportController.forTests()
 
-    func request(in name: String, made: Bool) throws -> ExportRequest {
+    func request(in name: String, made: Bool, from source: ExportMemoryTests.Fixture? = nil) throws -> ExportRequest {
       let place = try folder(name, in: fixture.root)
-      var request = fixture.request
+      var request = (source ?? fixture).request
       request.outputURL = place.appendingPathComponent("movie.mp4")
       request.createdOutputFolder = made
       return request
     }
 
     let stopped = try request(in: "stopped", made: true)
-    let refused = try request(in: "refused", made: true)
+    let refused = try request(in: "refused", made: true, from: other)
     controller.exportTestHook = { stage in
       if stage == "afterWriter" { DispatchQueue.main.sync { controller.cancelExport() } }
     }

@@ -429,7 +429,8 @@ struct PresentationSizeTests {
 }
 
 /// Export never minifies a source (#37): tiles are sized from the largest source, so the
-/// native compositor only ever draws at scale 1 or larger and needs no reduction filter.
+/// native compositor draws at scale 1 or larger. Only a canvas above the encoder's limit
+/// is scaled down as a whole.
 struct ExportTileScaleTests {
   private func clip(_ sizes: [Camera: CGSize]) -> ClipSet {
     ClipSet(
@@ -443,7 +444,7 @@ struct ExportTileScaleTests {
     let base = Date(timeIntervalSince1970: 0)
     return try ExportPlan(request: ExportRequest(
       sets: [clip(sizes)], outputURL: URL(fileURLWithPath: "/tmp/never-written.mp4"),
-      preset: .maxQualityH264, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
+      preset: .maxQualityHEVC, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(1), selectedRangeText: "synthetic", partialClipCount: 0
     ))
   }
@@ -451,10 +452,11 @@ struct ExportTileScaleTests {
   @Test func everyCellIsAtLeastAsLargeAsEverySourceItShows() throws {
     let mixed: [Camera: CGSize] = [
       .front: CGSize(width: 1448, height: 938), .back: CGSize(width: 1280, height: 960),
-      .left: CGSize(width: 2896, height: 1876), .right: CGSize(width: 960, height: 720),
+      .left: CGSize(width: 1920, height: 1440), .right: CGSize(width: 960, height: 720),
       .left_pillar: CGSize(width: 1280, height: 960), .right_pillar: CGSize(width: 640, height: 480),
     ]
     let layout = try plan(mixed)
+    #expect(max(layout.canvasSize.width, layout.canvasSize.height) < 8192)
     for (camera, size) in mixed {
       let cell = try #require(layout.boundsByCamera[camera])
       let fit = min(cell.width / size.width, cell.height / size.height)
