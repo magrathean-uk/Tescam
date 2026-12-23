@@ -1,3 +1,7 @@
+import CoreGraphics
+import Foundation
+import Metal
+import MetalKit
 import Testing
 @testable import Tescam
 
@@ -94,5 +98,137 @@ struct RedrawPolicyTests {
     #expect(!draws(&p, .exporting(false)))
     _ = p.apply(.playing(true))
     #expect(!draws(&p, .playing(true)))
+  }
+}
+
+/// What the one draw requested by a pause shows.
+@MainActor
+struct PausedFrameHoldTests {
+  @Test func pausingKeepsThePlayedFrameUntilTheExactSampleIsDecoded() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let url = root.url.appendingPathComponent("front.mov")
+    try await makeVideo(at: url, duration: 2, size: CGSize(width: 160, height: 120))   // 10 fps
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil)
+    func draw(at seconds: Double, playing: Bool) -> PreviewFrame? {
+      let snapshot = PlaybackSnapshot(
+        loadEpoch: 1, seekGeneration: 1, itemSeconds: seconds, isPlaying: playing,
+        files: [.front: url], cameraDurations: [.front: 2], cameraFrameRates: [.front: 10]
+      )
+      return cache.frame(for: .front, snapshot: snapshot, onReady: {})
+    }
+
+    var played: PreviewFrame?
+    for _ in 0..<400 {
+      played = draw(at: 0.55, playing: true)
+      if played != nil { break }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    #expect(played?.sampleIndex == 5)
+
+    // Paused one sample later, without a seek: never black on the way there.
+    var paused = draw(at: 0.65, playing: false)
+    #expect(paused?.sampleIndex == 5)
+    for _ in 0..<400 where paused?.sampleIndex != 6 {
+      try await Task.sleep(nanoseconds: 25_000_000)
+      paused = draw(at: 0.65, playing: false)
+      #expect(paused != nil)
+    }
+    #expect(paused?.sampleIndex == 6)
+  }
+}
+
+/// A camera that decodes slower than the playback clock runs.
+struct ReaderCatchUpTests {
+  @Test func aFrameIsTooFarBehindFromOneSecondOn() {
+    #expect(!PreviewFrameTiming.isTooFarBehind(frameTime: 9.5, target: 10))
+    #expect(!PreviewFrameTiming.isTooFarBehind(frameTime: 10.001, target: 10))
+    #expect(PreviewFrameTiming.isTooFarBehind(frameTime: 9, target: 10))
+    #expect(PreviewFrameTiming.isTooFarBehind(frameTime: 2, target: 10))
+    #expect(CameraPreviewState.catchingUp.label?.isEmpty == false)
+  }
+
+  @Test func theReaderRestartsAheadOfTheClockAndFurtherAheadEachTimeItIsStillLate() {
+    var catchUp = ReaderCatchUp()
+    #expect(!catchUp.isWaiting)
+    let first = catchUp.skip(from: 10, end: 60)
+    #expect(first == 10.5)
+    #expect(catchUp.isWaiting)
+    #expect(!catchUp.isOverdue(at: 11.25))
+    #expect(catchUp.isOverdue(at: 11.5))
+
+    var stillLate: [Double?] = []
+    for target in [12.0, 15.0, 19.0] { stillLate.append(catchUp.skip(from: target, end: 60)) }
+    #expect(stillLate == [13, 17, 23])
+    #expect(!catchUp.canExtendLead)
+    let bounded = catchUp.skip(from: 25, end: 60)
+    #expect(bounded == 29)
+
+    // The lead that worked is kept for the next time.
+    catchUp.frameShown()
+    #expect(!catchUp.isWaiting)
+    let next = catchUp.skip(from: 40, end: 60)
+    #expect(next == 44)
+  }
+
+  @Test func theReaderIsNeverSentPastTheEndOfTheFootage() {
+    var catchUp = ReaderCatchUp()
+    let position = catchUp.skip(from: 59.75, end: 60)
+    #expect(position == nil)
+    #expect(catchUp.isWaiting)
+    #expect(catchUp.lead == ReaderCatchUp.initialLead)
+    #expect(!catchUp.isOverdue(at: 60))
+  }
+}
+
+struct FrameBufferWaitTests {
+  @Test func aSleepDuringTheWaitCountsAsOnePauseOnly() {
+    var wait = FrameBufferWait()
+    wait.record(8 * 3600)                            // lid closed overnight
+    #expect(!wait.isExhausted)
+    #expect(wait.waited == FrameBufferWait.longestPause)
+    wait.record(-5)
+    #expect(wait.waited == FrameBufferWait.longestPause)
+  }
+
+  @Test func pollingForTheWholeLimitStillGivesUp() {
+    var wait = FrameBufferWait()
+    for _ in 0..<119 { wait.record(0.5) }
+    #expect(!wait.isExhausted)
+    wait.record(0.5)
+    #expect(wait.isExhausted)
+  }
+}
+
+/// Canvas of a 4-camera export with a large front camera and three small ones.
+@MainActor
+struct SwitchedOffCameraCanvasTests {
+  private func canvas(exporting enabled: Set<Camera>) throws -> CGSize {
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    let cameras = Camera.hw3ClassicOrder
+    var sizes = Dictionary(uniqueKeysWithValues: cameras.map { ($0, CGSize(width: 1448, height: 938)) })
+    sizes[.front] = CGSize(width: 2896, height: 1876)
+    let set = ClipSet(
+      timestamp: "mixed", date: start, duration: 10,
+      files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\($0.rawValue).mp4")) }),
+      cameraDurations: Dictionary(uniqueKeysWithValues: cameras.map { ($0, 10.0) }),
+      naturalSizes: sizes
+    )
+    return try ExportPlan(request: ExportRequest(
+      sets: [set], outputURL: URL(fileURLWithPath: "/tmp/mixed.mp4"), useSixCam: false, preset: .maxQualityHEVC,
+      enabledCameras: enabled, trimStartSeconds: 0, trimEndSeconds: 10,
+      trimStartDate: start, trimEndDate: start.addingTimeInterval(10),
+      selectedRangeText: "mixed", partialClipCount: 0
+    )).canvasSize
+  }
+
+  @Test func switchingCamerasOffNeverEnlargesTheCanvas() throws {
+    let full = CGSize(width: 4344, height: 2814)
+    #expect(try canvas(exporting: Set(Camera.hw3ClassicOrder)) == full)
+    #expect(try canvas(exporting: [.front, .back, .left_repeater]) == full)
+    #expect(try canvas(exporting: [.front]) == full)
+    // Without the large camera the canvas follows the small ones.
+    #expect(try canvas(exporting: [.back, .left_repeater, .right_repeater]) == CGSize(width: 2896, height: 1876))
   }
 }

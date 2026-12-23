@@ -30,6 +30,9 @@ private final class ScriptedDecoder: SequentialDecoding {
                         sampleIndex: PreviewFrameTiming.sampleIndex(at: time, interval: interval), owner: nil)
   }
 
+  // Never more than the end grace behind, so the frame is always recent enough.
+  func isUpToDate(at target: Double) -> Bool { false }
+
   func reposition(url: URL, at seconds: Double) {
     currentURL = url
     failure = nil
