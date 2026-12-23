@@ -96,7 +96,7 @@ nonisolated enum Camera: String, CaseIterable, Hashable, Codable {
 nonisolated enum CameraPreviewState: Equatable {
   /// The camera has footage covering this time.
   case live
-  /// The set has no clip for this camera (or the timeline is in a gap).
+  /// The set has no clip for this camera.
   case absent
   /// The clip is shorter than the set and has finished (or its stream ran out early).
   case ended
@@ -1526,6 +1526,8 @@ final class PlaybackUIState: ObservableObject {
   @Published var telemetryText: String = ""
   @Published var telemetryModel: TelemetryDisplayModel?
   @Published var telemetryReading = TelemetryReading.unavailable(source: nil, requestedSeconds: 0)
+  /// What each camera's cell in the preview shows, or why it is black.
+  @Published var cameraStates: [Camera: CameraPreviewState] = [:]
 }
 
 struct DebugEvent: Identifiable, Hashable {
@@ -1668,12 +1670,9 @@ nonisolated struct ResolvedClipInterval {
   }
 }
 
+/// Lays the recorded clips end to end in clock order: unrecorded time takes no
+/// place on the timeline, so every position belongs to a clip.
 struct TimelineCoverageMap {
-  enum Scale: Equatable {
-    case wallClock
-    case recordedClips
-  }
-
   let anchorDate: Date?
   let totalDuration: Double
 
@@ -1686,9 +1685,8 @@ struct TimelineCoverageMap {
   private let sortedEndOffsets: [Double]
   private let sourceStartDates: [Date]
   private let sourceEndDates: [Date]
-  private let scale: Scale
 
-  init(sets: [ClipSet], scale: Scale = .wallClock) {
+  init(sets: [ClipSet]) {
     guard !sets.isEmpty else {
       anchorDate = nil
       totalDuration = 0
@@ -1701,7 +1699,6 @@ struct TimelineCoverageMap {
       sortedEndOffsets = []
       sourceStartDates = []
       sourceEndDates = []
-      self.scale = scale
       return
     }
 
@@ -1715,8 +1712,7 @@ struct TimelineCoverageMap {
       return lhs.element.date < rhs.element.date
     }
 
-    let anchor = ordered[0].element.date
-    anchorDate = anchor
+    anchorDate = ordered[0].element.date
 
     var sortedOriginalIndices: [Int] = []
     var originalToSortedIndices = Array(repeating: -1, count: sets.count)
@@ -1737,15 +1733,9 @@ struct TimelineCoverageMap {
       let originalIndex = item.offset
       let set = item.element
       let duration = max(1.0 / 30.0, set.duration)
-      let start: Double
-      switch scale {
-      case .wallClock:
-        start = max(0, set.date.timeIntervalSince(anchor))
-      case .recordedClips:
-        start = recordedOffset
-        recordedOffset += duration
-      }
+      let start = recordedOffset
       let end = start + duration
+      recordedOffset = end
 
       sortedOriginalIndices.append(originalIndex)
       originalToSortedIndices[originalIndex] = sortedIndex
@@ -1773,46 +1763,37 @@ struct TimelineCoverageMap {
     self.sortedEndOffsets = sortedEndOffsets.sorted()
     self.sourceStartDates = sourceStartDates
     self.sourceEndDates = sourceEndDates
-    self.scale = scale
     self.totalDuration = max(1.0 / 30.0, endOffsets.max() ?? 0)
   }
 
   func date(forGlobalSeconds seconds: Double) -> Date? {
     guard let anchorDate else { return nil }
     let clamped = max(0, min(seconds, totalDuration))
-    if scale == .recordedClips {
-      guard !startOffsets.isEmpty else { return anchorDate }
-      if clamped >= totalDuration, let last = sourceEndDates.last {
-        return last
-      }
-      let index = max(0, min(startOffsets.count - 1, upperBound(in: startOffsets, for: clamped) - 1))
-      let local = max(0, min(clamped - startOffsets[index], endOffsets[index] - startOffsets[index]))
-      return sourceStartDates[index].addingTimeInterval(local)
+    guard !startOffsets.isEmpty else { return anchorDate }
+    if clamped >= totalDuration, let last = sourceEndDates.last {
+      return last
     }
-    return anchorDate.addingTimeInterval(clamped)
+    let index = max(0, min(startOffsets.count - 1, upperBound(in: startOffsets, for: clamped) - 1))
+    let local = max(0, min(clamped - startOffsets[index], endOffsets[index] - startOffsets[index]))
+    return sourceStartDates[index].addingTimeInterval(local)
   }
 
   func globalSeconds(for date: Date) -> Double {
-    guard let anchorDate else { return 0 }
-    if scale == .recordedClips {
-      guard !sourceStartDates.isEmpty else { return 0 }
-      if date <= sourceStartDates[0] {
-        return 0
-      }
-      for index in sourceStartDates.indices {
-        if date >= sourceStartDates[index], date <= sourceEndDates[index] {
-          return max(0, min(totalDuration, startOffsets[index] + date.timeIntervalSince(sourceStartDates[index])))
-        }
-        if index + 1 < sourceStartDates.count,
-           date > sourceEndDates[index],
-           date < sourceStartDates[index + 1] {
-          return startOffsets[index + 1]
-        }
-      }
-      return totalDuration
+    guard !sourceStartDates.isEmpty else { return 0 }
+    if date <= sourceStartDates[0] {
+      return 0
     }
-    let seconds = date.timeIntervalSince(anchorDate)
-    return max(0, min(seconds, totalDuration))
+    for index in sourceStartDates.indices {
+      if date >= sourceStartDates[index], date <= sourceEndDates[index] {
+        return max(0, min(totalDuration, startOffsets[index] + date.timeIntervalSince(sourceStartDates[index])))
+      }
+      if index + 1 < sourceStartDates.count,
+         date > sourceEndDates[index],
+         date < sourceStartDates[index + 1] {
+        return startOffsets[index + 1]
+      }
+    }
+    return totalDuration
   }
 
   func clipStartOffset(at index: Int) -> Double {
@@ -1863,26 +1844,14 @@ struct TimelineCoverageMap {
     }
 
     let clamped = max(0, min(globalSeconds, totalDuration))
-    if let clipIndex = activeClipIndex(at: clamped, tolerance: tolerance) {
-      let sortedIndex = originalToSortedIndices[clipIndex]
-      let start = startOffsets[sortedIndex]
-      let end = endOffsets[sortedIndex]
-      return TimelinePlaybackSegment(
-        clipIndex: clipIndex,
-        startSeconds: start,
-        duration: max(minimumDuration, end - start)
-      )
-    }
-
-    let insertion = upperBound(in: startOffsets, for: clamped)
-    let previousCoveredEnd = insertion > 0 ? prefixMaxEndOffsets[insertion - 1] : 0
-    let nextStart = insertion < startOffsets.count ? startOffsets[insertion] : totalDuration
-    let startSeconds = min(max(previousCoveredEnd, 0), totalDuration)
-    let endSeconds = max(startSeconds + minimumDuration, min(nextStart, totalDuration))
+    let clipIndex = activeClipIndex(at: clamped, tolerance: tolerance) ?? nearestClipIndex(to: clamped)
+    let sortedIndex = originalToSortedIndices[clipIndex]
+    let start = startOffsets[sortedIndex]
+    let end = endOffsets[sortedIndex]
     return TimelinePlaybackSegment(
-      clipIndex: nil,
-      startSeconds: startSeconds,
-      duration: endSeconds - startSeconds
+      clipIndex: clipIndex,
+      startSeconds: start,
+      duration: max(minimumDuration, end - start)
     )
   }
 
@@ -1901,7 +1870,7 @@ struct TimelineCoverageMap {
     // after the selection end can contribute.
     let limit = upperBound(in: startOffsets, for: endSeconds)
     // Recorded-clip offsets are contiguous, so earlier clips end before the selection starts.
-    let first = scale == .recordedClips ? max(0, upperBound(in: startOffsets, for: startSeconds) - 1) : 0
+    let first = max(0, upperBound(in: startOffsets, for: startSeconds) - 1)
     for index in first..<max(first, limit) {
       let clipStart = startOffsets[index]
       let from = max(startSeconds, clipStart)
@@ -1923,37 +1892,12 @@ struct TimelineCoverageMap {
     return upperBound(in: sortedEndOffsets, for: clamped)
   }
 
-  func gapRanges(minimumDuration: Double = 1) -> [TimelineGapRange] {
-    guard scale == .wallClock else { return [] }
-    guard !startOffsets.isEmpty else { return [] }
-
-    var gaps: [TimelineGapRange] = []
-    var coveredEnd = endOffsets[0]
-
-    for index in 1..<startOffsets.count {
-      let nextStart = startOffsets[index]
-      let uncovered = nextStart - coveredEnd
-      if uncovered > minimumDuration {
-        gaps.append(
-          TimelineGapRange(
-            startSeconds: max(0, coveredEnd),
-            endSeconds: max(0, nextStart)
-          )
-        )
-      }
-      coveredEnd = max(coveredEnd, endOffsets[index])
-    }
-
-    return gaps
-  }
-
   /// Where playback skips unrecorded clock time. Derived from the covered source
   /// intervals, not from neighbouring clips: a clip that starts inside time an
   /// earlier (longer) clip already covers, or exactly where it ends, is not a
-  /// jump. Only meaningful on the recorded-clips scale, where the joins are
-  /// compressed away; the wall-clock scale shows those gaps as blank track.
+  /// jump.
   func clockJumps(minimumSkip: Double = 1) -> [ClockJump] {
-    guard scale == .recordedClips, startOffsets.count > 1 else { return [] }
+    guard startOffsets.count > 1 else { return [] }
     var jumps: [ClockJump] = []
     var coveredEnd = sourceEndDates[0]
     for index in 1..<startOffsets.count {
@@ -1992,23 +1936,6 @@ struct TimelineCoverageMap {
     }
 
     return low
-  }
-}
-
-struct TimelineGapRange: Equatable, Hashable {
-  let startSeconds: Double
-  let endSeconds: Double
-
-  var duration: Double {
-    max(0, endSeconds - startSeconds)
-  }
-
-  func contains(_ seconds: Double) -> Bool {
-    seconds >= startSeconds && seconds < endSeconds
-  }
-
-  static func ranges(for sets: [ClipSet], minimumDuration: Double = 1) -> [TimelineGapRange] {
-    TimelineCoverageMap(sets: sets).gapRanges(minimumDuration: minimumDuration)
   }
 }
 
@@ -2074,7 +2001,7 @@ nonisolated struct ClockCoverage: Equatable {
   }
 
   init(sets: [ClipSet], minimumSkip: Double = 1) {
-    let map = TimelineCoverageMap(sets: sets, scale: .recordedClips)
+    let map = TimelineCoverageMap(sets: sets)
     guard let extent = map.clockExtent else {
       self = .empty
       return

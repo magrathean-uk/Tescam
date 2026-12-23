@@ -4,9 +4,10 @@ import CoreMedia
 /// What the preview is asked to show right now. Produced by
 /// `MultiCamPlaybackController` and consumed by the renderer and frame cache.
 ///
-/// `loadEpoch` changes whenever the controller adopts different footage
-/// (`load`, `loadGap`, `stop`), even if the new files have the same paths or
-/// durations as the old ones. `seekGeneration` changes on every seek and load.
+/// `loadEpoch` changes whenever the controller adopts another recording (`load`,
+/// `stop`), even if the new files have the same paths or durations as the old
+/// ones; moving to another clip of the same recording keeps it.
+/// `seekGeneration` changes on every seek and load.
 /// Together with the camera's file URL they identify which decoded frames may
 /// still be shown; anything decoded for another identity is stale.
 nonisolated struct PlaybackSnapshot {
@@ -19,9 +20,11 @@ nonisolated struct PlaybackSnapshot {
   var cameraFrameRates: [Camera: Double] = [:]
   /// Cameras whose clip failed to probe; their cells stay black with a label.
   var unreadableCameras: Set<Camera> = []
+  /// Files of the clip that follows, only while playback is about to reach it.
+  var upcomingFiles: [Camera: URL] = [:]
 }
 
-/// Identity of one decoded preview frame: the footage that was loaded, the
+/// Identity of one decoded preview frame: the recording that was loaded, the
 /// file, and the sample of that file. Two frames with equal keys are
 /// interchangeable; frames with different keys never are.
 nonisolated struct PreviewFrameKey: Hashable {
@@ -180,6 +183,14 @@ nonisolated private final class OwnerBox: @unchecked Sendable {
 /// Where a cell's state label goes: centred in the camera's fixed cell, at its
 /// natural pixel size, shrunk only if the cell is smaller. Pure so layout can be tested.
 nonisolated enum PreviewStateLabelLayout {
+  /// Font size in pixels: a twentieth of the tile's height, 11 to 26 points,
+  /// at `pixelsPerPoint` pixels to the point.
+  static func fontPixels(tileHeight: Double, pixelsPerPoint: Double) -> Int {
+    let density = pixelsPerPoint.isFinite && pixelsPerPoint > 0 ? pixelsPerPoint : 1
+    let points = min(26, max(11, (tileHeight / density * 0.05).rounded()))
+    return Int((points * density).rounded())
+  }
+
   static func rect(tileX: Double, tileY: Double, tileWidth: Double, tileHeight: Double,
                    labelWidth: Double, labelHeight: Double) -> (x: Double, y: Double, width: Double, height: Double) {
     guard tileWidth > 0, tileHeight > 0, labelWidth > 0, labelHeight > 0 else {

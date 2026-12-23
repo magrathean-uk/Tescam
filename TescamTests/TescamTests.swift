@@ -1777,64 +1777,14 @@ struct TescamTests {
     #expect(!gapSegment.matchesLoadedSegment(clipIndex: nil, startSeconds: 181, duration: 15))
   }
 
-  @Test func timelineGapRangesReflectUnrecordedSpansBetweenCoveredClips() async throws {
-    let anchor = Date(timeIntervalSince1970: 1_700_000_000)
-    let sets = [
-      ClipSet(timestamp: "a", date: anchor, duration: 50, files: [:]),
-      ClipSet(timestamp: "b", date: anchor.addingTimeInterval(80), duration: 60, files: [:]),
-      ClipSet(timestamp: "c", date: anchor.addingTimeInterval(170), duration: 30, files: [:])
-    ]
-
-    let gaps = TimelineGapRange.ranges(for: sets)
-
-    #expect(gaps.count == 2)
-    #expect(abs(gaps[0].startSeconds - 50) < 0.001)
-    #expect(abs(gaps[0].endSeconds - 80) < 0.001)
-    #expect(abs(gaps[1].startSeconds - 140) < 0.001)
-    #expect(abs(gaps[1].endSeconds - 170) < 0.001)
-  }
-
-  @Test func timelineGapRangesIgnoreOverlapAndTinyOffsets() async throws {
-    let anchor = Date(timeIntervalSince1970: 1_700_000_000)
-    let sets = [
-      ClipSet(timestamp: "a", date: anchor, duration: 60, files: [:]),
-      ClipSet(timestamp: "b", date: anchor.addingTimeInterval(59), duration: 60, files: [:]),
-      ClipSet(timestamp: "c", date: anchor.addingTimeInterval(120.4), duration: 30, files: [:])
-    ]
-
-    let gaps = TimelineGapRange.ranges(for: sets, minimumDuration: 2)
-
-    #expect(gaps.isEmpty)
-  }
-
-  @Test func timelineCoverageMapReturnsGapSegmentBetweenClips() async throws {
+  @Test func recordedTimelineCoverageSkipsDeadTimeBetweenClips() async throws {
     let anchor = Date(timeIntervalSince1970: 1_700_000_000)
     let coverage = TimelineCoverageMap(sets: [
       ClipSet(timestamp: "a", date: anchor, duration: 50, files: [:]),
       ClipSet(timestamp: "b", date: anchor.addingTimeInterval(80), duration: 60, files: [:])
     ])
 
-    #expect(coverage.activeClipIndex(at: 10) == 0)
-    #expect(coverage.activeClipIndex(at: 60) == nil)
-
-    let gap = coverage.playbackSegment(at: 60)
-    #expect(gap.clipIndex == nil)
-    #expect(abs(gap.startSeconds - 50) < 0.001)
-    #expect(abs(gap.duration - 30) < 0.001)
-  }
-
-  @Test func recordedTimelineCoverageSkipsDeadTimeBetweenClips() async throws {
-    let anchor = Date(timeIntervalSince1970: 1_700_000_000)
-    let coverage = TimelineCoverageMap(
-      sets: [
-        ClipSet(timestamp: "a", date: anchor, duration: 50, files: [:]),
-        ClipSet(timestamp: "b", date: anchor.addingTimeInterval(80), duration: 60, files: [:])
-      ],
-      scale: .recordedClips
-    )
-
     #expect(abs(coverage.totalDuration - 110) < 0.001)
-    #expect(coverage.gapRanges().isEmpty)
     #expect(coverage.activeClipIndex(at: 55) == 1)
     #expect(coverage.date(forGlobalSeconds: 55) == anchor.addingTimeInterval(85))
     #expect(abs(coverage.globalSeconds(for: anchor.addingTimeInterval(70)) - 50) < 0.001)
@@ -1850,8 +1800,8 @@ struct TescamTests {
 
     #expect(coverage.completedClipCount(at: 49.9) == 0)
     #expect(coverage.completedClipCount(at: 50) == 1)
-    #expect(coverage.completedClipCount(at: 139.9) == 1)
-    #expect(coverage.completedClipCount(at: 200) == 3)
+    #expect(coverage.completedClipCount(at: 109.9) == 1)
+    #expect(coverage.completedClipCount(at: 140) == 3)
   }
 
   @Test func timelineCoverageMapPreservesOriginalIndicesForUnsortedSets() async throws {
@@ -1863,8 +1813,8 @@ struct TescamTests {
     let coverage = TimelineCoverageMap(sets: sets)
 
     #expect(coverage.activeClipIndex(at: 5) == 1)
-    #expect(coverage.nearestClipIndex(to: 60) == 1)
-    #expect(coverage.activeClipIndex(at: 125) == 0)
+    #expect(coverage.nearestClipIndex(to: 20) == 1)
+    #expect(coverage.activeClipIndex(at: 35) == 0)
   }
 
   @Test func timelineStoreOwnsCoverageAndTrimSelection() async throws {
@@ -1879,11 +1829,9 @@ struct TescamTests {
     store.setTrimRange(startSeconds: 52, endSeconds: 84, snapToMinute: true)
 
     #expect(abs(store.totalDuration - 110) < 0.001)
-    #expect(store.gapRanges.isEmpty)
     #expect(abs(store.trimStartSeconds - 0) < 0.001)
     #expect(abs(store.trimEndSeconds - 110) < 0.001)
     #expect(store.selectedSetsForExport.map(\.timestamp) == ["a", "b"])
-    #expect(store.currentGapRange(at: 60) == nil)
   }
 
   @Test func exportStoreResolvesNamesAndBuildsRequests() async throws {

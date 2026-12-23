@@ -98,7 +98,6 @@ struct ClockJumpTests {
     store.load(sets: demoSets)
     #expect(store.totalDuration == 30)
     #expect(store.clockCoverage.jumps.count == 2)
-    #expect(store.gapRanges.isEmpty)   // blank track stays off the compressed scale
   }
 
   @Test @MainActor func demoTimelineReportsThroughAppState() {

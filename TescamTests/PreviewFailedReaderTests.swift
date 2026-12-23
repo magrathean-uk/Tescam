@@ -33,7 +33,7 @@ private final class ScriptedDecoder: SequentialDecoding {
   // Never more than the end grace behind, so the frame is always recent enough.
   func isUpToDate(at target: Double) -> Bool { false }
 
-  func reposition(url: URL, at seconds: Double) {
+  func reposition(url: URL, at seconds: Double, maxSize: CGSize) {
     currentURL = url
     failure = nil
     repositions.append(seconds)
