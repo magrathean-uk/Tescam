@@ -18,10 +18,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     launchIfNeeded()
   }
 
+  func applicationDidBecomeActive(_ notification: Notification) {
+    TescamTelemetry.sceneBecameActive()
+  }
+
   fileprivate func launchIfNeeded() {
     guard !didLaunch else { return }
     didLaunch = true
     TescamTelemetry.start()
+    // The app can be active before it has finished launching, and that activation came too early to be counted.
+    if NSApp.isActive { TescamTelemetry.sceneBecameActive() }
     installMainMenu()
 
     let content = ContentView().environmentObject(state)

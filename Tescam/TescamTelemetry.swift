@@ -22,7 +22,8 @@ enum TescamTelemetry {
         #endif
     }
 
-    /// Call when the app comes to the foreground: counts the day's `active` and sends a due batch.
+    /// Call each time the app comes to the foreground, the first time after launch included: counts the day's `active`
+    /// and sends a due batch. Nothing else counts the app as opened.
     @MainActor
     static func sceneBecameActive() {
         Telemetry.shared?.sceneBecameActive()
@@ -30,9 +31,19 @@ enum TescamTelemetry {
 
     // MARK: Usage events (catalogue: stats-collector/catalogue.yaml)
 
+    /// The error type of an export that did not finish.
+    static let exportFailed = "export_failed"
+
     /// One export's settings and result. Never footage, places, times or car details; demo exports do not count.
     @MainActor
     static func recordExport(_ request: ExportRequest, ok: Bool) {
+        Telemetry.event("export", exportData(request, ok: ok))
+        if !ok { Telemetry.count(.error, exportFailed) }
+    }
+
+    /// The values of an `export` event. Each is one short token without a space or a dot: the package drops any other
+    /// without a word.
+    static func exportData(_ request: ExportRequest, ok: Bool) -> [String: UsageValue] {
         var data: [String: UsageValue] = [
             "cameras": .string(String(cameraCount(in: request))),
             "overlay": .bool(request.overlayOptions.telemetryHUD),
@@ -49,8 +60,7 @@ enum TescamTelemetry {
         case ..<900: "5-15m"
         default: ">15m"
         }
-        Telemetry.event("export", data)
-        if !ok { Telemetry.count(.error, "export_failed") }
+        return data
     }
 
     /// Cameras whose picture can appear in the movie: enabled, and recorded in the exported clips.
