@@ -47,12 +47,16 @@ Inspect the resulting fixture changes. Fixture parity, native tests and a succes
 
 ## Native app
 
-Use Xcode on macOS. Both native scripts need `TESCAM_BUILD_ENV` to point at an environment file, and a derived data path in `XCODE_DERIVED_DATA_PATH` or `TESCAM_DERIVED_DATA`, which that file can set. Without them, the plain `xcodebuild` command from [AGENTS.md](../../AGENTS.md) builds and tests the app.
+Use Xcode on macOS. A clean checkout needs no other setup:
 
 ```sh
-script/test_native.sh
-script/build_and_run.sh
+TESCAM_NO_SIGNING=1 script/test_native.sh
+TESCAM_NO_SIGNING=1 script/build_and_run.sh
 ```
+
+`TESCAM_NO_SIGNING=1` turns signing off with the same build settings as the native workflow. Leave it out to sign with the project's team. An unsigned build has no sandbox entitlements, so it does not establish signed-app behaviour.
+
+Both native scripts source `TESCAM_BUILD_ENV` when set, and stop if that file does not exist. Otherwise they source a `build-env.sh` from the maintainers' own locations when one exists. Build output goes to `TESCAM_DERIVED_DATA`, then a folder inside `XCODE_DERIVED_DATA_PATH`, then a folder inside `build/`, which Git ignores.
 
 The test script invokes Xcode once and defaults to `TescamTests`. Supply a selector to run only a test or target. For example, `script/test_native.sh TescamUITests/TescamUITests/testSampleMacEventBrowserNavigates` runs the named Mac interaction test. The run script stops an existing Tescam process, builds the macOS app and launches it.
 
