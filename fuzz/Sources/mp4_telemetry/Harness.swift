@@ -7,8 +7,8 @@
 //     (4 + 1 bytes), so frames * 5 <= input size ("box sizes and counts never trusted beyond the buffer")
 //   - TelemetryTimeline.closest(to:) always returns a member of the timeline, and on a timeline with finite,
 //     sorted timestamps it returns the frame at the minimum distance (checked against a linear scan)
-//   - FUZZ_STRICT=1 (or TESCAM_FUZZ_STRICT=1) adds: timestamps are finite and non-decreasing. Off by default, because a zero
-//     media timescale in mdhd gives infinite or NaN timestamps today (see fuzz/README.md, known findings).
+//   - FUZZ_STRICT=1 (or TESCAM_FUZZ_STRICT=1) adds: timestamps are finite and non-decreasing. Off by default, so
+//     that a campaign on an older parser does not stop at the zero time scale (fuzz/README.md, known findings).
 // Caps: input at most 1 MiB. The parser itself caps the per-clip duration table at 1,000,000 samples, which is the
 // slowest path (about 10-20 ms of appends), so one input stays far below 1 s.
 import Foundation
@@ -65,7 +65,7 @@ public func fuzzOneInput(_ bytes: UnsafePointer<UInt8>?, _ size: Int) -> CInt {
     }
 
     // closest(to:)
-    var probes: [Double] = [0, -1, 1e12, 33.3333]
+    var probes: [Double] = [0, -1, 1e12, 27.7570]
     for frame in frames.prefix(16) { probes.append(frame.timestampMs); probes.append(frame.timestampMs + 16.5) }
     for t in probes {
         guard let hit = timeline.closest(to: t) else {

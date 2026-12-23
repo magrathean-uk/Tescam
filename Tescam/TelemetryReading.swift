@@ -31,8 +31,11 @@ nonisolated enum TelemetrySource {
 nonisolated enum TelemetryStatus: Equatable {
   /// The source is still being read.
   case pending
-  /// There is nothing to show: no source clip, unreadable file or no samples.
+  /// There is nothing to show: no source clip or no samples in it.
   case unavailable
+  /// There is a source clip, but this app cannot read telemetry from it: an
+  /// H.265 video or a damaged file. Whether it holds any is not known.
+  case unreadable
   /// A sample timed by the file, close to the requested instant.
   case current
   /// The sample's time is a nominal guess (the file had no sample timing).
@@ -74,6 +77,10 @@ nonisolated struct TelemetryReading: Equatable {
     TelemetryReading(status: .unavailable, source: source, requestedSeconds: requestedSeconds, sampleSeconds: nil, model: nil)
   }
 
+  static func unreadable(source: TelemetrySource.Choice?, requestedSeconds: Double) -> TelemetryReading {
+    TelemetryReading(status: .unreadable, source: source, requestedSeconds: requestedSeconds, sampleSeconds: nil, model: nil)
+  }
+
   /// `timeline` is nil while loading or when the file could not be parsed;
   /// `isLoading` tells the two apart.
   static func resolve(
@@ -85,9 +92,10 @@ nonisolated struct TelemetryReading: Equatable {
   ) -> TelemetryReading {
     let requested = localSeconds.isFinite ? max(0, localSeconds) : 0
     guard let timeline else {
-      return isLoading
-        ? pending(source: source, requestedSeconds: requested)
-        : unavailable(source: source, requestedSeconds: requested)
+      if isLoading { return pending(source: source, requestedSeconds: requested) }
+      return source == nil
+        ? unavailable(source: source, requestedSeconds: requested)
+        : unreadable(source: source, requestedSeconds: requested)
     }
     guard let frame = timeline.closest(to: requested * 1000.0) else {
       return unavailable(source: source, requestedSeconds: requested)
@@ -116,6 +124,7 @@ nonisolated struct TelemetryReading: Equatable {
     case .current: return nil
     case .pending: return "Telemetry loading"
     case .unavailable: return "No vehicle telemetry"
+    case .unreadable: return "Telemetry could not be read"
     case .estimated: return "Timing estimated"
     case .stale:
       let age = abs(offsetSeconds ?? 0)
@@ -128,10 +137,19 @@ nonisolated struct TelemetryReading: Equatable {
   func speedLabel(unit: TelemetrySpeedUnit) -> String {
     switch status {
     case .pending: return "Loading"
-    case .unavailable: return "No data"
+    case .unavailable, .unreadable: return "No data"
     case .current: return model?.speedText(unit: unit) ?? "No data"
     case .estimated: return (model?.speedText(unit: unit)).map { "\($0) (est.)" } ?? "No data"
     case .stale: return (model?.speedText(unit: unit)).map { "\($0) (stale)" } ?? "No data"
+    }
+  }
+
+  /// Position for a one-line readout: a clip still being read is not one without GPS.
+  var locationLabel: String {
+    switch status {
+    case .pending: return "Loading"
+    case .unavailable, .unreadable: return "No data"
+    case .current, .estimated, .stale: return model?.locationText ?? "No GPS"
     }
   }
 }

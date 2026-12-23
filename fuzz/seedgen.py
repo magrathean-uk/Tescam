@@ -1,16 +1,30 @@
 #!/usr/bin/env python3
-"""Writes the synthetic seed corpus fuzz/seeds/mp4_telemetry/ (no real dashcam footage, no real telemetry).
+"""Writes the synthetic seed corpus and the readings it must give (no real dashcam footage, no real telemetry).
 
 Every file is a tiny MP4 built here from the layout TescamTelemetry reads (see Packages/TescamTelemetry): top-level
 boxes, moov/trak/mdia/{mdhd, minf/stbl/{stsd/avc1/avcC, stts}}, and an mdat that holds 4-byte length-prefixed H.264
 NAL units, where an SEI NAL (type 6) carries the Tesla protobuf after `06 05 <len> 42.. 69`. Values are made up
-(fictional coordinates, a simple speed ramp). Usage: python3 fuzz/seedgen.py [OUTDIR]  (deterministic output).
+(fictional coordinates, a simple speed ramp). The output is deterministic.
+
+    python3 fuzz/seedgen.py
+        replaces fuzz/seeds/mp4_telemetry/, fuzz/regressions/mp4_telemetry/ and fuzz/expected/mp4_telemetry.json
+    python3 fuzz/seedgen.py --seeds DIR | --regressions DIR | --expected FILE
+        writes only what is named
+
+Files with the names of the seeds are replaced. Nothing is ever deleted: a folder that holds anything else, such as a
+corpus that a campaign has grown, is refused before the first file is written.
+
+The expected readings come from the values and durations the clips are built from, not from a parser. A clip whose
+meaning the format leaves open is not in that file.
 """
+import argparse
+import json
 import struct
 import sys
 from pathlib import Path
 
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "seeds" / "mp4_telemetry"
+HERE = Path(__file__).resolve().parent
+NOMINAL_FRAME_MS = 1000 / 36.027
 
 
 # ---------------------------------------------------------------- MP4 boxes
@@ -62,9 +76,12 @@ def stts(entries) -> bytes:
     return box(b"stts", struct.pack(">II", 0, len(entries)) + b"".join(struct.pack(">II", c, d) for c, d in entries))
 
 
-def moov(timescale=30000, entries=((10, 1001),), version=0, avc_inner=None, extra_trak=b"", stts_box=None) -> bytes:
+def moov(timescale=30000, entries=((10, 1001),), version=0, avc_inner=None, extra_trak=b"", stts_box=None,
+         sample_tables=b"", entry_kind=b"avc1") -> bytes:
     inner = avcc() if avc_inner is None else avc_inner
-    stbl = box(b"stbl", stsd(avc1(box(b"avcC", inner))) + (stts(entries) if stts_box is None else stts_box))
+    entry = avc1(box(b"avcC", inner))
+    entry = entry[:4] + entry_kind + entry[8:]
+    stbl = box(b"stbl", stsd(entry) + (stts(entries) if stts_box is None else stts_box) + sample_tables)
     minf = box(b"minf", box(b"vmhd", b"\x00\x00\x00\x01" + bytes(8)) + stbl)
     mdia = box(b"mdia", mdhd(timescale, version=version) + minf)
     trak = box(b"trak", box(b"tkhd", bytes(84)) + mdia + extra_trak)
@@ -104,13 +121,18 @@ def f64(x: float) -> int:
     return struct.unpack("<Q", struct.pack("<d", x))[0]
 
 
-def sei_proto(i: int = 0, gear: int = 1, ap: int = 0, **over) -> bytes:
+def sei_values(i: int = 0, gear: int = 1, ap: int = 0, **over) -> dict:
     v = dict(
         version=1, gear=gear, seq=100 + i, speed=8.0 + 0.5 * i, accel=12.5 + i, steer=-1.5 * i,
         left=i % 4 == 1, right=i % 4 == 2, brake=i % 5 == 4, ap=ap,
         lat=12.3456 + 0.00001 * i, lon=45.6789 + 0.00002 * i, head=90.0 + i, ax=0.1 * i, ay=-0.05 * i, az=9.81,
     )
     v.update(over)
+    return v
+
+
+def sei_proto(i: int = 0, **over) -> bytes:
+    v = sei_values(i, **over)
     return (
         pb_varint(1, v["version"]) + pb_varint(2, v["gear"]) + pb_varint(3, v["seq"])
         + pb_f32(4, f32(v["speed"])) + pb_f32(5, f32(v["accel"])) + pb_f32(6, f32(v["steer"]))
@@ -148,9 +170,9 @@ SPS = b"\x67\x42\xc0\x1f\xda\x01"
 PPS = b"\x68\xce\x3c\x80"
 
 
-def mdat_frames(count: int, with_sei: bool = True, **sei_kw) -> bytes:
+def mdat_frames(count: int, with_sei: bool = True, first: int = 0, **sei_kw) -> bytes:
     out = lp(SPS) + lp(PPS)
-    for i in range(count):
+    for i in range(first, first + count):
         if with_sei:
             out += lp(sei_nal(sei_proto(i, **sei_kw)))
         out += lp(IDR if i == 0 else SLICE)
@@ -162,11 +184,70 @@ def mp4(count=10, timescale=30000, entries=None, mdhd_version=0, **kw) -> bytes:
     return FTYP + moov(timescale, entries, mdhd_version) + box(b"mdat", mdat_frames(count, **kw))
 
 
+def sample_tables(sizes, chunk_offsets) -> bytes:
+    """Size, place and chunk of every sample, one sample in each chunk."""
+    return (
+        box(b"stsz", struct.pack(">III", 0, 0, len(sizes)) + b"".join(struct.pack(">I", s) for s in sizes))
+        + box(b"stsc", struct.pack(">IIIII", 0, 1, 1, 1, 1))
+        + box(b"stco", struct.pack(">II", 0, len(chunk_offsets)) + b"".join(struct.pack(">I", o) for o in chunk_offsets))
+    )
+
+
+def mp4_with_sample_tables(count: int) -> bytes:
+    head = FTYP + struct.pack(">I", 0) + b"mdat"
+    media, sizes, offsets = b"", [], []
+    for i in range(count):
+        sample = lp(sei_nal(sei_proto(i))) + lp(IDR if i == 0 else SLICE)
+        offsets.append(len(head) + len(media))
+        sizes.append(len(sample))
+        media += sample
+    return FTYP + box(b"mdat", media) + moov(entries=((count, 1001),), sample_tables=sample_tables(sizes, offsets))
+
+
+# ---------------------------------------------------------------- the readings a clip must give
+COLUMNS = ["t", "est", "version", "gear", "seq", "speed", "accel", "steer", "blinkL", "blinkR", "brake", "ap",
+           "lat", "lon", "head", "ax", "ay", "az"]
+EMPTY = dict(version=0, gear=0, seq=0, speed=0.0, accel=0.0, steer=0.0, left=0, right=0, brake=0, ap=0,
+             lat=0.0, lon=0.0, head=0.0, ax=0.0, ay=0.0, az=0.0)
+
+
+def reading(t: float, estimated: bool, v: dict) -> list:
+    """Milliseconds, then every other column as mp4_dump prints it: the raw bits in hex."""
+    bits = [int(estimated), v["version"], v["gear"], v["seq"], f32(v["speed"]), f32(v["accel"]), f32(v["steer"]),
+            int(v["left"]), int(v["right"]), int(v["brake"]), v["ap"], f64(v["lat"]), f64(v["lon"]), f64(v["head"]),
+            f64(v["ax"]), f64(v["ay"]), f64(v["az"])]
+    return [t] + [format(b, "x") for b in bits]
+
+
+def timed(count: int, entries=None, timescale: int = 30000, **sei_kw) -> list:
+    """Readings of `count` pictures whose durations are `entries`; a picture without an entry is an estimate."""
+    entries = ((count, 1001),) if entries is None else entries
+    durations = []
+    for repeat, delta in entries:
+        durations += [delta / timescale * 1000] * min(repeat, count - len(durations))
+    out, t = [], 0.0
+    for i in range(count):
+        out.append(reading(t, i >= len(durations), sei_values(i, **sei_kw)))
+        t += durations[i] if i < len(durations) else NOMINAL_FRAME_MS
+    return out
+
+
+def untimed(count: int, **sei_kw) -> list:
+    return timed(count, entries=(), **sei_kw)
+
+
+def only(**fields) -> list:
+    """One untimed reading in which every field that is not named was left out."""
+    return [reading(0.0, True, {**EMPTY, **fields})]
+
+
 # ---------------------------------------------------------------- the seed set
 seeds: dict[str, bytes] = {}
-# Inputs that crash the product today (fuzz/README.md, Known findings). Kept out of the seed corpus so an unpatched build
-# does not die while loading it; they become unit-test fixtures when the product is fixed.
+# Inputs that once crashed the product (fuzz/README.md, Known findings). Kept apart from the seeds, so that a build of an
+# older parser does not die while it loads its corpus.
 regressions: dict[str, bytes] = {}
+# Name of a seed or regression: its readings, or None for a file that must be refused.
+expected: dict = {}
 
 # Plain well-formed clips.
 seeds["timed-10-frames"] = mp4(10)
@@ -174,13 +255,29 @@ seeds["timed-1-frame"] = mp4(1)
 seeds["timed-30-frames"] = mp4(30, entries=((30, 1001),))
 seeds["timed-mdhd-v1"] = mp4(8, mdhd_version=1)
 seeds["timed-two-stts-entries"] = mp4(12, entries=((4, 1001), (8, 2002)))
-seeds["timed-stts-short"] = mp4(10, entries=((3, 1001),))  # fewer durations than frames: 33.333 ms fallback
+seeds["timed-stts-short"] = mp4(10, entries=((3, 1001),))  # fewer durations than frames: the rest is estimated
 seeds["timed-no-sei"] = mp4(6, with_sei=False)
 seeds["timed-moov-after-mdat"] = FTYP + box(b"mdat", mdat_frames(5)) + moov()
 seeds["timed-free-before-moov"] = FTYP + box(b"free", bytes(40)) + moov() + box(b"mdat", mdat_frames(4))
 seeds["timed-mdat-size-zero"] = FTYP + moov() + rest_box(b"mdat", mdat_frames(4))
 seeds["timed-mdat-64bit-size"] = FTYP + moov() + big_box(b"mdat", mdat_frames(4))
 seeds["timed-no-ftyp"] = moov() + box(b"mdat", mdat_frames(3))
+seeds["timed-sample-tables"] = mp4_with_sample_tables(6)
+seeds["timed-fragments"] = FTYP + moov(entries=()) + box(b"mdat", mdat_frames(2)) + box(b"mdat", mdat_frames(2, first=2))
+expected["timed-10-frames"] = timed(10)
+expected["timed-1-frame"] = timed(1)
+expected["timed-30-frames"] = timed(30)
+expected["timed-mdhd-v1"] = timed(8)
+expected["timed-two-stts-entries"] = timed(12, ((4, 1001), (8, 2002)))
+expected["timed-stts-short"] = timed(10, ((3, 1001),))
+expected["timed-no-sei"] = []
+expected["timed-moov-after-mdat"] = timed(5)
+expected["timed-free-before-moov"] = timed(4)
+expected["timed-mdat-size-zero"] = timed(4)
+expected["timed-mdat-64bit-size"] = timed(4)
+expected["timed-no-ftyp"] = timed(3)
+expected["timed-sample-tables"] = timed(6)
+expected["timed-fragments"] = untimed(4)
 
 # Untimed: mdat only (the sei_only fixture shape) and moov without a usable video config.
 seeds["untimed-1-sei"] = box(b"mdat", lp(sei_nal(sei_proto(0))))
@@ -188,20 +285,33 @@ seeds["untimed-5-sei"] = box(b"mdat", b"".join(lp(sei_nal(sei_proto(i))) for i i
 seeds["untimed-with-slices"] = box(b"mdat", mdat_frames(4))
 seeds["untimed-moov-without-avc1"] = FTYP + box(b"moov", box(b"trak", box(b"mdia", mdhd(30000)))) + box(b"mdat", mdat_frames(3))
 seeds["untimed-empty-moov"] = FTYP + box(b"moov") + box(b"mdat", mdat_frames(3))
+expected["untimed-1-sei"] = untimed(1)
+expected["untimed-5-sei"] = untimed(5)
+expected["untimed-with-slices"] = untimed(4)
+expected["untimed-moov-without-avc1"] = untimed(3)
+expected["untimed-empty-moov"] = untimed(3)
+
+# H.265 units are built differently, so the clip is refused rather than reported as one without readings.
+seeds["video-h265"] = FTYP + moov(entry_kind=b"hvc1") + box(b"mdat", mdat_frames(3))
+expected["video-h265"] = None
 
 # Telemetry values at the edges.
-seeds["sei-gear-park"] = mp4(3, gear=0)
-seeds["sei-gear-reverse-neutral"] = mp4(3, gear=2)
-seeds["sei-gear-unknown-7"] = mp4(3, gear=7)
-seeds["sei-autopilot-selfdriving"] = mp4(3, ap=1)
-seeds["sei-autopilot-autosteer"] = mp4(3, ap=2)
-seeds["sei-autopilot-tacc"] = mp4(3, ap=3)
-seeds["sei-autopilot-unknown-9"] = mp4(3, ap=9)
-seeds["sei-floats-nan-inf"] = mp4(2, speed=float("nan"), accel=float("inf"), steer=float("-inf"), lat=float("nan"))
-seeds["sei-floats-denormal"] = mp4(2, speed=1e-45, lat=5e-324, lon=-5e-324)
-seeds["sei-floats-huge"] = mp4(2, speed=3.4e38, lat=1.7e308, lon=-1.7e308, head=1e300)
-seeds["sei-seq-max"] = mp4(2, seq=(1 << 64) - 1)
-seeds["sei-version-max"] = mp4(2, version=(1 << 32) - 1)
+for name, count, values in (
+    ("sei-gear-park", 3, dict(gear=0)),
+    ("sei-gear-reverse-neutral", 3, dict(gear=2)),
+    ("sei-gear-unknown-7", 3, dict(gear=7)),
+    ("sei-autopilot-selfdriving", 3, dict(ap=1)),
+    ("sei-autopilot-autosteer", 3, dict(ap=2)),
+    ("sei-autopilot-tacc", 3, dict(ap=3)),
+    ("sei-autopilot-unknown-9", 3, dict(ap=9)),
+    ("sei-floats-nan-inf", 2, dict(speed=float("nan"), accel=float("inf"), steer=float("-inf"), lat=float("nan"))),
+    ("sei-floats-denormal", 2, dict(speed=1e-45, lat=5e-324, lon=-5e-324)),
+    ("sei-floats-huge", 2, dict(speed=3.4e38, lat=1.7e308, lon=-1.7e308, head=1e300)),
+    ("sei-seq-max", 2, dict(seq=(1 << 64) - 1)),
+    ("sei-version-max", 2, dict(version=(1 << 32) - 1)),
+):
+    seeds[name] = mp4(count, **values)
+    expected[name] = timed(count, **values)
 
 # SEI payload shapes: emulation prevention bytes, unknown fields, partial messages, bad varints.
 zero_run = sei_proto(0, seq=0) + pb_varint(20, 0) + pb_varint(21, 0)
@@ -227,6 +337,21 @@ seeds["sei-long-0x42-run"] = box(b"mdat", lp(sei_nal(sei_proto(0), pad=40)))
 seeds["sei-no-0x42"] = box(b"mdat", lp(b"\x06\x05\x10\x69" + sei_proto(0) + b"\x80"))
 seeds["sei-wrong-marker"] = box(b"mdat", lp(b"\x06\x05\x10\x42\x70" + sei_proto(0) + b"\x80"))
 seeds["sei-no-trailer"] = box(b"mdat", lp(sei_nal(sei_proto(0)))[:-1])
+# Gear (field 2) as three bytes instead of a number: skipped like an unknown field.
+seeds["sei-known-field-wrong-type"] = box(b"mdat", lp(sei_nal(varint((2 << 3) | 2) + b"\x03\x18\x07\x18" + pb_f32(4, f32(20.0)))))
+expected["sei-emulation-bytes"] = timed(1, seq=0)
+for name in ("varint", "fixed32", "fixed64", "bytes"):
+    expected[f"sei-unknown-{name}-field"] = untimed(1)
+expected["sei-varint-10-bytes"] = only(version=(1 << 32) - 1)
+expected["sei-only-speed"] = expected["sei-known-field-wrong-type"] = only(speed=20.0)
+expected["sei-empty-payload"] = only()
+expected["sei-long-0x42-run"] = untimed(1)
+for name in ("unknown-wire-type-3", "bytes-field-too-long", "varint-11-bytes", "varint-truncated", "no-0x42",
+             "wrong-marker", "no-trailer"):
+    expected[f"sei-{name}"] = []
+expected["sei-gear-varint-2pow63"] = only(gear=1 << 63)
+expected["sei-autopilot-varint-max"] = only(ap=(1 << 64) - 1)
+expected["sei-skip-bytes-len-2pow63"] = expected["sei-skip-bytes-len-intmax"] = []
 
 # Broken structure: truncations and lying sizes.
 good = mp4(6)
@@ -252,16 +377,66 @@ seeds["bad-no-mdat"] = FTYP + moov()
 seeds["bad-garbage-4-bytes"] = b"\x00\x01\x02\x03"
 seeds["bad-empty-mdat"] = FTYP + moov() + box(b"mdat")
 seeds["bad-nested-big-box"] = FTYP + box(b"moov", big_box(b"trak", box(b"mdia", mdhd(30000)))) + box(b"mdat", mdat_frames(2))
+expected["bad-box-size-64bit-overflow"] = expected["bad-no-mdat"] = expected["bad-garbage-4-bytes"] = expected["bad-truncated-in-moov"] = None
+expected["bad-empty-mdat"] = []
+expected["bad-stts-count-huge"] = timed(4)
+expected["bad-stts-entries-huge"] = timed(4, ((1, 1001),))
+expected["bad-stts-delta-huge"] = timed(5, ((5, 0xFFFFFFFF),))
+expected["bad-timescale-zero"] = untimed(5)
+expected["bad-timescale-one"] = timed(5, ((5, 0xFFFFFFFF),), timescale=1)
 
 # Bigger: many frames, to give the mutator long NAL runs and a long stts table.
-seeds["timed-300-frames"] = mp4(300, entries=tuple((1, 1001 + (i % 3)) for i in range(300)))
+per_frame = tuple((1, 1001 + (i % 3)) for i in range(300))
+seeds["timed-300-frames"] = mp4(300, entries=per_frame)
+expected["timed-300-frames"] = timed(300, per_frame)
 
-REG = OUT.parent.parent / "regressions" / OUT.name
-for directory, group in ((OUT, seeds), (REG, regressions)):
-    directory.mkdir(parents=True, exist_ok=True)
-    for old in directory.glob("*"):
-        old.unlink()
-    for name, data in group.items():
-        assert len(data) < 64 * 1024, name
-        (directory / name).write_bytes(data)
-    print(f"wrote {len(group)} files to {directory} ({sum(len(d) for d in group.values())} bytes)")
+
+def refusal(directory: Path, names) -> str:
+    """Why `directory` must not be written to, or an empty string."""
+    if not directory.exists():
+        return ""
+    if not directory.is_dir():
+        return f"{directory} is not a folder"
+    other = sorted(p.name for p in directory.iterdir() if p.name not in names or not p.is_file())
+    if not other:
+        return ""
+    return f"{directory} holds {len(other)} other file(s) or folder(s), such as {other[0]}: choose a new folder"
+
+
+def expected_text() -> str:
+    rows = ",\n".join(f"  {json.dumps(name)}: {json.dumps(expected[name], separators=(',', ':'))}" for name in sorted(expected))
+    return f'{{"columns": {json.dumps(COLUMNS)},\n "clips": {{\n{rows}\n}}}}\n'
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Writes the synthetic seed clips and the readings they must give.")
+    ap.add_argument("--seeds", type=Path, metavar="DIR", help="write the seeds to this new or generated folder")
+    ap.add_argument("--regressions", type=Path, metavar="DIR", help="write the inputs that once crashed the parser")
+    ap.add_argument("--expected", type=Path, metavar="FILE", help="write the expected readings; an existing file is replaced")
+    args = ap.parse_args(argv)
+    if not (args.seeds or args.regressions or args.expected):
+        args.seeds = HERE / "seeds" / "mp4_telemetry"
+        args.regressions = HERE / "regressions" / "mp4_telemetry"
+        args.expected = HERE / "expected" / "mp4_telemetry.json"
+
+    groups = [(directory, group) for directory, group in ((args.seeds, seeds), (args.regressions, regressions)) if directory]
+    for directory, group in groups:
+        reason = refusal(directory, group)
+        if reason:
+            print(f"seedgen: {reason}. Nothing was written.", file=sys.stderr)
+            return 2
+    for directory, group in groups:
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, data in group.items():
+            assert len(data) < 64 * 1024, name
+            (directory / name).write_bytes(data)
+        print(f"wrote {len(group)} files to {directory} ({sum(len(d) for d in group.values())} bytes)")
+    if args.expected:
+        args.expected.parent.mkdir(parents=True, exist_ok=True)
+        args.expected.write_text(expected_text(), encoding="utf-8")
+        print(f"wrote the expected readings of {len(expected)} clips to {args.expected}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

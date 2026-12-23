@@ -1022,6 +1022,31 @@ nonisolated enum TelemetrySpeedUnit: String, Codable, CaseIterable, Identifiable
       return speedKmh * 0.621371
     }
   }
+
+  /// The unit of the road signs where the device is set to live.
+  static func regional(_ locale: Locale = .current) -> TelemetrySpeedUnit {
+    let system = locale.measurementSystem
+    return system == .uk || system == .us ? .milesPerHour : .kilometersPerHour
+  }
+}
+
+/// The panel choices people made last. Nothing is stored until they choose.
+nonisolated enum TelemetryPanelDefaults {
+  private static let modeKey = "tescam.telemetryPanelMode"
+  private static let unitKey = "tescam.telemetrySpeedUnit"
+
+  static func mode(in defaults: UserDefaults = .standard) -> ExportTelemetryHUDMode {
+    defaults.string(forKey: modeKey).flatMap(ExportTelemetryHUDMode.init(rawValue:)) ?? .detailed
+  }
+
+  static func speedUnit(in defaults: UserDefaults = .standard, locale: Locale = .current) -> TelemetrySpeedUnit {
+    defaults.string(forKey: unitKey).flatMap(TelemetrySpeedUnit.init(rawValue:)) ?? .regional(locale)
+  }
+
+  static func store(_ options: ExportOverlayOptions, replacing old: ExportOverlayOptions, in defaults: UserDefaults = .standard) {
+    if options.telemetryHUDMode != old.telemetryHUDMode { defaults.set(options.telemetryHUDMode.rawValue, forKey: modeKey) }
+    if options.speedUnit != old.speedUnit { defaults.set(options.speedUnit.rawValue, forKey: unitKey) }
+  }
 }
 
 nonisolated struct ExportOverlayOptions: Codable, Equatable, Hashable {
@@ -1203,7 +1228,7 @@ struct TelemetryEventMarker: Equatable, Hashable, Identifiable {
         (sei.linearAccelX * sei.linearAccelX)
         + (sei.linearAccelY * sei.linearAccelY)
         + (sei.linearAccelZ * sei.linearAccelZ)
-      )
+      ) / TelemetryDisplayModel.standardGravity
       if g >= 0.7 {
         append(second: seconds, kind: .gForce, intensity: min(1, g / 2.0))
       }
@@ -1290,13 +1315,18 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
   let brakeApplied: Bool
   let blinkerLeft: Bool
   let blinkerRight: Bool
+  /// Missing without a usable position: a heading the file left out reads as 0, which is north.
   let headingDeg: Double?
   let coordinate: TelemetryCoordinate?
+  /// Acceleration in g. The file stores metres per second squared.
   let accelX: Double?
   let accelY: Double?
   let accelZ: Double?
 
   private static func finite(_ value: Double) -> Double? { value.isFinite ? value : nil }
+
+  /// Metres per second squared in one g.
+  static let standardGravity = 9.80665
 
   /// Placeholder for an unreadable value in text.
   static let missingValueText = "--"
@@ -1310,22 +1340,24 @@ nonisolated struct TelemetryDisplayModel: Equatable, Hashable {
     case .drive: gear = "D"
     case .reverse: gear = "R"
     case .neutral: gear = "N"
+    case .unknown: gear = "Unknown"
     }
     switch sei.autopilotState {
     case .none: autopilot = "Off"
     case .selfDriving: autopilot = "Self-driving"
     case .autosteer: autopilot = "Steering"
     case .tacc: autopilot = "Cruise"
+    case .unknown: autopilot = "Unknown"
     }
     brakeApplied = sei.brakeApplied
     blinkerLeft = sei.blinkerLeft
     blinkerRight = sei.blinkerRight
-    headingDeg = Self.finite(sei.headingDeg)
     let coordinate = TelemetryCoordinate(latitude: sei.latitudeDeg, longitude: sei.longitudeDeg)
     self.coordinate = coordinate.isUsable ? coordinate : nil
-    accelX = Self.finite(sei.linearAccelX)
-    accelY = Self.finite(sei.linearAccelY)
-    accelZ = Self.finite(sei.linearAccelZ)
+    headingDeg = coordinate.isUsable ? Self.finite(sei.headingDeg) : nil
+    accelX = Self.finite(sei.linearAccelX / Self.standardGravity)
+    accelY = Self.finite(sei.linearAccelY / Self.standardGravity)
+    accelZ = Self.finite(sei.linearAccelZ / Self.standardGravity)
   }
 
   var speedText: String {
@@ -1413,16 +1445,6 @@ struct TescamEventSummary: Identifiable, Hashable {
       .replacingOccurrences(of: "_", with: " ")
       .capitalized
   }
-}
-
-/// Whether the loaded clip carries usable per-frame telemetry. Drives an
-/// explicit "no telemetry" UI state instead of a silently empty map/HUD.
-/// Telemetry presence is per-clip, not per-car: on a typical HW3 dump the
-/// SavedClips carry it (all cameras) while SentryClips/RecentClips do not.
-enum TelemetryAvailability {
-  case unknown      // nothing loaded yet
-  case available    // usable route/telemetry present
-  case unavailable  // clip loaded but carries no telemetry
 }
 
 enum TescamEventSortMode: String, CaseIterable, Identifiable {

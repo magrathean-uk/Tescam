@@ -241,7 +241,7 @@ struct EvidenceFilesTests {
     #expect(lines[0] == "timestamp_utc,speed_kmh,autopilot_state,accelerator_pedal_percent,brake_applied,steering_angle_deg,heading_deg,latitude,longitude,timestamp_local,time_estimated")
     // "." decimals regardless of locale; no position means empty cells, not 0.
     #expect(lines[1] == "2026-04-08T12:10:00.500Z,36.00,autosteer,12.5,1,-3.3,271.5,51.5074000,-0.1278000,2026-04-08T13:10:00.500+01:00,0")
-    #expect(lines[2] == "2026-04-08T12:10:01.000Z,0.00,none,0.0,0,0.0,0.0,,,2026-04-08T13:10:01.000+01:00,1")
+    #expect(lines[2] == "2026-04-08T12:10:01.000Z,0.00,none,0.0,0,0.0,,,,2026-04-08T13:10:01.000+01:00,1")
     #expect(lines.count == 4)
     #expect(EvidenceCSV.escape("say \"hi\", ok") == "\"say \"\"hi\"\", ok\"")
     #expect(EvidenceCSV.escape("plain") == "plain")
@@ -317,6 +317,36 @@ struct EvidenceFilesTests {
 
     #expect(try run(clip: withoutTelemetry, name: "plain.mp4").map(\.lastPathComponent) == ["plain.mp4.manifest.json"])
     #expect(try run(clip: withTelemetry, name: "private.mp4", privacy: true).map(\.lastPathComponent) == ["private.mp4.manifest.json"])
+  }
+
+  /// 200 untimed readings are 5.5 seconds at the nominal rate, and the clip is taken as 5 seconds long.
+  @Test func readingsAfterTheEndOfTheClipAreCounted() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let unit = makeMp4WithTeslaSei(metadata: SeiMetadata()).dropFirst(8)
+    let payload = Data(repeatElement(unit, count: 200).joined())
+    let header = withUnsafeBytes(of: UInt32(8 + payload.count).bigEndian) { Data($0) }
+    let clip = root.url.appendingPathComponent("cut-front.mp4")
+    try (header + Data("mdat".utf8) + payload).write(to: clip)
+    let damaged = root.url.appendingPathComponent("damaged-front.mp4")
+    try Data("not a clip".utf8).write(to: damaged)
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let output = root.url.appendingPathComponent("cut.mp4")
+    try Data("video".utf8).write(to: output)
+    let sets = [
+      ClipSet(timestamp: "a", date: start, duration: 5, files: [.front: clip]),
+      ClipSet(timestamp: "b", date: start.addingTimeInterval(5), duration: 5, files: [.front: damaged])
+    ]
+
+    let written = try writeEvidence(
+      evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, seconds: 10),
+      used: [(clip, .front, start)]
+    )
+
+    let telemetry = try #require(try json(try #require(written.last))["telemetry"] as? [String: Any])
+    #expect(telemetry["samples"] as? Int == 181)
+    #expect(telemetry["samples_after_clip_end"] as? Int == 19)
+    #expect(telemetry["unreadable_clips"] as? Int == 1)
   }
 
   @Test func companionsKeepTheVideoNameAndAFailedRunLeavesEarlierFilesIntact() throws {

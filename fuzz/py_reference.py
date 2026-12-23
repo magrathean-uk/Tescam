@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
-"""Independent Python reading of the Tesla dashcam MP4 telemetry layout, for fuzz/differential.py.
+"""A second reading of the dashcam MP4 telemetry layout, for fuzz/differential.py.
 
-Why this exists: tescam.py and tescam_cli have no MP4 or SEI parser (the CLI never inspects SEI telemetry), so there
-is nothing in the Python product to replay a Swift corpus through. This file is the stand-in: it reads the same
-format from the format's own description (ISO BMFF boxes, H.264 length-prefixed NAL units, the Tesla SEI protobuf
-with emulation-prevention bytes, `stts` sample durations) using Python integers, which cannot overflow or trap.
-It is NOT the product and not authoritative; a disagreement with Swift is a lead to read, in either side.
+What it is for: finding crashes and slips in arithmetic. tescam.py and tescam_cli have no MP4 or SEI parser, so there is
+nothing in the Python product to replay a corpus through. This file reads the same format with Python integers, which
+cannot overflow or trap: a Swift crash on an input that it accepts shows up in the differential as `swift-crash`.
 
-Python ints never wrap, so where Swift traps on overflow this reader just carries on: a Swift crash on an input the
-reference accepts shows up in the differential as `swift-crash`.
+What it is not: independent evidence that a value is right. It was written by the same author and shares these choices
+with the Swift parser: the SEI payload type and length are not checked, the message is found by its 0x42 run and 0x69
+marker, and pictures without a duration are spaced at the nominal rate. Values and times are checked against
+fuzz/expected/mp4_telemetry.json instead, which holds what the seeds were built from.
+
+One thing it does differently on purpose: where a clip has the tables for the size and place of its samples, it reads the
+samples through them. The Swift parser walks the media data unit by unit and counts pictures, so the two disagree on a
+clip where that shortcut fails.
 
 parse(data) returns a list of frame dicts (same keys and hex encoding as mp4_dump prints) or None for "rejected".
 """
-import math
 import struct
 
 MAX_DURATION_SAMPLES = 1_000_000
 INT64_MAX = (1 << 63) - 1
-DEFAULT_FRAME_MS = 33.333
+DEFAULT_FRAME_MS = 1000 / 36.027
+MAX_BOXES = 100_000
+MAX_TELEMETRY_UNIT = 64 * 1024
 
 
 class Reject(Exception):
@@ -53,36 +58,75 @@ def read_box_header(data: bytes, off: int, parent_end: int):
     return kind, off + header, end
 
 
-def find_box(data: bytes, start: int, end: int, name: bytes):
+def find_boxes(data: bytes, start: int, end: int, name: bytes, limit: int = None):
+    """Boxes of one name. Those before a damaged box still count; a damaged box before the first one is an error."""
     if start < 0 or end < start or end > len(data):
         raise Reject("bad range")
+    found = []
     off = start
-    while True:
-        header = read_box_header(data, off, end)
+    walked = 0
+    while limit is None or len(found) < limit:
+        try:
+            header = read_box_header(data, off, end)
+        except Reject:
+            if not found:
+                raise
+            break
         if header is None:
-            raise Reject("box not found: " + name.decode())
+            break
+        walked += 1
+        if walked > MAX_BOXES:
+            raise Reject("too many boxes")
         kind, content, box_end = header
         if kind == name:
-            return content, box_end
+            found.append((content, box_end))
         off = box_end
+    return found
 
 
-def ieee_div(a: float, b: float) -> float:
-    if b == 0.0:
-        if a == 0.0 or math.isnan(a):
-            return math.nan
-        return math.inf if a > 0 else -math.inf
-    return a / b
+def find_box(data: bytes, start: int, end: int, name: bytes):
+    found = find_boxes(data, start, end, name, limit=1)
+    if not found:
+        raise Reject("box not found: " + name.decode())
+    return found[0]
 
 
-def get_durations(data: bytes):
-    moov = find_box(data, 0, len(data), b"moov")
-    trak = find_box(data, moov[0], moov[1], b"trak")
-    mdia = find_box(data, trak[0], trak[1], b"mdia")
-    minf = find_box(data, mdia[0], mdia[1], b"minf")
-    stbl = find_box(data, minf[0], minf[1], b"stbl")
-    stsd = find_box(data, stbl[0], stbl[1], b"stsd")
-    avc1 = find_box(data, stsd[0] + 8, stsd[1], b"avc1")
+def has_box(data: bytes, start: int, end: int, name: bytes) -> bool:
+    try:
+        find_box(data, start, end, name)
+        return True
+    except Reject:
+        return False
+
+
+def find_video_track(data: bytes):
+    """(mdia, stbl, avc1) of the first H.264 track, or None. Rejects a file that has only H.265 video."""
+    try:
+        moov = find_box(data, 0, len(data), b"moov")
+        tracks = find_boxes(data, moov[0], moov[1], b"trak")
+    except Reject:
+        return None
+    unsupported = False
+    for trak in tracks:
+        try:
+            mdia = find_box(data, trak[0], trak[1], b"mdia")
+            minf = find_box(data, mdia[0], mdia[1], b"minf")
+            stbl = find_box(data, minf[0], minf[1], b"stbl")
+            stsd = find_box(data, stbl[0], stbl[1], b"stsd")
+        except Reject:
+            continue
+        if stsd[1] - stsd[0] < 8:
+            continue
+        if has_box(data, stsd[0] + 8, stsd[1], b"avc1"):
+            return mdia, stbl, find_box(data, stsd[0] + 8, stsd[1], b"avc1")
+        if any(has_box(data, stsd[0] + 8, stsd[1], kind) for kind in (b"hvc1", b"hev1")):
+            unsupported = True
+    if unsupported:
+        raise Reject("H.265 video")
+    return None
+
+
+def get_durations(data: bytes, mdia, stbl, avc1):
     avcc = find_box(data, avc1[0] + 78, avc1[1], b"avcC")
     o = avcc[0]
     be(data, o + 1, 1)
@@ -93,21 +137,53 @@ def get_durations(data: bytes):
     mdhd = find_box(data, mdia[0], mdia[1], b"mdhd")
     version = be(data, mdhd[0], 1)
     timescale = be(data, mdhd[0] + (20 if version == 1 else 12), 4)
+    if timescale == 0:
+        raise Reject("no time scale")
     stts = find_box(data, stbl[0], stbl[1], b"stts")
-    entry_count = be(data, stts[0] + 4, 4)
+    be(data, stts[0], 8, stts[1])
+    entry_count = min(be(data, stts[0] + 4, 4), (stts[1] - stts[0] - 8) // 8)
     durations = []
-    pos = stts[0] + 8
-    for _ in range(entry_count):
+    for index in range(entry_count):
+        pos = stts[0] + 8 + 8 * index
         count = be(data, pos, 4)
         delta = be(data, pos + 4, 4)
-        ms = ieee_div(float(delta), float(timescale)) * 1000.0
-        if count > 0:
-            allowed = min(count, MAX_DURATION_SAMPLES - len(durations))
-            durations.extend([ms] * max(0, allowed))
-            if len(durations) >= MAX_DURATION_SAMPLES:
-                break
-        pos += 8
+        durations.extend([delta / timescale * 1000.0] * min(count, MAX_DURATION_SAMPLES - len(durations)))
+        if len(durations) >= MAX_DURATION_SAMPLES:
+            break
     return durations
+
+
+def get_samples(data: bytes, stbl):
+    """(offset, end) of every sample from the size, chunk and place tables, or None when a table is missing or wrong."""
+    try:
+        stsz = find_box(data, stbl[0], stbl[1], b"stsz")
+        stsc = find_box(data, stbl[0], stbl[1], b"stsc")
+        wide = has_box(data, stbl[0], stbl[1], b"co64")
+        places = find_box(data, stbl[0], stbl[1], b"co64" if wide else b"stco")
+        width = 8 if wide else 4
+        chunk_count = be(data, places[0] + 4, 4, places[1])
+        chunks = [be(data, places[0] + 8 + width * i, width, places[1]) for i in range(chunk_count)]
+        run_count = be(data, stsc[0] + 4, 4, stsc[1])
+        runs = [(be(data, stsc[0] + 8 + 12 * i, 4, stsc[1]), be(data, stsc[0] + 12 + 12 * i, 4, stsc[1]))
+                for i in range(run_count)]
+        fixed_size = be(data, stsz[0] + 4, 4, stsz[1])
+        sample_count = be(data, stsz[0] + 8, 4, stsz[1])
+        samples = []
+        run = 0
+        for chunk_index, place in enumerate(chunks):
+            while run + 1 < len(runs) and runs[run + 1][0] <= chunk_index + 1:
+                run += 1
+            if not runs or len(samples) >= sample_count:
+                break
+            for _ in range(min(runs[run][1], sample_count - len(samples))):
+                size = fixed_size or be(data, stsz[0] + 12 + 4 * len(samples), 4, stsz[1])
+                if size == 0 or place + size > len(data):
+                    return None
+                samples.append((place, place + size))
+                place += size
+        return samples if samples and len(samples) == sample_count else None
+    except Reject:
+        return None
 
 
 def strip_emulation(payload: bytes) -> bytes:
@@ -139,7 +215,7 @@ def read_varint(buf: bytes, off: int):
 
 
 def decode_proto(buf: bytes):
-    """Tesla SeiMetadata: returns the dict of fields (hex strings) or None when the message is rejected."""
+    """Tesla SeiMetadata: returns the dict of fields as integers or None when the message is rejected."""
     msg = dict(version=0, gear=0, seq=0, speed=0, accel=0, steer=0, blinkL=0, blinkR=0, brake=0, ap=0,
                lat=0, lon=0, head=0, ax=0, ay=0, az=0)
     varint_fields = {1: "version", 2: "gear", 3: "seq", 7: "blinkL", 8: "blinkR", 9: "brake", 10: "ap"}
@@ -152,7 +228,8 @@ def decode_proto(buf: bytes):
             break
         k, off = key
         field, wire = k >> 3, k & 7
-        if field in varint_fields:
+        # A known field in another wire type is skipped like an unknown field.
+        if field in varint_fields and wire == 0:
             r = read_varint(buf, off)
             if r is None:
                 return None
@@ -160,19 +237,15 @@ def decode_proto(buf: bytes):
             name = varint_fields[field]
             if name == "version":
                 v &= 0xFFFFFFFF
-            elif name == "gear":
-                v = v if v <= 3 else 0
-            elif name == "ap":
-                v = v if v <= 3 else 0
             elif name in ("blinkL", "blinkR", "brake"):
                 v = 1 if v != 0 else 0
             msg[name] = v
-        elif field in fixed32_fields:
+        elif field in fixed32_fields and wire == 5:
             if off + 4 > len(buf):
                 return None
             msg[fixed32_fields[field]] = int.from_bytes(buf[off:off + 4], "little")
             off += 4
-        elif field in fixed64_fields:
+        elif field in fixed64_fields and wire == 1:
             if off + 8 > len(buf):
                 return None
             msg[fixed64_fields[field]] = int.from_bytes(buf[off:off + 8], "little")
@@ -205,7 +278,7 @@ def decode_proto(buf: bytes):
 
 
 def decode_sei(nal: bytes):
-    if len(nal) < 4:
+    if len(nal) < 4 or len(nal) > MAX_TELEMETRY_UNIT:
         return None
     i = 3
     while i < len(nal) and nal[i] == 0x42:
@@ -229,48 +302,74 @@ def frame(t: float, estimated: bool, sei: dict) -> dict:
     return out
 
 
-def parse(data: bytes):
-    try:
-        mdat_start, mdat_end = find_box(data, 0, len(data), b"mdat")
-    except Reject:
-        return None
-    try:
-        durations = get_durations(data)
-    except Reject:
-        durations = None
-    frames = []
-    cursor = mdat_start
-    if durations is None:
-        while cursor + 4 <= mdat_end:
-            length = be(data, cursor, 4)
-            cursor += 4
-            if length < 2 or cursor + length > mdat_end:
-                break
-            sei = decode_sei(data[cursor:cursor + length])
-            if sei is not None:
-                frames.append(frame(len(frames) * DEFAULT_FRAME_MS, True, sei))
-            cursor += length
-        return frames
-    pending = None
-    current = 0.0
-    index = 0
-    while cursor + 4 <= mdat_end:
+def units(data: bytes, start: int, end: int):
+    """(type, bytes) of the length-prefixed units, then (None, None) if a length was wrong."""
+    cursor = start
+    while cursor + 4 <= end:
         length = be(data, cursor, 4)
         cursor += 4
-        if length < 1 or cursor + length > mdat_end:
-            break
-        nal_type = data[cursor] & 0x1F
-        nal = data[cursor:cursor + length]
-        if nal_type == 6:
-            pending = decode_sei(nal)
-        elif nal_type in (5, 1):
-            duration = durations[index] if index < len(durations) else DEFAULT_FRAME_MS
-            if pending is not None:
-                frames.append(frame(current, False, pending))
-            current += duration
-            index += 1
-            pending = None
+        if length < 1 or cursor + length > end:
+            yield None, None
+            return
+        yield data[cursor] & 0x1F, data[cursor:cursor + length]
         cursor += length
+
+
+def units_of(data: bytes, ranges):
+    for start, end in ranges:
+        for kind, nal in units(data, start, end):
+            if kind is None:
+                return
+            yield kind, nal
+
+
+def parse(data: bytes):
+    try:
+        media = find_boxes(data, 0, len(data), b"mdat")
+        if not media:
+            return None
+        track = find_video_track(data)
+    except Reject:
+        return None
+    durations = None
+    if track is not None:
+        try:
+            durations = get_durations(data, *track)
+        except Reject:
+            pass
+    frames = []
+    if durations is None:
+        for kind, nal in units_of(data, media):
+            sei = decode_sei(nal) if kind == 6 else None
+            if sei is not None:
+                frames.append(frame(len(frames) * DEFAULT_FRAME_MS, True, sei))
+        return frames
+
+    samples = get_samples(data, track[1])
+    current = 0.0
+    index = 0
+    pending = None
+
+    def picture():
+        nonlocal current, index, pending
+        if pending is not None:
+            frames.append(frame(current, index >= len(durations), pending))
+        current += durations[index] if index < len(durations) else DEFAULT_FRAME_MS
+        index += 1
+        pending = None
+
+    if samples is not None:
+        for sample in samples:
+            for kind, nal in units_of(data, [sample]):
+                if kind == 6:
+                    pending = decode_sei(nal)
+            picture()
+        return frames
+    for kind, nal in units_of(data, media):
+        if kind == 6:
+            pending = decode_sei(nal)
+        elif kind in (5, 1):
+            picture()
     return frames
 
 

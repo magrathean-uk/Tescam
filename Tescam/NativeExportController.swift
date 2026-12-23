@@ -1402,6 +1402,9 @@ final class NativeExportController: ObservableObject {
       }
       appendLog(renderMetrics.summaryLine(frame: renderedFrames, totalFrames: frameCount, renderSeconds: renderDuration))
       appendLog(composer.stats.summary)
+      if let version = composer.stats.unknownTelemetryVersion {
+        appendLog("Warning: the clips hold telemetry version \(version), which is newer than this app knows. New values show as Unknown.\n")
+      }
       for (url, record) in composer.stats.sourceLosses.sorted(by: { $0.key.path < $1.key.path }) {
         appendLog("Warning: \(record.message) (\(url.lastPathComponent))\n")
         appendStructuredLogEvent(
@@ -2574,7 +2577,7 @@ nonisolated private struct FrameImageRequest {
 /// fps inclusive. The export rate is the highest accepted rate, rounded half
 /// up to three decimals; with none accepted it is 36.027 (Tesla nominal).
 nonisolated enum ExportFrameRate {
-  static let defaultFPS = 36.027
+  static let defaultFPS = TelemetryTimeline.nominalFramesPerSecond
   static let minimum = 12.0
   static let maximum = 60.0
 
@@ -3210,6 +3213,8 @@ nonisolated struct ExportRenderStats: Equatable {
   /// Most full-size decoded images held at once by the CPU path.
   var peakRetainedImages = 0
   var peakCachedTelemetrySources = 0
+  /// A telemetry message version newer than this app knows (the first one met).
+  var unknownTelemetryVersion: UInt32?
   var poolWaits = 0
 
   var summary: String {
@@ -3598,6 +3603,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       // routes are dead weight; keep just the source being drawn.
       telemetryCache = [url: timeline]
       routeCache = routeCache.filter { $0.key == url }
+      if stats.unknownTelemetryVersion == nil { stats.unknownTelemetryVersion = timeline.unknownVersion }
       stats.peakCachedTelemetrySources = max(stats.peakCachedTelemetrySources, telemetryCache.count)
       return timeline
     } catch {

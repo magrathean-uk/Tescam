@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Replay job (not a fuzzer): every file of a corpus directory through the Swift parser (mp4_dump) and through the
-independent Python reading in fuzz/py_reference.py. Disagreements are findings in one of the two.
+second reading in fuzz/py_reference.py. Disagreements are findings in one of the two. Agreement shows that neither
+crashed or miscounted, not that a value is right: both were written with the same understanding of the format. For the
+generated seeds the Swift result is also compared with the readings they were built from, which does check values.
 
     python3 -I fuzz/differential.py CORPUS_DIR [--dump $FZ/bin/mp4_dump] [--out DIR] [--chunk 400] [--keep 50]
+                                    [--expected fuzz/expected/mp4_telemetry.json]
 
-Categories (one line each in OUT/disagreements.tsv, exit status 1 if any):
+Exit status: 0 when every file was compared without a finding, 1 for findings, 2 when no file was compared. Files over
+1 MiB are skipped and counted.
+
+Categories (one line each in OUT/disagreements.tsv):
+  wrong-value          Swift does not give the readings that the seed was built from
   swift-crash          mp4_dump died on this file (trap, ASan, hang); the reference result is recorded alongside
   accept-mismatch      one side rejects the file, the other extracts telemetry
   frames-differ        both extract, but frame count or a field differs (first difference named)
@@ -13,6 +20,7 @@ The first disagreeing files (up to --keep) are copied to OUT/files/ so they can 
 """
 import argparse
 import json
+import hashlib
 import math
 import os
 import shutil
@@ -50,6 +58,36 @@ def compare(swift_frames, ref_frames):
     return None
 
 
+def load_expected(path: Path):
+    """SHA-256 of each generated clip: its expected readings. By content, so that a renamed mutation does not match."""
+    if not path.is_file():
+        return {}
+    import seedgen
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    result = {}
+    for name, frames in stored["clips"].items():
+        data = seedgen.seeds.get(name, seedgen.regressions.get(name))
+        result[hashlib.sha256(data).hexdigest()] = (stored["columns"], frames)
+    return result
+
+
+def compare_expected(swift_frames, columns, rows):
+    if swift_frames is None or rows is None:
+        return None if swift_frames is None and rows is None else "one side refuses the clip"
+    if len(swift_frames) != len(rows):
+        return f"frame count swift={len(swift_frames)} expected={len(rows)}"
+    for i, (s, row) in enumerate(zip(swift_frames, rows)):
+        for key, value in zip(columns, row):
+            if key == "t":
+                time = struct.unpack(">d", int(s["t"], 16).to_bytes(8, "big"))[0]
+                if not math.isclose(time, value, rel_tol=1e-9, abs_tol=1e-6):
+                    return f"frame {i} t swift={time} expected={value}"
+            elif s.get(key) != value:
+                return f"frame {i} {key} swift={s.get(key)} expected={value}"
+    return None
+
+
 def run_chunk(dump: str, files):
     """Returns (results {path: frames|None}, crashed_path|None, detail)."""
     with tempfile.NamedTemporaryFile("w", suffix=".list", delete=False) as handle:
@@ -82,18 +120,26 @@ def run_chunk(dump: str, files):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("corpus")
-    ap.add_argument("--dump", default=os.environ.get("FZ", "/work/fuzz-tescam") + "/bin/mp4_dump")
+    ap.add_argument("--dump", default=os.environ.get("FZ", str(Path.home() / ".cache" / "tescam-fuzz")) + "/bin/mp4_dump")
     ap.add_argument("--out", default="differential-out")
     ap.add_argument("--chunk", type=int, default=400)
     ap.add_argument("--keep", type=int, default=50)
+    ap.add_argument("--expected", type=Path, default=Path(__file__).resolve().parent / "expected" / "mp4_telemetry.json")
     args = ap.parse_args()
 
-    files = sorted(p for p in Path(args.corpus).rglob("*") if p.is_file() and p.stat().st_size <= MAX_FILE)
+    found = sorted(p for p in Path(args.corpus).rglob("*") if p.is_file())
+    files = [p for p in found if p.stat().st_size <= MAX_FILE]
+    skipped = len(found) - len(files)
+    if not files:
+        print(f"differential: nothing to compare in {args.corpus} ({skipped} file(s) over {MAX_FILE} bytes skipped)",
+              file=sys.stderr)
+        return 2
+    expected = load_expected(args.expected)
     out = Path(args.out)
     (out / "files").mkdir(parents=True, exist_ok=True)
     rows = []
-    counts = {"files": len(files), "agree": 0, "swift-crash": 0, "accept-mismatch": 0, "frames-differ": 0,
-              "both-reject": 0, "with-frames": 0}
+    counts = {"files": len(files), "skipped-too-large": skipped, "agree": 0, "swift-crash": 0, "accept-mismatch": 0,
+              "frames-differ": 0, "wrong-value": 0, "both-reject": 0, "with-frames": 0, "not-compared": 0}
     kept = 0
 
     def note(path, category, detail):
@@ -118,9 +164,16 @@ def main() -> int:
         for path in chunk:
             key = str(path)
             if key not in results:
+                counts["not-compared"] += 1
                 continue
             swift = results[key]
-            ref = py_reference.parse(Path(path).read_bytes())
+            data = Path(path).read_bytes()
+            built_from = expected.get(hashlib.sha256(data).hexdigest())
+            if built_from:
+                diff = compare_expected(swift, *built_from)
+                if diff:
+                    note(path, "wrong-value", diff)
+            ref = py_reference.parse(data)
             if swift is None and ref is None:
                 counts["both-reject"] += 1
             elif (swift is None) != (ref is None):
@@ -140,6 +193,9 @@ def main() -> int:
     print(json.dumps(counts))
     for row in rows[:20]:
         print("  " + "\t".join(row))
+    if counts["not-compared"]:
+        print(f"differential: {args.dump} gave no result for {counts['not-compared']} file(s)", file=sys.stderr)
+        return 1 if rows else 2
     return 1 if rows else 0
 
 
