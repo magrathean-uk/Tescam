@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tescam_cli.cli import resolve_event_window
+from tescam_cli.cli import EventWindow, resolve_event_window
 from tescam_cli.events import scan_events
 from tescam_cli.ffmpeg_tools import ToolResolutionError, choose_encoder
 
@@ -105,9 +105,10 @@ class ScanEventsTests(unittest.TestCase):
                 {"timestamp": "2026-04-18T14:08:30", "reason": "x"},
             )
             events = scan_events(root)
-            start, end = resolve_event_window(events, 1, pre_seconds=30.0, post_seconds=20.0)
-            self.assertEqual(start, datetime(2026, 4, 18, 14, 8, 0))
-            self.assertEqual(end, datetime(2026, 4, 18, 14, 8, 50))
+            self.assertEqual(
+                resolve_event_window(events, 1, pre_seconds=30.0, post_seconds=20.0),
+                EventWindow(datetime(2026, 4, 18, 14, 8, 30), timedelta(seconds=30), timedelta(seconds=20)),
+            )
 
     def test_resolve_event_window_rejects_out_of_range(self):
         with TemporaryDirectory() as temp_dir:

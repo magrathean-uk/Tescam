@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Collection, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .composer import CoverageGap
-from .clip_clock import WALL_CLOCK, ClipClock
+from .clip_clock import WALL_CLOCK, ClipClock, Stretch
 from .frame_rate import DEFAULT_EXPORT_FPS, ResolvedFrameRate
 from .layouts import MAX_CANVAS_SIDE
 from .models import Camera, EncoderPlan, LayoutSpec, ScanResult, SelectedSet
@@ -80,19 +80,29 @@ def _spans(selected_sets: Iterable[SelectedSet]) -> List[Tuple[datetime, datetim
     )
 
 
-def clock_gaps(selected_sets: Iterable[SelectedSet], tolerance: float = GAP_TOLERANCE_SECONDS) -> List[ClockGap]:
+def clock_gaps(
+    selected_sets: Iterable[SelectedSet],
+    tolerance: float = GAP_TOLERANCE_SECONDS,
+    windows: Optional[Sequence[Stretch]] = None,
+) -> List[ClockGap]:
     """Stretches of real time inside the selection that no clip set covers.
 
     The movie plays parts back to back, so these stretches are absent from it.
+    ``windows`` is the range that was asked for; time between two of them is no gap.
     """
     selected_sets = list(selected_sets)
     clock = _clock(selected_sets)
     gaps: List[ClockGap] = []
-    covered_until: Optional[datetime] = None
-    for start, end in _spans(selected_sets):
-        if covered_until is not None and (start - covered_until).total_seconds() > tolerance:
-            gaps.append(ClockGap(clock.wall(covered_until), clock.wall(start), clock))
-        covered_until = end if covered_until is None else max(covered_until, end)
+    spans = _spans(selected_sets)
+    if not spans:
+        return gaps
+    first, last = spans[0][0], max(end for _, end in spans)
+    for window_start, window_end in windows or [(first, last)]:
+        covered_until, window_end = max(window_start, first), min(window_end, last)
+        for start, end in [span for span in spans if span[0] < window_end] + [(window_end, window_end)]:
+            if (start - covered_until).total_seconds() > tolerance:
+                gaps.append(ClockGap(clock.wall(covered_until), clock.wall(start), clock))
+            covered_until = max(covered_until, end)
     return gaps
 
 
@@ -186,7 +196,7 @@ def coverage_lines(gaps: Sequence[CoverageGap]) -> List[str]:
     shown = [gap for gap in gaps if gap.reason != "absent"]
     if not shown:
         return []
-    lines = [f"  Black:  {len(shown)} interval(s) in which a clip cannot be read or ends early"]
+    lines = [f"  Black:  {len(shown)} interval(s) in which a clip cannot be read, starts late or ends early"]
     lines.extend(f"          - {gap.describe()}" for gap in shown[:BLACK_INTERVALS_SHOWN])
     if len(shown) > BLACK_INTERVALS_SHOWN:
         lines.append(f"          ... {len(shown) - BLACK_INTERVALS_SHOWN} more")
@@ -199,8 +209,7 @@ def _camera_list(cameras: Iterable[Camera]) -> str:
 
 def plan_lines(
     *,
-    start_time: datetime,
-    end_time: datetime,
+    windows: Sequence[Stretch],
     selected_sets: Sequence[SelectedSet],
     layout: LayoutSpec,
     fps: float,
@@ -209,24 +218,15 @@ def plan_lines(
     black_intervals: Sequence[CoverageGap] = (),
     unreadable_clips: Collection[Path] = (),
 ) -> List[str]:
-    """The detail lines added to the plan summary."""
+    """The detail lines added to the plan summary. ``windows`` is the requested range in real time."""
     recorded = recorded_seconds(selected_sets)
     clip_clock = _clock(selected_sets)
-    windows = clip_clock.windows(start_time, end_time)
     clock = sum((end - start).total_seconds() for start, end in windows)
-    # A range inside a repeated hour is two stretches of real time. What lies between them was not asked for.
-    gaps = [
-        gap
-        for start, end in windows
-        for gap in clock_gaps([
-            item for item in selected_sets
-            if start <= item.clip_set.instant + timedelta(seconds=item.trim_start) < end
-        ])
-    ]
+    gaps = clock_gaps(selected_sets, windows=windows)
     spans = _spans(selected_sets)
     first, last = spans[0][0], max(end for _, end in spans)
-    before = max(0.0, (first - windows[0][0]).total_seconds())
-    after = max(0.0, (windows[-1][1] - last).total_seconds())
+    before = sum(max(0.0, (min(end, first) - start).total_seconds()) for start, end in windows)
+    after = sum(max(0.0, (end - max(start, last)).total_seconds()) for start, end in windows)
     first, last = clip_clock.wall(first), clip_clock.wall(last)
     unexplained = clock - recorded - before - after
     lines = [f"  Length: {clock_text(recorded)} of footage will play (clock range {clock_text(clock)})"]

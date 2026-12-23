@@ -37,6 +37,12 @@ class FakeMediaProbe:
     def duration(self, _ffprobe, _media_path):
         return 60.0
 
+    def file_start(self, _ffprobe, _media_path):
+        return 0.0
+
+    def first_picture(self, _ffprobe, _media_path):
+        return 0.0
+
     def dimensions(self, _ffprobe, _media_path):
         return Dimensions(width=160, height=90)
 

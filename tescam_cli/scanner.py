@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime, tzinfo
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Callable, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from .clip_clock import ClipClock
 from .models import Camera, ClipSet, DuplicatePolicy, ScanResult
@@ -98,6 +98,9 @@ COPY_LENGTH_TOLERANCE_SECONDS = 0.25
 # Gives the length of each clip in seconds, None for one that cannot be read.
 CopyLengths = Callable[[Sequence[Path]], Mapping[Path, Optional[float]]]
 
+# Picks from the given clips those that hold fewer pictures than they declare.
+CopyLosses = Callable[[Sequence[Path]], Collection[Path]]
+
 
 class _NamedClip(NamedTuple):
     path: Path
@@ -112,6 +115,7 @@ def scan_source(
     on_unreadable_folder: Optional[Callable[[Path, OSError], None]] = None,
     on_unreadable_file: Optional[Callable[[Path, OSError], None]] = None,
     copy_lengths: Optional[CopyLengths] = None,
+    copy_losses: Optional[CopyLosses] = None,
     zone: Optional[tzinfo] = None,
 ) -> ScanResult:
     """Scan ``root`` for clips.
@@ -119,7 +123,8 @@ def scan_source(
     ``on_unreadable_folder`` gets every folder left out because it could not be
     listed, ``on_unreadable_file`` every item whose kind could not be read.
     ``copy_lengths`` is asked only about clips that exist more than once; without
-    it a damaged copy cannot be told from a good one. ``zone`` is the time zone of
+    it a damaged copy cannot be told from a good one. ``copy_losses`` reads whole
+    files, so it is asked only about copies that differ in size. ``zone`` is the time zone of
     the names, by default the one of this computer.
     """
     require_source_folder(root)
@@ -169,7 +174,9 @@ def scan_source(
     keep_all = duplicate_policy == DuplicatePolicy.KEEP_ALL
     lengths: Mapping[Path, Optional[float]] = {}
     if copy_lengths is not None and duplicated and not keep_all:
-        lengths = copy_lengths([path for paths in duplicated for path in paths])
+        lengths = dict(copy_lengths([path for paths in duplicated for path in paths]))
+        if copy_losses is not None:
+            _drop_incomplete_copies(duplicated, lengths, copy_losses)
 
     clip_sets: List[ClipSet] = []
     damaged_copy_count = 0
@@ -316,6 +323,26 @@ def _path_key(path: Path) -> bytes:
     return path.as_posix().encode("utf-8", "surrogatepass")
 
 
+def _drop_incomplete_copies(
+    duplicated: Iterable[Sequence[Path]], lengths: Dict[Path, Optional[float]], copy_losses: CopyLosses
+) -> None:
+    """Take the length from copies that lost pictures where another copy is complete.
+
+    A copy that was cut off can still declare its full length.
+    """
+    groups = []
+    for paths in duplicated:
+        readable = [path for path in paths if lengths.get(path) is not None]
+        if len({_safe_size(path) for path in readable}) > 1:
+            groups.append(readable)
+    if not groups:
+        return
+    incomplete = set(copy_losses([path for paths in groups for path in paths]))
+    for paths in groups:
+        if not incomplete.issuperset(paths):
+            lengths.update({path: None for path in incomplete.intersection(paths)})
+
+
 def _damaged_copies(paths: Sequence[Path], lengths: Mapping[Path, Optional[float]]) -> int:
     """How many copies cannot be read although another one can."""
     unreadable = sum(lengths.get(path) is None for path in paths)
@@ -341,6 +368,18 @@ def _safe_mtime(path: Path) -> float:
         return path.stat().st_mtime
     except OSError:
         return 0.0
+
+
+def _safe_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def named_like_a_recording(path: Path) -> bool:
+    """Whether a name is that of a clip, also of one that the scan leaves out."""
+    return _FILENAME_RE.match(path.name.lstrip(".")) is not None
 
 
 def _is_hidden_path(path: Path, root: Path) -> bool:
