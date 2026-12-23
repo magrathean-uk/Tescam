@@ -37,7 +37,7 @@ struct ScanCoverageTests {
     let index = try ClipIndexer.index(inputURLs: [root.url], probe: Self.probe(), progress: { _ in })
     #expect(index.sets.count == 2)
     #expect(index.notes.unreadableItems.map(\.url.lastPathComponent) == ["locked"])
-    #expect(index.notes.unreadableItems.allSatisfy(\.isFolder))
+    #expect(index.notes.unreadableItems.allSatisfy { $0.isFolder })
 
     let report = CoverageReport.make(
       gapCount: 1, skippedSeconds: 60, incompleteSpanCount: 0, excludedCameraCount: 0, notes: index.notes
