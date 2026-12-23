@@ -114,14 +114,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   func application(_ sender: NSApplication, openFiles filenames: [String]) {
     let urls = filenames.map { URL(fileURLWithPath: $0) }
+    let selection = urls.isEmpty ? nil : state.reserveSourceSelection()
     if !urls.isEmpty {
-      if let selection = state.reserveSourceSelection() {
+      if let selection {
         state.ingestDroppedURLs(urls, selection: selection)
       }
       NSApp.activate(ignoringOtherApps: true)
       window?.makeKeyAndOrderFront(nil)
     }
-    sender.reply(toOpenOrPrint: .success)
+    sender.reply(toOpenOrPrint: urls.isEmpty || selection != nil ? .success : .failure)
+    if selection == nil, !urls.isEmpty, let reason = state.sourceMenuState.chooseUnavailableReason {
+      // The export sheet is up, so the window's own alert could not show.
+      let alert = NSAlert()
+      alert.messageText = "Recordings not opened"
+      alert.informativeText = reason
+      alert.runModal()
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

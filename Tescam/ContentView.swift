@@ -40,7 +40,7 @@ struct ContentView: View {
       } message: {
         Text(state.errorMessage)
       }
-      .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTarget, perform: handleFileDrop(providers:))
+      .onDrop(of: PlatformFileAccess.droppedSourceTypes.map(\.identifier), isTargeted: $isDropTarget, perform: handleFileDrop(providers:))
       .overlay {
         if isDropTarget && !state.exporter.isExporting { DropTargetOverlay() }
       }
@@ -79,29 +79,10 @@ struct ContentView: View {
   private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
     isDropTarget = false
     guard !state.exporter.isExporting else { return false }
-    let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+    let fileProviders = providers.filter { PlatformFileAccess.canOpenDroppedItem($0) }
     guard !fileProviders.isEmpty, let selection = state.reserveSourceSelection() else { return false }
-
-    let group = DispatchGroup()
-    let lock = NSLock()
-    var urls: [URL] = []
-
-    for provider in fileProviders {
-      group.enter()
-      provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
-        defer { group.leave() }
-        guard let data,
-              let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let url = URL(string: raw),
-              url.isFileURL else { return }
-        lock.lock()
-        urls.append(url)
-        lock.unlock()
-      }
-    }
-
-    group.notify(queue: .main) {
-      state.ingestDroppedURLs(urls, selection: selection)
+    PlatformFileAccess.loadDroppedSources(fileProviders) { urls, unavailableNames in
+      state.ingestDroppedURLs(urls, selection: selection, unavailableNames: unavailableNames)
     }
     return true
   }
@@ -147,7 +128,7 @@ private struct MacContentView: View {
 
       Group {
         if state.isIndexing && state.clipSets.isEmpty {
-          IndexingScreen(state: state)
+          IndexingScreen(state: state, scan: state.scanStatus)
         } else if state.clipSets.isEmpty {
           OnboardingScreen(state: state)
         } else {
@@ -222,7 +203,7 @@ private struct IOSContentView: View {
       let isWide = arrangement.isSideColumn
       Group {
         if state.isIndexing && state.clipSets.isEmpty {
-          IndexingScreen(state: state)
+          IndexingScreen(state: state, scan: state.scanStatus)
         } else if state.clipSets.isEmpty {
           OnboardingScreen(state: state)
         } else {
@@ -996,6 +977,15 @@ struct MacTimelineWorkspace: View {
 private struct OnboardingScreen: View {
   @ObservedObject var state: AppState
 
+  /// Dropping a folder from Files has not been tried on a device, so only the Mac invites to it.
+  private var invitation: String {
+    #if os(macOS)
+    return "Choose the folder from your dashcam drive, or drop it on this window."
+    #else
+    return "Choose the folder from your dashcam drive."
+    #endif
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       if let report = state.restorationReport {
@@ -1004,7 +994,7 @@ private struct OnboardingScreen: View {
       ContentUnavailableView {
         Label("Open dashcam recordings", systemImage: "externaldrive")
       } description: {
-        Text("Choose the folder from your dashcam drive, or drop it on this window. Tescam reads dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time.")
+        Text("\(invitation) Tescam reads dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time.")
       } actions: {
         Button("Open Dashcam Recordings…") { state.chooseFolder() }
           .buttonStyle(.borderedProminent)
@@ -1024,19 +1014,25 @@ private struct OnboardingScreen: View {
 }
 
 private struct IndexingScreen: View {
-  @ObservedObject var state: AppState
+  let state: AppState
+  @ObservedObject var scan: ScanStatus
 
   var body: some View {
     ContentUnavailableView {
       Label {
-        Text(state.scanProgress?.title ?? ScanProgress.starting.title)
+        Text(scan.progress?.title ?? ScanProgress.starting.title)
       } icon: {
         ProgressView()
           .controlSize(.large)
           .accessibilityLabel("Scanning recordings")
       }
     } description: {
-      ScanProgressContent(progress: state.scanProgress)
+      ScanProgressContent(progress: scan.progress)
+    } actions: {
+      Button("Cancel", role: .cancel) { state.cancelScan() }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Cancel Scan")
+        .accessibilityIdentifier("cancel-scan")
     }
     .accessibilityIdentifier("indexing-screen")
   }

@@ -31,6 +31,8 @@ final class ClipIndexer {
     duplicatePolicy: DuplicateClipPolicy = .mergeByTime,
     timeZone: TimeZone = .current,
     phase: ((ScanProgress) -> Void)? = nil,
+    clipDetails: ClipDetailsCache? = nil,
+    isCancelled: () -> Bool = { false },
     progress: @escaping (Int) -> Void
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
@@ -74,6 +76,7 @@ final class ClipIndexer {
 
           var fileURLs: [URL] = []
           while let item = enumerator.nextObject() as? URL {
+            if isCancelled() { throw CancellationError() }
             let fileURL = item.standardizedFileURL
             let resourceValues = try? fileURL.resourceValues(forKeys: Set(keys))
 
@@ -123,9 +126,10 @@ final class ClipIndexer {
         return (ext == "mp4" || ext == "mov") && firstMatch(in: url.lastPathComponent) != nil
       }
       reporter?.report(ScanProgress(phase: .probing, completed: 0, total: clipURLs.count))
-      prewarmMetadata(clipURLs, cache: &metadataCache) { done in
+      prewarmMetadata(clipURLs, cache: &metadataCache, clipDetails: clipDetails, isCancelled: isCancelled) { done in
         reporter?.report(ScanProgress(phase: .probing, completed: done, total: clipURLs.count))
       }
+      if isCancelled() { throw CancellationError() }
 
       // Pass 3: build the index in deterministic order. parseClipFile now hits
       // the warmed cache, so this pass does no blocking media I/O.
@@ -435,12 +439,12 @@ final class ClipIndexer {
 
   /// Loads one clip's duration + natural size. Marks the clip unreadable when
   /// the asset has no valid duration or no video track (corrupt/truncated).
-  private static nonisolated func computeMetadata(for fileURL: URL) -> ClipAssetProbe {
+  private static nonisolated func computeMetadata(for fileURL: URL, isCancelled: () -> Bool) -> ClipAssetProbe {
     let asset = AVURLAsset(
       url: fileURL,
       options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
     )
-    let loaded = loadAssetMetadata(for: asset)
+    let loaded = loadAssetMetadata(for: asset, isCancelled: isCancelled)
     let seconds = CMTimeGetSeconds(loaded.duration)
     let durationValid = loaded.duration.isValid && seconds.isFinite && seconds > 0
     let isReadable = durationValid && loaded.naturalSize != nil
@@ -465,6 +469,8 @@ final class ClipIndexer {
   private static nonisolated func prewarmMetadata(
     _ urls: [URL],
     cache: inout [String: ClipAssetProbe],
+    clipDetails: ClipDetailsCache?,
+    isCancelled: () -> Bool,
     probed progress: @escaping (Int) -> Void = { _ in }
   ) {
     var toProbe: [URL] = []
@@ -473,6 +479,10 @@ final class ClipIndexer {
     for url in urls {
       let path = url.path
       if cache[path] != nil { continue }
+      if let earlier = clipDetails?.probe(for: url) {
+        cache[path] = earlier
+        continue
+      }
       if seen.insert(path).inserted {
         toProbe.append(url)
       }
@@ -480,12 +490,13 @@ final class ClipIndexer {
     guard !toProbe.isEmpty else {
       return
     }
+    let known = cache.count
 
     guard toProbe.count > 1 else {
       for url in toProbe {
-        cache[url.path] = computeMetadataAwayFromMainThread(for: url)
+        cache[url.path] = readDetails(of: url, clipDetails: clipDetails, isCancelled: isCancelled)
       }
-      progress(toProbe.count)
+      progress(known + toProbe.count)
       return
     }
 
@@ -493,11 +504,12 @@ final class ClipIndexer {
     var results: [String: ClipAssetProbe] = [:]
     results.reserveCapacity(toProbe.count)
     DispatchQueue.concurrentPerform(iterations: toProbe.count) { index in
+      if isCancelled() { return }
       let url = toProbe[index]
-      let probe = computeMetadataAwayFromMainThread(for: url)
+      let probe = readDetails(of: url, clipDetails: clipDetails, isCancelled: isCancelled)
       lock.lock()
       results[url.path] = probe
-      let done = results.count
+      let done = known + results.count
       lock.unlock()
       progress(done)
     }
@@ -506,13 +518,29 @@ final class ClipIndexer {
     }
   }
 
-  private static nonisolated func computeMetadataAwayFromMainThread(for fileURL: URL) -> ClipAssetProbe {
+  /// Opens the clip and keeps what it says for the next scan. The stamp is taken
+  /// first, so a file that grows while it is read counts as changed afterwards.
+  private static nonisolated func readDetails(
+    of url: URL,
+    clipDetails: ClipDetailsCache?,
+    isCancelled: () -> Bool
+  ) -> ClipAssetProbe {
+    let stamp = clipDetails == nil ? nil : ClipDetailsCache.Stamp(url)
+    let probe = computeMetadataAwayFromMainThread(for: url, isCancelled: isCancelled)
+    if let stamp { clipDetails?.keep(probe, stamp: stamp, for: url) }
+    return probe
+  }
+
+  private static nonisolated func computeMetadataAwayFromMainThread(
+    for fileURL: URL,
+    isCancelled: () -> Bool = { false }
+  ) -> ClipAssetProbe {
     if Thread.isMainThread {
       return DispatchQueue.global(qos: .userInitiated).sync {
-        computeMetadata(for: fileURL)
+        computeMetadata(for: fileURL, isCancelled: isCancelled)
       }
     }
-    return computeMetadata(for: fileURL)
+    return computeMetadata(for: fileURL, isCancelled: isCancelled)
   }
 
   private static nonisolated func normalizedDuration(_ time: CMTime) -> Double {
@@ -521,46 +549,49 @@ final class ClipIndexer {
     return seconds
   }
 
-  private static nonisolated func loadAssetMetadata(for asset: AVURLAsset) -> (duration: CMTime, naturalSize: CGSize?, frameRate: Double?, codec: VideoCodec?) {
-    let semaphore = DispatchSemaphore(value: 0)
-    var loadedDuration = CMTime.invalid
-    var loadedNaturalSize: CGSize?
-    var loadedFrameRate: Double?
-    var loadedCodec: VideoCodec?
+  /// How long one clip may take to answer. After that it counts as unreadable, so
+  /// a drive that stops answering cannot hold a scan for ever.
+  private static nonisolated let probeTimeLimit: DispatchTimeInterval = .seconds(60)
 
-    Task.detached(priority: .userInitiated) {
+  private static nonisolated func loadAssetMetadata(for asset: AVURLAsset, isCancelled: () -> Bool) -> LoadedAssetMetadata {
+    let semaphore = DispatchSemaphore(value: 0)
+    let result = LoadedAssetMetadataBox()
+
+    let loading = Task.detached(priority: .userInitiated) {
       defer { semaphore.signal() }
       do {
         async let duration = asset.load(.duration)
         async let tracks = asset.loadTracks(withMediaType: .video)
-        loadedDuration = try await duration
+        var loaded = LoadedAssetMetadata()
+        loaded.duration = try await duration
         if let track = try await tracks.first {
           async let naturalSize = track.load(.naturalSize)
           async let preferredTransform = track.load(.preferredTransform)
           async let nominalFrameRate = track.load(.nominalFrameRate)
           async let formatDescriptions = track.load(.formatDescriptions)
           let transformed = try await naturalSize.applying(preferredTransform)
-          loadedNaturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+          loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
           let frameRate = try await nominalFrameRate
-          loadedFrameRate = frameRate > 0 ? Double(frameRate) : nil
+          loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
           if let formatDescription = try await formatDescriptions.first {
-            loadedCodec = VideoCodec(mediaSubType: CMFormatDescriptionGetMediaSubType(formatDescription))
+            loaded.codec = VideoCodec(mediaSubType: CMFormatDescriptionGetMediaSubType(formatDescription))
           }
-        } else {
-          loadedNaturalSize = nil
-          loadedFrameRate = nil
-          loadedCodec = nil
         }
+        result.set(loaded)
       } catch {
-        loadedDuration = .invalid
-        loadedNaturalSize = nil
-        loadedFrameRate = nil
-        loadedCodec = nil
+        // The clip stays unreadable.
       }
     }
 
-    semaphore.wait()
-    return (loadedDuration, loadedNaturalSize, loadedFrameRate, loadedCodec)
+    let deadline = DispatchTime.now() + probeTimeLimit
+    while semaphore.wait(timeout: min(DispatchTime.now() + .milliseconds(250), deadline)) == .timedOut {
+      if isCancelled() || DispatchTime.now() >= deadline {
+        loading.cancel()
+        asset.cancelLoading()
+        return LoadedAssetMetadata()
+      }
+    }
+    return result.value
   }
 
   private static nonisolated func detectLayoutProfile(camerasFound: Set<Camera>) -> CameraLayoutProfile {
@@ -579,7 +610,25 @@ final class ClipIndexer {
   }
 }
 
-nonisolated private struct ClipAssetProbe {
+nonisolated private struct LoadedAssetMetadata {
+  var duration = CMTime.invalid
+  var naturalSize: CGSize?
+  var frameRate: Double?
+  var codec: VideoCodec?
+}
+
+/// Hands the loaded values to the waiting thread, which may have given up by then.
+nonisolated private final class LoadedAssetMetadataBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored = LoadedAssetMetadata()
+
+  var value: LoadedAssetMetadata { lock.withLock { stored } }
+  func set(_ value: LoadedAssetMetadata) { lock.withLock { stored = value } }
+}
+
+/// Kept between launches by `ClipDetailsCache`: when a field changes its meaning,
+/// raise `ClipDetailsCache.version`.
+nonisolated struct ClipAssetProbe: Codable {
   let duration: Double
   let naturalSize: CGSize
   let frameRate: Double?
