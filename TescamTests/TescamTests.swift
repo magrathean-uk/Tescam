@@ -845,7 +845,7 @@ struct TescamTests {
     result.failureReason = "Unable to prepare export."
     result.canRevealOutput = false
     #expect(result.statusTitle == "Export Failed")
-    #expect(result.statusDetail == "Unable to prepare export.")
+    #expect(result.statusDetail == "Unable to prepare export.\nNo movie was saved.")
     #expect(result.statusDismissLabel == "Back to export settings")
     #expect(result.savedOutputURLs.isEmpty)
 
