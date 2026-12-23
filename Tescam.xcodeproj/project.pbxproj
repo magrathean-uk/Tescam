@@ -13,6 +13,7 @@
 		66DCA4C8D1BE482FEBC0738D /* MagratheanTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 65CF5C53818DE3026DBCD375 /* MagratheanTelemetry */; };
 		0D99B7AF17EAC3FC2DE17FE4 /* MetalRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685432F3526330073314B /* MetalRenderer.swift */; };
 		0FBCA1102A1866E4782AE742 /* LICENSES.md in Resources */ = {isa = PBXBuildFile; fileRef = 50C685392F3526330073314B /* LICENSES.md */; };
+		6D3E91B7C2F04A58E1077A02 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6D3E91B7C2F04A58E1077A01 /* PrivacyInfo.xcprivacy */; };
 		7A1C00012F8A00000000A001 /* TescamTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1C00012F8A00000000C001 /* TescamTelemetry */; };
 		7A1C00012F8A00000000A002 /* TescamTelemetry in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1C00012F8A00000000C002 /* TescamTelemetry */; };
 		195FACF22EF24C7709F0D524 /* Indexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685402F3526330073314B /* Indexer.swift */; };
@@ -53,6 +54,7 @@
 		50C685532F3526330073314B /* MetalShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 50C685442F3526330073314B /* MetalShaders.metal */; };
 		50C685542F3526330073314B /* Utils.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685482F3526330073314B /* Utils.swift */; };
 		50C685582F3526330073314B /* LICENSES.md in Resources */ = {isa = PBXBuildFile; fileRef = 50C685392F3526330073314B /* LICENSES.md */; };
+		6D3E91B7C2F04A58E1077A03 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6D3E91B7C2F04A58E1077A01 /* PrivacyInfo.xcprivacy */; };
 		50C6855A2F3526330073314B /* NativeExportController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6855C2F3526330073314B /* NativeExportController.swift */; };
 		50C6855E2F3526330073314B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 50C6855D2F3526330073314B /* Assets.xcassets */; };
 		50F4EAD1A7AC5FC49F71BF31 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6853D2F3526330073314B /* AppState.swift */; };
@@ -120,6 +122,7 @@
 		508F32952F35259E005B7A80 /* TescamTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TescamTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		508F329F2F35259E005B7A80 /* TescamUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TescamUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		50C685392F3526330073314B /* LICENSES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = LICENSES.md; sourceTree = "<group>"; };
+		6D3E91B7C2F04A58E1077A01 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		50C6853D2F3526330073314B /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		50C6853E2F3526330073314B /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		50C685402F3526330073314B /* Indexer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Indexer.swift; sourceTree = "<group>"; };
@@ -252,6 +255,7 @@
 			isa = PBXGroup;
 			children = (
 				50C685392F3526330073314B /* LICENSES.md */,
+				6D3E91B7C2F04A58E1077A01 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -457,6 +461,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				50C685582F3526330073314B /* LICENSES.md in Resources */,
+				6D3E91B7C2F04A58E1077A03 /* PrivacyInfo.xcprivacy in Resources */,
 				50C6855E2F3526330073314B /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -480,6 +485,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				0FBCA1102A1866E4782AE742 /* LICENSES.md in Resources */,
+				6D3E91B7C2F04A58E1077A02 /* PrivacyInfo.xcprivacy in Resources */,
 				43856EFDACD28E283764B079 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

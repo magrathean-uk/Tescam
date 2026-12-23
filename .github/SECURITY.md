@@ -18,8 +18,8 @@ Telemetry may include location and vehicle data. Telemetry engraving is off by d
 
 - Access to recordings and export destinations must remain limited to user-authorized paths and platform sandbox permissions.
 - Corrupt or malformed input must not cause an unsafe file operation or disclose data.
-- Diagnostics must remain local and redact user-controlled message content in system logs.
-- The shipping app must not add Sentry, analytics, or external crash telemetry.
+- Local logs stay on the device and redact user-controlled text.
+- The app sends only the anonymous usage counts and crash reports that the privacy manifest declares. They must not carry footage, file names, recording places or recording times. Any further data or destination requires focused review.
 - A change to external network behavior, privacy declarations, entitlement scope, export sharing, or persisted bookmark handling requires focused review.
 
 ## Scope & Safe Harbour
