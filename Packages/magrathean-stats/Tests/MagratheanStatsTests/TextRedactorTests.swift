@@ -25,6 +25,25 @@ struct TextRedactorTests {
         }
     }
 
+    @Test func pathsWithSpacesGoWhole() {
+        let cases = [
+            ("open /Users/alice/Library/Application Support/Nodex/prod-db.json", "open <redacted-path>"),
+            ("no \"/Volumes/Alice Example/projects/plan.txt\", code 5", "no \"<redacted-path>\", code 5"),
+            ("no '/Users/alice/Alice's Taxes/a.pdf' (2)", "no '<redacted-path>' (2)"),
+            ("no “~/Client Work/plan.txt” here", "no “<redacted-path>” here"),
+            ("read /private/var/mobile/My Files/a b.txt\nnext line", "read <redacted-path>\nnext line"),
+        ]
+        for (text, expected) in cases { #expect(TextRedactor.redact(text) == expected) }
+    }
+
+    @Test func namedTokensAndAccountIdentifiers() {
+        let text = TextRedactor.redact(
+            "refresh_token=abc1 id_token: def2 user_code=ABCD-EFGH account_id=acc3 for org-a1B2c3D4e5F6g7H8 {\"access_token\":\"ghi4\"}")
+        for secret in ["abc1", "def2", "ABCD-EFGH", "acc3", "a1B2c3D4", "ghi4"] {
+            #expect(!text.contains(secret), "\(secret) leaked: \(text)")
+        }
+    }
+
     @Test func leavesOrdinaryTextAlone() {
         let text = "Namespace SPRINGBOARD, Code 0x8badf00d at 12:30:45; -[NSArray objectAtIndex:]: index 5 beyond bounds"
         #expect(TextRedactor.redact(text) == text)
@@ -60,7 +79,8 @@ struct TesatlasRedactionCasesTests {
     }
 
     @Test func sensitiveKeysMatchWholeWords() {
-        for key in ["userName", "remote_host", "accessToken", "api_key", "latitude", "routeAddress", "IP", "clientSecret"] {
+        for key in ["userName", "remote_host", "accessToken", "api_key", "latitude", "routeAddress", "IP", "clientSecret",
+                    "hosts", "accessTokens", "remoteAddresses", "IPAddress", "HTTPHost", "hostIPs", "code_verifier"] {
             #expect(SensitiveKeys.isSensitive(key), "\(key)")
         }
         for key in ["latency", "platform", "description", "duration", "name", "category", "times"] {

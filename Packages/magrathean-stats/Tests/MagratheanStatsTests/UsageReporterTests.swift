@@ -111,61 +111,54 @@ struct UsageReporterTests {
         let recorder = Recorder()
         let (usage, directory) = reporter(recorder)
         defer { try? FileManager.default.removeItem(at: directory) }
-        usage.event("export", ["cameras": "4", "note": "drive to /Users/alice/home", "result": "ok", "Bad": "x"],
+        usage.event("export", ["cameras": "4", "note": "drive to /Users/alice/home", "result": "ok", "Bad": "x",
+                               "why": "Connection refused by nas", "name": "Alice Example", "at": "build.example.com",
+                               "ip": "10.20.30.40", "id": "0F1E2D3C-AAAA-BBBB-CCCC-DDDDEEEEFFFF",
+                               "org": "org-a1B2c3D4e5F6g7H8", "v": "2027.1.0", "clip": "<1m"],
                     now: Self.day1)
         #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 1)
         let first = try #require(recorder.all.first)
         let data = try #require(try payload(first)["data"] as? [String: Any])
-        #expect(Set(data.keys) == ["cameras", "result"])
+        #expect(Set(data.keys) == ["cameras", "result", "v", "clip"])
     }
 
-    @Test func roundReportSendsFixedLengthNoisedVectors() async throws {
+    /// The noised random sample of a round is gone (G, 18 December 2026): nothing records it, and a sample an older
+    /// build left in the queue is dropped instead of sent.
+    @Test func theRoundSampleIsGoneAndOldSamplesAreDropped() async throws {
         let recorder = Recorder()
         let (usage, directory) = reporter(recorder)
         defer { try? FileManager.default.removeItem(at: directory) }
-        var generator = SplitMix64(state: 11)
-        let topics = (0..<55).map { $0 % 7 == 0 }
-        let skips = (0..<860).map { $0 % 50 == 0 }
-        let answers = (0..<860).map { $0 % 6 }
-        usage.roundReport(catalogueVersion: "unsaid.discovery.3", topics: topics, skips: skips, answers: answers,
-                          now: Self.day1, using: &generator)
-        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 7)
-
-        var seen: [String: [[String: Any]]] = [:]
-        for request in recorder.all {
-            let body = try payload(request)
-            seen[body["name"] as? String ?? "", default: []].append(try #require(body["data"] as? [String: Any]))
-        }
-        let topicEvent = try #require(seen["topics"]?.first)
-        #expect(Set(topicEvent.keys) == ["cv", "eps", "v", "bits"])
-        #expect((topicEvent["bits"] as? String)?.count == 55)
-        #expect(topicEvent["eps"] as? Int == 2)
-        #expect(topicEvent["cv"] as? String == "unsaid.discovery.3")
-        let skipParts = try #require(seen["skips"]).sorted { ($0["part"] as? Int ?? 0) < ($1["part"] as? Int ?? 0) }
-        #expect(skipParts.map { ($0["bits"] as? String)?.count ?? 0 } == [400, 400, 60])
-        #expect(skipParts.allSatisfy { ($0["bits"] as? String)?.allSatisfy { "01".contains($0) } == true })
-        let answerParts = try #require(seen["answers"]).sorted { ($0["part"] as? Int ?? 0) < ($1["part"] as? Int ?? 0) }
-        #expect(answerParts.map { ($0["digits"] as? String)?.count ?? 0 } == [400, 400, 60])
-        #expect(answerParts.allSatisfy { ($0["digits"] as? String)?.allSatisfy { "012345".contains($0) } == true })
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let old = """
+        {"queue":[
+          {"day":"2026-12-16","name":"answer_sample","data":{"cv":{"string":{"_0":"unsaid.discovery.7"}},"i":{"int":{"_0":3}},"a":{"int":{"_0":4}},"eps":{"int":{"_0":2}}}},
+          {"day":"2026-12-16","name":"topic_sample","data":{"cv":{"string":{"_0":"unsaid.discovery.7"}},"i":{"int":{"_0":1}},"b":{"int":{"_0":1}},"eps":{"int":{"_0":2}}}},
+          {"day":"2026-12-16","name":"round_finished","data":{}}],
+         "counters":{},"settings":{},"daily":{},"activeDays":[],"firstLaunchRecorded":true,
+         "reported":[],"nextSendAfter":null,"roundReportDays":["2026-12-16"]}
+        """
+        try Data(old.utf8).write(to: directory.appendingPathComponent("usage-unsaid.json"))
+        // Only the usage event survives, and a key an older state file still holds is ignored.
+        #expect(usage.pendingCount == 1)
+        usage.event("round_finished", [:], now: Self.day1)
+        _ = await usage.sendDue(now: Self.nextDayLate, allowed: true)
+        let names = try recorder.all.map { try payload($0)["name"] as? String ?? "" }
+        #expect(!names.contains("answer_sample") && !names.contains("topic_sample"))
+        #expect(names.filter { $0 == "round_finished" }.count == 2)
     }
 
-    @Test func roundReportNoisesEveryFlag() {
-        var generator = SplitMix64(state: 5)
-        let runs = 100_000
-        var flipped = 0
-        for _ in 0..<runs where !RandomisedResponse.noisedBit(true, using: &generator) { flipped += 1 }
-        let p = RandomisedResponse.binaryKeepProbability()
-        #expect(abs(p - 0.8808) < 0.0005)
-        #expect(abs(Double(flipped) / Double(runs) - (1 - p)) < 0.01)
-    }
-
-    @Test func roundReportRefusesBadInput() async {
+    @Test func stateFilesFromBeforeTheCapStillDecode() async throws {
         let recorder = Recorder()
         let (usage, directory) = reporter(recorder)
         defer { try? FileManager.default.removeItem(at: directory) }
-        usage.roundReport(catalogueVersion: "bad version!", topics: [true], skips: [], answers: [], now: Self.day1)
-        usage.roundReport(catalogueVersion: "cv1", topics: [true], skips: [], answers: [7], now: Self.day1)
-        #expect(usage.pendingCount == 0)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let old = """
+        {"queue":[{"day":"2026-12-17","name":"topics","data":{"cv":{"string":{"_0":"unsaid.discovery.6"}}}}],
+         "counters":{},"settings":{},"daily":{},"activeDays":["2026-12-17"],"firstLaunchRecorded":true,
+         "reported":[],"nextSendAfter":null}
+        """
+        try Data(old.utf8).write(to: directory.appendingPathComponent("usage-unsaid.json"))
+        #expect(usage.pendingCount == 1)
     }
 
     @Test func batchesAreCappedAtFiftyAndPaced() async {
@@ -217,16 +210,72 @@ struct UsageReporterTests {
         #expect(usage.pendingCount == 0)
     }
 
-    @Test func deleteQueueDropsEverythingButFirstLaunch() {
+    /// The app ends after the second answer: a new reporter on the same file repeats nothing.
+    @Test func aBatchThatIsCutOffIsNotSentTwice() async throws {
+        let recorder = Recorder()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UsageReporterTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = UsageReporter.Configuration(app: "nodex", appName: "Nodex", websiteID: "w",
+                                                        appVersion: "2027.1.0", directory: directory)
+        let send: UsageReporter.Send = { request in
+            _ = recorder.record(request)
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let restarted = UsageReporter(configuration: configuration, send: send, pause: { _ in })
+        let first = UsageReporter(configuration: configuration, send: send, pause: { _ in
+            // Read from disk between two requests, as the next launch would.
+            if recorder.all.count == 2 {
+                #expect(restarted.pendingCount == 2)
+                #expect(await restarted.sendDue(now: Self.nextDayLate.addingTimeInterval(60), allowed: true) == 0)
+            }
+        })
+        for name in ["one", "two", "three", "four"] { first.event(name, now: Self.day1) }
+        #expect(await first.sendDue(now: Self.nextDayLate, allowed: true) == 4)
+        let names = try recorder.all.map { try payload($0)["name"] as? String ?? "" }
+        #expect(names == ["one", "two", "three", "four"])
+    }
+
+    /// The switch stays closed for a month: the file keeps a week, and the first launch.
+    @Test func theQueueStaysSmallWhileNothingMayBeSent() async throws {
         let recorder = Recorder()
         let (usage, directory) = reporter(recorder)
         defer { try? FileManager.default.removeItem(at: directory) }
         usage.recordFirstLaunch(now: Self.day1)
-        usage.roundReport(catalogueVersion: "cv1", topics: [true, false], skips: [false], answers: [3], now: Self.day1)
-        usage.deleteQueue()
-        #expect(usage.pendingCount == 0)
+        for day in 0..<30 {
+            let now = Self.day1.addingTimeInterval(Double(day) * 86_400)
+            usage.recordActive(now: now)
+            usage.count(.screen, "server_list", now: now)
+            usage.setting("appearance", "dark", now: now)
+            #expect(await usage.sendDue(now: now, allowed: false) == 0)
+        }
+        // Today and the seven days before it, and first_launch.
+        #expect(usage.pendingCount == 9)
+        let file = directory.appendingPathComponent("usage-unsaid.json")
+        let state = try JSONDecoder().decode(UsageReporter.State.self, from: Data(contentsOf: file))
+        #expect(state.counters.count == 8)
+        #expect(state.settings.count == 8)
+
+        for _ in 0..<500 { usage.event("connection", now: Self.day1.addingTimeInterval(29 * 86_400)) }
+        #expect(usage.pendingCount == UsageReporter.maxQueued)
+        _ = await usage.sendDue(now: Self.nextDayLate.addingTimeInterval(29 * 86_400), allowed: true)
+        let names = try recorder.all.map { try payload($0)["name"] as? String ?? "" }
+        #expect(names.first == "first_launch")
+    }
+
+    @Test func deleteQueueDropsEverythingButFirstLaunch() async throws {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder)
+        defer { try? FileManager.default.removeItem(at: directory) }
         usage.recordFirstLaunch(now: Self.day1)
-        #expect(usage.pendingCount == 0)
+        usage.event("round_finished", [:], now: Self.day1)
+        usage.deleteQueue()
+        #expect(usage.pendingCount == 1)
+        usage.recordFirstLaunch(now: Self.day1)
+        #expect(usage.pendingCount == 1)
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 1)
+        let request = try #require(recorder.all.first)
+        #expect(try payload(request)["name"] as? String == "first_launch")
     }
 
     @Test func buckets() {

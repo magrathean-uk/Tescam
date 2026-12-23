@@ -14,9 +14,10 @@ struct CrashReportingTests {
         event.request = SentryRequest()
         event.request?.url = "https://nas.example.com/path"
         event.context = [
-            "app": ["device_app_hash": "f3a9c0ffee", "app_version": "2027.1.0"],
-            "device": ["name": "Alice's iPhone", "model": "iPhone18,2"],
-            "os": ["version": "27.2"],
+            "app": ["device_app_hash": "f3a9c0ffee", "app_version": "2027.1.0", "view_names": ["SettingsView"]],
+            "device": ["name": "Alice's iPhone", "model": "iPhone18,2", "locale": "en_GB", "timezone": "Europe/London",
+                       "boot_time": "2026-12-01T06:00:00Z", "memory_size": 8_000_000_000],
+            "os": ["version": "27.2", "rooted": false],
         ]
         event.message = SentryMessage(formatted: "failed at /Users/alice/Documents/x.txt")
         let exception = Exception(value: "open ssh://alice@nas.local/ failed", type: "NSInvalidArgumentException")
@@ -33,6 +34,8 @@ struct CrashReportingTests {
         event.breadcrumbs = [
             Breadcrumb(level: .info, category: "ui.lifecycle"),
             Breadcrumb(level: .info, category: "http"),
+            Breadcrumb(level: .info, category: "touch"),
+            Breadcrumb(level: .info, category: "device.event"),
             Breadcrumb(level: .info, category: "app.lifecycle"),
         ]
         return event
@@ -45,8 +48,10 @@ struct CrashReportingTests {
         #expect(event.serverName == nil)
         #expect(event.context?["app"]?["device_app_hash"] == nil)
         #expect(event.context?["app"]?["app_version"] as? String == "2027.1.0")
-        #expect(event.context?["device"]?["name"] == nil)
+        #expect(event.context?["app"]?.keys.sorted() == ["app_version"])
+        #expect(event.context?["device"]?.keys.sorted() == ["memory_size", "model"])
         #expect(event.context?["device"]?["model"] as? String == "iPhone18,2")
+        #expect(event.context?["os"]?.keys.sorted() == ["version"])
         #expect(event.message?.formatted.contains("alice") == false)
         #expect(event.exceptions?.first?.value?.contains("alice") == false)
         #expect(event.exceptions?.first?.type == "NSInvalidArgumentException")
@@ -70,7 +75,9 @@ struct CrashReportingTests {
     @Test func breadcrumbsAndExtrasAreRedacted() throws {
         let crumb = Breadcrumb(level: .info, category: "app.lifecycle")
         crumb.message = "opened /Users/alice/notes.txt"
-        crumb.data = ["remoteHost": "nas.local", "latency": "12", "detail": "user=alice"]
+        crumb.setData(value: "nas.local", key: "remoteHost")
+        crumb.setData(value: "12", key: "latency")
+        crumb.setData(value: "user=alice", key: "detail")
         let kept = try #require(CrashReporting.keep(crumb))
         #expect(kept.message?.contains("alice") == false)
         #expect(kept.data?["remoteHost"] as? String == "<redacted>")
@@ -98,10 +105,43 @@ struct CrashReportingTests {
         #expect(!options.enableNetworkTracking)
         #expect(!options.enableNetworkBreadcrumbs)
         #expect(!options.enableCaptureFailedRequests)
+        #expect(!options.enableAutoBreadcrumbTracking)
+        #expect(options.cacheDirectoryPath == CrashReporting.cacheFolder().path)
         #expect(options.tracesSampleRate == nil)
         #expect(options.maxBreadcrumbs == 30)
         #expect(options.beforeSend != nil)
         #expect(options.beforeBreadcrumb != nil)
+    }
+
+    @Test func deletionTakesRawAndPreparedReports() throws {
+        let files = FileManager.default
+        let caches = files.temporaryDirectory.appendingPathComponent("CrashReportingTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? files.removeItem(at: caches) }
+        let folder = caches.appendingPathComponent("MagratheanTelemetry/app", isDirectory: true)
+        // What a version before 0.8.0 left.
+        for name in ["io.sentry/hash/envelopes", "SentryCrash/Nodex/Reports"] {
+            let place = caches.appendingPathComponent(name, isDirectory: true)
+            try files.createDirectory(at: place, withIntermediateDirectories: true)
+            try Data("report".utf8).write(to: place.appendingPathComponent("one"))
+        }
+        Telemetry.adoptEarlierReports(from: caches, to: folder, isSandboxed: true)
+        for name in ["io.sentry/hash/envelopes/one", "SentryCrash/Nodex/Reports/one"] {
+            #expect(!files.fileExists(atPath: caches.appendingPathComponent(name).path))
+            #expect(files.fileExists(atPath: folder.appendingPathComponent(name).path))
+        }
+        Telemetry.deleteUnsentCrashReports(in: folder)
+        #expect(!files.fileExists(atPath: folder.path))
+    }
+
+    @Test func foldersSharedWithOtherProgramsStay() throws {
+        let files = FileManager.default
+        let caches = files.temporaryDirectory.appendingPathComponent("CrashReportingTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? files.removeItem(at: caches) }
+        let shared = caches.appendingPathComponent("io.sentry", isDirectory: true)
+        try files.createDirectory(at: shared, withIntermediateDirectories: true)
+        Telemetry.adoptEarlierReports(
+            from: caches, to: caches.appendingPathComponent("MagratheanTelemetry/app", isDirectory: true), isSandboxed: false)
+        #expect(files.fileExists(atPath: shared.path))
     }
 
     @Test func releaseNameUsesBundleVersionAndBuild() {

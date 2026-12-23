@@ -10,7 +10,7 @@ public struct RemoteSwitchState: Codable, Sendable, Equatable {
         self.usage = usage
     }
 
-    /// Nothing is sent: the state when the switch cannot be read.
+    /// Nothing is sent: also the state when the switch cannot be read (`RemoteSwitch.cachedState` tells the two apart).
     public static let closed = RemoteSwitchState(crash: false, usage: false)
 }
 
@@ -23,9 +23,10 @@ public struct RemoteSwitchState: Codable, Sendable, Equatable {
 /// {"schema": 1, "crash": true, "usage": true, "apps": {"nodex": {"crash": true, "usage": false}}}
 /// ```
 ///
-/// An app's value is the global value AND its own entry (a missing entry or key counts as true). Anything that
-/// does not parse as schema 1 closes the switch. The answer is cached for `maxAge`; an older cache does not
-/// count, so when the server cannot be reached for that long nothing is sent (fail closed).
+/// An app's value is the global value AND its own entry; a missing entry or key counts as false. The answer is
+/// cached: it is not asked for again within `minInterval`, and after `maxAge` it no longer counts, so when the
+/// server cannot be reached for that long nothing is sent (fail closed). A document that does not parse as schema 1
+/// is no answer: nothing is sent until a valid one has been read.
 public nonisolated final class RemoteSwitch: @unchecked Sendable {
     public typealias Fetch = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
@@ -34,6 +35,9 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
     public let app: String
     public let url: URL
     public let maxAge: TimeInterval
+    public let minInterval: TimeInterval
+    /// The fixed `User-Agent`, the same as on usage events: `<App>/<marketing version>`.
+    public let userAgent: String
     private let defaults: UserDefaults
     private let fetch: Fetch
     private let lock = NSLock()
@@ -42,12 +46,16 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
         app: String,
         url: URL = RemoteSwitch.defaultURL,
         maxAge: TimeInterval = 24 * 60 * 60,
+        minInterval: TimeInterval = 60 * 60,
+        userAgent: String? = nil,
         defaults: UserDefaults = .standard,
         fetch: @escaping Fetch = RemoteSwitch.ephemeralFetch
     ) {
         self.app = app
         self.url = url
         self.maxAge = maxAge
+        self.minInterval = minInterval
+        self.userAgent = userAgent ?? "\(app)/\(UsageReporter.marketingVersion())"
         self.defaults = defaults
         self.fetch = fetch
     }
@@ -59,32 +67,54 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
         var fetchedAt: Date
     }
 
-    /// The cached answer if it is younger than `maxAge`, else nil.
-    public func cachedState(now: Date = Date()) -> RemoteSwitchState? {
+    private func loadCached() -> Cached? {
         lock.withLock {
-            guard let data = defaults.data(forKey: cacheKey),
-                  let cached = try? JSONDecoder().decode(Cached.self, from: data),
-                  now.timeIntervalSince(cached.fetchedAt) >= 0,
-                  now.timeIntervalSince(cached.fetchedAt) < maxAge else { return nil }
-            return cached.state
+            defaults.data(forKey: cacheKey).flatMap { try? JSONDecoder().decode(Cached.self, from: $0) }
         }
     }
 
-    /// Fetches the document and caches the result. A fetch or parse failure returns the fresh cache if there is
-    /// one, else `.closed`.
+    private func cachedState(now: Date, youngerThan age: TimeInterval) -> RemoteSwitchState? {
+        guard let cached = loadCached(), now.timeIntervalSince(cached.fetchedAt) >= 0,
+              now.timeIntervalSince(cached.fetchedAt) < age else { return nil }
+        return cached.state
+    }
+
+    private func store(_ answer: Cached) {
+        lock.withLock {
+            if let encoded = try? JSONEncoder().encode(answer) { defaults.set(encoded, forKey: cacheKey) }
+        }
+    }
+
+    /// The answer of the last valid document if it was read within `maxAge`, else nil. Nil means that the switch
+    /// could not be read, which only holds data back; a value of false in an answer is the server's own no.
+    public func cachedState(now: Date = Date()) -> RemoteSwitchState? {
+        cachedState(now: now, youngerThan: maxAge)
+    }
+
+    /// The answer of the last valid document, however old it is. It never allows sending.
+    public func lastKnownState() -> RemoteSwitchState? {
+        loadCached()?.state
+    }
+
+    /// Fetches the document and caches the answer, unless the cached one is younger than `minInterval`. When the
+    /// server cannot be reached, the answer cached within `maxAge` stays valid; else the result is `.closed`.
     @discardableResult
     public func refresh(now: Date = Date()) async -> RemoteSwitchState {
+        if let recent = cachedState(now: now, youngerThan: minInterval) { return recent }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
         request.httpShouldHandleCookies = false
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        // URLSession would otherwise add the device's preferred languages.
+        request.setValue("*", forHTTPHeaderField: "Accept-Language")
         do {
             let (data, response) = try await fetch(request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return cachedState(now: now) ?? .closed }
-            let state = Self.parse(data, app: app) ?? .closed
-            lock.withLock {
-                if let encoded = try? JSONEncoder().encode(Cached(state: state, fetchedAt: now)) {
-                    defaults.set(encoded, forKey: cacheKey)
-                }
+            guard let state = Self.parse(data, app: app) else {
+                // The last answer stays known, but no longer counts as read.
+                if let last = lastKnownState() { store(Cached(state: last, fetchedAt: .distantPast)) }
+                return .closed
             }
+            store(Cached(state: state, fetchedAt: now))
             return state
         } catch {
             return cachedState(now: now) ?? .closed
@@ -100,7 +130,7 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let schema = root["schema"] as? NSNumber, schema == 1, !isBool(schema) else { return nil }
         func flag(_ object: [String: Any]?, _ key: String) -> Bool? {
-            guard let value = object?[key] else { return true }
+            guard let value = object?[key] else { return false }
             guard let number = value as? NSNumber, isBool(number) else { return nil }
             return number.boolValue
         }

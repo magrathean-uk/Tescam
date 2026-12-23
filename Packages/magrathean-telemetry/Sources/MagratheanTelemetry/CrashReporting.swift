@@ -3,13 +3,14 @@ import MagratheanStats
 import Sentry
 
 /// sentry-cocoa set up for a self-hosted GlitchTip with no identifiers: no user, no install ID, no device hash,
-/// no request, no host name, no screenshots or view hierarchy, no network or UI breadcrumbs, no sessions and no
+/// no request, no host name, no screenshots or view hierarchy, no automatic breadcrumbs, no sessions and no
 /// performance tracing. Crashes, watchdog (memory) terminations and MetricKit diagnostics are reported.
 public nonisolated enum CrashReporting {
     /// Applies every option. `release` is `bundleID@version+build`.
     public static func configure(_ options: Options, dsn: String, release: String) {
         options.dsn = dsn
         options.releaseName = release
+        options.cacheDirectoryPath = cacheFolder().path
         options.sendDefaultPii = false
         // GlitchTip drops sessions, and a session carries the install ID.
         options.enableAutoSessionTracking = false
@@ -26,6 +27,8 @@ public nonisolated enum CrashReporting {
         options.enableCaptureFailedRequests = false
         options.tracesSampleRate = nil
         options.sendClientReports = false
+        // They name the buttons a person touched, the battery, the keyboard and the time zone.
+        options.enableAutoBreadcrumbTracking = false
         options.maxBreadcrumbs = 30
         options.beforeBreadcrumb = { keep($0) }
         options.beforeSend = { scrub($0) }
@@ -36,6 +39,15 @@ public nonisolated enum CrashReporting {
         options.enableAppHangTracking = false
     }
 
+    /// The folder in which the SDK keeps reports until they are sent, the raw ones of a crash (`SentryCrash`) included.
+    /// It belongs to this app alone, because Mac apps without a sandbox share the Caches folder.
+    static func cacheFolder(bundle: Bundle = .main) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches.appendingPathComponent("MagratheanTelemetry", isDirectory: true)
+            .appendingPathComponent(bundle.bundleIdentifier ?? ProcessInfo.processInfo.processName, isDirectory: true)
+    }
+
     /// Contexts dropped whole: an NSError's userInfo ("user info"), and the locale and time zone ("culture"), which
     /// the contract says must not be sent.
     static let droppedContexts = ["user info", "culture"]
@@ -43,15 +55,25 @@ public nonisolated enum CrashReporting {
     /// The SDK's own contexts, whose values are system facts rather than app text.
     static let systemContexts: Set<String> = ["app", "device", "os", "runtime", "trace", "replay", "profile"]
 
-    /// Breadcrumb categories that can carry screen content or addresses.
-    static let droppedBreadcrumbPrefixes = ["ui.", "http", "console", "xhr", "navigation"]
+    /// All that stays of the contexts about the app, the device and the system. The SDK adds many more fields, among
+    /// them the locale, the boot time, the screen size, the battery and the names of the views on screen.
+    static let allowedContextKeys: [String: Set<String>] = [
+        "app": ["app_identifier", "app_name", "app_version", "app_build", "app_memory", "build_type", "in_foreground",
+                "is_active"],
+        "device": ["family", "model", "model_id", "arch", "simulator", "memory_size", "free_memory", "usable_memory"],
+        "os": ["name", "version", "build"],
+    ]
+
+    /// Breadcrumb categories that can carry screen content, addresses or device settings. The SDK no longer adds any of
+    /// them; a report that an earlier version stored can still hold some.
+    static let droppedBreadcrumbPrefixes = ["ui.", "http", "console", "xhr", "navigation", "touch", "device."]
 
     /// Drops breadcrumbs that can carry screen content or addresses and redacts the rest: the message through
     /// `TextRedactor`, data values whole when their key is sensitive (`SensitiveKeys`), else through the redactor.
     public static func keep(_ breadcrumb: Breadcrumb) -> Breadcrumb? {
         guard !droppedBreadcrumbPrefixes.contains(where: { breadcrumb.category.hasPrefix($0) }) else { return nil }
         if let message = breadcrumb.message { breadcrumb.message = TextRedactor.redact(message) }
-        if let data = breadcrumb.data { breadcrumb.data = redacted(data) }
+        for (key, value) in redacted(breadcrumb.data ?? [:]) { breadcrumb.setData(value: value, key: key) }
         return breadcrumb
     }
 
@@ -78,16 +100,17 @@ public nonisolated enum CrashReporting {
     }
 
     /// The last step before an event is stored for upload: removes the identifiers sentry-cocoa adds on its own
-    /// (it always sets `user.id` to a stored install ID and adds `contexts.app.device_app_hash`), the request, the
-    /// host name and the device name, and redacts free text and local paths.
+    /// (it always sets `user.id` to a stored install ID and adds `contexts.app.device_app_hash`), the request and the
+    /// host name, reduces the app, device and system contexts to `allowedContextKeys`, and redacts free text and local
+    /// paths.
     public static func scrub(_ event: Event) -> Event? {
         event.user = nil
         event.request = nil
         event.serverName = nil
         if var context = event.context {
-            context["app"]?.removeValue(forKey: "device_app_hash")
-            context["device"]?.removeValue(forKey: "name")
-            context["device"]?.removeValue(forKey: "id")
+            for (name, allowed) in allowedContextKeys {
+                context[name] = context[name]?.filter { allowed.contains($0.key) }
+            }
             for key in droppedContexts { context.removeValue(forKey: key) }
             // Anything else that is not the SDK's own app, device, OS or runtime context gets the redactor.
             for (key, value) in context where !systemContexts.contains(key) {

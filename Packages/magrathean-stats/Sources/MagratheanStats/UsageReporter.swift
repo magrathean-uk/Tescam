@@ -29,8 +29,8 @@ extension UsageValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, E
 /// address, language, screen, device or timestamp field.
 ///
 /// Daily aggregates: `screen`, `action` and `error` become one event per name per day with a bucketed count;
-/// `setting` one event per key per day; `daily(_:_:)` events keep the day's last value. Unsaid's answers, skips and
-/// topic picks go through `roundReport`, as noised vectors over the whole catalogue.
+/// `setting` one event per key per day; `daily(_:_:)` events keep the day's last value. Answers are never reported
+/// here: a finished round's answers are not usage events (Unsaid sends its own copy, in the app).
 public nonisolated final class UsageReporter: @unchecked Sendable {
     public struct Configuration: Sendable {
         /// Lower-case app slug; the event url is `/<app>`.
@@ -58,6 +58,9 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
             self.endpoint = endpoint
             self.directory = directory
         }
+
+        /// Fixed per app and version, nothing about the device.
+        var userAgent: String { "\(appName)/\(appVersion)" }
     }
 
     public enum Counted: String, Sendable {
@@ -69,12 +72,17 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
 
     static let maxEventsPerBatch = 50
     static let keepDays = 7
+    /// More than this cannot be sent before it is too old, so the oldest events go first.
+    static let maxQueued = maxEventsPerBatch * keepDays
+    static let firstLaunch = "first_launch"
     static let hostname = "data.magrathean.uk"
 
     public let configuration: Configuration
     private let send: Send
     private let pause: Pause
-    private let lock = NSLock()
+    /// Every read and write of the state file runs here, in the order it was asked for. Recording does not wait for it,
+    /// so an app never spends time on the file in its main thread.
+    private let queue = DispatchQueue(label: "uk.magrathean.telemetry.usage", qos: .utility)
 
     public init(
         configuration: Configuration,
@@ -120,13 +128,33 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         var reported: Set<String> = []
         /// The next batch goes no earlier than this.
         var nextSendAfter: Date?
+
+        init() {}
+
+        /// Every key is optional on disk, so a state file from an older version keeps its queue.
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            queue = try values.decodeIfPresent([QueuedEvent].self, forKey: .queue) ?? []
+            counters = try values.decodeIfPresent([String: [String: Int]].self, forKey: .counters) ?? [:]
+            settings = try values.decodeIfPresent([String: [String: String]].self, forKey: .settings) ?? [:]
+            daily = try values.decodeIfPresent([String: [String: [String: UsageValue]]].self, forKey: .daily) ?? [:]
+            activeDays = try values.decodeIfPresent(Set<String>.self, forKey: .activeDays) ?? []
+            firstLaunchRecorded = try values.decodeIfPresent(Bool.self, forKey: .firstLaunchRecorded) ?? false
+            reported = try values.decodeIfPresent(Set<String>.self, forKey: .reported) ?? []
+            nextSendAfter = try values.decodeIfPresent(Date.self, forKey: .nextSendAfter)
+        }
     }
 
     private var fileURL: URL { configuration.directory.appendingPathComponent("usage-\(configuration.app).json") }
 
+    /// Events an earlier version queued and this one no longer sends: the noised random sample of a round
+    /// (`answer_sample`, `topic_sample`). They are dropped when the state is read, so none is sent after an update.
+    static let retiredEvents: Set<String> = ["answer_sample", "topic_sample"]
+
     private func load() -> State {
         guard let data = try? Data(contentsOf: fileURL),
-              let state = try? JSONDecoder().decode(State.self, from: data) else { return State() }
+              var state = try? JSONDecoder().decode(State.self, from: data) else { return State() }
+        state.queue.removeAll { Self.retiredEvents.contains($0.name) }
         return state
     }
 
@@ -140,11 +168,32 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         #endif
     }
 
-    private func mutate(_ change: (inout State) -> Void) {
-        lock.withLock {
-            var state = load()
-            change(&state)
-            save(state)
+    /// Runs on `queue`. What is too old goes with every write, whether or not sending is allowed.
+    private func mutate(now: Date, _ change: (inout State) -> Void) {
+        var state = load()
+        change(&state)
+        Self.prune(&state, now: now)
+        save(state)
+    }
+
+    private func record(now: Date, _ change: @escaping @Sendable (inout State) -> Void) {
+        queue.async { [self] in mutate(now: now, change) }
+    }
+
+    /// Removes days older than `keepDays` and, above `maxQueued`, the oldest events. `first_launch` happens once per
+    /// install, so it stays until it has been sent.
+    static func prune(_ state: inout State, now: Date) {
+        let oldest = day(of: now.addingTimeInterval(-Double(keepDays) * 86_400))
+        state.queue.removeAll { $0.name != firstLaunch && $0.day < oldest }
+        state.counters = state.counters.filter { $0.key >= oldest }
+        state.settings = state.settings.filter { $0.key >= oldest }
+        state.daily = state.daily.filter { $0.key >= oldest }
+        var excess = state.queue.count - maxQueued
+        guard excess > 0 else { return }
+        state.queue.removeAll { event in
+            guard excess > 0, event.name != firstLaunch else { return false }
+            excess -= 1
+            return true
         }
     }
 
@@ -162,7 +211,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         var data: [String: UsageValue] = ["v": .string(configuration.appVersion), "os": .string(os), "device": .string(device)]
         if let lang = locale.language.languageCode?.identifier, lang.count == 2 { data["lang"] = .string(lang.lowercased()) }
         if let region = locale.region?.identifier, region.count == 2 { data["region"] = .string(region.uppercased()) }
-        mutate { state in
+        record(now: now) { [data] state in
             guard state.activeDays.insert(day).inserted else { return }
             state.activeDays = state.activeDays.filter { Self.ageInDays(of: $0, now: now) <= Self.keepDays + 1 }
             state.queue.append(QueuedEvent(day: day, name: "active", data: data))
@@ -173,10 +222,11 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
     /// `first_launch`, once per install.
     public func recordFirstLaunch(now: Date = Date()) {
         let day = Self.day(of: now)
-        mutate { state in
+        let version = configuration.appVersion
+        record(now: now) { state in
             guard !state.firstLaunchRecorded else { return }
             state.firstLaunchRecorded = true
-            state.queue.append(QueuedEvent(day: day, name: "first_launch", data: ["v": .string(configuration.appVersion)]))
+            state.queue.append(QueuedEvent(day: day, name: Self.firstLaunch, data: ["v": .string(version)]))
             Self.scheduleIfNeeded(&state, now: now)
         }
     }
@@ -185,7 +235,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
     public func count(_ kind: Counted, _ name: String, now: Date = Date()) {
         guard Self.isName(name) else { return }
         let day = Self.day(of: now)
-        mutate { state in
+        record(now: now) { state in
             state.counters[day, default: [:]]["\(kind.rawValue)|\(name)", default: 0] += 1
             Self.scheduleIfNeeded(&state, now: now)
         }
@@ -195,7 +245,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
     public func setting(_ key: String, _ value: String, now: Date = Date()) {
         guard Self.isName(key), Self.isSettingValue(value) else { return }
         let day = Self.day(of: now)
-        mutate { state in
+        record(now: now) { state in
             state.settings[day, default: [:]][key] = value
             Self.scheduleIfNeeded(&state, now: now)
         }
@@ -206,7 +256,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         guard Self.isName(name) else { return }
         let clean = Self.cleaned(data)
         let day = Self.day(of: now)
-        mutate { state in
+        record(now: now) { state in
             state.daily[day, default: [:]][name] = clean
             Self.scheduleIfNeeded(&state, now: now)
         }
@@ -217,128 +267,76 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         guard Self.isName(name) else { return }
         let clean = Self.cleaned(data)
         let day = Self.day(of: now)
-        mutate { state in
+        record(now: now) { state in
             state.queue.append(QueuedEvent(day: day, name: name, data: clean))
             Self.scheduleIfNeeded(&state, now: now)
         }
     }
 
-    /// Characters per packed property value; Umami keeps string values up to 500.
-    static let maxPackedLength = 400
-
-    /// Unsaid: one round's answers, skips and topic picks as fixed-length vectors over the whole catalogue, so
-    /// which questions were answered or which topics were picked is never shown by what is present.
-    ///
-    /// - `topics`: one flag per topic in catalogue order (picked or not), each noised with binary randomised
-    ///   response; sent as `topics` with `bits`.
-    /// - `skips`: one flag per question (skipped or not), binary randomised response; sent as `skips` in parts.
-    /// - `answers`: one value per question, 0 = not answered, 1...5 = the answer, k-ary randomised response with
-    ///   k = 6; sent as `answers` in parts with `digits`.
-    ///
-    /// Every value is randomised once, here, with epsilon 2. `cv` is the catalogue version the order belongs to.
-    public func roundReport(catalogueVersion cv: String, topics: [Bool], skips: [Bool], answers: [Int],
-                            now: Date = Date()) {
-        var generator = SystemRandomNumberGenerator()
-        roundReport(catalogueVersion: cv, topics: topics, skips: skips, answers: answers, now: now, using: &generator)
-    }
-
-    func roundReport<G: RandomNumberGenerator>(catalogueVersion cv: String, topics: [Bool], skips: [Bool],
-                                               answers: [Int], now: Date, using generator: inout G) {
-        guard cv.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"#, options: .regularExpression) != nil,
-              answers.allSatisfy({ (0...5).contains($0) }) else { return }
-        let eps = 2
-        var topicBits = ""
-        for flag in topics { topicBits.append(RandomisedResponse.noisedBit(flag, epsilon: Double(eps), using: &generator) ? "1" : "0") }
-        var skipBits = ""
-        for flag in skips { skipBits.append(RandomisedResponse.noisedBit(flag, epsilon: Double(eps), using: &generator) ? "1" : "0") }
-        var digits = ""
-        for answer in answers {
-            digits += String(RandomisedResponse.noisedAnswer(answer, choices: 6, epsilon: Double(eps), using: &generator))
-        }
-        let base: [String: UsageValue] = ["cv": .string(cv), "eps": .int(eps), "v": .string(configuration.appVersion)]
-        var events: [(String, [String: UsageValue])] = []
-        if !topics.isEmpty {
-            events.append(("topics", base.merging(["bits": .string(topicBits)]) { $1 }))
-        }
-        for (part, chunk) in Self.chunks(skipBits).enumerated() {
-            events.append(("skips", base.merging(["part": .int(part), "bits": .string(chunk)]) { $1 }))
-        }
-        for (part, chunk) in Self.chunks(digits).enumerated() {
-            events.append(("answers", base.merging(["part": .int(part), "digits": .string(chunk)]) { $1 }))
-        }
-        let day = Self.day(of: now)
-        mutate { state in
-            for (name, data) in events { state.queue.append(QueuedEvent(day: day, name: name, data: data)) }
-            Self.scheduleIfNeeded(&state, now: now)
-        }
-    }
-
-    static func chunks(_ text: String) -> [String] {
-        guard !text.isEmpty else { return [] }
-        var parts: [String] = []
-        var rest = Substring(text)
-        while !rest.isEmpty {
-            parts.append(String(rest.prefix(maxPackedLength)))
-            rest = rest.dropFirst(maxPackedLength)
-        }
-        return parts
-    }
-
-    /// Deletes everything not yet sent. What was reported once stays marked.
+    /// Deletes everything not yet sent except `first_launch`, which is never recorded again.
     public func deleteQueue() {
-        mutate { state in
-            state.queue = []
+        record(now: Date()) { state in
+            state.queue.removeAll { $0.name != Self.firstLaunch }
             state.counters = [:]
             state.settings = [:]
             state.daily = [:]
-            state.nextSendAfter = nil
+            if state.queue.isEmpty { state.nextSendAfter = nil }
         }
     }
 
     // MARK: Sending
 
     /// Events waiting, including today's aggregates (for tests and diagnostics).
-    var pendingCount: Int { lock.withLock { load().queue.count } }
+    var pendingCount: Int { queue.sync { load().queue.count } }
 
-    /// Sends the due batch when `allowed` (the kill switch is open). Returns the events sent.
+    /// Sends the due batch when `allowed` (the kill switch is open). Returns the events sent. Each event leaves the
+    /// state file as soon as it is answered, and the next batch is set for the next day before the first request, so
+    /// an app that is closed on the way repeats at most the one event whose answer it missed.
     @discardableResult
     public func sendDue(now: Date = Date(), allowed: Bool) async -> Int {
         guard allowed else { return 0 }
         let today = Self.day(of: now)
-        let batch: [QueuedEvent] = lock.withLock {
+        let batch: [QueuedEvent] = queue.sync {
             var state = load()
             Self.materialise(&state, before: today)
-            state.queue.removeAll { Self.ageInDays(of: $0.day, now: now) > Self.keepDays }
+            Self.prune(&state, now: now)
             guard let after = state.nextSendAfter, now >= after else {
                 save(state)
                 return []
             }
             let due = Array(state.queue.filter { $0.day < today }.prefix(Self.maxEventsPerBatch))
+            if !due.isEmpty { state.nextSendAfter = Self.nextMoment(after: now) }
             save(state)
             return due
         }
-        guard !batch.isEmpty else { return 0 }
-        var sent: [QueuedEvent] = []
-        var dropped: [QueuedEvent] = []
-        sending: for (index, event) in batch.enumerated() {
+        var sent = 0
+        for (index, event) in batch.enumerated() {
             if index > 0 { await pause(.milliseconds(1100)) }
             switch await post(event) {
-            case .sent: sent.append(event)
-            case .dropEvent: dropped.append(event)
+            case .sent:
+                sent += 1
+                remove([event], now: now)
+            case .dropEvent:
+                remove([event], now: now)
             case .dropBatch:
-                dropped.append(contentsOf: batch[index...])
-                break sending
+                remove(batch[index...], now: now)
+                return sent
             case .retryTomorrow:
-                break sending
+                return sent
             }
         }
-        mutate { state in
-            for event in sent + dropped {
-                if let position = state.queue.firstIndex(of: event) { state.queue.remove(at: position) }
+        return sent
+    }
+
+    /// Takes answered events out of the state file, and returns once that is written.
+    private func remove(_ events: ArraySlice<QueuedEvent>, now: Date) {
+        queue.sync {
+            mutate(now: now) { state in
+                for event in events {
+                    if let position = state.queue.firstIndex(of: event) { state.queue.remove(at: position) }
+                }
             }
-            state.nextSendAfter = Self.nextMoment(after: now)
         }
-        return sent.count
     }
 
     enum Outcome {
@@ -351,7 +349,7 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         request.httpMethod = "POST"
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("\(configuration.appName)/\(configuration.appVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue(configuration.userAgent, forHTTPHeaderField: "User-Agent")
         // URLSession would otherwise add the device's preferred languages.
         request.setValue("*", forHTTPHeaderField: "Accept-Language")
         request.httpBody = body(for: event)
@@ -448,23 +446,20 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
         text.range(of: #"^[a-z][a-z0-9_]{0,31}$"#, options: .regularExpression) != nil
     }
 
-    static func isQuestionID(_ text: String) -> Bool {
-        text.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil
-    }
-
     static func isSettingValue(_ text: String) -> Bool {
         text.range(of: #"^[a-z0-9][a-z0-9_+-]{0,15}$"#, options: .regularExpression) != nil
     }
 
-    /// Property keys must be names; string values short tokens such as `2-5`, `<1m`, `hevc` or `iOS 27`, never
-    /// free text. Anything else is dropped before it is stored.
+    /// Property keys must be names; string values one short token such as `2-5`, `<1m` or `hevc`, with a dot only in
+    /// the version `v`, and nothing that `TextRedactor` knows as personal. Anything else is dropped before it is
+    /// stored. A single word, such as a short host name, still passes: the app must not hand one over.
     static func cleaned(_ data: [String: UsageValue]) -> [String: UsageValue] {
         data.filter { key, value in
             guard key.range(of: #"^[a-z][a-z0-9_]{0,15}$"#, options: .regularExpression) != nil else { return false }
-            if case let .string(text) = value {
-                return text.range(of: #"^[A-Za-z0-9<>+._ -]{1,64}$"#, options: .regularExpression) != nil
-            }
-            return true
+            guard case let .string(text) = value else { return true }
+            let pattern = key == "v" ? #"^[0-9]{1,4}(\.[0-9]{1,4}){0,3}$"# : #"^[A-Za-z0-9<>+_-]{1,32}$"#
+            return text.range(of: pattern, options: .regularExpression) != nil
+                && (key == "v" || TextRedactor.redact(text) == text)
         }
     }
 
