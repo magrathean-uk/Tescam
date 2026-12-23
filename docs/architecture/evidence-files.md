@@ -6,7 +6,7 @@ When on, each export also writes these files next to the video, named after the 
 
 ## Where the files go
 - macOS: the sandbox grants only the URL the save panel returns, so with Evidence files on the panel ("Save Export Folder") names an export folder instead. The app creates that folder and writes the video and its evidence files inside it. With the option off the panel and flow are unchanged. Reveal in Finder selects the video and the evidence files.
-- iPhone/iPad: the same export scratch folder; the share sheet ("Reveal") offers the video and the evidence files together, so the user saves them wherever they like. There is no Photos save in the current flow.
+- iPhone/iPad: the same export scratch folder; the result offers **Save to Files**, which copies the video and the evidence files to a folder the user chooses, and **Share**, which sends them to another app. There is no Photos save in the current flow.
 
 ## `<name>.manifest.json`
 Sorted keys, two-space indent, trailing newline. Only `exported_at` differs between two exports of the same inputs. Times are UTC ISO 8601.

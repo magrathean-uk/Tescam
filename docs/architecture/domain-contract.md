@@ -1,6 +1,6 @@
 # Tescam Domain Contract
 
-This contract pins the behavior that must stay aligned between the native macOS app and the Python CLI. The app remains the shipping macOS export path. The CLI remains portable and dependency-light.
+This contract pins the behavior that must stay aligned between the native app (macOS, iPhone and iPad) and the Python CLI. The app remains the shipping export path on those platforms. The CLI remains portable and dependency-light.
 
 ## Camera vocabulary
 
@@ -52,7 +52,7 @@ Layout plans expose a requested profile, expected cameras, render order, hidden 
 
 Native preview/export can layer camera-track cuts over this base layout. A camera-track cut is a timeline second plus camera id; during native export, the latest cut at or before the render second focuses that camera full-frame. Without cuts, export uses the base grid layout above. The portable CLI does not currently apply camera-track cuts.
 
-Native export presets are intent labels over native codecs: Original passthrough, Evidence HEVC, Fast Review HEVC, Social 25 MB HEVC, Proxy HEVC, and Master ProRes. The portable CLI exposes `evidence-hevc` as the app-style default plus its existing ffmpeg adapters (`lossless`, `quality`, `review`, `share`) unless a fixture explicitly expands the shared contract. Original passthrough muxing is native-only.
+Native export presets are intent labels over native codecs: Original passthrough, Evidence HEVC, Evidence H.264, Fast Review HEVC, Social 25 MB HEVC, Proxy HEVC, and Master ProRes. The app lets people choose between Evidence HEVC (shown as H.265) and Evidence H.264. The portable CLI exposes `evidence-hevc` as the app-style default plus its existing ffmpeg adapters (`lossless`, `quality`, `review`, `share`) unless a fixture explicitly expands the shared contract. Original passthrough muxing is native-only.
 
 ## Export frame rate
 

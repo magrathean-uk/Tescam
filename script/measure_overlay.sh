@@ -4,7 +4,7 @@
 #        script/measure_overlay.sh cost                                           old and new drawing cost (about 20 s)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-work="${TESCAM_HARNESS_BUILD:-$HOME/dev/cache/tescam-harness}"
+work="${TESCAM_HARNESS_BUILD:-$root/build/harness}"
 mkdir -p "$work"
 swiftc -O -disable-sandbox "$root/Tescam/TelemetryPanel.swift" "$root/script/overlay_harness/main.swift" -o "$work/overlay_harness"
 exec "$work/overlay_harness" "$@"

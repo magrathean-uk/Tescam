@@ -11,8 +11,8 @@ Tescam reads multi-camera dashcam footage. The SwiftUI app for macOS, iPhone and
 - `tescam_cli/` and `tests/`: the CLI and its tests. `tescam-cli`, `tescam.py`, `tescam.sh` and `tescam-cli.bat` all start the same module.
 - `docs/architecture/domain-contract.md` and `fixtures/domain/`: the rules both implementations follow, and the cases that pin them.
 - `fuzz/`: the fuzzing harness for the telemetry parser, with its seeds and recorded crashes.
-- `script/`: generators for synthetic footage, measurement harnesses and build wrappers. `scripts/` uploads the crash symbols of a release and `tools/` holds the overlay generator.
-- `marketing/`: App Store screenshots and previews with their sources. `_legacy/`: reference only; nothing shipped may use it.
+- `script/`: generators for synthetic footage, measurement harnesses and build wrappers. `scripts/` uploads the crash symbols of a release.
+- `marketing/`: App Store screenshots and previews with their sources. `branding/`: the icon master.
 
 ## Commands
 
@@ -29,7 +29,7 @@ Run them from the repository root.
 - After a change to the shared rules: `PYTHONPATH=. python3 script/regen_fixtures.py`, then read the fixture diff before you accept it. Without the path the script stops on a clean checkout, or uses an installed copy of the package instead of this one.
 - There is no linter or formatter. `git diff --check origin/main...HEAD` checks committed work for whitespace errors and `git diff --cached --check` staged work; plain `git diff --check` sees only unstaged edits.
 
-Do not run `script/build_and_run.sh` while someone is using the app: it stops every running copy first. Do not run the Ruby scripts in `script/`: they are finished one-off migrations that rewrite the Xcode project in place.
+Do not run `script/build_and_run.sh` while someone is using the app: it stops every running copy first.
 
 ## What must stay true
 

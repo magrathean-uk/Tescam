@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic orientation and colour fixtures for #36 (FFmpeg only, no real footage).
 
-    python3 script/make_orientation_samples.py ~/dev/cache/tescam-footage-b/orient
+    python3 script/make_orientation_samples.py <new folder outside Git>
 
 The destination must not exist yet and must be outside a Git checkout.
 

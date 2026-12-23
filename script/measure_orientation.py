@@ -8,6 +8,9 @@ the CLI and, with --harness (built by script/measure_export.sh), through the nat
 exporter on both the Metal and the CPU composite path, then prints where every corner
 mark landed and the black/white/mid values against the declared output policy.
 Every path is measured on its own; none is compared with another's output.
+
+Stops when the native exporter did not draw on the path that was asked for. Returns 1
+when a mark is misplaced or a value is further from the policy than the limits below.
 """
 from __future__ import annotations
 
@@ -32,6 +35,10 @@ SIX = {
 }
 PATCH = {"front": "patch-709-tv", "back": "patch-601-tv", "left": "patch-709-pc", "right": "patch-untagged"}
 POLICY_Y = [16, 30, 43, 71, 126, 181, 204, 218, 235]  # limited-range BT.709 luma of grey 0,16,32,64,128,192,219,235,255
+# The largest differences recorded in docs/architecture/orientation-colour-measurements.md.
+LUMA_LIMIT = 1
+GREY_LIMIT = 2
+COLOUR_LIMIT = 4
 
 
 def render_cli(clips: Path, mapping: Dict[str, str], dest: Path, profile: str, mode: str = "evidence-hevc") -> None:
@@ -49,32 +56,56 @@ def render_cli(clips: Path, mapping: Dict[str, str], dest: Path, profile: str, m
 def run_harness(harness: Path, clips: Path, mapping: Dict[str, str], dest: Path, composite: str, preset: str) -> Dict[str, Tuple[float, ...]]:
     args = [str(harness), "export", str(dest), composite, preset, "1"] + [f"{c}={clips / (n + '.mp4')}" for c, n in mapping.items()]
     out = subprocess.run(args, check=True, capture_output=True, text=True, cwd=harness.parent, env={"LLVM_PROFILE_FILE": "/dev/null", "PATH": "/usr/bin:/bin"}).stdout
+    # The exporter draws on the CPU by itself when it cannot use Metal, for example
+    # without the shader file beside the harness.
+    counts = re.search(r"metal_frames=(\d+) cpu_frames=(\d+)", out)
+    if counts is None:
+        raise SystemExit(f"{dest.name}: the harness did not say which path drew the frames")
+    metal, cpu = int(counts.group(1)), int(counts.group(2))
+    print(f"\n{dest.name}: {metal} frames drawn with Metal, {cpu} on the CPU")
+    wanted, other = (metal, cpu) if composite == "metal" else (cpu, metal)
+    if wanted == 0 or other != 0:
+        raise SystemExit(f"{dest.name}: asked for the {composite} path, which did not draw every frame")
     plan = json.loads(re.search(r"PLAN (.*)", out).group(1))
     return {camera: tuple(rect) for camera, rect in plan["cells"].items()}
 
 
-def marks_report(label: str, movie: Path, cells: Dict[str, Tuple[float, ...]]) -> None:
+def marks_report(label: str, movie: Path, cells: Dict[str, Tuple[float, ...]]) -> bool:
+    """Print where the marks are; False when one is misplaced."""
     frame = measure.decode_frame(movie, 0.5)
     print(f"\n{label}: {frame.width}x{frame.height}")
+    passed = True
     for camera, name in SIX.items():
         picture = measure.fit_rect(cells[camera], samples.DISPLAY_WIDTH, samples.DISPLAY_HEIGHT)
         results = measure.measure_marks(frame, picture)
-        flag = "ok " if all(r.ok(4) for r in results) else "BAD"
+        placed = all(r.ok(4) for r in results)
+        passed = passed and placed
+        flag = "ok " if placed else "BAD"
         found = " ".join("{}={}".format(r.name.split("-")[0][0] + r.name.split("-")[1][0], "-" if r.found is None else "{:.0f}x{:.0f}@{:.0f},{:.0f}".format(r.found[2], r.found[3], r.found[0] - picture[0], r.found[1] - picture[1])) for r in results)
         print(f"  {flag} {camera:12s} {name:20s} {found}")
+    return passed
 
 
-def patch_report(label: str, movie: Path, cells: Dict[str, Tuple[float, ...]]) -> None:
+def patch_report(label: str, movie: Path, cells: Dict[str, Tuple[float, ...]]) -> bool:
+    """Print the measured values; False when one is outside its limit."""
     frame = measure.decode_frame(movie, 0.5)
     width, height, planes = measure.decode_yuv_planes(movie, 0.5)
     print(f"\n{label}: {frame.width}x{frame.height}")
+    passed = True
     for camera, name in PATCH.items():
         x, y, w, h = cells[camera]
         grey = measure.patch_values(frame, (x, y, w, h))
         colour = measure.patch_values(frame, (x, y, w, h), True)
         luma = [row[1] for row in measure.yuv_patch_values(width, height, planes, (x, y, w / 2, h))]
         worst = lambda rows: max(max(abs(a - b) for a, b in zip(e, m)) for e, m in rows)
-        print(f"  {camera:6s} {name:14s} Y@grey {luma} (policy {POLICY_Y})  grey RGB max err {worst(grey)}  colour RGB max err {worst(colour)}")
+        within = (
+            max(abs(a - b) for a, b in zip(luma, POLICY_Y)) <= LUMA_LIMIT
+            and worst(grey) <= GREY_LIMIT and worst(colour) <= COLOUR_LIMIT
+        )
+        passed = passed and within
+        flag = "ok " if within else "BAD"
+        print(f"  {flag} {camera:6s} {name:14s} Y@grey {luma} (policy {POLICY_Y})  grey RGB max err {worst(grey)}  colour RGB max err {worst(colour)}")
+    return passed
 
 
 def main(argv: Sequence[str]) -> int:
@@ -92,24 +123,28 @@ def main(argv: Sequence[str]) -> int:
     out = folder / "out"
     out.mkdir()
 
+    passed = []
     cli_six = out / "cli-six.mp4"
     render_cli(clips, SIX, cli_six, "sixcam")
     width, height = measure.probe_size(cli_six)
-    marks_report("CLI six cameras", cli_six, {c: ((i % 3) * 480, (i // 3) * 270, 480, 270) for i, c in enumerate(SIX)})
+    passed.append(marks_report("CLI six cameras", cli_six, {c: ((i % 3) * 480, (i // 3) * 270, 480, 270) for i, c in enumerate(SIX)}))
     cli_patch = out / "cli-patch.mp4"
     render_cli(clips, PATCH, cli_patch, "sixcam")
     patch_cells = {c: ((i % 3) * 160, (i // 3) * 180, 160, 180) for i, c in enumerate(PATCH)}
-    patch_report("CLI patches", cli_patch, patch_cells)
+    passed.append(patch_report("CLI patches", cli_patch, patch_cells))
 
     if options.harness:
         for composite in ("metal", "cpu"):
             movie = out / f"native-six-{composite}.mov"
             cells = run_harness(options.harness, clips, SIX, movie, composite, "editFriendlyProRes")
-            marks_report(f"native {composite} six cameras", movie, cells)
+            passed.append(marks_report(f"native {composite} six cameras", movie, cells))
             for preset in ("maxQualityHEVC", "editFriendlyProRes"):
                 movie = out / f"native-patch-{preset}-{composite}.mov"
                 cells = run_harness(options.harness, clips, PATCH, movie, composite, preset)
-                patch_report(f"native {composite} {preset} patches", movie, cells)
+                passed.append(patch_report(f"native {composite} {preset} patches", movie, cells))
+    if not all(passed):
+        print("\nAt least one measurement is outside its limit (BAD above).", file=sys.stderr)
+        return 1
     return 0
 
 

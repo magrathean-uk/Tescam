@@ -1,6 +1,6 @@
 # Small-tile scaling: measurement report (#37)
 
-**Outcome: measured, then the paused-frame variant was built (see "Implementation" at the end).** The measurement below is the basis. Linear sampling is visibly unstable below half scale, and both candidate reductions fix most of it, but the cases where it matters are the minority, the native export never minifies at all, and the candidate cannot be verified in the app from this environment. The numbers are here so the issue can be closed with them; a design for the one cheap variant worth building is at the end.
+**Today:** a paused, native-size preview frame is drawn from a mip chain when its tile is under half scale; every other picture uses linear sampling (see "Implementation"). The measurement below was made before that and is the basis for it. Linear sampling is visibly unstable below half scale, and both candidate reductions fix most of it, but the cases where it matters are the minority, the native export never minifies at all, and the candidate cannot be verified in the app from this environment. The design for the one cheap variant worth building, which was then built, is at the end.
 
 ## What was measured
 
@@ -8,7 +8,7 @@
 
 Methods:
 
-- **linear**: what both renderers do today. One pass, no mip chain.
+- **linear**: what both renderers did when this was measured, and still do except for small paused tiles in the preview. One pass, no mip chain.
 - **mips**: copy the frame into a mip-mapped texture and `generateMipmaps` each frame, then one trilinear pass (1 blit + 1 render pass).
 - **staged**: 2x2 box halving passes (bilinear sample at the texel corner) while the next step stays at least as large as the tile, then the usual linear pass. One extra pass per halving.
 - **area**: exact coverage-weighted box average of the same source on the CPU. It is the reference for error, not a candidate.
@@ -150,9 +150,9 @@ Mips costs a second copy of every frame plus its chain (6.25 MiB per 1280x960 ca
 3. Above 0.5 neither candidate improves anything and mips hurts.
 4. Not measured: real footage (none may be used), perceived quality on a display, power, and the draw loop in the app. The patterns are worst cases of 1 px features; road footage has softer detail.
 
-## Decision and what would be worth building
+## First decision (superseded by "Implementation")
 
-No change shipped. The benefit is real but confined to tiles under half scale, the preview pays for it on every frame in the playback case, and the app cannot be run here to check the draw loop, the cache or the result on screen.
+At first no change shipped. The benefit is real but confined to tiles under half scale, the preview pays for it on every frame in the playback case, and the app cannot be run here to check the draw loop, the cache or the result on screen.
 
 If the lead wants it, the cheapest variant with the clearest payoff is **mips for the paused, native-size frame only, and only when the tile scale is below 0.5** (the paused inspection case the issue prioritises):
 

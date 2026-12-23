@@ -59,8 +59,8 @@ Findings 1 and 2 are fixed in the product and covered by the package tests
    `Int(exactly:)` and compares every length with the room that is left before it adds.
 2. **Fixed: zero media time scale.** `mdhd` time scale 0 gave times that were infinite or not a number. Such a clip now counts
    as one without a timing table and takes estimated times (`seeds/mp4_telemetry/bad-timescale-zero`).
-3. **Open: duplicate parser.** `tools/TescamOverlayGenerator.swift` carries an older copy of the same parser with the same
-   `Int(v)` (gear, driver assistance) and `Int(len)` traps (its box walker is different, not reviewed). It is not fuzzed.
+3. **Fixed: duplicate parser.** An unused overlay generator carried an older copy of the same parser with the same traps. It
+   has been removed.
 4. **Open: the Python reference follows the old rules.** `py_reference.py` still divides by a zero time scale, reads every unit
    type in a clip without an index and has no 64 KB limit for a telemetry unit. `differential.py` reports such files as
    `frames-differ`, among them the seed `bad-timescale-zero`, until the reference is changed too.

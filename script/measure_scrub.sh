@@ -16,7 +16,7 @@ if [ "${1:-}" = "--make" ]; then
   done
   exit 0
 fi
-work="${TESCAM_HARNESS_BUILD:-$HOME/dev/cache/tescam-harness}"
+work="${TESCAM_HARNESS_BUILD:-$root/build/harness}"
 mkdir -p "$work"
 # Models.swift imports the local telemetry package: build it as a module first.
 swiftc -parse-as-library -emit-module -emit-library -static -module-name TescamTelemetry -swift-version 5 \

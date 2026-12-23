@@ -136,6 +136,21 @@ struct ExportMemoryTests {
     #expect(stats.cpuFrames > 0)
   }
 
+  /// Reading several cameras at once can stall the video decoder on clips with
+  /// irregular timing.
+  @Test func camerasAreDecodedOneAtATime() async throws {
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    let fixture = try await Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+    controller.export(request: fixture.request)
+    _ = await waitForTerminalExport(controller)
+    #expect(controller.currentJob?.phase == .completed)
+    let stats = try await stats(of: controller)
+    #expect(stats.metalFrames > 0)
+    #expect(stats.peakConcurrentDecodes == 1)
+  }
+
   @Test func retainedImagesStayBoundedByCameraCountAcrossManyClips() async throws {
     let fixture = try await Fixture.make(sets: 4, seconds: 1)
     defer { try? fixture.root.remove() }

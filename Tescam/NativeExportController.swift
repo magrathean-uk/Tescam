@@ -2844,6 +2844,27 @@ nonisolated private final class PendingMetalComposite: @unchecked Sendable {
   }
 }
 
+/// Counts the camera reads in progress. Cameras are read one after the other:
+/// decoding several irregular clips at once can stall VideoToolbox.
+nonisolated private final class DecodeActivity: @unchecked Sendable {
+  private let lock = NSLock()
+  private var active = 0
+  private var highest = 0
+
+  var peak: Int { lock.withLock { highest } }
+
+  func begin() {
+    lock.withLock {
+      active += 1
+      highest = max(highest, active)
+    }
+  }
+
+  func end() {
+    lock.withLock { active -= 1 }
+  }
+}
+
 /// Sequential per-clip decoder that yields zero-copy Metal textures for the GPU
 /// export compositor. Same sequential-read strategy as SequentialExportDecoder,
 /// but wraps each decoded BGRA frame as a CVMetalTextureCache texture instead of
@@ -2851,6 +2872,7 @@ nonisolated private final class PendingMetalComposite: @unchecked Sendable {
 nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   let url: URL
   private let textureCache: CVMetalTextureCache
+  private let activity: DecodeActivity
   private var reader: AVAssetReader?
   private var output: AVAssetReaderOutput?
   private var pending: CMSampleBuffer?
@@ -2863,12 +2885,15 @@ nonisolated private final class SequentialMetalDecoder: @unchecked Sendable {
   /// coverage rather than a transient texture failure.
   private(set) var loss: ExportSourceLoss?
 
-  init(url: URL, textureCache: CVMetalTextureCache) {
+  init(url: URL, textureCache: CVMetalTextureCache, activity: DecodeActivity) {
     self.url = url
     self.textureCache = textureCache
+    self.activity = activity
   }
 
   func frame(at target: Double) -> DecodedMetalFrame? {
+    activity.begin()
+    defer { activity.end() }
     loss = nil
     if !isUnreadable, reader == nil || target < lastTime - 0.001 {
       recreate(at: target)
@@ -2984,6 +3009,9 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
   private let sampler: MTLSamplerState
   private let vertexBuffer: MTLBuffer
   private let textureCache: CVMetalTextureCache
+  private let decodeActivity = DecodeActivity()
+  /// Most cameras read at the same time so far.
+  var peakConcurrentDecodes: Int { decodeActivity.peak }
   private var decoders: [URL: SequentialMetalDecoder] = [:]
   private var activeDecoderURLs = Set<URL>()
   private var compositeCount = 0
@@ -3061,7 +3089,7 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
 
     let decoderRequests: [(decoder: SequentialMetalDecoder, request: FrameImageRequest)] = requests.map { request in
       let decoder = decoders[request.url] ?? {
-        let d = SequentialMetalDecoder(url: request.url, textureCache: textureCache)
+        let d = SequentialMetalDecoder(url: request.url, textureCache: textureCache, activity: decodeActivity)
         decoders[request.url] = d
         return d
       }()
@@ -3211,6 +3239,8 @@ nonisolated struct ExportRenderStats: Equatable {
   var peakRetainedImages = 0
   var peakCachedTelemetrySources = 0
   var poolWaits = 0
+  /// Most cameras the GPU path read at the same time.
+  var peakConcurrentDecodes = 0
 
   var summary: String {
     "perf fallback metal_frames=\(metalFrames) cpu_frames=\(cpuFrames) decode_fallback_frames=\(decodeFallbackFrames) gpu_failure_frames=\(gpuFailureFrames) unreadable_sources=\(unreadableSources.count) lost_sources=\(sourceLosses.count) writer_waits=\(writerWaits) writer_wait_ms=\(String(format: "%.1f", writerWaitSeconds * 1000)) pool_waits=\(poolWaits) peak_retained_images=\(peakRetainedImages)\n"
@@ -3387,6 +3417,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     composedFrames += 1
 
     if !faults.forceCPUComposite, let metalCompositor {
+      defer { stats.peakConcurrentDecodes = metalCompositor.peakConcurrentDecodes }
       if let composite = metalCompositor.composite(
         requests: metalRequests,
         canvasSize: layout.canvasSize,

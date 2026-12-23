@@ -113,6 +113,6 @@ configs. They must agree.
 - No core edits: the iOS UI binds only to existing `AppState` API.
 - Keep the manual codec picker and the engrave-telemetry toggle; don't revert to an automatic-only design.
 - Register new Swift files in `project.pbxproj` for both `Tescam` (mac) and `Tescam iPad` targets.
-- `tests/test_codebase_invariants.py` pins the iOS layout facts (single adaptive `IOSWorkspace`,
-  split-column wide layout, portrait-first orientation, 2×2 preview, safe-area discipline, upright
-  HUD). Update those invariants in the same change when the layout legitimately changes.
+- `tests/test_codebase_invariants.py` pins the supported orientations, the folder document types, and
+  the absence of custom `ButtonStyle`s and forced colour schemes. It does not check the layout: look
+  at the screen after a layout change.

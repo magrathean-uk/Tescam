@@ -12,17 +12,16 @@ For each N in ``DATASET_SIZES``, the script:
 1. Materializes a synthetic source folder under a tempdir with
    ``N × 6`` empty clip files (one timestamp per minute, six HW4
    cameras).
-2. Times and tracemalloc-measures the planning pipeline using the
-   contract's own helpers + a deterministic stub probe (every clip =
-   60 s, classical 1280×960). No real ``ffprobe`` invocation.
+2. Runs the planning pipeline twice, using the contract's own helpers +
+   a deterministic stub probe (every clip = 60 s, classical 1280×960):
+   once on the clock alone and once under tracemalloc, because tracing
+   every allocation slows the code down. No real ``ffprobe`` invocation.
 3. Prints a single-line summary per N.
 
 Run::
 
     source .cache/venv/bin/activate
     python3 script/profile_planning_memory.py
-
-The output feeds ``docs/improvement/cli-memory-baseline.md``.
 """
 from __future__ import annotations
 
@@ -90,57 +89,54 @@ def materialize_synthetic_source(root: Path, count: int) -> None:
             (saved / f"{stamp}-{camera}.mp4").write_bytes(b"fixture")
 
 
-def profile_one(count: int) -> Tuple[float, int]:
-    """Return ``(wall_seconds, tracemalloc_peak_bytes)`` for the planning pipeline."""
+def run_pipeline(source: Path) -> int:
+    """Plan ``source`` and return the size of the plan as JSON."""
+    scan = scan_source(source, duplicate_policy=DuplicatePolicy.MERGE_BY_TIME)
+    first = scan.clip_sets[0].start_time
+    last = scan.clip_sets[-1].start_time + timedelta(seconds=60.0)
+    selected = select_clip_sets(
+        scan.clip_sets,
+        first,
+        last,
+        STUB_FFPROBE,
+        media_probe=StubMediaProbe(),
+    )
+    layout = build_camera_layout_plan(
+        profile="auto",
+        available_cameras=scan.cameras,
+        probed_dimensions={camera: STUB_DIMENSIONS for camera in scan.cameras},
+    )
+    dimensions = fill_missing_dimensions(LayoutKind.SIX_UP, {camera: STUB_DIMENSIONS for camera in scan.cameras})
+
+    # Hold every block until the plan is serialised, so that the manifest's
+    # transient in-memory representation is fully exercised.
+    plan = {
+        "scan": scan_manifest(scan, source),
+        "selection": selected_sets_manifest(selected, source),
+        "layout": layout_manifest(layout),
+        "dimensions": dimensions_manifest(dimensions),
+    }
+    return len(json.dumps(plan, sort_keys=True))
+
+
+def profile_one(count: int) -> Tuple[float, int, int]:
+    """Return ``(wall_seconds, tracemalloc_peak_bytes, json_bytes)`` for the planning pipeline."""
     with TemporaryDirectory() as temp_dir:
         source = Path(temp_dir)
         materialize_synthetic_source(source, count)
 
         gc.collect()
-        tracemalloc.start()
         wall_start = time.monotonic()
+        payload_size = run_pipeline(source)
+        wall = time.monotonic() - wall_start
 
-        scan = scan_source(source, duplicate_policy=DuplicatePolicy.MERGE_BY_TIME)
-        first = scan.clip_sets[0].start_time
-        last = scan.clip_sets[-1].start_time + timedelta(seconds=60.0)
-        selected = select_clip_sets(
-            scan.clip_sets,
-            first,
-            last,
-            STUB_FFPROBE,
-            media_probe=StubMediaProbe(),
-        )
-        layout = build_camera_layout_plan(
-            profile="auto",
-            available_cameras=scan.cameras,
-            probed_dimensions={camera: STUB_DIMENSIONS for camera in scan.cameras},
-        )
-        dimensions = fill_missing_dimensions(LayoutKind.SIX_UP, {camera: STUB_DIMENSIONS for camera in scan.cameras})
-
-        scan_block = scan_manifest(scan, source)
-        selection_block = selected_sets_manifest(selected, source)
-        layout_block = layout_manifest(layout)
-        dimensions_block = dimensions_manifest(dimensions)
-
-        # Force-serialise to a JSON string so the manifest's transient
-        # in-memory representation is fully exercised.
-        payload_size = len(
-            json.dumps(
-                {
-                    "scan": scan_block,
-                    "selection": selection_block,
-                    "layout": layout_block,
-                    "dimensions": dimensions_block,
-                },
-                sort_keys=True,
-            )
-        )
-
-        wall_end = time.monotonic()
+        gc.collect()
+        tracemalloc.start()
+        run_pipeline(source)
         _current, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
-    return wall_end - wall_start, peak, payload_size  # type: ignore[return-value]
+    return wall, peak, payload_size
 
 
 def main() -> int:

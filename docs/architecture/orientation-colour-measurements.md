@@ -7,6 +7,8 @@ TESCAM_PRODUCTS=<DerivedData>/Build/Products/Debug script/measure_export.sh /tmp
 python3 script/measure_orientation.py <new folder outside Git> --harness /tmp/harness/export_harness
 ```
 
+`measure_export.sh` removes the earlier program first and stops when the build fails. `measure_orientation.py` prints how many frames each native export drew with Metal and on the CPU, and stops when that is not the path it asked for. It marks a line `BAD` and returns 1 when a mark is more than 4 px off or a value differs from the policy by more than the figures below: 1 in luma, 2 in grey, 4 in colour. An FFmpeg other than 9.1 can fail the colour limits (see "Not measured").
+
 `script/make_orientation_samples.py` writes the clips. Every `marks-*` clip *shows* the same 480x270 picture once its metadata is applied once: grey field, red 60x40 top left, green 20x20 top right, blue 30x20 bottom left, white 40x10 bottom right. The stored pixels are the inverse transform, so a reader that ignores the metadata shows a turned, mirrored or squeezed picture. Variants: upright, rot90, rot180, rot270, mirror, rot90+mirror, anamorphic (stored 240x270, sample aspect 2:1), and two portrait ones (shown 270x480). `patch-*` clips hold nine grey bands (0, 16, 32, 64, 128, 192, 219, 235, 255) and nine colour patches, made as limited BT.709, limited BT.601, full-range BT.709 and untagged. `script/orientation_measure.py` decodes frames with FFmpeg and finds each mark's bounding box inside the fitted picture rectangle of its cell. The native exporter is driven by `script/export_harness` (the real `NativeExportController`, Metal and forced-CPU composite). Mac with an Apple M3 Pro, FFmpeg 9.1, macOS 27. Each path is measured on its own.
 
 ## Orientation and size
