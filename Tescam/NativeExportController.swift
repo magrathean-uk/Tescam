@@ -1119,6 +1119,12 @@ final class NativeExportController: ObservableObject {
     #endif
   }
 
+  /// The log of the last export, from the file: it is complete and survives a relaunch.
+  var savedLogText: String {
+    let text = Self.logFileQueue.sync { try? String(contentsOf: logFileURL, encoding: .utf8) }
+    return text ?? log
+  }
+
   /// Shows the requested job's files, or if they are gone the newest export
   /// whose files still exist.
   func revealOutput(for snapshot: ExportJobSnapshot? = nil) {

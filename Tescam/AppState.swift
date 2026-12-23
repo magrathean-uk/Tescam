@@ -358,6 +358,10 @@ final class AppState: ObservableObject {
   /// The event browser as a sidebar (Mac, wide iPad). Narrow screens use a sheet.
   @Published var isEventBrowserVisible = true
   @Published var isEventBrowserPresented = false
+  /// Set by Edit > Find Events; the sidebar moves the cursor to its search field and clears it.
+  @Published var isEventSearchRequested = false
+  /// The About and Support sheet on iPhone and iPad.
+  @Published var isSupportPresented = false
   @Published var clipSets: [ClipSet] = [] {
     didSet { clipSetsRevision &+= 1 }
   }

@@ -95,13 +95,20 @@ struct MacWorkspaceSizingTests {
     #expect(abs(f.midX - screen.midX) < 0.5 && abs(f.midY - screen.midY) < 0.5)
   }
 
-  @Test func aSmallScreenShrinksTheDefaultButNeverBelowTheMinimum() {
+  @Test func theWindowNeverOpensLargerThanTheVisibleScreen() {
     let laptop = CGRect(x: 0, y: 0, width: 1280, height: 780)
     let f = MacWindowGeometry.openingFrame(saved: nil, screens: [laptop])
     #expect(f.width == 1280 && f.height == 780)
-    let tiny = CGRect(x: 0, y: 0, width: 1000, height: 700)
-    let g = MacWindowGeometry.openingFrame(saved: nil, screens: [tiny])
-    #expect(g.size == MacWindowGeometry.minimumSize)
+    // Larger text and a Dock leave less height than the window once insisted on.
+    let enlarged = CGRect(x: 0, y: 80, width: 1024, height: 580)
+    for saved in [nil, CGRect(x: 0, y: 0, width: 1440, height: 900)] {
+      #expect(enlarged.contains(MacWindowGeometry.openingFrame(saved: saved, screens: [enlarged])))
+    }
+  }
+
+  @Test func theWindowFitsHalfOfAnOrdinaryScreen() {
+    let half = CGRect(x: 864, y: 90, width: 864, height: 930)
+    #expect(MacWindowGeometry.openingFrame(saved: half, screens: [screen]) == half)
   }
 
   @Test func aRememberedFrameOnAScreenIsKept() {

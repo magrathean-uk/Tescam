@@ -13,9 +13,13 @@ enum TescamTelemetry {
     @MainActor
     static func start() {
         removeRetiredCrashStore()
+        // Development builds and test runs are not use of the app.
+        #if !DEBUG
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         Telemetry.start(.init(
             app: "tescam", crashDSN: crashDSN,
             usage: .init(app: "tescam", appName: "Tescam", websiteID: websiteID)))
+        #endif
     }
 
     /// Call when the app comes to the foreground: counts the day's `active` and sends a due batch.
@@ -31,7 +35,7 @@ enum TescamTelemetry {
     static func recordExport(_ request: ExportRequest, ok: Bool) {
         guard !request.isPreviewSample else { return }
         var data: [String: UsageValue] = [
-            "cameras": request.useSixCam ? "6" : "4",
+            "cameras": .string(String(cameraCount(in: request))),
             "overlay": .bool(request.overlayOptions.telemetryHUD),
             "result": ok ? "ok" : "failed",
         ]
@@ -52,13 +56,23 @@ enum TescamTelemetry {
         if !ok { Telemetry.count(.error, "export_failed") }
     }
 
+    /// Cameras whose picture can appear in the movie: enabled, and recorded in the exported clips.
+    static func cameraCount(in request: ExportRequest) -> Int {
+        request.enabledCameras.intersection(request.sets.flatMap { $0.files.keys }).count
+    }
+
     /// Before the crash backend, development builds kept MetricKit payloads in Application Support. Nothing reads
     /// them any more, so they are deleted once.
     private static func removeRetiredCrashStore() {
         let flag = "magrathean.telemetry.retiredCrashStoreRemoved"
-        guard !UserDefaults.standard.bool(forKey: flag) else { return }
-        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("CrashDiagnostics", isDirectory: true))
+        guard !UserDefaults.standard.bool(forKey: flag),
+              let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return }
+        let store = support.appendingPathComponent("CrashDiagnostics", isDirectory: true)
+        try? FileManager.default.removeItem(at: store)
+        // A folder that could not be deleted is tried again at the next launch.
+        if !FileManager.default.fileExists(atPath: store.path) {
+            UserDefaults.standard.set(true, forKey: flag)
         }
     }
 }

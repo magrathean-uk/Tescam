@@ -9,7 +9,7 @@ Read first:
 - `Tescam/Utils.swift`: `TescamTheme` design tokens + `TescamSceneBackground`.
 - `Tescam/IPadMain.swift`: the iOS `@main` scene.
 - `Tescam/Main.swift`: the macOS AppKit entry (unchanged).
-- `Tescam/Tescam_iPad_Info.plist` + `Tescam.xcodeproj/project.pbxproj`: orientation.
+- `Tescam/Tescam_iPad_Info.plist`: orientation and the other properties of the app.
 
 ## Shape
 
@@ -104,9 +104,16 @@ The demo placeholder (no footage) mirrors this: `columns = count > 4 ? 3 : 2`.
 
 ## Orientation
 
-Portrait is unlocked in `Tescam_iPad_Info.plist` (`UISupportedInterfaceOrientations` +
-`~ipad`) **and** the `INFOPLIST_KEY_UISupportedInterfaceOrientations` in both pbxproj build
-configs. They must agree.
+`Tescam_iPad_Info.plist` holds the orientations (`UISupportedInterfaceOrientations` + `~ipad`):
+portrait and both landscape ones, on iPad also upside-down portrait. The target does not generate a
+property list, so an `INFOPLIST_KEY_` build setting would have no effect. The iPad window can be
+resized; the layout follows its size.
+
+## About and Support
+
+The source menu, the start screen and the iPad Help menu open one sheet with the version and build,
+the support address, the website, the privacy notice, the licence texts and the log of the last
+export. The log is shown before it can be shared, because it holds file names and recording times.
 
 ## Guardrails
 
