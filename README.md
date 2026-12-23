@@ -26,8 +26,8 @@ and the legal notes. The [CLI guide](docs/cli.md) has requirements and options;
 lanes. Rules for contributors are in [AGENTS.md](AGENTS.md); see also
 [contributing](.github/CONTRIBUTING.md) and [support](.github/SUPPORT.md).
 
-Getting started with the CLI needs Python 3.9 or newer plus `ffmpeg` and `ffprobe` on
-`PATH`. From the repository root:
+Getting started with the CLI needs Python 3.9 or newer. Planning and rendering also need
+`ffmpeg` and `ffprobe` on `PATH`; listing events does not. From the repository root:
 
 ```sh
 ./tescam-cli

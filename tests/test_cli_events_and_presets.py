@@ -60,6 +60,43 @@ class ScanEventsTests(unittest.TestCase):
             (bad / "event.json").write_text("{not valid", encoding="utf-8")
             self.assertEqual(scan_events(root), [])
 
+    def test_finds_events_wherever_the_clip_scan_looks(self):
+        with TemporaryDirectory() as temp_dir:
+            drive = Path(temp_dir)
+            event = drive / "TeslaCam" / "SentryClips" / "2026-04-18_14-09-29"
+            _write_event(event, {"timestamp": "2026-04-18T14:08:30"})
+            _write_event(drive / ".Trashes" / "SavedClips" / "e", {"timestamp": "2026-04-18T14:08:30"})
+            for source in (drive, drive / "TeslaCam", event.parent, event):
+                with self.subTest(source=source.name):
+                    self.assertEqual([(e.folder, e.category) for e in scan_events(source)], [(event, "SentryClips")])
+
+    def test_a_copied_event_folder_gets_its_kind_from_the_reason(self):
+        with TemporaryDirectory() as temp_dir:
+            _write_event(Path(temp_dir) / "a", {"timestamp": "2026-04-18T14:08:30", "reason": "sentry_aware_accel"})
+            _write_event(Path(temp_dir) / "b", {"timestamp": "2026-04-18T15:08:30", "reason": "user_interaction_honk"})
+            self.assertEqual([e.category for e in scan_events(Path(temp_dir))], ["SentryClips", "SavedClips"])
+
+    def test_one_bad_event_file_is_reported_and_the_rest_is_listed(self):
+        with TemporaryDirectory() as temp_dir:
+            saved = Path(temp_dir) / "SavedClips"
+            contents = {
+                "damaged": b"{not valid",
+                "list": b"[]",
+                "nested": b"[" * 30_000,
+                "not text": b"\xff\xfe\x00",
+                "too large": b'{"reason": "' + b"x" * 70_000 + b'"}',
+                "byte order mark": b'\xef\xbb\xbf{"timestamp": "2026-04-18T14:08:30"}',
+                "huge number": b'{"timestamp": "2026-04-18T15:08:30", "est_lat": 1' + b"0" * 400 + b"}",
+            }
+            for name, content in contents.items():
+                (saved / name).mkdir(parents=True)
+                (saved / name / "event.json").write_bytes(content)
+            unreadable = []
+            events = scan_events(Path(temp_dir), on_unreadable=lambda path, reason: unreadable.append(path.parent.name))
+        self.assertEqual([event.folder.name for event in events], ["byte order mark", "huge number"])
+        self.assertIsNone(events[1].latitude)
+        self.assertEqual(sorted(unreadable), ["damaged", "list", "nested", "not text", "too large"])
+
     def test_resolve_event_window_centres_on_trigger(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

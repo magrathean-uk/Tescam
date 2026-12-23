@@ -9,11 +9,15 @@ from tempfile import TemporaryDirectory as _TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from tescam_cli.cli import CliPresenter, RunPlanBuilder, build_parser, dataset_range, main, prompt_run_options
+from tescam_cli import __version__
+from tescam_cli.cli import (
+    CliPresenter, RunPlanBuilder, build_parser, dataset_range, main, prompt_run_options, typed_path,
+)
 from tescam_cli.composer import CoverageGap, RenderCoverageGaps
-from tescam_cli.models import Camera, ClipSet, DuplicatePolicy, OutputConflictPolicy
+from tescam_cli.ffmpeg_tools import ToolResolutionError
+from tescam_cli.models import Camera, ClipSet, DuplicatePolicy, EncoderPlan, OutputConflictPolicy
 from tescam_cli.scanner import printable
-from tests.test_cli import FakeMediaProbe
+from tests.test_cli import FakeMediaProbe, FakeRunner
 from tests.test_cli_plan_output import make_clip, run_cli
 
 DEFAULT_NAME = "tescam_evidence-hevc_2026-01-01_12-00-00_to_2026-01-01_12-01-00.mp4"
@@ -193,7 +197,67 @@ class PromptTests(unittest.TestCase):
                 self.assertEqual("will be replaced" in shown, overwrite)
 
 
+    def test_given_options_are_the_defaults_of_the_questions(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            given = build_parser().parse_args([
+                root, "--interactive", "--mode", "share", "--profile", "legacy4", "-o", f"{root}/trip",
+                "--start", "2026-01-01 12:00:10", "--end", "2026-01-01 12:00:40",
+                "--workdir", f"{root}/work", "--x265-preset", "slow", "--loglevel", "error",
+            ])
+            # No question about the intermediate files: a named work directory is kept.
+            with patch("builtins.input", side_effect=[""] * 8), redirect_stdout(io.StringIO()):
+                options = prompt_run_options(
+                    Path("ffmpeg"), Path("ffprobe"), DuplicatePolicy.MERGE_BY_TIME, OutputConflictPolicy.UNIQUE,
+                    FakeMediaProbe(), given=given,
+                )
+            plan = RunPlanBuilder(FakeMediaProbe()).build(options)
+        self.assertEqual((options.source_dir, plan.output_file), (Path(root), Path(root) / "trip.mp4"))
+        self.assertEqual((options.mode, options.profile), ("share", "legacy4"))
+        self.assertEqual(options.start_arg, datetime(2026, 1, 1, 12, 0, 10))
+        self.assertEqual(options.end_arg, datetime(2026, 1, 1, 12, 0, 40))
+        self.assertEqual((options.workdir_arg, options.keep_workdir), (Path(root) / "work", True))
+        self.assertEqual((options.x265_preset, options.loglevel), ("slow", "error"))
+
+    @unittest.skipIf(os.name == "nt", "Windows inserts a dragged folder in another form")
+    def test_a_folder_dragged_into_the_terminal_is_understood(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "My Car's Drive"
+            folder.mkdir()
+            escaped = str(folder).replace(" ", "\\ ").replace("'", "\\'") + " "
+            quoted = "'" + str(folder).replace("'", "'\\''") + "'"
+            for text in (escaped, quoted, f'"{folder}"', str(folder)):
+                self.assertEqual(typed_path(text), str(folder))
+            self.assertEqual(typed_path("Bob's trip.mp4"), "Bob's trip.mp4")
+
+    def test_a_wrong_folder_is_named(self):
+        with TemporaryDirectory() as root, patch("builtins.input", side_effect=[f"{root}/none", EOFError]):
+            _, out, _ = run_cli(["--interactive"])
+        self.assertIn(f"Not a folder: {Path(root) / 'none'}", out)
+
+
 class EventListTests(unittest.TestCase):
+    def test_listing_needs_no_ffmpeg_and_names_unreadable_files(self):
+        with TemporaryDirectory() as root:
+            write_event(Path(root) / "SavedClips" / "good", timestamp="2026-01-01T12:00:30")
+            bad = Path(root) / "SavedClips" / "bad"
+            bad.mkdir()
+            (bad / "event.json").write_text("{", encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with patch("tescam_cli.cli.resolve_tools", side_effect=ToolResolutionError("no ffmpeg")), \
+                 redirect_stdout(out), redirect_stderr(err):
+                code = main([root, "--list-events"])
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("1 event(s)", out.getvalue())
+        self.assertIn(str(bad / "event.json"), err.getvalue())
+
+    def test_an_event_window_outside_the_calendar_is_an_error_message(self):
+        with TemporaryDirectory() as root:
+            write_event(Path(root) / "SavedClips" / "e", timestamp="9999-12-31T23:59:50")
+            code, _, err = run_cli([root, "--event", "1"])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR: A time lies outside the years 1 to 9999", err)
+
     def test_missing_source_ends_like_a_normal_run(self):
         with TemporaryDirectory() as root:
             missing = str(Path(root) / "not-mounted")
@@ -303,6 +367,89 @@ class DefaultOutputLinkTests(unittest.TestCase):
             code, out, err = run_cli([str(source), "--dry-run", "-o", str(link)])
             self.assertEqual(code, 0, err)
             self.assertIn(f"Output: {link / DEFAULT_NAME}", out)
+
+    def test_linked_default_file_is_replaced_only_when_it_is_named(self):
+        with TemporaryDirectory() as root:
+            source, other = Path(root) / "clips", Path(root) / "other.mp4"
+            (source / "output").mkdir(parents=True)
+            make_clip(source, "2026-01-01_12-00-00", "front")
+            other.write_bytes(b"another movie")
+            link = source / "output" / DEFAULT_NAME
+            try:
+                link.symlink_to(other)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            code, _, err = run_cli([str(source), "--output-conflict", "overwrite"], runner_factory=lambda: FakeRunner())
+            self.assertEqual(code, 1)
+            self.assertIn("symbolic link", err)
+            code, _, err = run_cli([str(source), "--output-conflict", "error"], runner_factory=lambda: FakeRunner())
+            self.assertEqual(code, 1)
+            self.assertIn("already exists", err)
+            code, out, err = run_cli([str(source)], runner_factory=lambda: FakeRunner())
+            self.assertEqual(code, 0, err)
+            self.assertIn("-2.mp4", out)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(other.read_bytes(), b"another movie")
+            code, out, err = run_cli([str(source), "--dry-run", "--output-conflict", "overwrite", "-o", str(link)])
+            self.assertEqual(code, 0, err)
+            self.assertIn(f"Output: {other}", out)
+
+
+class OptionTests(unittest.TestCase):
+    def refused(self, *argv):
+        err = io.StringIO()
+        with patch("sys.stdin", io.StringIO()), redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            main(list(argv))
+        self.assertEqual(stop.exception.code, 2)
+        return err.getvalue().splitlines()[-1]
+
+    def test_contradictions_and_impossible_values_are_wrong_options(self):
+        with TemporaryDirectory() as root:
+            for argv, named in [
+                ([root, "--list-events", "--event", "1"], "--event"),
+                ([root, "--list-events", "--dry-run-json"], "--dry-run-json"),
+                ([root, "--event", "1", "--start", "2026-01-01 12:00:00"], "--start"),
+                ([root, "--event", "1", "--interactive"], "--interactive"),
+                ([root, "--event", "1", "--pre", "-5"], "--pre"),
+                ([root, "--event", "1", "--post", "1e300"], "--post"),
+                ([root, "--event", "1", "--post", "nan"], "--post"),
+                (["--list-events"], "source folder"),
+                (["--dry-run-json", root], "SOURCE --dry-run-json"),
+                (["--mode", "share"], "source folder"),  # nobody can answer the questions
+            ]:
+                with self.subTest(argv=argv[-3:]):
+                    self.assertIn(named, self.refused(*argv))
+
+    def test_options_without_effect_are_named_beside_the_manifest(self):
+        class HardwareProbe(FakeMediaProbe):
+            def choose_encoder(self, _ffmpeg, mode, _x265_preset):
+                return EncoderPlan(mode=mode, args=["-c:v", "hevc_videotoolbox"], output_extension="mp4", label="hw")
+
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            _, out, err = run_cli(
+                [root, "--dry-run-json", "--pre", "5", "--full-reasons", "--x265-preset", "slow"], probe=HardwareProbe()
+            )
+        self.assertEqual(json.loads(out)["schema_version"], 1)
+        for named in ("--pre", "--full-reasons", "x265 preset"):
+            self.assertIn(named, err)
+
+    def test_input_that_ends_at_a_question_cancels(self):
+        with patch("builtins.input", side_effect=EOFError):
+            code, _, err = run_cli(["--interactive"])
+        self.assertEqual(code, 130)
+        self.assertIn("Cancelled", err)
+
+    def test_version_is_printed_and_recorded(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            main(["--version"])
+        self.assertEqual(stop.exception.code, 0)
+        self.assertEqual(out.getvalue(), f"tescam-cli {__version__}\n")
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            _, manifest, _ = run_cli([root, "--dry-run-json"])
+        self.assertEqual(json.loads(manifest)["tools"], {"tescam_cli": __version__, "ffmpeg": None})
 
 
 class OriginalClipsTextTests(unittest.TestCase):

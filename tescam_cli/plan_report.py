@@ -9,8 +9,9 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Collection, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .composer import CoverageGap
 from .frame_rate import DEFAULT_EXPORT_FPS, ResolvedFrameRate
 from .models import Camera, EncoderPlan, LayoutSpec, SelectedSet
 
@@ -50,10 +51,11 @@ class ClockGap:
 
 @dataclass(frozen=True)
 class CameraCoverage:
-    included: List[Tuple[Camera, int]]  # camera, number of selected sets that have it
+    included: List[Tuple[Camera, int]]  # camera, number of selected sets with a clip that can be read
     missing: List[Camera]  # in the layout, but no selected set has a clip
     hidden: List[Camera]  # present in the sources, outside the layout profile
     set_count: int
+    unreadable: List[Tuple[Camera, int]]  # camera, number of its clips that cannot be read
 
 
 def recorded_seconds(selected_sets: Iterable[SelectedSet]) -> float:
@@ -90,19 +92,23 @@ def footage_span(selected_sets: Iterable[SelectedSet]) -> Tuple[datetime, dateti
     )
 
 
-def camera_coverage(selected_sets: Sequence[SelectedSet], layout: LayoutSpec) -> CameraCoverage:
+def camera_coverage(
+    selected_sets: Sequence[SelectedSet], layout: LayoutSpec, unreadable_clips: Collection[Path] = ()
+) -> CameraCoverage:
     counts = {camera: 0 for camera in layout.cameras}
+    unreadable = {camera: 0 for camera in layout.cameras}
     for item in selected_sets:
         for camera, path in item.clip_set.files.items():
             if camera in counts and path.exists():
-                counts[camera] += 1
+                (unreadable if path in unreadable_clips else counts)[camera] += 1
     included = [(camera, counts[camera]) for camera in layout.cameras if counts[camera] > 0]
-    missing = [camera for camera in layout.cameras if counts[camera] == 0]
+    missing = [camera for camera in layout.cameras if counts[camera] == 0 and unreadable[camera] == 0]
     return CameraCoverage(
         included=included,
         missing=missing,
         hidden=list(layout.hidden_cameras or []),
         set_count=len(selected_sets),
+        unreadable=[(camera, unreadable[camera]) for camera in layout.cameras if unreadable[camera] > 0],
     )
 
 
@@ -141,6 +147,21 @@ def encoding_notes(encoder: EncoderPlan) -> List[str]:
     ]
 
 
+BLACK_INTERVALS_SHOWN = 5
+
+
+def coverage_lines(gaps: Sequence[CoverageGap]) -> List[str]:
+    """The intervals in which a camera that has a clip shows black all the same."""
+    shown = [gap for gap in gaps if gap.reason != "absent"]
+    if not shown:
+        return []
+    lines = [f"  Black:  {len(shown)} interval(s) in which a clip cannot be read or ends early"]
+    lines.extend(f"          - {gap.describe()}" for gap in shown[:BLACK_INTERVALS_SHOWN])
+    if len(shown) > BLACK_INTERVALS_SHOWN:
+        lines.append(f"          ... {len(shown) - BLACK_INTERVALS_SHOWN} more")
+    return lines
+
+
 def _camera_list(cameras: Iterable[Camera]) -> str:
     return ", ".join(camera.value for camera in cameras) or "none"
 
@@ -154,6 +175,8 @@ def plan_lines(
     fps: float,
     frame_rate: Optional[ResolvedFrameRate],
     encoder: EncoderPlan,
+    black_intervals: Sequence[CoverageGap] = (),
+    unreadable_clips: Collection[Path] = (),
 ) -> List[str]:
     """The detail lines added to the plan summary."""
     recorded = recorded_seconds(selected_sets)
@@ -191,7 +214,7 @@ def plan_lines(
         lines.append(f"           footage runs from {first:%Y-%m-%d %H:%M:%S} to {last:%Y-%m-%d %H:%M:%S}")
     lines.append(f"  Canvas: {layout.canvas_width}x{layout.canvas_height} ({layout.kind.value})")
     lines.append(f"  Rate:   {frame_rate_text(fps, frame_rate)}")
-    coverage = camera_coverage(selected_sets, layout)
+    coverage = camera_coverage(selected_sets, layout, unreadable_clips)
     included = ", ".join(
         camera.value + ("" if count == coverage.set_count else f" ({count} of {coverage.set_count} clips)")
         for camera, count in coverage.included
@@ -199,11 +222,15 @@ def plan_lines(
     lines.append(f"  Cameras: included {included}")
     if coverage.missing:
         lines.append(f"           missing {_camera_list(coverage.missing)} (their cells render black)")
+    if coverage.unreadable:
+        cameras = ", ".join(f"{camera.value} ({count} clip(s))" for camera, count in coverage.unreadable)
+        lines.append(f"           unreadable {cameras} (their cells render black)")
     if coverage.hidden:
         lines.append(
             f"           hidden {_camera_list(coverage.hidden)} "
             f"(in the sources but outside the {layout.kind.value} layout, not exported)"
         )
+    lines.extend(coverage_lines(black_intervals))
     notes = encoding_notes(encoder)
     lines.append(f"  Encode: {notes[0]}")
     lines.extend(f"          {note}" for note in notes[1:])
