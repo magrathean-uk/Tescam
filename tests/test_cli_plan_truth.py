@@ -88,6 +88,16 @@ class UnreadableFolderTests(unittest.TestCase):
             self.assertIn("Permission denied", text)
         self.assertEqual(json.loads(json_out)["schema_version"], 1)
 
+    def test_folders_named_at_the_prompts_are_not_named_again(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            (Path(root) / "locked").mkdir()
+            answers = [root] + [""] * 8
+            with deny_listing(Path(root) / "locked"), patch("builtins.input", side_effect=answers):
+                code, _, err = run_cli(["--interactive", "--dry-run"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err.count("could not be read"), 1, err)
+
     def test_long_list_is_capped_with_a_count(self):
         with TemporaryDirectory() as root:
             source = Path(root)
@@ -200,6 +210,21 @@ class EventListTests(unittest.TestCase):
             code, out, err = run_cli([root, "--event", "1", "--pre", "0", "--post", "0.5", "--dry-run"])
         self.assertEqual(code, 0, err)
         self.assertIn("Length: 0:00.5", out)
+
+    def test_sub_second_window_is_kept_in_the_manifest(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            write_event(Path(root) / "SavedClips" / "e", timestamp="2026-01-01T12:00:30")
+            _, out, _ = run_cli([root, "--event", "1", "--pre", "0", "--post", "0.5", "--dry-run-json", "-"])
+        self.assertEqual(json.loads(out)["range"], {"start": "2026-01-01T12:00:30", "end": "2026-01-01T12:00:30.500"})
+
+    def test_file_as_source_is_not_called_missing(self):
+        with TemporaryDirectory() as root:
+            clip = Path(root) / "archive.zip"
+            clip.write_bytes(b"x")
+            code, _, err = run_cli([str(clip), "--list-events"])
+        self.assertEqual(code, 1)
+        self.assertIn("is a file, not a folder", err)
 
     def test_control_characters_are_shown_not_sent(self):
         with TemporaryDirectory() as root:

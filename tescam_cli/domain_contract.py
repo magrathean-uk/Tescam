@@ -54,7 +54,8 @@ def path_for_manifest(path: Path, root: Optional[Path] = None) -> str:
 
 
 def datetime_for_manifest(value: datetime) -> str:
-    return value.isoformat(timespec="seconds")
+    """Whole seconds stay as they are; a fraction is written, never dropped."""
+    return value.isoformat(timespec="milliseconds" if value.microsecond else "seconds")
 
 
 def scan_manifest(scan_result: ScanResult, source_dir: Path) -> Dict[str, Any]:

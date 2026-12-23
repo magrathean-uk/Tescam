@@ -138,11 +138,14 @@ class RunPlan:
 
 
 class RunPlanBuilder:
-    def __init__(self, media_probe: Optional[MediaProbe] = None) -> None:
+    def __init__(self, media_probe: Optional[MediaProbe] = None, folders_reported: bool = False) -> None:
+        """``folders_reported``: the prompts already named the folders that cannot be read."""
         self.media_probe = media_probe or MediaProbe()
+        self.folders_reported = folders_reported
 
     def build(self, options: RunOptions) -> RunPlan:
-        scan_result = scan_source_with_warnings(options.source_dir, options.duplicate_policy)
+        scan = scan_source if self.folders_reported else scan_source_with_warnings
+        scan_result = scan(options.source_dir, options.duplicate_policy)
         all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
                      else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
         protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
@@ -457,7 +460,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 output_conflict=output_conflict,
             )
 
-        plan = RunPlanBuilder(media_probe=media_probe).build(options)
+        plan = RunPlanBuilder(media_probe=media_probe, folders_reported=interactive).build(options)
 
         if args.dry_run_json is None:
             if selected_event is not None:

@@ -754,7 +754,7 @@ def format_ffmpeg_failure(
 
 
 def render_log_args(loglevel: str) -> List[str]:
-    """Log options of a render step, for ``logged_error_lines`` to work with.
+    """Log options of a render step, in the form ``run_command`` looks for errors in.
 
     FFmpeg can lose an input part-way, log an error and still exit with 0, so
     the error lines must be there whatever level was asked for: quieter levels
@@ -773,12 +773,7 @@ def render_log_args(loglevel: str) -> List[str]:
 
 
 # "[mov,mp4 @ 0x55d0] [error] stream 0, offset 0x30: partial file"
-_LOGGED_ERROR = re.compile(r"(?:\[[^\]]* @ [^\]]*\] )*\[(?:error|fatal|panic)\] ")
-
-
-def logged_error_lines(stderr: str) -> List[str]:
-    """The error lines of a log written with ``render_log_args``."""
-    return [line for line in stderr.splitlines() if _LOGGED_ERROR.match(line)]
+_LOGGED_ERROR = re.compile(r"(?:\[[^\]@]*@[^\]]*\] )*\[(?:error|fatal|panic)\] ")
 
 
 def run_command(
@@ -792,6 +787,7 @@ def run_command(
             timeout_seconds=timeout_seconds,
             stdout_limit_bytes=65_536,
             stderr_limit_bytes=262_144,
+            stderr_pattern=_LOGGED_ERROR,
         )
     except LimitedProcessTimeout as exc:
         raise FfmpegRuntimeError(str(exc), command_args=tuple(str(item) for item in args)) from exc
@@ -811,10 +807,7 @@ def run_command(
             stderr_full=payload["stderr_full"],
             stderr_tail=payload["stderr_tail"],
         )
-    errors = logged_error_lines(result.stderr or "")
-    if result.stderr_truncated:
-        errors.append("(the FFmpeg log was too long to keep; its later lines were not checked)")
-    return errors
+    return list(result.stderr_matches)
 
 
 def ffconcat_path(path: Path) -> str:

@@ -167,6 +167,16 @@ def coverage_gaps(
     return sorted(gaps, key=lambda gap: (gap.start, gap.camera.value))
 
 
+def _already_reported(gap: CoverageGap, reported: Iterable[CoverageGap]) -> bool:
+    """True when ``reported`` covers ``gap``, apart from rounding at its start."""
+    return any(
+        known.camera == gap.camera
+        and known.start <= gap.start + COVERAGE_TOLERANCE_SECONDS
+        and known.end >= gap.end - 0.001
+        for known in reported
+    )
+
+
 class RenderReporter(Protocol):
     def handle_render_event(self, event: RenderEvent) -> None:
         ...
@@ -505,7 +515,7 @@ def compose(
             {**clip_readability, **{path: end > 0.0 for path, end in decoded_ends.items()}},
             {**clip_durations, **decoded_ends},
         )
-        new_gaps = [gap for gap in decoded_gaps if gap not in gaps]
+        new_gaps = [gap for gap in decoded_gaps if not _already_reported(gap, gaps)]
         if new_gaps:
             emit_render_event(reporter, RenderCoverageGaps(gaps=new_gaps))
 

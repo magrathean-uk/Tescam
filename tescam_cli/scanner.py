@@ -74,7 +74,9 @@ def normalize_camera(raw: str) -> Optional[Camera]:
 
 def require_source_folder(root: Path) -> None:
     """Stop with the real reason when the source is missing or cannot be listed."""
-    if not root.exists() or not root.is_dir():
+    if root.exists() and not root.is_dir():
+        raise NotADirectoryError(f"Source is a file, not a folder: {_safe_path_for_error(root)}")
+    if not root.exists():
         raise FileNotFoundError(f"Source directory does not exist: {_safe_path_for_error(root)}")
     try:
         with os.scandir(root):

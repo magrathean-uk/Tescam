@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ class LimitedProcessResult:
     stderr: str
     stdout_truncated: bool
     stderr_truncated: bool
+    stderr_matches: tuple[str, ...] = ()
 
 
 class LimitedProcessTimeout(RuntimeError):
@@ -26,6 +28,9 @@ class LimitedProcessTimeout(RuntimeError):
 TERMINATE_WAIT_SECONDS = 3.0
 # Bytes kept from the beginning of an error output that exceeds its limit.
 STDERR_HEAD_BYTES = 4096
+# Matching lines kept from an error output, and the longest piece read as one line.
+STDERR_MATCHES_KEPT = 1000
+STDERR_LINE_BYTES = 16_384
 
 
 def run_limited_process(
@@ -35,7 +40,13 @@ def run_limited_process(
     stdout_limit_bytes: int = 1_048_576,
     stderr_limit_bytes: int = 65_536,
     cwd: Optional[Path] = None,
+    stderr_pattern: Optional["re.Pattern[str]"] = None,
 ) -> LimitedProcessResult:
+    """Run a program with bounded output.
+
+    ``stderr_matches`` holds the lines of the whole error output that begin with
+    ``stderr_pattern``, also those that ``stderr_limit_bytes`` leaves out.
+    """
     argv = tuple(str(item) for item in args)
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
         process = subprocess.Popen(
@@ -64,6 +75,7 @@ def run_limited_process(
             stderr=stderr,
             stdout_truncated=stdout_truncated,
             stderr_truncated=stderr_truncated,
+            stderr_matches=_matching_lines(stderr_file, stderr_pattern) if stderr_pattern is not None else (),
         )
 
 
@@ -106,6 +118,19 @@ def _read_limited_error_text(handle, limit: int) -> tuple[str, bool]:
         handle.seek(size - tail_size)
         raw = head + f"\n[{size - limit} bytes left out]\n".encode("ascii") + handle.read(tail_size)
     return _printable_text(raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")), size > limit
+
+
+def _matching_lines(handle, pattern: "re.Pattern[str]") -> tuple[str, ...]:
+    handle.seek(0)
+    found: list[str] = []
+    while len(found) < STDERR_MATCHES_KEPT:
+        raw = handle.readline(STDERR_LINE_BYTES)
+        if not raw:
+            break
+        for line in _printable_text(raw.replace(b"\r", b"\n")).splitlines():
+            if pattern.match(line):
+                found.append(line)
+    return tuple(found[:STDERR_MATCHES_KEPT])
 
 
 def _printable_text(raw: bytes) -> str:

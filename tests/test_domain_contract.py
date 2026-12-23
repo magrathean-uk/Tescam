@@ -447,10 +447,29 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
         self.assertEqual(run_command([sys.executable, "-c", script, log]), [self.PARTIAL_FILE, decoder_error])
         self.assertEqual(run_command([sys.executable, "-c", script, "[info] all good"]), [])
 
-    def test_log_too_long_to_keep_is_not_taken_as_clean(self):
-        lines = run_command([sys.executable, "-c", "import sys; sys.stderr.write('[debug] x\\n' * 60000)"])
-        self.assertEqual(len(lines), 1)
-        self.assertIn("not checked", lines[0])
+    def test_errors_are_found_in_the_part_of_a_long_log_that_is_not_kept(self):
+        script = "import sys; sys.stderr.write('[debug] x\\n' * 60000 + sys.argv[1] + '[debug] x\\n' * 60000)"
+        self.assertEqual(run_command([sys.executable, "-c", script, self.PARTIAL_FILE + "\n"]), [self.PARTIAL_FILE])
+        self.assertEqual(run_command([sys.executable, "-c", script, ""]), [])
+
+    def test_gap_that_only_moves_by_rounding_is_reported_once(self):
+        # The index says the clip ends at 30 s, its last picture ends at 29.96 s.
+        probe = _DecodeCheckProbe({})
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            front, back = root / "front.mp4", root / "back.mp4"
+            for path in (front, back):
+                path.write_bytes(b"clip")
+            probe.duration = lambda _ffprobe, path: 30.0 if path == back else 60.0
+            probe.decoded_end = lambda _ffprobe, path: 29.96 if path == back else 60.0
+            collector = _EventCollector()
+            with redirect_stderr(StringIO()):
+                compose(_front_and_back_plan(
+                    root, [(front, back)], 60.0, media_probe=probe,
+                    ffmpeg_runner=_LoggingRunner([[self.PARTIAL_FILE], []]), render_reporter=collector,
+                ))
+        reported = [gap for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
+        self.assertEqual(reported, [CoverageGap(Camera.BACK, "2026-01-01_00-00-00", 30.25, 60.0, "ended")])
 
     def test_quiet_log_levels_still_let_errors_through(self):
         expected = {
@@ -494,6 +513,10 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
                     root, [(front, back)], 4.0, ffmpeg=Path(shutil.which("ffmpeg")), ffprobe=ffprobe,
                     media_probe=probe, render_reporter=collector,
                 ))
+            # The movie is published at its full length and nothing is left beside it.
+            self.assertAlmostEqual(MediaProbe().duration(ffprobe, root / "out.mp4"), 4.0, delta=0.05)
+            self.assertEqual(MediaProbe().dimensions(ffprobe, root / "out.mp4"), Dimensions(128, 48))
+            self.assertEqual([path.name for path in root.glob(".*")], [])
 
         reported = [gap for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
         self.assertEqual([(gap.camera, gap.reason) for gap in reported], [(Camera.BACK, "ended")])

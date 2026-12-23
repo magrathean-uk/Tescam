@@ -55,13 +55,13 @@ def make_clip(path: Path, seconds: float, rate: str) -> None:
 
 
 def make_numbered_clip(path: Path, frames_kept: str = "1") -> None:
-    """5 s at 10 fps whose brightness is 40 + 4 x frame number; frames can be left out."""
+    """5 s at 10 fps whose brightness is 36 + 4 x frame number; frames can be left out."""
     subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
             "-i", "color=size=64x48:rate=10:duration=5",
-            "-vf", f"format=yuv420p,geq=lum='40+4*N':cb=128:cr=128,select='{frames_kept}'",
-            "-c:v", "libx264", "-qp", "4", "-pix_fmt", "yuv420p", str(path),
+            "-vf", f"format=yuv420p,geq=lum='36+4*N':cb=128:cr=128,select='{frames_kept}'",
+            "-fps_mode", "vfr", "-c:v", "libx264", "-qp", "4", "-pix_fmt", "yuv420p", str(path),
         ],
         check=True,
     )
@@ -207,7 +207,7 @@ class ShortStreamTailTests(unittest.TestCase):
             for at, frame in ((0.95, 30), (1.95, 40), (2.85, 49)):
                 for camera in (Camera.FRONT, Camera.BACK):
                     self.assertAlmostEqual(
-                        tile_brightness(output, at, cells[camera]), 40 + 4 * frame, delta=1.5, msg=f"{camera} at {at}"
+                        tile_brightness(output, at, cells[camera]), 36 + 4 * frame, delta=1.5, msg=f"{camera} at {at}"
                     )
 
     def test_trim_between_two_frames_does_not_start_black(self):
@@ -221,9 +221,9 @@ class ShortStreamTailTests(unittest.TestCase):
             stream = probe_stream(output)
             self.assertEqual(stream["frames"], 60)
             cell = layout.cell_by_camera[Camera.FRONT]
-            self.assertAlmostEqual(tile_brightness(output, 0.0, cell), 40 + 4 * 21, delta=1.5)
+            self.assertAlmostEqual(tile_brightness(output, 0.0, cell), 36 + 4 * 21, delta=1.5)
             # 1.02 s into the movie is 3.05 s in the clip: frame 30.
-            self.assertAlmostEqual(tile_brightness(output, 1.02, cell), 40 + 4 * 30, delta=1.5)
+            self.assertAlmostEqual(tile_brightness(output, 1.02, cell), 36 + 4 * 30, delta=1.5)
 
 
 class CoverageGapTests(unittest.TestCase):
