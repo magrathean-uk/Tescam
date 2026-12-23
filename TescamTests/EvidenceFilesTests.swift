@@ -395,6 +395,53 @@ struct EvidenceFilesTests {
     #expect(telemetry["unreadable_clips"] as? Int == 1)
   }
 
+  /// Ten seconds of readings of which only the first three can be reached, and a clip that is no movie.
+  @Test func telemetryThatCouldNotBeReadInFullIsNamedWithTheReason() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    var bytes = timedClip(latitude: 51.5, positions: Array(repeating: true, count: 10))
+    let movieBox = bytes.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+    let second = (bytes.count - movieBox - 8) / 10
+    let brokenLength = movieBox + 8 + 3 * second
+    bytes.replaceSubrange(brokenLength..<(brokenLength + 4), with: [0x7F, 0xFF, 0xFF, 0xFF])
+    let cut = root.url.appendingPathComponent("cut-front.mp4")
+    try bytes.write(to: cut)
+    let broken = root.url.appendingPathComponent("broken-front.mp4")
+    try Data("not a clip".utf8).write(to: broken)
+    let output = root.url.appendingPathComponent("out.mp4")
+    try Data("video".utf8).write(to: output)
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let sets = [
+      ClipSet(timestamp: "a", date: start, duration: 10, files: [.front: cut]),
+      ClipSet(timestamp: "b", date: start.addingTimeInterval(10), duration: 10, files: [.front: broken])
+    ]
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start, seconds: 20)
+    let usage = EvidenceSourceUsage()
+    usage.record(url: cut, camera: .front, clipStart: start)
+
+    var reported: [TelemetryProblem] = []
+    let written = try EvidenceExporter.write(
+      input, prepared: try EvidenceExporter.prepare(input), usage: usage, onTelemetryProblem: { reported.append($0) }
+    )
+
+    let telemetry = try #require(try json(try #require(written.last))["telemetry"] as? [String: Any])
+    let clips = try #require(telemetry["incomplete_clips"] as? [[String: Any]])
+    #expect(telemetry["samples"] as? Int == 3)
+    #expect(clips.map { $0["path"] as? String } == ["broken-front.mp4", "cut-front.mp4"])
+    #expect(clips.map { $0["reason"] as? String } == ["unreadable", "ended_early"])
+    #expect(reported.map(\.reason) == [.endedEarly, .unreadable])
+  }
+
+  @Test func aDamagedClipWithoutReadingsIsNotAClipWithoutTelemetry() {
+    let source = TelemetrySource.Choice(camera: .front, url: URL(fileURLWithPath: "/tmp/front.mp4"))
+    func status(isComplete: Bool) -> TelemetryStatus {
+      let timeline = TelemetryTimeline(frames: [], isComplete: isComplete)
+      return TelemetryReading.resolve(timeline: timeline, source: source, localSeconds: 1).status
+    }
+    #expect(status(isComplete: true) == .unavailable)
+    #expect(status(isComplete: false) == .unreadable)
+  }
+
   @Test func companionsKeepTheVideoNameAndAFailedRunLeavesEarlierFilesIntact() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
@@ -432,7 +479,7 @@ struct EvidenceFilesTests {
     }
     #expect(try Data(contentsOf: first[0]) == earlier)
     #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: mp4).path))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasSuffix(".tmp") })
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasPrefix(ExportLeftovers.folderPrefix) })
   }
 
   @Test func sourceFingerprintDetectsSameSizeReplacementWithRestoredDate() throws {
@@ -567,7 +614,7 @@ struct EvidenceFilesTests {
       }
     }
     func noTemps() throws -> Bool {
-      try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasSuffix(".tmp") }
+      try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasPrefix(ExportLeftovers.folderPrefix) }
     }
 
     for (index, target) in family.enumerated() {
@@ -1068,7 +1115,7 @@ struct EvidenceFilesTests {
         try EvidenceExporter.write(input, prepared: prepared, usage: usage, onCheckingSources: { try? change() })
       }
       #expect(!FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: output).path))
-      #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasSuffix(".tmp") })
+      #expect(try FileManager.default.contentsOfDirectory(atPath: root.url.path).allSatisfy { !$0.hasPrefix(ExportLeftovers.folderPrefix) })
     }
 
     // A new date on the same file and bytes is not a change.
@@ -1097,8 +1144,8 @@ struct EvidenceFilesTests {
     do {
       _ = try EvidenceExporter.write(input, prepared: prepared, usage: usage, onCheckingSources: {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.url.path)) ?? []
-        for name in names where name.hasPrefix(".out.mp4.manifest.json.") {
-          cut = truncate(root.url.appendingPathComponent(name).path, 10) == 0
+        for name in names where name.hasPrefix(ExportLeftovers.folderPrefix) {
+          cut = truncate(root.url.appendingPathComponent("\(name)/out.mp4.manifest.json").path, 10) == 0
         }
       })
       Issue.record("expected the damaged manifest to be noticed")

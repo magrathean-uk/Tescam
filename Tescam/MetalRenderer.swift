@@ -863,7 +863,7 @@ final class PreviewFrameCache: PreviewFrameCaching {
       generatorOrder.removeAll { $0 == url }
       generatorOrder.append(url)
     } else {
-      let box = PreviewImageGeneratorBox(asset: AVURLAsset(url: url))
+      let box = PreviewImageGeneratorBox(asset: SourceAsset.open(url))
       fallbackGenerators[url] = box
       generatorOrder.append(url)
       while generatorOrder.count > maxGenerators {
@@ -1290,7 +1290,7 @@ final class SequentialCameraDecoder: SequentialDecoding {
     reader = nil; output = nil; pending = nil; readerURL = nil; lastPTS = nil
     startSeconds = seconds
 
-    let asset = AVURLAsset(url: url)
+    let asset = SourceAsset.open(url)
     guard let track = loadFirstVideoTrack(asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
     let settings: [String: Any] = [

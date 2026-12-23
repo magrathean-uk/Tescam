@@ -40,6 +40,7 @@ struct ContentView: View {
       } message: {
         Text(state.errorMessage)
       }
+      .unfinishedExportAlert(state: state)
       .onDrop(of: PlatformFileAccess.droppedSourceTypes.map(\.identifier), isTargeted: $isDropTarget, perform: handleFileDrop(providers:))
       .overlay {
         if isDropTarget && !state.exporter.isExporting { DropTargetOverlay() }
@@ -2283,7 +2284,19 @@ extension View {
       get: { state.exporter.currentJob != nil && (state.exporter.isExporting || state.exporter.isStatusPresented) },
       set: { _ in }
     )) {
-      ExportStatusSheet(state: state)
+      ExportStatusSheet(state: state, exporter: state.exporter)
+    }
+  }
+
+  /// Said once at launch when the app ended before an export did.
+  fileprivate func unfinishedExportAlert(state: AppState) -> some View {
+    alert("Last export not finished", isPresented: Binding(
+      get: { state.unfinishedExportNotice != nil },
+      set: { if !$0 { state.unfinishedExportNotice = nil } }
+    )) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(state.unfinishedExportNotice ?? "")
     }
   }
 
@@ -2532,14 +2545,17 @@ private struct PresenterAnchor: UIViewRepresentable {
 
 private struct ExportStatusSheet: View {
   @ObservedObject var state: AppState
+  /// Observed here and not through `state`, so progress redraws this sheet alone.
+  @ObservedObject var exporter: NativeExportController
   #if os(iOS)
   /// The sheet's own view, so Files and the share sheet open over it in its scene.
   @State private var presenter = ExportPresenterBox()
   @State private var asksToStop = false
+  @State private var asksToDelete = false
   #endif
 
   var body: some View {
-    if let job = state.exporter.currentJob {
+    if let job = exporter.currentJob {
       content(for: job)
         .interactiveDismissDisabled()
         // A container keeps the inner identifiers (the title) visible to UI tests.
@@ -2610,6 +2626,8 @@ private struct ExportStatusSheet: View {
               Label("Share…", systemImage: "square.and.arrow.up")
             }
             .accessibilityIdentifier("share-export")
+            Button("Delete Video", systemImage: "trash", role: .destructive) { asksToDelete = true }
+              .accessibilityIdentifier("delete-export")
           } footer: {
             Text("Save to Files copies \(files.count == 1 ? "the video" : "the video and its files") to a folder you choose. Share sends \(files.count == 1 ? "it" : "them") to another app. Either can be repeated.")
           }
@@ -2646,6 +2664,12 @@ private struct ExportStatusSheet: View {
         Button("Keep Exporting", role: .cancel) {}
       } message: {
         Text("The footage rendered so far is kept as a partial movie. If nothing has been rendered yet, nothing is saved.")
+      }
+      .alert("Delete this video?", isPresented: $asksToDelete) {
+        Button("Delete Video", role: .destructive) { state.deleteExportResult(job) }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("It is removed from temporary storage. Copies you have saved or shared stay where they are.")
       }
       // Nothing is left to stop once the export has ended on its own.
       .onChange(of: job.isTerminal) { asksToStop = false }
