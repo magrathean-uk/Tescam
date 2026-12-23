@@ -63,11 +63,10 @@ nonisolated struct MoviePicture: Sendable {
 
 @MainActor
 enum MovieReader {
-  /// Decodes the track (the first one by default) and collects what `read` returns.
-  static func pictures<T>(of movie: URL, track index: Int = 0, _ read: (MoviePicture) throws -> T) async throws -> [T] {
+  /// Decodes the movie and collects what `read` returns.
+  static func pictures<T>(of movie: URL, _ read: (MoviePicture) throws -> T) async throws -> [T] {
     let asset = AVURLAsset(url: movie)
-    let tracks = try await asset.loadTracks(withMediaType: .video)
-    let track = try #require(tracks.indices.contains(index) ? tracks[index] : nil, "no video track \(index)")
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first, "no video track")
     let reader = try AVAssetReader(asset: asset)
     let output = AVAssetReaderTrackOutput(
       track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
@@ -106,16 +105,25 @@ enum MovieReader {
   }
 }
 
+extension NativeExportController {
+  /// Takes a software encoder as well, which is all that a virtual Mac may have.
+  static func forTests() -> NativeExportController {
+    let controller = NativeExportController()
+    controller.exportFaults.allowSoftwareEncoder = true
+    return controller
+  }
+}
+
 /// An export driven like the app's own: the timeline selects the clips, the
 /// controller renders them.
 @MainActor
 struct TestExport {
   let request: ExportRequest
   let plan: ExportPlan
-  let controller = NativeExportController()
+  let controller = NativeExportController.forTests()
 
   init(
-    sets: [ClipSet], cameras: Set<Camera>, from start: Double, to end: Double, preset: ExportPreset = .editFriendlyProRes,
+    sets: [ClipSet], cameras: Set<Camera>, from start: Double, to end: Double, preset: ExportPreset = .maxQualityH264,
     output: URL, overlay: ExportOverlayOptions = ExportOverlayOptions(), timeZone: TimeZone = .current
   ) throws {
     var store = TimelineStore()
@@ -123,7 +131,7 @@ struct TestExport {
     store.setTrimRange(startSeconds: start, endSeconds: end)
     let intervals = store.selectedIntervals
     request = ExportRequest(
-      sets: store.sets(for: intervals), outputURL: output, useSixCam: false, preset: preset, enabledCameras: cameras,
+      sets: store.sets(for: intervals), outputURL: output, preset: preset, enabledCameras: cameras,
       overlayOptions: overlay, trimStartSeconds: start, trimEndSeconds: end,
       trimStartDate: store.trimStartDate, trimEndDate: store.trimEndDate, intervals: intervals,
       selectedRangeText: "synthetic", partialClipCount: 0, evidenceTimeZone: timeZone
@@ -178,7 +186,7 @@ struct ExportedMovieTests {
         files: [.front: url], cameraDurations: [.front: 3], naturalSizes: [.front: size], cameraFrameRates: [.front: 24]
       ))
     }
-    let output = root.url.appendingPathComponent("out.mov")
+    let output = root.url.appendingPathComponent("out.mp4")
     let export = try TestExport(sets: sets, cameras: [.front], from: 1.5, to: 4.25, output: output)
     export.controller.exportFaults.forceCPUComposite = forceCPU
     let job = try await export.run()
@@ -218,7 +226,7 @@ struct ExportedMovieTests {
       timestamp: "a", date: base, duration: 2, files: [.front: url], cameraDurations: [.front: 2],
       naturalSizes: [.front: size], cameraFrameRates: rateFromScan ? [.front: 24] : [:]
     )
-    let output = root.url.appendingPathComponent("out.mov")
+    let output = root.url.appendingPathComponent("out.mp4")
     let export = try TestExport(sets: [set], cameras: [.front], from: 0, to: 2, output: output)
     #expect(try await export.run().phase == .completed)
 
@@ -242,7 +250,7 @@ struct ExportedMovieTests {
       timestamp: "a", date: base, duration: 2, files: [.front: front, .back: back], cameraDurations: [.front: 2, .back: 2],
       naturalSizes: [.front: size, .back: size], cameraFrameRates: rateFromScan ? [.front: 24, .back: 30] : [:]
     )
-    let output = root.url.appendingPathComponent("out.mov")
+    let output = root.url.appendingPathComponent("out.mp4")
     let export = try TestExport(sets: [set], cameras: [.front, .back], from: 0, to: 2, output: output)
     #expect(try await export.run().phase == .completed)
 
@@ -257,40 +265,5 @@ struct ExportedMovieTests {
     #expect(shown.allSatisfy { $0.front.clip == 1 })
     let length = try await MovieReader.seconds(of: output)
     #expect(abs(length - 2) <= 0.05)
-  }
-
-  /// Original camera tracks of two recordings, joined without the time between them.
-  @Test func originalTracksOfTwoRecordingsFollowEachOther() async throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-    let cameras: [Camera] = [.front, .back]
-    var sets: [ClipSet] = []
-    for number in 1...2 {
-      var files: [Camera: URL] = [:]
-      for camera in cameras {
-        files[camera] = try await codedClip(number, camera: camera, in: root.url, seconds: 1, framesPerSecond: 24)
-      }
-      sets.append(ClipSet(
-        timestamp: "clip-\(number)", date: base.addingTimeInterval(Double(number - 1) * 60), duration: 1, files: files,
-        cameraDurations: [.front: 1, .back: 1], naturalSizes: [.front: size, .back: size]
-      ))
-    }
-    let output = root.url.appendingPathComponent("tracks.mov")
-    let export = try TestExport(sets: sets, cameras: Set(cameras), from: 0, to: 2, preset: .originalTracksMOV, output: output)
-    #expect(try await export.run().phase == .completed)
-
-    let tracks = try await AVURLAsset(url: output).loadTracks(withMediaType: .video)
-    #expect(tracks.count == 2)
-    let length = try await MovieReader.seconds(of: output)
-    #expect(abs(length - 2) <= 0.1)
-    for index in cameras.indices {
-      let shown = try await MovieReader.pictures(of: output, track: index) { CodedPicture($0, in: CGRect(origin: .zero, size: size)) }
-      #expect(shown.map(\.clip) == shown.map(\.clip).sorted(), "track \(index)")
-      for clip in 1...2 {
-        let frames = shown.filter { $0.clip == clip }.map(\.frame)
-        #expect(frames == frames.sorted())
-        #expect((23...25).contains(frames.count) && Set(frames).isSuperset(of: 1..<23), "clip \(clip) in track \(index): \(frames)")
-      }
-    }
   }
 }

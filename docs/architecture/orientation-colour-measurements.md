@@ -36,7 +36,7 @@ Policy and conversions are in [the domain contract](domain-contract.md#orientati
 | CLI HEVC 4:2:0 | 16 / 30 / 43 / 71 / 126 / 181 / 204 / 218 / 235 | 128, 128 | 1 | 2 to 3 |
 | Native HEVC 4:2:0, Metal | identical to policy | 128, 128 | 1 | 2 to 3 |
 | Native HEVC 4:2:0, CPU | identical to Metal (bit for bit on these patches) | 128, 128 | 1 | 2 to 3 |
-| Native ProRes 422 HQ, Metal and CPU | 16 / 30 / 43 / 71 / 126 / 182 / 205 / 219 / 236 | 129, 128 | 2 | 4 |
+| Native ProRes 422 HQ, Metal and CPU (no longer offered) | 16 / 30 / 43 / 71 / 126 / 182 / 205 / 219 / 236 | 129, 128 | 2 | 4 |
 
 For each of the four source types (BT.709 limited, BT.601 limited, BT.709 full range, untagged) the result is the same in every row: black is Y=16, white is Y=235 (not 0 and 255), the middle grey 128 sits at Y=126.
 
@@ -48,4 +48,4 @@ With every camera present the CLI output was BT.709. With a camera missing (a bl
 
 ## Not measured
 
-HDR, BT.2020, HLG/PQ sources; interlaced or 4:2:2/10-bit sources; clean-aperture cropping; the preview's pixel-aspect behaviour on screen (only the reader output size and corners, above); behaviour of untagged SD-sized clips in AVFoundation (the 160x180 patch clip was treated as BT.709, like the CLI); an FFmpeg other than 9.1 (the explicit conversion does not depend on link negotiation, but the untagged-as-BT.709 behaviour of `scale` was observed on 9.1 only; 6.1 takes BT.601 there, so the CLI now labels untagged clips BT.709 before the conversion); captions and optional overlays on rotated clips (they draw on the canvas and take the cell rectangle, which now matches the picture; no pixels were measured).
+The native H.264 output: `measure_orientation.py` measures it in the place that ProRes had, but no figures are recorded yet. Also HDR, BT.2020, HLG/PQ sources; interlaced or 4:2:2/10-bit sources; clean-aperture cropping; the preview's pixel-aspect behaviour on screen (only the reader output size and corners, above); behaviour of untagged SD-sized clips in AVFoundation (the 160x180 patch clip was treated as BT.709, like the CLI); an FFmpeg other than 9.1 (the explicit conversion does not depend on link negotiation, but the untagged-as-BT.709 behaviour of `scale` was observed on 9.1 only; 6.1 takes BT.601 there, so the CLI now labels untagged clips BT.709 before the conversion); captions and optional overlays on rotated clips (they draw on the canvas and take the cell rectangle, which now matches the picture; no pixels were measured).

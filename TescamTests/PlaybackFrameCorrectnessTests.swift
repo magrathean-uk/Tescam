@@ -123,7 +123,7 @@ struct SourceSwitchPlaybackTests {
     let suite = "TescamTests.switch.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
-    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in completions.value.append(finish) })
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in completions.value.append(finish) })
     return (state, defaults, suite)
   }
 
@@ -889,7 +889,7 @@ struct CameraPreviewStateTests {
 
   @Test func onlyLiveHasNoLabel() {
     #expect(CameraPreviewState.live.label == nil)
-    for state in [CameraPreviewState.absent, .ended, .unreadable, .failed] {
+    for state in [CameraPreviewState.absent, .ended, .gap, .unreadable, .failed] {
       #expect(state.label?.isEmpty == false)
     }
   }

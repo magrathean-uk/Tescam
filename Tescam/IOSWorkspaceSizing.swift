@@ -178,7 +178,7 @@ extension AppState {
   private func canvasAspect(expanded: Camera?) -> CGFloat {
     let cameras = Set(gridPreviewCameras)
     let plan = CameraLayoutPlan.build(
-      requestedProfile: layoutRequest,
+      requestedProfile: .auto,
       detectedCameras: cameras,
       enabledCameras: cameras,
       naturalSizes: currentPreviewNaturalSizes

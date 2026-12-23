@@ -6,7 +6,6 @@ import Testing
 @testable import Tescam
 
 /// Stands in for a camera's reader: decodes up to `failsAt`, then reports a failure.
-@MainActor
 private final class ScriptedDecoder: SequentialDecoding {
   private let texture: MTLTexture
   private var failure: SequentialCameraDecoder.Tail?

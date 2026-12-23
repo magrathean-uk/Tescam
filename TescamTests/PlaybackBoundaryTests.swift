@@ -188,7 +188,6 @@ struct PlaybackBoundaryTests {
       _ = state.partialSelectedSetCount
     }
     let after = state.derivedWorkCounters
-    #expect(after.eventSorts == settled.eventSorts)
     #expect(after.eventFilters == settled.eventFilters)
     #expect(after.selectionSummaries == settled.selectionSummaries)
     #expect(after.eventOffsetBuilds == settled.eventOffsetBuilds)

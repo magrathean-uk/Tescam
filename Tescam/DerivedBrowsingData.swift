@@ -3,7 +3,6 @@ import Foundation
 /// How many times each derived collection was really recomputed. Tests read
 /// this to show that a playback tick alone rebuilds nothing.
 nonisolated struct DerivedWorkCounters: Equatable {
-  var eventSorts = 0
   var eventFilters = 0
   var eventOffsetBuilds = 0
   var selectionSummaries = 0
@@ -34,7 +33,6 @@ nonisolated struct SelectionSummaryKey: Equatable {
   var trimEndSeconds: Double
   var enabledCameras: Set<Camera>
   var detectedCameras: [Camera]
-  var layoutRequest: CameraLayoutRequest
 }
 
 nonisolated struct EventFilterKey: Equatable {
@@ -46,13 +44,10 @@ nonisolated struct EventFilterKey: Equatable {
   var timeZone: TimeZone
 }
 
-/// Event ordering, filtering, the "current event" lookup and the selection
+/// Event filtering, the "current event" lookup and the selection
 /// summary, each recomputed when its inputs change rather than on every read.
 final class DerivedBrowsingCache {
   private(set) var counters = DerivedWorkCounters()
-
-  private var sortedRevision: Int?
-  private var sortedByTime: [TescamEventSummary] = []
 
   private var filterKey: EventFilterKey?
   private var filtered: [TescamEventSummary] = []
@@ -62,15 +57,6 @@ final class DerivedBrowsingCache {
 
   private var selectionKey: SelectionSummaryKey?
   private var selection = SelectionSummary()
-
-  func eventsByTime(_ events: [TescamEventSummary], revision: Int) -> [TescamEventSummary] {
-    if sortedRevision != revision {
-      counters.eventSorts += 1
-      sortedByTime = events.sorted { $0.timestamp < $1.timestamp }
-      sortedRevision = revision
-    }
-    return sortedByTime
-  }
 
   func filteredEvents(_ events: [TescamEventSummary], key: EventFilterKey) -> [TescamEventSummary] {
     if filterKey != key {

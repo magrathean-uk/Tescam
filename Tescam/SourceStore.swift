@@ -260,11 +260,6 @@ final class SourceStore {
     return BookmarkRestoration(urls: restored, missingNames: missing, failedRefreshCount: failedRefreshCount)
   }
 
-  /// The live URLs that survived resolution (empty if nothing usable persists).
-  func restoreBookmarkedURLs() -> [URL] {
-    restoreBookmarks().urls
-  }
-
   /// A scan owns its own access until it finishes, independent of the session.
   /// Each export takes and returns its own access through the same two calls.
   func beginScanAccess(for urls: [URL]) -> [URL] {
@@ -278,14 +273,6 @@ final class SourceStore {
   func adoptScanAccess(_ urls: [URL]) {
     deactivateSecurityScope()
     activeSecurityScopedURLs = urls
-  }
-
-  /// Starts security-scoped access for the supplied URLs and remembers which
-  /// ones succeeded so they can be released later. Idempotent: any previously
-  /// active scope is released first.
-  func activateSecurityScope(for urls: [URL]) {
-    deactivateSecurityScope()
-    activeSecurityScopedURLs = urls.filter { startSecurityScopedAccess($0) }
   }
 
   /// Releases all currently held security-scoped access.
@@ -482,8 +469,8 @@ nonisolated enum OriginalClips {
   }
 }
 
-/// What earlier scans read from the clips (length, picture size, frame rate and
-/// codec), kept in the caches folder so that a launch or a reload opens only new
+/// What earlier scans read from the clips (length, picture size and frame rate),
+/// kept in the caches folder so that a launch or a reload opens only new
 /// and changed files. The file names no clip: paths and times stay out of it. The
 /// system may delete it at any time; the next scan then reads the clips again.
 nonisolated final class ClipDetailsCache: @unchecked Sendable {

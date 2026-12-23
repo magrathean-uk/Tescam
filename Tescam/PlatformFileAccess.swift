@@ -129,18 +129,9 @@ enum PlatformFileAccess {
   }
   #endif
 
-  // MARK: Reveal in Finder / Share on iPad
+  // MARK: Share on iPhone and iPad
 
-  #if os(macOS)
-  static func revealInFinder(_ url: URL) {
-    NSWorkspace.shared.activateFileViewerSelecting([url])
-  }
-  #else
-  /// On iPad, "reveal" is not available. Use share sheet instead.
-  static func shareFile(_ url: URL, from viewController: UIViewController? = nil) {
-    shareFiles([url], from: viewController)
-  }
-
+  #if !os(macOS)
   /// Presents the share sheet from `viewController` (the screen the request came
   /// from, in its own scene) or, without one, from the foreground scene.
   /// `completion` says whether an activity ran, never where the files went.
@@ -313,9 +304,8 @@ nonisolated enum CameraPicture {
 import UniformTypeIdentifiers
 
 extension PlatformFileAccess {
-  static func contentTypes(for preset: ExportPreset) -> [UTType] {
-    preset.defaultExtension == "mov" ? [.movie] : [.mpeg4Movie]
-  }
+  /// Every export is an MP4 file.
+  static let exportContentTypes: [UTType] = [.mpeg4Movie]
 }
 
 // MARK: - Dropped sources

@@ -133,10 +133,9 @@ RenderEvent = Union[
 # overlay both repeat the last frame of a finished input by default. The black
 # background below is a ``color`` source of the part duration; the clip is
 # overlaid with ``eof_action=pass`` so nothing is repeated after EOF.
-SHORT_STREAM_TAIL_POLICY = "black-after-eof"
 
-# Differences up to this many seconds between a camera and its clip set are
-# container rounding, not an early end.
+# A black stretch found in a clip is not reported again when one that is already
+# known covers it and starts at most this many seconds later.
 COVERAGE_TOLERANCE_SECONDS = 0.25
 
 # A trim rarely starts exactly on a frame. The first frame after the trim start is
@@ -521,23 +520,6 @@ def _require_space(workdir: Path, output_folder: Path, sizes: Sequence[int], don
 
 
 
-def first_existing_clip(
-    clip_set: ClipSet,
-    ffprobe: Optional[Path] = None,
-    media_probe: Optional[MediaProbe] = None,
-) -> Optional[Path]:
-    probe = media_probe or MediaProbe()
-    for camera in MIXED_CAMERA_ORDER:
-        candidate = clip_set.files.get(camera)
-        if not candidate or not candidate.exists():
-            continue
-        if ffprobe is not None and not probe.has_video_stream(ffprobe, candidate):
-            continue
-        return candidate
-    return None
-
-
-
 # Output colour policy: limited-range BT.709 SDR, labelled completely (matrix, primaries,
 # transfer, range) so players do not guess. Every camera (and every black placeholder)
 # is converted to it explicitly, before the tiles meet, from its own tags: BT.601 and
@@ -619,16 +601,6 @@ def _declared_rate(probe: MediaProbe, ffprobe: Path, path: Path) -> Optional[flo
     if not probe.has_video_stream(ffprobe, path):
         return None
     return probe.fps_metadata(ffprobe, path)
-
-
-def probe_selection_fps(
-    ffprobe: Path,
-    selected_sets: Iterable[SelectedSet],
-    media_probe: Optional[MediaProbe] = None,
-    cameras: Optional[Iterable[Camera]] = None,
-) -> float:
-    return resolve_selection_fps(ffprobe, selected_sets, cameras=cameras, media_probe=media_probe).fps
-
 
 
 def prepare_workdir(workdir: Optional[Path]) -> tuple[Path, bool]:
@@ -1135,7 +1107,7 @@ def build_part_command(
                 "gte(t,{})*lt(t,{})".format(_fmt_float(start), _fmt_float(end - 0.5 / plan.fps))
                 for start, end in hole_intervals(selected, (clip_holes or {}).get(clip_path, ()))
             )
-            # Short-stream tail policy: see SHORT_STREAM_TAIL_POLICY. The clip is
+            # Short-stream tail policy (see the top of this file). The clip is
             # laid over a black source of exactly the part duration and is
             # dropped (not repeated) when it ends. ``fps`` first, so every
             # camera runs at the part rate whatever its own rate. Times count from

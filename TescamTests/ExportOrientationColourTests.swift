@@ -174,12 +174,12 @@ struct ExportOrientationColourTests {
       cameraDurations: files.mapValues { _ in 2 }, naturalSizes: shown
     )
     let request = ExportRequest(
-      sets: [clip], outputURL: output, useSixCam: files.count > 4, preset: .editFriendlyProRes,
+      sets: [clip], outputURL: output, preset: .maxQualityH264,
       enabledCameras: Set(files.keys), trimStartSeconds: 0, trimEndSeconds: 1,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
       selectedRangeText: "synthetic", partialClipCount: 0
     )
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = forceCPU
     controller.export(request: request)
     _ = await waitForTerminalExport(controller)
@@ -226,7 +226,7 @@ struct ExportOrientationColourTests {
       files[camera] = try Self.makeMarksClip(variant, in: dir.url)
       shown[camera] = variant.shown
     }
-    let output = dir.url.appendingPathComponent("out.mov")
+    let output = dir.url.appendingPathComponent("out.mp4")
     let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
     // The path that was asked for is the one that composed the frames.
     #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path", sourceLocation: sourceLocation)
@@ -317,7 +317,7 @@ struct ExportOrientationColourTests {
       let reader = try AVAssetReader(asset: asset)
       let output = PreviewOrientation.makeReaderOutput(
         track: track, settings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
-      )
+      ).output
       reader.add(output)
       #expect(reader.startReading())
       let sample = try #require(output.copyNextSampleBuffer(), "\(name) has a frame")
@@ -344,7 +344,7 @@ struct ExportOrientationColourTests {
   /// What the export promises (docs/architecture/domain-contract.md, "Orientation and colour"):
   /// limited-range BT.709 SDR, fully tagged; every source converts to it from its own tags and
   /// untagged sources are taken as BT.709. Values are read back as BGRA, within rounding of the
-  /// 4:2:0 / 4:2:2 conversion.
+  /// 4:2:0 conversion.
   private func assertColour(forceCPU: Bool) async throws {
     let dir = try TemporaryDirectory.make()
     defer { try? dir.remove() }
@@ -358,7 +358,7 @@ struct ExportOrientationColourTests {
       files[camera] = try Self.makePatchClip(named: name, matrix: matrix, fullRange: full, in: dir.url)
       shown[camera] = CGSize(width: 160, height: 180)
     }
-    let output = dir.url.appendingPathComponent("out.mov")
+    let output = dir.url.appendingPathComponent("out.mp4")
     let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
     #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path")
 
@@ -439,11 +439,11 @@ struct ExportTileScaleTests {
     )
   }
 
-  private func plan(_ sizes: [Camera: CGSize], sixCam: Bool) throws -> ExportPlan {
+  private func plan(_ sizes: [Camera: CGSize]) throws -> ExportPlan {
     let base = Date(timeIntervalSince1970: 0)
     return try ExportPlan(request: ExportRequest(
-      sets: [clip(sizes)], outputURL: URL(fileURLWithPath: "/tmp/never-written.mov"), useSixCam: sixCam,
-      preset: .editFriendlyProRes, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
+      sets: [clip(sizes)], outputURL: URL(fileURLWithPath: "/tmp/never-written.mp4"),
+      preset: .maxQualityH264, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(1), selectedRangeText: "synthetic", partialClipCount: 0
     ))
   }
@@ -454,7 +454,7 @@ struct ExportTileScaleTests {
       .left: CGSize(width: 2896, height: 1876), .right: CGSize(width: 960, height: 720),
       .left_pillar: CGSize(width: 1280, height: 960), .right_pillar: CGSize(width: 640, height: 480),
     ]
-    let layout = try plan(mixed, sixCam: true)
+    let layout = try plan(mixed)
     for (camera, size) in mixed {
       let cell = try #require(layout.boundsByCamera[camera])
       let fit = min(cell.width / size.width, cell.height / size.height)
@@ -467,7 +467,7 @@ struct ExportTileScaleTests {
       .front: CGSize(width: 1448, height: 938), .back: CGSize(width: 1280, height: 960),
       .left_repeater: CGSize(width: 1280, height: 960), .right_repeater: CGSize(width: 1280, height: 960),
     ]
-    let layout = try plan(sizes, sixCam: false)
+    let layout = try plan(sizes)
     for (camera, size) in sizes {
       let cell = try #require(layout.boundsByCamera[camera])
       #expect(min(cell.width / size.width, cell.height / size.height) >= 1.0 - 1e-9, "\(camera)")

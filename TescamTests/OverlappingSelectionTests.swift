@@ -128,9 +128,8 @@ struct OverlappingSelectionTests {
     let selected = store.sets(for: intervals)
     return ExportRequest(
       sets: selected,
-      outputURL: URL(fileURLWithPath: "/tmp/never-written.mov"),
-      useSixCam: false,
-      preset: .editFriendlyProRes,
+      outputURL: URL(fileURLWithPath: "/tmp/never-written.mp4"),
+      preset: .maxQualityH264,
       enabledCameras: [.front],
       trimStartSeconds: store.trimStartSeconds,
       trimEndSeconds: store.trimEndSeconds,
@@ -235,9 +234,8 @@ struct OverlappingSelectionTests {
     let intervals = store.selectedIntervals
     let request = ExportRequest(
       sets: store.sets(for: intervals),
-      outputURL: root.url.appendingPathComponent("out.mov"),
-      useSixCam: false,
-      preset: .editFriendlyProRes,
+      outputURL: root.url.appendingPathComponent("out.mp4"),
+      preset: .maxQualityH264,
       enabledCameras: [.front],
       trimStartSeconds: start,
       trimEndSeconds: end,
@@ -247,7 +245,7 @@ struct OverlappingSelectionTests {
       selectedRangeText: "synthetic",
       partialClipCount: 0
     )
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
     _ = await waitForTerminalExport(controller)
     #expect(controller.currentJob?.phase == .completed)

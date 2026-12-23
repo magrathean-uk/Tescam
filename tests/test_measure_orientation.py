@@ -25,7 +25,7 @@ class MeasureOrientationTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             return measure_orientation.run_harness(
                 Path("/harness/export_harness"), Path("/clips"), {"front": "marks-rot90"},
-                Path("/out/movie.mov"), composite, "editFriendlyProRes",
+                Path("/out/movie.mp4"), composite, "maxQualityHEVC",
             )
 
     def test_the_path_that_was_asked_for_gives_its_cells(self):
@@ -48,7 +48,7 @@ class MeasureOrientationTests(unittest.TestCase):
         cells = {camera: (0, 0, 480, 270) for camera in measure_orientation.SIX}
         with mock.patch.object(measure_orientation.measure, "decode_frame", return_value=grey), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertFalse(measure_orientation.marks_report("grey", Path("/out/movie.mov"), cells))
+            self.assertFalse(measure_orientation.marks_report("grey", Path("/out/movie.mp4"), cells))
 
 
 if __name__ == "__main__":

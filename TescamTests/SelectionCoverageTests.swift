@@ -31,7 +31,7 @@ struct SelectionCoverageTests {
   }
 
   private func planWarnings(of state: AppState) throws -> [String] {
-    let request = try #require(state.prepareExport(previewOnly: false))
+    let request = try #require(state.prepareExport())
     state.exporter.releaseSourceAccess(for: request)
     return ExportPreflight().summary(for: try ExportPlan(request: request)).warnings.map(\.message)
   }
@@ -41,7 +41,7 @@ struct SelectionCoverageTests {
     #expect(state.partialSelectedSetCount == 1)
     #expect(state.coverageReport.items.map(\.text) == ["1 span is missing a camera"])
     let warnings = try planWarnings(of: state)
-    #expect(warnings.contains { $0.hasPrefix("1 selected clip span(s) are missing") })
+    #expect(warnings.contains { $0.hasPrefix("1 selected clip is missing") })
     #expect(warnings.contains("Back camera has no clip: black from 1:00.0 to 2:00.0."))
 
     // The first minute alone is complete.
@@ -68,14 +68,5 @@ struct SelectionCoverageTests {
     let state = AppState()
     state.loadDemoTimeline()
     #expect(state.partialSelectedSetCount == 0)
-  }
-
-  @Test func theHealthSummaryCountsIncompleteMinutesAndNamesTheirCameras() {
-    let summary = TelemetryProcessor.buildHealthSummary(from: clips(), layoutProfile: .hw3FourCam)
-    #expect(summary.partialSetCount == 1)
-    #expect(summary.missingCameraCounts == [.back: 1])
-    let complete = TelemetryProcessor.buildHealthSummary(from: [clips()[0]], layoutProfile: .hw3FourCam)
-    #expect(complete.partialSetCount == 0)
-    #expect(complete.missingCameraCounts.isEmpty)
   }
 }

@@ -1,10 +1,9 @@
 import CoreGraphics
 import Foundation
 import Metal
-import TescamTelemetry
 
 /// Pure camera-fitting maths shared by the live preview (`MetalRenderer`) and
-/// the native export (`MetalExportCompositor`, `ExportOverlayDrawing`).
+/// the native export (`MetalExportCompositor`).
 ///
 /// Everything here works in the caller's own coordinate space and never flips an
 /// axis. Metal viewports and the export's `metalBoundsByCamera` have their origin
@@ -47,37 +46,6 @@ nonisolated enum CameraFitting {
   /// Graphics draws into on a canvas `canvasHeight` tall.
   static func coreGraphicsRect(fromTopLeft cell: CGRect, canvasHeight: CGFloat) -> CGRect {
     CGRect(x: cell.minX, y: canvasHeight - cell.maxY, width: cell.width, height: cell.height)
-  }
-
-  /// Builds a deduplicated route from a parsed telemetry timeline. Skips frames
-  /// inside the same whole second, frames without a usable coordinate and frames
-  /// whose coordinate did not move.
-  static func routePoints(from timeline: TelemetryTimeline) -> [TelemetryRoutePoint] {
-    var points: [TelemetryRoutePoint] = []
-    points.reserveCapacity(min(240, timeline.frames.count))
-    var lastWholeSecond = -1
-    var lastCoordinate: TelemetryCoordinate?
-    for frame in timeline.frames {
-      let seconds = Int((frame.timestampMs / 1000.0).rounded(.down))
-      guard seconds != lastWholeSecond else { continue }
-      lastWholeSecond = seconds
-      let coordinate = TelemetryCoordinate(
-        latitude: frame.sei.latitudeDeg,
-        longitude: frame.sei.longitudeDeg
-      )
-      guard coordinate.isUsable, coordinate != lastCoordinate else { continue }
-      lastCoordinate = coordinate
-      points.append(
-        TelemetryRoutePoint(
-          id: points.count,
-          seconds: frame.timestampMs / 1000.0,
-          coordinate: coordinate,
-          speedKmh: Double(frame.sei.vehicleSpeedMps) * 3.6,
-          headingDeg: frame.sei.headingDeg
-        )
-      )
-    }
-    return points
   }
 }
 

@@ -88,20 +88,12 @@ nonisolated enum ClipCopyRule {
     lhs.path.utf8.lexicographicallyPrecedes(rhs.path.utf8)
   }
 
-  /// Index of the copy to use: a readable one before a damaged one, then the longest
-  /// (`preferNewest`: the last changed), then the earliest path.
-  static func preferredIndex(
-    of copies: [(url: URL, probe: ClipAssetProbe)],
-    policy: DuplicateClipPolicy,
-    changed: (URL) -> Date
-  ) -> Int {
+  /// Index of the copy to use: a readable one before a damaged one, then the longest,
+  /// then the earliest path.
+  static func preferredIndex(of copies: [(url: URL, probe: ClipAssetProbe)]) -> Int {
     let readable = copies.indices.filter { copies[$0].probe.isReadable }
     var candidates = readable.isEmpty ? Array(copies.indices) : readable
-    if policy == .preferNewest {
-      let dates = candidates.map { changed(copies[$0].url) }
-      let newest = dates.max()
-      candidates = zip(candidates, dates).filter { $0.1 == newest }.map { $0.0 }
-    } else if !readable.isEmpty {
+    if !readable.isEmpty {
       let longest = candidates.map { copies[$0].probe.duration }.max() ?? 0
       candidates = candidates.filter { copies[$0].probe.duration >= longest - lengthTolerance }
     }

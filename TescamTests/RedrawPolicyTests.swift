@@ -216,7 +216,7 @@ struct SwitchedOffCameraCanvasTests {
       naturalSizes: sizes
     )
     return try ExportPlan(request: ExportRequest(
-      sets: [set], outputURL: URL(fileURLWithPath: "/tmp/mixed.mp4"), useSixCam: false, preset: .maxQualityHEVC,
+      sets: [set], outputURL: URL(fileURLWithPath: "/tmp/mixed.mp4"), preset: .maxQualityHEVC,
       enabledCameras: enabled, trimStartSeconds: 0, trimEndSeconds: 10,
       trimStartDate: start, trimEndDate: start.addingTimeInterval(10),
       selectedRangeText: "mixed", partialClipCount: 0

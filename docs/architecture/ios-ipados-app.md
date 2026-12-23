@@ -167,18 +167,19 @@ open in the same way.
 
 ## Export controls + HUD
 
-- Manual export controls are preserved on iOS: the codec picker binds `state.exportPreset`
-  (`setExportPreset`), and the **Engrave telemetry** switch binds `exportOverlayOptions.telemetryHUD`
+- Manual export controls are preserved on iOS: the codec picker binds `state.exportPreset`,
+  and the **Engrave telemetry** switch binds `exportOverlayOptions.telemetryHUD`
   (default off). `Tescam/NativeExportController.swift` is the current export implementation and
   `docs/architecture/domain-contract.md` owns the shared preset contract.
 - **Export HUD flip fix:** the engraved telemetry HUD text rendered upside-down only on iOS.
-  `ExportOverlayDrawing.drawText` had an iOS-only branch that flipped the CoreText coordinate system
+  The text drawing had an iOS-only branch that flipped the CoreText coordinate system
   (`translateBy(y: canvasHeight)` + `scaleBy(1,-1)`). The pixel-buffer context is already y-up: the
   same space as the panel fill and the macOS AppKit path: so the flip was removed.
 
 - **Results:** a finished movie stays in temporary storage, and every one of this launch has a row in
   the Export section with its recorded time, its size and whether Files has confirmed a copy. A tap
-  opens it again to save or share it, a swipe deletes it. A later cancelled share does not undo a
+  opens it again to save or share it, a swipe deletes it. A failed export offers **Try Again**, which
+  runs the same export once more. A later cancelled share does not undo a
   confirmed copy.
 - **Copy Original Clips…** (on both platforms) copies the unchanged files of the selected range, from
   every camera, with the `event.json` beside them, into a new folder at a place the user chooses.

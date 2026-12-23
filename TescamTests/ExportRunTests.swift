@@ -49,7 +49,7 @@ struct ExportRunTests {
     guard MTLCreateSystemDefaultDevice() != nil else { return }
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.failGPUFrames = [20]
     controller.export(request: fixture.request)
     #expect(await waitForTerminalExport(controller))
@@ -68,7 +68,7 @@ struct ExportRunTests {
     guard MTLCreateSystemDefaultDevice() != nil else { return }
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.exportFaults.failGPUFrames = [20]
     controller.exportFaults.failCPUDecode = [.front]
     controller.export(request: fixture.request)
@@ -86,7 +86,7 @@ struct ExportRunTests {
   private func h264Request(_ fixture: ExportMemoryTests.Fixture) -> ExportRequest {
     let request = fixture.request
     return ExportRequest(
-      sets: request.sets, outputURL: fixture.root.url.appendingPathComponent("out.mp4"), useSixCam: true,
+      sets: request.sets, outputURL: fixture.root.url.appendingPathComponent("out.mp4"),
       preset: .maxQualityH264, enabledCameras: request.enabledCameras, trimStartSeconds: 0,
       trimEndSeconds: request.trimEndSeconds, trimStartDate: request.trimStartDate, trimEndDate: request.trimEndDate,
       selectedRangeText: "synthetic", partialClipCount: 0, evidenceTimeZone: Self.london
@@ -99,7 +99,7 @@ struct ExportRunTests {
     let request = h264Request(fixture)
     let canvas = try ExportPlan(request: request).canvasSize
     guard VideoEncoderCheck.takesH264(canvas) else { return }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: request)
     #expect(await waitForTerminalExport(controller))
     #expect(controller.currentJob?.phase == .completed)
@@ -118,22 +118,6 @@ struct ExportRunTests {
     #expect(try await date.load(.stringValue) == "2026-04-08T13:10:00+01:00")
   }
 
-  @Test func privacyModeLeavesTheRecordingTimeOut() async throws {
-    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
-    defer { try? fixture.root.remove() }
-    let request = h264Request(fixture)
-    var overlay = ExportOverlayOptions()
-    overlay.privacyMask = true
-    let masked = ExportRequest(
-      sets: request.sets, outputURL: request.outputURL, useSixCam: true, preset: .maxQualityH264,
-      enabledCameras: request.enabledCameras, overlayOptions: overlay, trimStartSeconds: 0, trimEndSeconds: 1,
-      trimStartDate: request.trimStartDate, trimEndDate: request.trimEndDate, selectedRangeText: "synthetic",
-      partialClipCount: 0
-    )
-    #expect(try ExportPlan(request: request).movieMetadata.count == 1)
-    #expect(try ExportPlan(request: masked).movieMetadata.isEmpty)
-  }
-
   @Test func aSizeThatTheEncoderRefusesIsScaledDownAndSaidSo() throws {
     let start = Date(timeIntervalSince1970: 1_775_650_200)
     let cameras: [Camera] = [.front, .back, .left_repeater, .right_repeater]
@@ -144,7 +128,7 @@ struct ExportRunTests {
       naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
     )
     let request = ExportRequest(
-      sets: [set], outputURL: URL(fileURLWithPath: "/tmp/out.mp4"), useSixCam: false, preset: .maxQualityH264,
+      sets: [set], outputURL: URL(fileURLWithPath: "/tmp/out.mp4"), preset: .maxQualityH264,
       enabledCameras: Set(cameras), trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: start,
       trimEndDate: start.addingTimeInterval(10), selectedRangeText: "range", partialClipCount: 0
     )
@@ -170,7 +154,7 @@ struct ExportRunTests {
     let track = try #require(try await AVURLAsset(url: clip).loadTracks(withMediaType: .video).first)
     #expect(try await track.load(.isSelfContained) == false)
 
-    let index = try ClipIndexer.index(inputURLs: [clip], timeZone: Self.london) { _ in }
+    let index = try ClipIndexer.index(inputURLs: [clip], timeZone: Self.london)
     #expect(index.sets.first?.unreadableCameras == [.front])
   }
 
@@ -187,7 +171,7 @@ struct ExportRunTests {
   @Test func leavingTheAppKeepsAPartialMovieAndSaysWhy() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 2)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     // The decoders and the GPU can fail before the stop is noticed.
     controller.exportTestHook = { stage in
       guard stage == "afterFirstFrame" else { return }
@@ -212,10 +196,10 @@ struct ExportRunTests {
   @Test func theLogNamesFilesButNoFolders() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     controller.export(request: fixture.request)
     #expect(await waitForTerminalExport(controller))
-    #expect(controller.log.contains("Done: out.mov"))
+    #expect(controller.log.contains("Done: out.mp4"))
     #expect(!controller.log.contains(fixture.root.url.lastPathComponent))
   }
 
@@ -223,18 +207,16 @@ struct ExportRunTests {
 
   private func running(_ progress: Double) -> ExportJobSnapshot {
     let base = Date(timeIntervalSince1970: 100)
-    let output = URL(fileURLWithPath: "/tmp/never.mov")
+    let output = URL(fileURLWithPath: "/tmp/never.mp4")
     let request = ExportRequest(
-      sets: [], outputURL: output, useSixCam: false, preset: .editFriendlyProRes, enabledCameras: [.front],
+      sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: base, trimEndDate: base.addingTimeInterval(10),
       selectedRangeText: "range", partialClipCount: 0
     )
     return ExportJobSnapshot(
       id: request.id, request: request, phase: .renderingParts, progress: progress, phaseLabel: "Rendering timeline",
-      startedAt: base, finishedAt: nil, outputURL: output, logFileURL: output, workingDirectoryURL: nil,
-      failureCategory: nil, failureReason: nil, completedParts: 0, totalParts: 1, completedDuration: 4,
-      totalDuration: 10, isIndeterminate: false, isTerminal: false, canRevealOutput: false,
-      canRevealWorkingFiles: false, canRetry: false, isCancelled: false
+      startedAt: base, finishedAt: nil, outputURL: output, logFileURL: output, failureReason: nil, completedParts: 0, totalParts: 1, completedDuration: 4,
+      totalDuration: 10, isTerminal: false, canRevealOutput: false
     )
   }
 

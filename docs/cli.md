@@ -6,7 +6,7 @@ export.
 
 The current Xcode targets use native export and do not include FFmpeg in their resource
 build phases. Telemetry engraving is an app feature. The CLI does not inspect SEI telemetry
-metadata and does not apply native camera-track cuts.
+metadata.
 
 ## Requirements
 

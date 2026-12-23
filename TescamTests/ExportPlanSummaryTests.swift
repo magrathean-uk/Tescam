@@ -55,7 +55,6 @@ struct ExportPlanSummaryTests {
     let request = ExportRequest(
       sets: sets,
       outputURL: URL(fileURLWithPath: "/tmp/plan.\(preset.defaultExtension)"),
-      useSixCam: detected.count > 4,
       preset: preset,
       enabledCameras: selected,
       overlayOptions: overlay,
@@ -355,12 +354,6 @@ struct ExportPlanSummaryTests {
     let hashesOnly = summary(try build(sets: [clipSet(four)], evidence: true))
     #expect(value(hashesOnly, "Evidence files")?.contains("without route or driving data") == true)
     #expect(value(hashesOnly, "Evidence files")?.contains("UTC+00:00") == true)
-
-    var privacy = ExportOverlayOptions()
-    privacy.privacyMask = true
-    let masked = summary(try build(sets: [clipSet(four)], overlay: privacy, evidence: true, evidenceTelemetry: true))
-    #expect(value(masked, "Telemetry") == "Not engraved: privacy mode is on.")
-    #expect(value(masked, "Evidence files")?.contains("no telemetry CSV or GPX") == true)
   }
 
   @Test func telemetryPlacementIsTheIndicativeBoundsFromTheTopLeft() {
@@ -394,7 +387,7 @@ struct ExportPlanSummaryTests {
 
     let key = ExportPlanKey(
       clipSetsRevision: 1, trimStartSeconds: 0, trimEndSeconds: 30, cameras: Set(four),
-      preset: .maxQualityHEVC, overlay: ExportOverlayOptions(), evidence: false, layout: .auto, hasCameraTrack: false
+      preset: .maxQualityHEVC, overlay: ExportOverlayOptions(), evidence: false
     )
     var moved = key
     moved.trimEndSeconds = 20

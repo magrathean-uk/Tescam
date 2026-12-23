@@ -121,7 +121,7 @@ struct PreviewDrawTests {
       timestamp: "a", date: Date(timeIntervalSince1970: 1_775_650_200), duration: 1, files: files,
       cameraDurations: files.mapValues { _ in 1 }, naturalSizes: sizes, cameraFrameRates: files.mapValues { _ in 10 }
     )
-    let output = root.url.appendingPathComponent("out.mov")
+    let output = root.url.appendingPathComponent("out.mp4")
     let export = try TestExport(sets: [set], cameras: Set(sizes.keys), from: 0, to: 0.5, output: output)
     #expect(try await export.run().phase == .completed)
     let exported = try #require(try await MovieReader.pictures(of: output) { $0 }.last)

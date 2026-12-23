@@ -15,7 +15,7 @@ struct ExportWriteFailureTests {
     defer { try? fixture.root.remove() }
     func files() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)) }
     let before = try files()
-    let controller = NativeExportController()
+    let controller = NativeExportController.forTests()
     switch moment {
     case .duringTheRender: controller.exportFaults.driveFullAfterFrames = 5
     case .whileClosingTheFile: controller.exportFaults.driveFullAtFinish = true
@@ -24,17 +24,18 @@ struct ExportWriteFailureTests {
     #expect(await waitForTerminalExport(controller))
 
     let job = try #require(controller.currentJob)
-    #expect(job.phase == .failed && !job.isCancelled)
+    #expect(job.phase == .failed && job.canRetry)
     let reason = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)).localizedDescription
     #expect(job.failureReason == reason)
     #expect(job.presentation.title == "Export Failed")
     #expect(job.presentation.detail.contains(reason))
-    #expect(job.presentation.detail.hasSuffix("No movie was saved."))
+    #expect(job.presentation.detail.hasSuffix("No video was saved."))
     #expect(!job.canRevealOutput && job.savedOutputURLs.isEmpty)
     #expect(try files() == before, "neither a movie nor a staging folder is left")
 
     // With room again the same export goes through.
-    controller.exportFaults = ExportFaultInjection()
+    controller.exportFaults.driveFullAfterFrames = nil
+    controller.exportFaults.driveFullAtFinish = false
     controller.retry(job)
     #expect(await waitForTerminalExport(controller))
     #expect(controller.currentJob?.phase == .completed)

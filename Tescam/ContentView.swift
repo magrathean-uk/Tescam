@@ -107,7 +107,7 @@ struct ContentView: View {
     case "05-export":
       // Demo cannot export (#24): the scene shows the export controls and the Demo
       // explanation. With TESCAM_DEBUG_SOURCE footage the same scene is source-backed.
-      state.setExportPreset(.maxQualityH264)
+      state.exportPreset = .maxQualityH264
     case "06-export-status":
       // Source-backed only: exports into TESCAM_DEBUG_EXPORT_DIR (or the temporary
       // folder) without a save panel. In Demo it is a no-op.
@@ -796,13 +796,13 @@ private struct IOSWorkspace: View {
         .accessibilityIdentifier("engrave-telemetry-toggle")
         .accessibilityHint("Burns the telemetry HUD into the exported video.")
 
-      if state.effectiveExportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
+      if state.exportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
         LabeledContent("Placement") {
           TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 40)
         }
         .accessibilityIdentifier("telemetry-placement")
       }
-      if state.effectiveExportOverlayOptions.telemetryHUD {
+      if state.exportOverlayOptions.telemetryHUD {
         TelemetryPanelPickers(options: $state.exportOverlayOptions)
       }
 
@@ -921,7 +921,7 @@ private struct IOSWorkspace: View {
   private var exportPresetBinding: Binding<ExportPreset> {
     Binding(
       get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.setExportPreset($0) }
+      set: { state.exportPreset = $0 }
     )
   }
 }
@@ -1004,7 +1004,6 @@ private struct TimelineTimes: View {
 
 private struct DemoVideoWallPlaceholder: View {
   let cameras: [Camera]
-  let layoutRequest: CameraLayoutRequest
   let naturalSizes: [Camera: CGSize]
 
   var body: some View {
@@ -1070,7 +1069,7 @@ private struct DemoVideoWallPlaceholder: View {
   }
 
   private var usesHW4Layout: Bool {
-    layoutRequest == .sixcam || !Set(displayCameras).isDisjoint(with: Set([.left, .right, .left_pillar, .right_pillar]))
+    !Set(displayCameras).isDisjoint(with: Set([.left, .right, .left_pillar, .right_pillar]))
   }
 }
 
@@ -1235,7 +1234,6 @@ private struct PreviewPanelCard: View {
                 } else {
                   DemoVideoWallPlaceholder(
                     cameras: state.gridPreviewCameras,
-                    layoutRequest: state.layoutRequest,
                     naturalSizes: state.currentPreviewNaturalSizes
                   )
                 }
@@ -1243,7 +1241,6 @@ private struct PreviewPanelCard: View {
                 MetalPlayerView(
                   playback: state.playback,
                   cameraOrder: state.gridPreviewCameras,
-                  layoutRequest: state.layoutRequest,
                   previewLayoutMode: state.inspectedCamera == nil ? .grid : .focus,
                   focusedCamera: state.inspectedCamera,
                   naturalSizes: state.currentPreviewNaturalSizes,
@@ -1401,7 +1398,7 @@ private struct PreviewPanelCard: View {
   private var gridLayout: CameraLayoutPlan {
     let cameras = Set(state.gridPreviewCameras)
     return CameraLayoutPlan.build(
-      requestedProfile: state.layoutRequest,
+      requestedProfile: .auto,
       detectedCameras: cameras,
       enabledCameras: cameras,
       naturalSizes: state.currentPreviewNaturalSizes
@@ -1490,7 +1487,7 @@ private struct RecordingClockLabel: View {
   @State private var showsPicker = false
 
   var body: some View {
-    let parts = RecordingClock.parts(overlayText: playbackUI.overlayText, privacyMode: state.privacyMode)
+    let parts = RecordingClock.parts(overlayText: playbackUI.overlayText)
     Button {
       state.moveTimeEntry(to: nil)
       showsPicker = true
@@ -1515,7 +1512,7 @@ private struct RecordingClockLabel: View {
       .contentShape(Rectangle().inset(by: -10))
     }
     .buttonStyle(.plain)
-    .disabled(state.privacyMode || state.clipSets.isEmpty)
+    .disabled(state.clipSets.isEmpty)
     .help("Go to a recorded date and time")
     .accessibilityHint("Goes to a recorded date and time.")
     .accessibilityIdentifier("recording-clock")
@@ -1852,19 +1849,18 @@ private struct TimelineExportCard: View {
       .frame(height: TescamTheme.Metrics.compactControlHeight)
 
       HStack(spacing: TescamTheme.Spacing.s) {
-        // Telemetry burn-in remains optional. The base export stays a regular
-        // encoded grid unless the user explicitly asks for original tracks.
+        // Telemetry burn-in remains optional.
         Toggle("Engrave telemetry", isOn: $state.exportOverlayOptions.telemetryHUD)
           .toggleStyle(.switch)
           .fixedSize()
           .accessibilityIdentifier("engrave-telemetry-toggle")
           .accessibilityHint("Burns the telemetry HUD into the exported video.")
 
-        if state.effectiveExportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
+        if state.exportOverlayOptions.telemetryHUD, let plan = state.currentExportPlan {
           TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 26)
             .accessibilityIdentifier("telemetry-placement")
         }
-        if state.effectiveExportOverlayOptions.telemetryHUD {
+        if state.exportOverlayOptions.telemetryHUD {
           Menu("\(state.exportOverlayOptions.telemetryHUDMode.displayName), \(state.exportOverlayOptions.speedUnit.displayName)") {
             TelemetryPanelPickers(options: $state.exportOverlayOptions)
               .pickerStyle(.inline)
@@ -2045,7 +2041,7 @@ private struct TimelineExportCard: View {
   private var exportPresetBinding: Binding<ExportPreset> {
     Binding(
       get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.setExportPreset($0) }
+      set: { state.exportPreset = $0 }
     )
   }
 
@@ -2152,7 +2148,7 @@ private struct ClipInformationPanel: View {
   }
 
   private var exportHUDText: String {
-    state.effectiveExportOverlayOptions.telemetryHUD ? "Telemetry is engraved in the export" : "Telemetry shows in the preview only"
+    state.exportOverlayOptions.telemetryHUD ? "Telemetry is engraved in the export" : "Telemetry shows in the preview only"
   }
 }
 
@@ -2164,7 +2160,7 @@ private struct VehicleReadings: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       // One status for all tiles: each shows the same reading.
-      if !state.privacyMode, let caveat = state.telemetryReading.caveat {
+      if let caveat = state.telemetryReading.caveat {
         Text(caveat)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -2186,35 +2182,25 @@ private struct VehicleReadings: View {
     [GridItem(.adaptive(minimum: 110), spacing: TescamTheme.Spacing.tightGap)]
   }
 
-  private var telemetryModel: TelemetryDisplayModel? {
-    state.privacyMode ? nil : state.telemetryModel
-  }
-
   private var speedText: String {
-    if state.privacyMode {
-      return "Hidden"
-    }
-    return state.telemetryReading.speedLabel(unit: state.exportOverlayOptions.speedUnit)
+    state.telemetryReading.speedLabel(unit: state.exportOverlayOptions.speedUnit)
   }
 
   private var gpsText: String {
-    if state.privacyMode {
-      return "Hidden"
-    }
-    return state.telemetryReading.locationLabel
+    state.telemetryReading.locationLabel
   }
 
   private var headingText: String {
-    telemetryModel?.headingText ?? "--"
+    state.telemetryModel?.headingText ?? "--"
   }
 
   private var gearText: String {
-    guard let model = telemetryModel else { return "--" }
+    guard let model = state.telemetryModel else { return "--" }
     return model.brakeApplied ? "\(model.gear) / Brake" : model.gear
   }
 
   private var signalText: String {
-    telemetryModel?.signalText ?? "--"
+    state.telemetryModel?.signalText ?? "--"
   }
 }
 
@@ -2769,6 +2755,12 @@ private struct ExportStatusSheet: View {
               .accessibilityIdentifier("stop-export")
           }
         }
+        if job.canRetry {
+          Section {
+            Button("Try Again", systemImage: "arrow.clockwise") { exporter.retry(job) }
+              .accessibilityIdentifier("retry-export")
+          }
+        }
         if job.isTerminal, !files.isEmpty {
           Section {
             Button {
@@ -2896,6 +2888,10 @@ private struct ExportStatusSheet: View {
           .keyboardShortcut(hasFiles ? .cancelAction : .defaultAction)
           .accessibilityIdentifier("dismiss-export-status")
 
+          if job.canRetry {
+            Button("Try Again") { exporter.retry(job) }
+              .accessibilityIdentifier("retry-export")
+          }
           if hasFiles {
             Button("Reveal File") {
               state.exporter.revealOutput(for: job)

@@ -40,9 +40,6 @@ class FakeMediaProbe:
     def dimensions(self, _ffprobe, _media_path):
         return Dimensions(width=160, height=90)
 
-    def fps(self, _ffprobe, _media_path):
-        return 25.0
-
     def fps_metadata(self, _ffprobe, _media_path):
         return 25.0
 

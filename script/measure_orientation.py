@@ -135,11 +135,11 @@ def main(argv: Sequence[str]) -> int:
 
     if options.harness:
         for composite in ("metal", "cpu"):
-            movie = out / f"native-six-{composite}.mov"
-            cells = run_harness(options.harness, clips, SIX, movie, composite, "editFriendlyProRes")
+            movie = out / f"native-six-{composite}.mp4"
+            cells = run_harness(options.harness, clips, SIX, movie, composite, "maxQualityHEVC")
             passed.append(marks_report(f"native {composite} six cameras", movie, cells))
-            for preset in ("maxQualityHEVC", "editFriendlyProRes"):
-                movie = out / f"native-patch-{preset}-{composite}.mov"
+            for preset in ("maxQualityHEVC", "maxQualityH264"):
+                movie = out / f"native-patch-{preset}-{composite}.mp4"
                 cells = run_harness(options.harness, clips, PATCH, movie, composite, preset)
                 passed.append(patch_report(f"native {composite} {preset} patches", movie, cells))
     if not all(passed):

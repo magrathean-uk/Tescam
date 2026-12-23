@@ -88,33 +88,18 @@ struct TimelineStore {
     return result
   }
 
-  /// `snapToMinute` widens the range outward to whole minutes. It exists for a
-  /// deliberately requested snap; drags, typed times, playhead edits and presets
-  /// all leave it off so the accepted range is exactly what was chosen.
-  mutating func setTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
+  /// Takes the range exactly as chosen, cut to the timeline and at least one frame long.
+  mutating func setTrimRange(startSeconds: Double, endSeconds: Double) {
     guard !clipSets.isEmpty else { return }
     let upperBound = max(totalDuration, 1 / 30)
     let clampedStart = max(0, min(startSeconds, upperBound))
     let clampedEnd = max(clampedStart, min(endSeconds, upperBound))
 
-    var normalizedStart = clampedStart
-    var normalizedEnd = max(clampedEnd, normalizedStart + (1 / 30))
-
-    if snapToMinute {
-      normalizedStart = snappedTrimBoundary(clampedStart, roundsUp: false)
-      normalizedEnd = snappedTrimBoundary(clampedEnd, roundsUp: true)
-      normalizedEnd = max(normalizedEnd, normalizedStart + 1)
-      normalizedEnd = min(normalizedEnd, upperBound)
-      if normalizedEnd <= normalizedStart {
-        normalizedEnd = min(upperBound, normalizedStart + 1)
-      }
-    }
-
-    trimStartSeconds = normalizedStart
-    trimEndSeconds = normalizedEnd
-    let bounds = clockBounds(startSeconds: normalizedStart, endSeconds: normalizedEnd)
-    selectedStart = bounds?.start ?? date(forGlobalSeconds: normalizedStart)
-    selectedEnd = bounds?.end ?? date(forGlobalSeconds: normalizedEnd)
+    trimStartSeconds = clampedStart
+    trimEndSeconds = max(clampedEnd, clampedStart + (1 / 30))
+    let bounds = clockBounds(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
+    selectedStart = bounds?.start ?? date(forGlobalSeconds: trimStartSeconds)
+    selectedEnd = bounds?.end ?? date(forGlobalSeconds: trimEndSeconds)
   }
 
   /// Clock bounds are derived from the selected intervals (earliest recorded
@@ -171,15 +156,6 @@ struct TimelineStore {
   func playbackSegment(at globalSeconds: Double) -> TimelinePlaybackSegment {
     coverage.playbackSegment(at: globalSeconds)
   }
-
-  private func snappedTrimBoundary(_ seconds: Double, roundsUp: Bool) -> Double {
-    let minute = 60.0
-    let clamped = max(0, min(seconds, totalDuration))
-    let rounded = roundsUp
-      ? ceil(clamped / minute) * minute
-      : floor(clamped / minute) * minute
-    return max(0, min(rounded, totalDuration))
-  }
 }
 
 struct ExportStore {
@@ -233,7 +209,6 @@ struct ExportStore {
     chosenURL: URL,
     preset: ExportPreset,
     enabledCameras: Set<Camera>,
-    layoutRequest: CameraLayoutRequest = .auto,
     overlayOptions: ExportOverlayOptions = ExportOverlayOptions(),
     trimStartSeconds: Double,
     trimEndSeconds: Double,
@@ -242,8 +217,6 @@ struct ExportStore {
     intervals: [SelectedClipInterval] = [],
     selectedRangeText: String,
     partialClipCount: Int,
-    cameraTrack: CameraTrack = .empty,
-    isPreviewSample: Bool = false,
     evidenceFiles: Bool = false,
     evidenceTelemetry: Bool = false,
     evidenceSourceRoots: [URL] = [],
@@ -251,7 +224,6 @@ struct ExportStore {
     preserveChosenFileURL: Bool = false
   ) -> ExportRequest? {
     guard !sets.isEmpty else { return nil }
-    let recorded = Set(sets.flatMap { $0.files.keys })
     return ExportRequest(
       sets: sets,
       outputURL: preserveChosenFileURL ? chosenURL : resolvedOutputURL(
@@ -265,10 +237,8 @@ struct ExportStore {
         ),
         preset: preset
       ),
-      useSixCam: CameraLayoutPlan.layoutKind(requestedProfile: layoutRequest, cameras: recorded) == .sixUp,
       preset: preset,
       enabledCameras: enabledCameras,
-      layoutRequest: layoutRequest,
       overlayOptions: overlayOptions,
       trimStartSeconds: trimStartSeconds,
       trimEndSeconds: trimEndSeconds,
@@ -277,8 +247,6 @@ struct ExportStore {
       intervals: intervals,
       selectedRangeText: selectedRangeText,
       partialClipCount: partialClipCount,
-      cameraTrack: cameraTrack,
-      isPreviewSample: isPreviewSample,
       evidenceFiles: evidenceFiles,
       evidenceTelemetry: evidenceTelemetry,
       evidenceSourceRoots: evidenceSourceRoots,
@@ -347,17 +315,11 @@ final class AppState: ObservableObject {
     didSet { clipSetsRevision &+= 1 }
   }
   @Published var isIndexing: Bool = false
-  @Published var indexStatus: String = ""
-  @Published var scanStage: ScanStage = .scanningNestedFolders
-  /// Not published: it changes many times during a scan and no view shows it.
-  private(set) var scanDiscoveredClipCount: Int = 0
   let scanStatus = ScanStatus()
   /// Set when opening several folders, or the remembered ones, did not open everything.
   @Published private(set) var restorationReport: RestorationReport?
   @Published var minDate: Date?
   @Published var maxDate: Date?
-  @Published var selectedStart: Date = Date()
-  @Published var selectedEnd: Date = Date()
   @Published var trimStartSeconds: Double = 0
   @Published var trimEndSeconds: Double = 0
   @Published var isDraggingTrim: Bool = false
@@ -374,11 +336,8 @@ final class AppState: ObservableObject {
   @Published var errorMessage: String = ""
   @Published var showError: Bool = false
   @Published var camerasDetected: [Camera] = []
-  @Published var duplicatePolicy: DuplicateClipPolicy = .mergeByTime
   @Published var selectedExportCameras: Set<Camera> = Set(Camera.allCases)
   @Published var exportPreset: ExportPreset = .maxQualityHEVC
-  @Published var healthSummary: ExportHealthSummary?
-  @Published var layoutProfile: CameraLayoutProfile = .mixedUnknown
   @Published var duplicateSummary = DuplicateResolutionSummary(
     duplicateFileCount: 0,
     duplicateTimestampCount: 0,
@@ -403,16 +362,9 @@ final class AppState: ObservableObject {
   @Published var eventReasonFilter: String = "all"
   @Published var eventSortMode: TescamEventSortMode = .oldestFirst
   @Published var currentEvent: TescamEventSummary?
-  @Published var previewLayoutMode: PreviewLayoutMode = .grid
-  @Published var layoutRequest: CameraLayoutRequest = .auto
-  @Published var focusedCamera: Camera?
-  /// The camera the viewer has expanded to inspect. Viewing only: independent
-  /// of `focusedCamera` and the camera track (which shape the export), of the
-  /// export switches, the clock, rate and trim.
+  /// The camera the viewer has expanded to inspect. Viewing only: independent of
+  /// the export switches, the clock, rate and trim.
   @Published private(set) var inspectedCameraRequest: Camera?
-  @Published var cameraTrack: CameraTrack = .empty
-  @Published var clipHealthFacts: [ClipHealthFact] = []
-  @Published var layoutPresetStatus: String = ""
   @Published var playbackRate: Double = 1.0 {
     didSet {
       // Snap to an allowed rate, but only write back when the value actually
@@ -426,24 +378,10 @@ final class AppState: ObservableObject {
       playback.playbackRate = playbackRate
     }
   }
-  @Published var privacyMode: Bool = false {
-    didSet {
-      let local = max(0, currentSeconds - currentSegmentStartSeconds)
-      updateOverlayAndTelemetry(
-        globalSeconds: currentSeconds,
-        clipIndex: currentSegmentClipIndex,
-        localSeconds: local
-      )
-    }
-  }
   // Keep telemetry engraving opt-in, but the default export itself stays the
   // regular encoded grid video users expect from the app.
   @Published var exportOverlayOptions = ExportOverlayOptions(
     telemetryHUD: false,
-    routeMap: false,
-    privacyMask: false,
-    includeReport: false,
-    includeScreenshot: false,
     telemetryHUDMode: TelemetryPanelDefaults.mode(),
     speedUnit: TelemetryPanelDefaults.speedUnit()
   ) {
@@ -484,7 +422,7 @@ final class AppState: ObservableObject {
   /// Clip clock shown over the preview: the footage's own zone, as in evidence.
   private var overlayClock = TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: .current)
   private let exportStore = ExportStore()
-  typealias ScanRunner = ([URL], DuplicateClipPolicy, @escaping (Int) -> Void, @escaping (Result<ClipIndex, Error>) -> Void) -> Void
+  typealias ScanRunner = ([URL], @escaping (Result<ClipIndex, Error>) -> Void) -> Void
   private let sourceStore: SourceStore
   /// Replaces the indexer in tests.
   private let scanRunner: ScanRunner?
@@ -576,14 +514,13 @@ final class AppState: ObservableObject {
   }
 
   private static func indexer(for scan: SourceScan, clipDetails: ClipDetailsCache) -> ScanRunner {
-    return { urls, policy, progress, completion in
+    return { urls, completion in
       let scanTimeZone = TimeZone.current
       DispatchQueue.global(qos: .userInitiated).async {
         let result = Result {
           try ClipIndexer.index(
-            inputURLs: urls, duplicatePolicy: policy, timeZone: scanTimeZone,
-            phase: { scan.send($0) }, clipDetails: clipDetails, isCancelled: { scan.isCancelled },
-            progress: progress
+            inputURLs: urls, timeZone: scanTimeZone,
+            phase: { scan.send($0) }, clipDetails: clipDetails, isCancelled: { scan.isCancelled }
           )
         }
         completion(result)
@@ -615,11 +552,6 @@ final class AppState: ObservableObject {
   var overlayText: String {
     get { playbackUI.overlayText }
     set { playbackUI.overlayText = newValue }
-  }
-
-  var telemetryText: String {
-    get { playbackUI.telemetryText }
-    set { playbackUI.telemetryText = newValue }
   }
 
   func onAppear() {
@@ -663,28 +595,8 @@ final class AppState: ObservableObject {
     }
   }
 
-  var previewTimelineState: PreviewTimelineState {
-    PreviewTimelineState(
-      currentGlobalSeconds: currentSeconds,
-      activeClipSetIndex: currentIndex,
-      playing: playback.isPlaying
-    )
-  }
-
-  var trimSelection: TimelineTrimSelection {
-    TimelineTrimSelection(
-      startSeconds: trimStartSeconds,
-      endSeconds: trimEndSeconds,
-      isDragging: isDraggingTrim
-    )
-  }
-
   /// On iPad this is a no-op; the view layer uses SwiftUI `.fileImporter`.
   @Published var isFileImporterPresented: Bool = false
-  /// On iPad, set when the user needs to pick an export destination.
-  @Published var isFileExporterPresented: Bool = false
-  /// iPad export scratch URL for sharing.
-  @Published var pendingExportScratchURL: URL?
 
   func chooseFolder() {
     guard !exporter.isExporting else { return }
@@ -704,9 +616,6 @@ final class AppState: ObservableObject {
     guard !exporter.isExporting else { return }
     selectionGeneration += 1
     stopScan()
-    indexStatus = ""
-    scanStage = .scanningNestedFolders
-    scanDiscoveredClipCount = 0
     errorMessage = ""
     showError = false
     loadSampleTimeline()
@@ -726,12 +635,8 @@ final class AppState: ObservableObject {
     eventSummaries = []
     eventSearchText = ""
     eventReasonFilter = "all"
-    clipHealthFacts = []
-    healthSummary = nil
     scanNotes = ScanNotes()
     camerasDetected = []
-    cameraTrack = .empty
-    layoutPresetStatus = ""
     sourceURLs = []
     rootURL = nil
     clipSets = []
@@ -741,10 +646,6 @@ final class AppState: ObservableObject {
     rebuildTimeline()
     currentSeconds = 0
     debug("demo left", category: "demo")
-  }
-
-  func indexFolder(_ url: URL) {
-    indexSources([url])
   }
 
   /// Reserve ordering when a selection is accepted, before asynchronous providers
@@ -814,7 +715,6 @@ final class AppState: ObservableObject {
     sourceStore.abandonOpening()
     scanStatus.progress = nil
     isIndexing = false
-    indexStatus = clipSets.isEmpty ? "" : "Ready"
   }
 
   func cancelScan() {
@@ -838,9 +738,6 @@ final class AppState: ObservableObject {
     let scanAccess = sourceStore.beginScanAccess(for: normalizedSources)
 
     isIndexing = true
-    indexStatus = "Putting the timeline together"
-    scanStage = .scanningNestedFolders
-    scanDiscoveredClipCount = 0
     let scan = SourceScan()
     activeScan = scan
     scanStatus.progress = .starting
@@ -855,14 +752,8 @@ final class AppState: ObservableObject {
     // working session intact. Derived state is reset in the success path
     // below — atomically, just before the freshly-scanned index is applied.
 
-    let policy = duplicatePolicy
     let runner = scanRunner ?? Self.indexer(for: scan, clipDetails: clipDetails)
-    runner(normalizedSources, policy, { scanned in
-      DispatchQueue.main.async {
-        guard self.activeScan === scan else { return }
-        self.scanDiscoveredClipCount = scanned
-      }
-    }, { result in
+    runner(normalizedSources) { result in
       DispatchQueue.main.async {
         guard self.activeScan === scan else {
           self.sourceStore.endScanAccess(scanAccess)
@@ -885,7 +776,6 @@ final class AppState: ObservableObject {
         switch checkedResult {
         case .success(let index):
           self.sourceStore.adoptScanAccess(scanAccess)
-          self.scanStage = .parsingTimestamps
           let isReopening = purpose == .restoration && (self.clipSets.isEmpty || self.isDemo)
           // Reset per-source derived/UI state now that a fresh index succeeded.
           // (Previously done up front; moved here so a failed scan keeps the
@@ -900,8 +790,6 @@ final class AppState: ObservableObject {
           self.clearTelemetry()
           self.eventSearchText = ""
           self.eventReasonFilter = "all"
-          self.cameraTrack = .empty
-          self.layoutPresetStatus = ""
           self.isDemo = false
           self.rootURL = normalizedSources.first
           self.sourceURLs = normalizedSources
@@ -911,11 +799,8 @@ final class AppState: ObservableObject {
           self.minDate = index.minDate
           self.maxDate = index.maxDate
           self.currentIndex = 0
-          self.layoutProfile = index.layoutProfile
           self.camerasDetected = self.orderCameras(Array(index.camerasFound), profile: index.layoutProfile)
           self.selectedExportCameras = Set(self.camerasDetected)
-          self.healthSummary = self.buildHealthSummary(from: index.sets)
-          self.clipHealthFacts = self.buildClipHealthFacts(from: index.sets)
           self.eventSummaries = index.events
           self.duplicateSummary = index.duplicateSummary
           let openedNames = normalizedSources.map(\.lastPathComponent)
@@ -941,7 +826,6 @@ final class AppState: ObservableObject {
           // The first clip is opened next. Should it stop the app, the next launch
           // must not open it again by itself.
           self.sourceStore.beginOpening()
-          self.scanStage = .mergingClips
           self.rebuildTimeline()
           self.setTrimRange(
             startSeconds: 0,
@@ -950,9 +834,7 @@ final class AppState: ObservableObject {
           let playhead = isReopening ? self.restoreSession() : 0
           self.currentSeconds = playhead
           self.seekToGlobalTime(playhead, exact: true)
-          self.scanStage = .preparingTimeline
           self.isIndexing = false
-          self.indexStatus = "Ready"
           self.debug(
             "index ready: sets=\(index.sets.count) cameras=\(self.camerasDetected.map { $0.rawValue }.joined(separator: ",")) profile=\(index.layoutProfile.rawValue) clock jumps=\(self.clockCoverage.jumps.count)",
             category: "index"
@@ -968,7 +850,6 @@ final class AppState: ObservableObject {
           self.sourceStore.endScanAccess(scanAccess)
           self.sourceStore.abandonOpening()
           self.isIndexing = false
-          self.indexStatus = self.clipSets.isEmpty ? "" : "Ready"
           let names = normalizedSources.map(\.lastPathComponent)
           if purpose == .restoration && self.clipSets.isEmpty {
             // Nobody asked for this scan just now: the start screen says what became of it.
@@ -984,7 +865,7 @@ final class AppState: ObservableObject {
           self.debug("index failed: \(error.localizedDescription)", category: "index")
         }
       }
-    })
+    }
   }
 
   /// Scans the open folders again, together with remembered ones that were missing
@@ -1169,7 +1050,7 @@ final class AppState: ObservableObject {
 
   private func makeCameraControlPlan(recorded: Set<Camera>) -> CameraControlPlan {
     let layout = CameraLayoutPlan.build(
-      requestedProfile: layoutRequest,
+      requestedProfile: .auto,
       detectedCameras: recorded,
       enabledCameras: [],
       naturalSizes: currentPreviewNaturalSizes
@@ -1197,70 +1078,11 @@ final class AppState: ObservableObject {
     inspectedCameraRequest = nil
   }
 
-  func setFocusedCamera(_ camera: Camera?) {
-    focusedCamera = camera
-    if camera != nil {
-      previewLayoutMode = .focus
-    }
-  }
-
-  func addCameraTrackCut(camera: Camera? = nil) {
-    let selected = camera ?? focusedCamera ?? activePreviewCameras.first ?? camerasDetected.first
-    guard let selected else { return }
-    cameraTrack = cameraTrack.addingCut(seconds: currentSeconds, camera: selected)
-    focusedCamera = selected
-    previewLayoutMode = .focus
-    debug("camera track cut \(selected.rawValue) at \(String(format: "%.1f", currentSeconds))s", category: "camera-track")
-  }
-
-  func clearCameraTrack() {
-    cameraTrack = .empty
-    debug("camera track cleared", category: "camera-track")
-  }
-
-  func cameraForTrack(at seconds: Double) -> Camera? {
-    cameraTrack.camera(at: seconds)
-  }
-
-  func exportPreviewSample() {
-    exportRange(previewOnly: true, queued: false)
-  }
-
-  func queueExportRange() {
-    exportRange(previewOnly: false, queued: true)
-  }
-
-  func currentLayoutPresetData() throws -> Data {
-    let preset = CustomLayoutPreset(
-      name: "Tescam Layout",
-      layoutRequest: layoutRequest,
-      previewLayoutMode: previewLayoutMode,
-      focusedCamera: focusedCamera,
-      overlayOptions: exportOverlayOptions,
-      cameraTrack: cameraTrack
-    )
-    return try CustomLayoutPresetCodec.encode(preset)
-  }
-
-  func applyLayoutPreset(data: Data) throws {
-    let preset = try CustomLayoutPresetCodec.decode(data)
-    layoutRequest = preset.layoutRequest
-    previewLayoutMode = preset.previewLayoutMode
-    focusedCamera = preset.focusedCamera
-    exportOverlayOptions = preset.overlayOptions
-    cameraTrack = preset.cameraTrack.normalized
-    layoutPresetStatus = "Layout loaded"
-  }
-
   func exportRange() {
-    exportRange(previewOnly: false, queued: false)
-  }
-
-  private func exportRange(previewOnly: Bool, queued: Bool) {
     guard !clipSets.isEmpty else { return }
     // Demo has no recording behind it: no export, whichever control asked.
     guard !isDemo else { return }
-    guard queued || !exporter.isExporting else { return }
+    guard !exporter.isExporting else { return }
     // The range on screen is the range exported: a time still being typed counts,
     // and one that is refused stops here, with the reason beside its field.
     guard applyTypedTimes() else { return }
@@ -1270,7 +1092,7 @@ final class AppState: ObservableObject {
 #if DEBUG
     let isAutomatedTest = ProcessInfo.processInfo.environment[DebugEnvironment.uiTestMode] != nil
     if isAutomatedTest, let debugOutputURL = debugOutputURL() {
-      exportRange(to: debugOutputURL, previewOnly: previewOnly, queued: queued)
+      exportRange(to: debugOutputURL)
       return
     }
 #endif
@@ -1279,9 +1101,9 @@ final class AppState: ObservableObject {
     // The sandbox only grants the URL the save panel returns. With Evidence
     // files on, the panel names an export folder instead and the video and its
     // evidence files are written inside it, where the app may create them all.
-    let exportsFolder = evidenceFilesEnabled && !previewOnly
+    let exportsFolder = evidenceFilesEnabled
     // A scan can finish while the panel is open, so what is exported is fixed now.
-    guard let prepared = prepareExport(previewOnly: previewOnly) else {
+    guard let prepared = prepareExport() else {
       reportEmptyExportRange()
       return
     }
@@ -1290,7 +1112,7 @@ final class AppState: ObservableObject {
       nameFieldStringValue: exportsFolder
         ? (defaultExportFilename() as NSString).deletingPathExtension
         : defaultExportFilename(),
-      allowedContentTypes: exportsFolder ? [] : PlatformFileAccess.contentTypes(for: effectiveExportPreset),
+      allowedContentTypes: exportsFolder ? [] : PlatformFileAccess.exportContentTypes,
       directoryURL: rootURL?.deletingLastPathComponent() ?? sourceURLs.first?.deletingLastPathComponent(),
       onCancel: { [weak self] in self?.exporter.releaseSourceAccess(for: prepared) }
     ) { [weak self] url in
@@ -1307,15 +1129,13 @@ final class AppState: ObservableObject {
           return
         }
       }
-      self.startPreparedExport(prepared, at: url, inFolder: exportsFolder, queued: queued)
+      self.startPreparedExport(prepared, at: url, inFolder: exportsFolder)
     }
     #else
     // On iPad, export to app scratch space, then offer share.
     let scratchDir = NativeExportController.temporaryResultsFolder
     try? FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
-    let filename = previewOnly ? "preview_\(defaultExportFilename())" : defaultExportFilename()
-    let outputURL = scratchDir.appendingPathComponent(filename)
-    exportRange(to: outputURL, previewOnly: previewOnly, queued: queued)
+    exportRange(to: scratchDir.appendingPathComponent(defaultExportFilename()))
     #endif
   }
 
@@ -1347,7 +1167,7 @@ final class AppState: ObservableObject {
     PlatformFileAccess.presentSavePanel(
       title: "Save Partial Video",
       nameFieldStringValue: name,
-      allowedContentTypes: PlatformFileAccess.contentTypes(for: job.request.preset),
+      allowedContentTypes: PlatformFileAccess.exportContentTypes,
       directoryURL: job.outputURL.deletingLastPathComponent(),
       onCancel: finish
     ) { [weak self] url in
@@ -1592,28 +1412,14 @@ final class AppState: ObservableObject {
     publishTrim()
   }
 
-  func updateTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
-    setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds, snapToMinute: snapToMinute)
+  func updateTrimRange(startSeconds: Double, endSeconds: Double) {
+    setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds)
   }
 
   func endTrimDrag(startSeconds: Double, endSeconds: Double) {
     timelineStore.setDragging(false)
     // A drag is an exact edit: release keeps what the handles showed.
     setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds)
-  }
-
-  func updateTrimStart(from date: Date) {
-    setTrimRange(
-      startSeconds: globalSeconds(for: date),
-      endSeconds: trimEndSeconds
-    )
-  }
-
-  func updateTrimEnd(from date: Date) {
-    setTrimRange(
-      startSeconds: trimStartSeconds,
-      endSeconds: globalSeconds(for: date)
-    )
   }
 
   @discardableResult
@@ -1717,10 +1523,6 @@ final class AppState: ObservableObject {
     SourceMenuState(isDemo: isDemo, hasSource: !sourceURLs.isEmpty, isExporting: exporter.isExporting, isIndexing: isIndexing)
   }
 
-  var canReloadSources: Bool {
-    sourceMenuState.canReload
-  }
-
   var exportAvailability: ExportAvailability {
     ExportAvailability(hasClips: !clipSets.isEmpty, isDemo: isDemo, isExporting: exporter.isExporting)
   }
@@ -1760,20 +1562,6 @@ final class AppState: ObservableObject {
 
   var totalMergedFileCount: Int {
     clipSets.reduce(0) { $0 + $1.files.count }
-  }
-
-  var duplicateSummaryText: String {
-    var parts: [String] = []
-    if duplicateSummary.duplicateFileCount > 0 {
-      parts.append("\(duplicateSummary.duplicateFileCount) duplicate file\(duplicateSummary.duplicateFileCount == 1 ? "" : "s")")
-    }
-    if duplicateSummary.duplicateTimestampCount > 0 {
-      parts.append("\(duplicateSummary.duplicateTimestampCount) timestamp collision\(duplicateSummary.duplicateTimestampCount == 1 ? "" : "s")")
-    }
-    if duplicateSummary.overlapSeconds > 0 {
-      parts.append("\(ClockText.duration(duplicateSummary.overlapSeconds)) recorded twice")
-    }
-    return parts.joined(separator: " • ")
   }
 
   var selectedRangeDescription: String {
@@ -1816,8 +1604,7 @@ final class AppState: ObservableObject {
       trimStartSeconds: trimStartSeconds,
       trimEndSeconds: trimEndSeconds,
       enabledCameras: enabled,
-      detectedCameras: camerasDetected,
-      layoutRequest: layoutRequest
+      detectedCameras: camerasDetected
     )
     return derived.selectionSummary(key: key) {
       let selected = ResolvedClipInterval.resolve(selectedIntervalsForExport, sets: clipSets)
@@ -1867,12 +1654,10 @@ final class AppState: ObservableObject {
       trimStartSeconds: trimStartSeconds,
       trimEndSeconds: trimEndSeconds,
       cameras: activeExportCameras,
-      preset: effectiveExportPreset,
-      overlay: effectiveExportOverlayOptions,
+      preset: exportPreset,
+      overlay: exportOverlayOptions,
       evidence: evidenceFilesEnabled,
       evidenceTelemetry: evidenceTelemetryEnabled,
-      layout: layoutRequest,
-      hasCameraTrack: !cameraTrack.isEmpty,
       revision: exportPlanRevision
     )
   }
@@ -1912,7 +1697,7 @@ final class AppState: ObservableObject {
       exportPlan = nil
       return
     }
-    let probeURL = FileManager.default.temporaryDirectory.appendingPathComponent("tescam_plan.\(effectiveExportPreset.defaultExtension)")
+    let probeURL = FileManager.default.temporaryDirectory.appendingPathComponent("tescam_plan.\(exportPreset.defaultExtension)")
     guard let request = makeExportRequest(for: probeURL, preserveChosenFileURL: true) else {
       exportPlan = ExportPlanResult(key: key, summary: nil)
       return
@@ -1955,22 +1740,6 @@ final class AppState: ObservableObject {
     exportPlan = ExportPlanResult(key: key, summary: summary)
   }
 
-  var exportWarningsPreview: [String] {
-    var warnings: [String] = []
-    if partialSelectedSetCount > 0 {
-      warnings.append("\(partialSelectedSetCount) selected \(partialSelectedSetCount == 1 ? "clip is" : "clips are") missing one or more enabled cameras and will use black placeholders.")
-    }
-    if !hiddenExportCameraNames.isEmpty {
-      warnings.append("Hidden cameras will export as black tiles: \(hiddenExportCameraNames.joined(separator: ", ")).")
-    }
-    return warnings
-  }
-
-  /// Recorded cameras the user switched off: black cells in the export.
-  var hiddenExportCameraNames: [String] {
-    cameraControlPlan.excludedFromExport.map(\.displayName)
-  }
-
   var activeExportCameras: Set<Camera> {
     let detected = Set(camerasDetected)
     let filtered = selectedExportCameras.intersection(detected)
@@ -1980,83 +1749,19 @@ final class AppState: ObservableObject {
     return detected.isEmpty ? Set(Camera.allCases) : detected
   }
 
-  var effectiveExportOverlayOptions: ExportOverlayOptions {
-    var options = exportOverlayOptions
-    if privacyMode {
-      options.telemetryHUD = false
-      options.routeMap = false
-      options.privacyMask = true
-      options.includeReport = false
-    }
-    return options
-  }
-
-  /// The codec the export will adopt from the source footage: the first
-  /// readable camera's codec across the sets selected for export, preferring a
-  /// concrete H.264/HEVC over `.other`, defaulting to `.hevc` when unknown.
-  var dominantSourceCodec: VideoCodec {
-    for set in selectedSetsForExport {
-      if let codec = set.dominantCodec, codec == .hevc || codec == .h264 {
-        return codec
-      }
-    }
-    for set in clipSets {
-      if let codec = set.dominantCodec, codec == .hevc || codec == .h264 {
-        return codec
-      }
-    }
-    return .hevc
-  }
-
-  /// Whether the export will composite + re-encode (vs. lossless passthrough
-  /// mux).
-  var exportWillReencode: Bool {
-    effectiveExportPreset != .originalTracksMOV
-  }
-
   /// Human-readable codec label for the active export mode.
   var exportCodecLabel: String {
-    switch effectiveExportPreset {
+    switch exportPreset {
     case .maxQualityH264:
       return "H.264"
-    case .maxQualityHEVC, .fastHEVC, .socialShareHEVC, .proxyHEVC:
+    case .maxQualityHEVC:
       return "H.265"
-    case .editFriendlyProRes:
-      return "ProRes"
-    case .originalTracksMOV:
-      return dominantSourceCodec.displayName
     }
   }
 
   /// Caption beneath the export cluster.
   var exportModeCaption: String {
-    exportWillReencode
-      ? "Grid export · \(exportCodecLabel)"
-      : "Muxed · originals preserved"
-  }
-
-  var effectiveExportPreset: ExportPreset {
-    resolvedExportPreset(
-      requested: exportPreset,
-      overlayOptions: effectiveExportOverlayOptions,
-      cameraTrack: cameraTrack
-    )
-  }
-
-  var activePreviewCameras: [Camera] {
-    let ordered = camerasForCurrentLayout()
-    switch previewLayoutMode {
-    case .focus:
-      if let focusedCamera, ordered.contains(focusedCamera) {
-        return [focusedCamera]
-      }
-      return Array(ordered.prefix(1))
-    case .frontRear:
-      let pair = [.front, .back].filter { ordered.contains($0) }
-      return pair.isEmpty ? Array(ordered.prefix(2)) : pair
-    case .horizontal, .pictureInPicture, .grid:
-      return ordered
-    }
+    "Grid export · \(exportCodecLabel)"
   }
 
   var gridPreviewCameras: [Camera] {
@@ -2066,10 +1771,6 @@ final class AppState: ObservableObject {
   var currentPreviewNaturalSizes: [Camera: CGSize] {
     guard clipSets.indices.contains(currentIndex) else { return [:] }
     return clipSets[currentIndex].naturalSizes
-  }
-
-  var timelineStartOffsetForCurrentClip: Double {
-    currentSegmentStartSeconds
   }
 
   func shutdownForTermination() {
@@ -2123,8 +1824,6 @@ final class AppState: ObservableObject {
   /// Publishes what an accepted range changed. A refusal of an earlier edit no
   /// longer describes the range on screen, nor does the result of a copy.
   private func publishTrim() {
-    if selectedStart != timelineStore.selectedStart { selectedStart = timelineStore.selectedStart }
-    if selectedEnd != timelineStore.selectedEnd { selectedEnd = timelineStore.selectedEnd }
     if trimStartSeconds != timelineStore.trimStartSeconds { trimStartSeconds = timelineStore.trimStartSeconds }
     if trimEndSeconds != timelineStore.trimEndSeconds { trimEndSeconds = timelineStore.trimEndSeconds }
     if isDraggingTrim != timelineStore.isDraggingTrim { isDraggingTrim = timelineStore.isDraggingTrim }
@@ -2133,8 +1832,8 @@ final class AppState: ObservableObject {
     timeEntry.show(start: trimStartSeconds, end: trimEndSeconds)
   }
 
-  private func setTrimRange(startSeconds: Double, endSeconds: Double, snapToMinute: Bool = false) {
-    timelineStore.setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds, snapToMinute: snapToMinute)
+  private func setTrimRange(startSeconds: Double, endSeconds: Double) {
+    timelineStore.setTrimRange(startSeconds: startSeconds, endSeconds: endSeconds)
     publishTrim()
   }
 
@@ -2148,10 +1847,6 @@ final class AppState: ObservableObject {
 
   private func clipStartOffset(at index: Int) -> Double {
     timelineStore.clipStartOffset(at: index)
-  }
-
-  private func activeClipIndex(at globalSeconds: Double) -> Int? {
-    timelineStore.activeClipIndex(at: globalSeconds)
   }
 
   private func timelineSegment(at globalSeconds: Double) -> TimelinePlaybackSegment {
@@ -2246,7 +1941,6 @@ final class AppState: ObservableObject {
     telemetryIsLoading = false
     telemetryModel = nil
     telemetryReading = .unavailable(source: nil, requestedSeconds: 0)
-    telemetryText = ""
   }
 
   private func loadTelemetry(for set: ClipSet?) {
@@ -2276,7 +1970,6 @@ final class AppState: ObservableObject {
     telemetryReading = url == nil
       ? .unavailable(source: nil, requestedSeconds: 0)
       : .pending(source: choice, requestedSeconds: 0)
-    telemetryText = ""
     guard let fileURL = url else {
       finishOpening(of: loadToken)
       return
@@ -2335,12 +2028,7 @@ final class AppState: ObservableObject {
       if telemetryModel != nil { telemetryModel = nil }
       let none = TelemetryReading.unavailable(source: nil, requestedSeconds: 0)
       if telemetryReading != none { telemetryReading = none }
-      if !telemetryText.isEmpty { telemetryText = "" }
       return
-    }
-    if let trackCamera = cameraForTrack(at: globalSeconds), camerasDetected.contains(trackCamera) {
-      if focusedCamera != trackCamera { focusedCamera = trackCamera }
-      if previewLayoutMode != .focus { previewLayoutMode = .focus }
     }
     // Same lookup as the native HUD: nearest sample of the shared source, with
     // its status, at the instant `localSeconds` into the clip.
@@ -2352,16 +2040,6 @@ final class AppState: ObservableObject {
     )
     if telemetryReading != reading { telemetryReading = reading }
     if telemetryModel != reading.model { telemetryModel = reading.model }
-    let text = privacyMode ? "" : formatTelemetry(reading)
-    if telemetryText != text { telemetryText = text }
-  }
-
-  private func expectedCoverageCameras(for set: ClipSet) -> Set<Camera> {
-    TelemetryProcessor.expectedCoverageCameras(for: set, layoutProfile: layoutProfile)
-  }
-
-  private func formatTelemetry(_ reading: TelemetryReading) -> String {
-    TelemetryProcessor.formatTelemetryDetailed(reading, unit: exportOverlayOptions.speedUnit)
   }
 
   private func orderCameras(_ cams: [Camera], profile: CameraLayoutProfile) -> [Camera] {
@@ -2443,35 +2121,19 @@ final class AppState: ObservableObject {
   private func defaultExportFilename() -> String {
     exportStore.defaultFilename(
       sets: clipSets,
-      preset: effectiveExportPreset,
+      preset: exportPreset,
       trimStartDate: trimStartDate,
       trimEndDate: trimEndDate,
       timeZone: indexTimeZone
     )
   }
 
-  private func resolvedExportPreset(
-    requested preset: ExportPreset,
-    overlayOptions: ExportOverlayOptions,
-    cameraTrack: CameraTrack
-  ) -> ExportPreset {
-    guard preset == .originalTracksMOV else { return preset }
-    if overlayOptions.telemetryHUD
-      || overlayOptions.routeMap
-      || overlayOptions.privacyMask
-      || overlayOptions.needsSidecars
-      || !cameraTrack.isEmpty {
-      return .maxQualityHEVC
-    }
-    return preset
-  }
-
   /// The export as it is before the save panel opens, holding its own access to
   /// the recordings. Only the destination is missing: pass the result to
   /// `startPreparedExport`, or release its access if the user cancels.
-  func prepareExport(previewOnly: Bool) -> ExportRequest? {
+  func prepareExport() -> ExportRequest? {
     let placeholder = FileManager.default.temporaryDirectory.appendingPathComponent(defaultExportFilename())
-    guard var request = makeExportRequest(for: placeholder, previewOnly: previewOnly, preserveChosenFileURL: true) else {
+    guard var request = makeExportRequest(for: placeholder, preserveChosenFileURL: true) else {
       return nil
     }
     request.protectedRecordings = clipSets.flatMap { $0.files.values }
@@ -2482,7 +2144,7 @@ final class AppState: ObservableObject {
   /// `inFolder`: the panel named an export folder and the movie gets a free name
   /// in it. Otherwise it named the movie, and if that file exists the system has
   /// already asked whether to replace it.
-  func startPreparedExport(_ prepared: ExportRequest, at chosenURL: URL, inFolder: Bool, queued: Bool) {
+  func startPreparedExport(_ prepared: ExportRequest, at chosenURL: URL, inFolder: Bool) {
     var request = prepared
     if inFolder {
       request.outputURL = exportStore.resolvedOutputURL(
@@ -2502,7 +2164,7 @@ final class AppState: ObservableObject {
     }
     // The source on screen may be another one by now; its recordings count too.
     request.protectedRecordings += clipSets.flatMap { $0.files.values }
-    submitExport(request, queued: queued)
+    submitExport(request)
   }
 
   private func reportEmptyExportRange() {
@@ -2510,95 +2172,52 @@ final class AppState: ObservableObject {
     showError = true
   }
 
-  private func exportRange(to chosenURL: URL, previewOnly: Bool, queued: Bool) {
-    guard let request = makeExportRequest(for: chosenURL, previewOnly: previewOnly) else {
+  private func exportRange(to chosenURL: URL) {
+    guard let request = makeExportRequest(for: chosenURL) else {
       reportEmptyExportRange()
       return
     }
-    submitExport(request, queued: queued)
+    submitExport(request)
   }
 
-  private func submitExport(_ request: ExportRequest, queued: Bool) {
+  private func submitExport(_ request: ExportRequest) {
     let preflight = exporter.preflightSummary(request: request)
     if !preflight.canExport {
       exporter.export(request: request)
       return
     }
     debug("export request: preset=\(request.preset.rawValue) cameras=\(request.enabledCameras.map { $0.rawValue }.sorted().joined(separator: ",")) duration=\(String(format: "%.2f", request.totalDuration))", category: "export")
-    if queued {
-      exporter.enqueue(request: request)
-    } else {
-      exporter.export(request: request)
-    }
+    exporter.export(request: request)
   }
 
   private func debug(_ message: String, category: String = "app") {
     debugLog.record(message, category: category)
   }
 
-  private func buildOutputURL(from chosenURL: URL) -> URL {
-    exportStore.resolvedOutputURL(
-      chosenURL: chosenURL,
-      preferredFilename: defaultExportFilename(),
-      preset: effectiveExportPreset
-    )
-  }
-
-  func resolvedExportURL(forTesting chosenURL: URL) -> URL {
-    buildOutputURL(from: chosenURL)
-  }
-
   private func firstAvailableOutputURL(in directory: URL, preferredFilename: String) -> URL {
     exportStore.resolvedOutputURL(
       chosenURL: directory,
       preferredFilename: preferredFilename,
-      preset: effectiveExportPreset
+      preset: exportPreset
     )
   }
 
-  private func uniqueAvailableOutputURL(for preferredURL: URL) -> URL {
-    exportStore.resolvedOutputURL(
-      chosenURL: preferredURL,
-      preferredFilename: preferredURL.lastPathComponent,
-      preset: effectiveExportPreset
-    )
-  }
-
-  private func makeExportRequest(for chosenURL: URL, previewOnly: Bool = false, preserveChosenFileURL: Bool = false) -> ExportRequest? {
-    let overlayOptions = effectiveExportOverlayOptions
-    let preset = effectiveExportPreset
-    let endSeconds: Double
-    let rangeText: String
-    if previewOnly {
-      let duration = min(10, max(0.1, selectedTrimDuration))
-      endSeconds = min(trimEndSeconds, trimStartSeconds + duration)
-      rangeText = "Preview sample \(Int(duration.rounded()))s"
-    } else {
-      endSeconds = trimEndSeconds
-      rangeText = selectedRangeDescription
-    }
-    let intervals = timelineStore.selectedIntervals(startSeconds: trimStartSeconds, endSeconds: endSeconds)
-    let sets = timelineStore.sets(for: intervals)
-    let bounds = SelectedClipInterval.clockBounds(of: intervals, sets: sets)
-    let startDate = bounds?.start ?? trimStartDate
-    let endDate = bounds?.end ?? (previewOnly ? startDate.addingTimeInterval(0.1) : trimEndDate)
+  private func makeExportRequest(for chosenURL: URL, preserveChosenFileURL: Bool = false) -> ExportRequest? {
+    let intervals = selectedIntervalsForExport
     return exportStore.makeRequest(
-      sets: sets,
+      sets: timelineStore.sets(for: intervals),
       chosenURL: chosenURL,
-      preset: preset,
+      preset: exportPreset,
       enabledCameras: activeExportCameras,
-      layoutRequest: layoutRequest,
-      overlayOptions: overlayOptions,
+      overlayOptions: exportOverlayOptions,
       trimStartSeconds: trimStartSeconds,
-      trimEndSeconds: endSeconds,
-      trimStartDate: startDate,
-      trimEndDate: endDate,
+      trimEndSeconds: trimEndSeconds,
+      trimStartDate: trimStartDate,
+      trimEndDate: trimEndDate,
       intervals: intervals,
-      selectedRangeText: rangeText,
+      selectedRangeText: selectedRangeDescription,
       partialClipCount: partialSelectedSetCount,
-      cameraTrack: cameraTrack,
-      isPreviewSample: previewOnly,
-      evidenceFiles: evidenceFilesEnabled && !previewOnly,
+      evidenceFiles: evidenceFilesEnabled,
       evidenceTelemetry: evidenceTelemetryEnabled,
       evidenceSourceRoots: sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs,
       evidenceTimeZone: indexTimeZone,
@@ -2606,32 +2225,11 @@ final class AppState: ObservableObject {
     )
   }
 
-  func setExportPreset(_ preset: ExportPreset) {
-    exportPreset = preset
-    switch preset {
-    case .originalTracksMOV:
-      exportOverlayOptions.telemetryHUD = false
-      exportOverlayOptions.routeMap = false
-      exportOverlayOptions.includeReport = false
-      exportOverlayOptions.includeScreenshot = false
-    case .maxQualityHEVC, .maxQualityH264, .fastHEVC, .socialShareHEVC, .proxyHEVC, .editFriendlyProRes:
-      break
-    }
-  }
-
-  private func buildHealthSummary(from sets: [ClipSet]) -> ExportHealthSummary {
-    TelemetryProcessor.buildHealthSummary(from: sets, layoutProfile: layoutProfile)
-  }
-
-  private func buildClipHealthFacts(from sets: [ClipSet]) -> [ClipHealthFact] {
-    TelemetryProcessor.buildClipHealthFacts(from: sets, layoutProfile: layoutProfile)
-  }
-
   /// The preview shows the grid of the selected range, like the export.
   private func camerasForCurrentLayout() -> [Camera] {
     let recorded = exportRangeCameras
     let plan = CameraLayoutPlan.build(
-      requestedProfile: layoutRequest,
+      requestedProfile: .auto,
       detectedCameras: recorded,
       enabledCameras: [],
       naturalSizes: [:]
@@ -2701,7 +2299,7 @@ final class AppState: ObservableObject {
     guard !clipSets.isEmpty, !isDemo, !exporter.isExporting else { return }
     guard let url = debugOutputURL(requireUITestMode: false) else { return }
     normalizeRange()
-    exportRange(to: url, previewOnly: false, queued: false)
+    exportRange(to: url)
   }
 
   private func debugOutputURL(requireUITestMode: Bool = true) -> URL? {
@@ -2735,26 +2333,6 @@ final class AppState: ObservableObject {
   }
   #endif
 
-  #if os(macOS)
-  private func presentOpenPanel(_ panel: NSOpenPanel, completion: @escaping ([URL]) -> Void) {
-    PlatformFileAccess.presentOpenPanel(panel, completion: completion)
-  }
-
-  private func presentSavePanel(_ panel: NSSavePanel, completion: @escaping (URL) -> Void) {
-    if let window = NSApp.keyWindow {
-      panel.beginSheetModal(for: window) { response in
-        guard response == .OK, let url = panel.url else { return }
-        completion(url)
-      }
-      return
-    }
-
-    if panel.runModal() == .OK, let url = panel.url {
-      completion(url)
-    }
-  }
-  #endif
-
   private func loadSampleTimeline() {
     let base = Date()
     let sampleSets = [
@@ -2767,11 +2345,9 @@ final class AppState: ObservableObject {
     clipSets = sampleSets
     minDate = sampleSets.first?.date
     maxDate = sampleSets.last?.endDate
-    layoutProfile = .hw4SixCam
     camerasDetected = [.front, .back, .left, .right, .left_pillar, .right_pillar]
     selectedExportCameras = Set(camerasDetected)
     eventSummaries = demoEventSummaries(for: sampleSets)
-    clipHealthFacts = buildClipHealthFacts(from: sampleSets)
     duplicateSummary = DuplicateResolutionSummary(
       duplicateFileCount: 0,
       duplicateTimestampCount: 0,
@@ -2781,8 +2357,6 @@ final class AppState: ObservableObject {
     currentEvent = eventSummaries.first
     eventSearchText = ""
     eventReasonFilter = "all"
-    layoutPresetStatus = ""
-    cameraTrack = .empty
     currentIndex = 0
     overlayText = formatDateTime(base)
     rebuildTimeline()

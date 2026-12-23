@@ -54,13 +54,10 @@ class _SleepProbe:
         self.dimension_calls += 1
         return Dimensions(width=1280, height=960)
 
-    def fps(self, ffprobe, media_path):
+    def fps_metadata(self, ffprobe, media_path):
         time.sleep(self.delay)
         self.fps_calls += 1
         return 36.027
-
-    def fps_metadata(self, ffprobe, media_path):
-        return self.fps(ffprobe, media_path)
 
     def has_video_stream(self, ffprobe, media_path):
         time.sleep(self.delay)

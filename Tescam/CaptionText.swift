@@ -11,8 +11,7 @@ nonisolated enum RecordingClock {
   }
 
   /// `overlayText` is "<date> <time>" as the playback clock formats it.
-  static func parts(overlayText: String, privacyMode: Bool) -> Parts {
-    if privacyMode { return Parts(date: "Privacy", time: "Hidden") }
+  static func parts(overlayText: String) -> Parts {
     let words = overlayText.split(separator: " ")
     guard let first = words.first else { return Parts(date: "Loaded", time: "00:00:00") }
     let time = words.count >= 2 ? String(words[1]) : "00:00:00"

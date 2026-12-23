@@ -34,7 +34,7 @@ struct ScanCoverageTests {
     try write(["2026-05-01_12-01-00-front.mp4"], in: locked)
     try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
 
-    let index = try ClipIndexer.index(inputURLs: [root.url], probe: Self.probe(), progress: { _ in })
+    let index = try ClipIndexer.index(inputURLs: [root.url], probe: Self.probe())
     #expect(index.sets.count == 2)
     #expect(index.notes.unreadableItems.map(\.url.lastPathComponent) == ["locked"])
     #expect(index.notes.unreadableItems.allSatisfy { $0.isFolder })
@@ -53,14 +53,10 @@ struct ScanCoverageTests {
     try write([name], in: inner)
     let clip = inner.appendingPathComponent(name)
     for inputs in [[root.url, inner], [inner, root.url], [clip, root.url]] {
-      for policy in DuplicateClipPolicy.allCases {
-        let index = try ClipIndexer.index(
-          inputURLs: inputs, duplicatePolicy: policy, probe: Self.probe(), progress: { _ in }
-        )
-        #expect(index.sets.count == 1)
-        #expect(index.duplicateSummary.duplicateFileCount == 0)
-        #expect(index.duplicateSummary.duplicateTimestampCount == 0)
-      }
+      let index = try ClipIndexer.index(inputURLs: inputs, probe: Self.probe())
+      #expect(index.sets.count == 1)
+      #expect(index.duplicateSummary.duplicateFileCount == 0)
+      #expect(index.duplicateSummary.duplicateTimestampCount == 0)
     }
   }
 
@@ -84,15 +80,14 @@ struct ScanCoverageTests {
     ], in: root.url)
     let index = try ClipIndexer.index(
       inputURLs: [root.url],
-      probe: Self.probe(["12-00-00-back": nil, "12-01-00-back": 20]),
-      progress: { _ in }
+      probe: Self.probe(["12-00-00-back": nil, "12-01-00-back": 20])
     )
 
     let suite = "TescamTests.coverage.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
-    let state = AppState(sourceStore: store, scanRunner: { _, _, _, finish in finish(.success(index)) })
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in finish(.success(index)) })
     state.indexSources([root.url])
     await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
     defer { state.shutdownForTermination() }
