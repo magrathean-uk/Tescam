@@ -32,7 +32,8 @@ size of the picture each one leaves, not by size class or orientation. It uses t
 whole camera grid, so opening one camera refits the picture but never swaps the arrangement, and it
 leaves the keyboard out, so the workspace keeps its shape while a time is typed.
 
-- **Stacked**: the system navigation bar carries the title and a cameras · duration subtitle.
+- **Stacked**: the system navigation bar carries the name of the open folder (or Demo) and a
+  cameras · duration subtitle.
   Below it the player card (sized to the picture) and the transport row stay put, and a grouped
   `Form` scrolls under them: Timeline → Export range → Cameras → Export. **Export video** and the
   line that sums up the plan sit in a system bottom bar above the home indicator via
@@ -51,6 +52,7 @@ edited survive a change of window size.
 - **Typing a time**: the player and the Export bar step aside in the stacked arrangement, and every
   pinned control does on a phone held sideways. The row being typed in scrolls into view, and
   **Done** above the keyboard brings everything back.
+- **Speed** is a menu with all six speeds beside the transport.
 - **Events** open in a sheet. They become a sidebar only in a window so wide that the picture beside
   it is still at least 700 points wide, which no iPad screen reaches in landscape.
 - **Notices** about a partial restore or a running scan are the first section of the form, and are
@@ -66,6 +68,34 @@ The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorks
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
 screen were **deleted**. Do not reintroduce a horizontally-scrolling control row: it pushed the
 Export button off-screen and left dead space.
+
+## Timeline and range
+
+Both platforms use the same views (`TimelinePanel`, `RangePresets`, `TrimTimeField` in
+`ContentView.swift`); only their measures differ.
+
+- The **lane above the track** belongs to the playhead. The ends of the selection are dragged on the
+  track itself and can be grabbed up to 32 points outside the selection (16 on the Mac). A tap on the
+  track moves the playhead.
+- The track shows events as dots, clock jumps as notched lines and each change of day as a thin line.
+  Under it are **recorded clock times**, with the date where the footage has several days. Positions
+  counted from the start are in the In and Out fields and beside the playhead.
+- A drag **slows down** as the pointer moves away from the track: half speed from 40 points, a quarter
+  from 90, a tenth from 140. The label above the track gives the clock time, the position and the length.
+- Recordings longer than 20 seconds have a **zoom** slider, down to ten seconds across the track. A bar
+  beside it shows and moves the part on the track, which also follows the playhead.
+- The range buttons select the whole timeline, the minute at the playhead, or 5 or 15 minutes around it.
+- **In and Out** accept a position from the start (`0:12`, `1:05:30`) or the recorded date and time
+  (`2026-12-23 14:32:00`). Hours, minutes and seconds without a date are a position, unless they lie past
+  the end of the timeline and were recorded on exactly one day. A time without footage is refused, and
+  the message names the next recording.
+- `TrimTimeEntry`, owned by `AppState`, holds what is typed. Every export applies it first and stops if it
+  is refused, so the range on screen is the range exported.
+- **Recorded**, the clock beside the picture, opens a date and time picker that moves the playhead. Where
+  nothing was recorded it goes to the next recording and says so.
+
+Playback time reaches only the small views that show it. Do not observe `PlaybackUIState` in the form or
+the Mac dock: each tick would build all controls again.
 
 ## Safe area / Dynamic Island
 
@@ -97,7 +127,8 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
   footage have a dark backing of their own, and so has **All cameras**, so both stay readable over
   bright frames.
 - Export progress and its result are one system sheet (`exportStatusSheet`) on both platforms. It
-  cannot be swiped away; its own buttons close it. On iPhone and iPad **Stop Export** stands below
+  cannot be swiped away; its own buttons close it. The result starts with a picture from the video, its
+  name, length, size and recorded time. On iPhone and iPad **Stop Export** stands below
   the progress and asks once before it stops.
 - An export needs the app on screen: iOS allows no GPU work in the background. When the app leaves
   the screen, `stopForBackground` asks for background time and ends the export through the same path

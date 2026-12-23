@@ -54,7 +54,7 @@ struct TrimStateTests {
     let changes: [(AppState) -> Void] = [
       { $0.setFullRange() },
       { $0.setCurrentMinuteRange() },
-      { $0.setRecentRange(minutes: 1) },
+      { $0.setRangeAroundPlayhead(minutes: 1) },
       { $0.updateTrimRange(startSeconds: 5, endSeconds: 50) },
       { $0.rebuildTimelineForTesting() }
     ]

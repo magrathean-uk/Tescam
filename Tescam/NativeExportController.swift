@@ -564,7 +564,7 @@ struct ExportPreflight {
     var warnings: [ExportIssue] = []
 
     if plan.partialClipCount > 0 {
-      warnings.append(ExportIssue(message: "\(plan.partialClipCount) selected clip span(s) are missing one or more cameras and will export with black placeholders.", isBlocking: false))
+      warnings.append(ExportIssue(message: "\(plan.partialClipCount) selected \(plan.partialClipCount == 1 ? "clip is" : "clips are") missing one or more cameras and will export with black placeholders.", isBlocking: false))
     }
 
     if plan.preset != .originalTracksMOV {
@@ -691,8 +691,8 @@ struct ExportPreflight {
     let largest = formatBytes(limit)
     return FileSizeProblem(
       message: isCertain
-        ? "The movie will be about \(size), but one file on this drive can be at most \(largest)."
-        : "The movie will be about \(size), close to the \(largest) that one file on this drive can be.",
+        ? "The video will be about \(size), but one file on this drive can be at most \(largest)."
+        : "The video will be about \(size), close to the \(largest) that one file on this drive can be.",
       isCertain: isCertain,
       fittingSeconds: Double(limit) / (rate * sizeMargin)
     )
@@ -962,7 +962,7 @@ nonisolated struct ExportPlanSummary: Equatable {
   }
 
   static func headline(seconds: Double, width: Int, height: Int, codecLabel: String, exported: Int, cells: Int) -> String {
-    "\(ClockText.duration(seconds)) · \(width) × \(height) · \(codecLabel) · \(exported) of \(cells) cameras"
+    "\(ClockText.length(seconds)) · \(width) × \(height) · \(codecLabel) · \(exported) of \(cells) cameras"
   }
 
   private static func gaps(plan: ExportPlan) -> [ExportCoverageGap] {
@@ -1740,7 +1740,7 @@ final class NativeExportController: ObservableObject {
       runOnMain {
         self.updateSession {
           $0.phase = .finishing
-          $0.phaseLabel = "Finalizing movie"
+          $0.phaseLabel = "Finalizing video"
           $0.completedParts = request.totalParts
           $0.completedDuration = renderDuration
           $0.progress = self.movieProgress(0.98, plan: plan)
@@ -1813,11 +1813,11 @@ final class NativeExportController: ObservableObject {
       let reason = error.localizedDescription
       if let kept = try? staging.publishUnderFreeName() {
         throw ExportError.keptElsewhere(
-          url: kept, detail: "The finished movie was kept in the same folder as \(kept.lastPathComponent). \(reason)"
+          url: kept, detail: "The finished video was kept in the same folder as \(kept.lastPathComponent). \(reason)"
         )
       }
       throw ExportError.keptElsewhere(
-        url: staging.movieURL, detail: "The finished movie was kept at \(staging.movieURL.path). \(reason)"
+        url: staging.movieURL, detail: "The finished video was kept at \(staging.movieURL.path). \(reason)"
       )
     }
   }
@@ -3791,7 +3791,7 @@ nonisolated struct ExportSourceLossRecord: Equatable {
     case .notConverted:
       what = String(format: "had a picture at %.1fs that could not be used", clipSeconds)
     }
-    return "\(clip) \(what); black in the movie \(span)."
+    return "\(clip) \(what); black in the video \(span)."
   }
 
   /// For the result, where nobody has the log at hand.

@@ -242,7 +242,7 @@ struct ExportPlanSummaryTests {
     let plan = summary(overlapping)
     let notice = try #require(plan.notices.first { $0.kind == .clockGoesBack })
     #expect(notice.severity == .warning)
-    #expect(notice.message.contains("The clock goes back 20 s at 1:00.0 in the movie."))
+    #expect(notice.message.contains("The clock goes back 20 s at 1:00.0 in the video."))
     #expect(value(plan, "Footage")?.contains("2 min of footage · 1 min 40 s on the clock") == true)
     let preflight = ExportPreflight(fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: .max))
     #expect(preflight.summary(for: overlapping.plan).warnings.contains { $0.message.contains("goes back 20 s") })

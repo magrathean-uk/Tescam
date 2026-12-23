@@ -64,7 +64,7 @@ nonisolated enum EventListText {
 /// The source summary above the event list.
 nonisolated enum SourceText {
   static func counts(spans: Int, clips: Int) -> String {
-    "\(spans) \(spans == 1 ? "span" : "spans"), \(clips) \(clips == 1 ? "clip" : "clips")"
+    "\(spans) \(spans == 1 ? "clip" : "clips"), \(clips) \(clips == 1 ? "file" : "files")"
   }
 
   /// "12 Jun 2026", or "12 Jun 2026 – 14 Jun 2026" when the footage spans days.

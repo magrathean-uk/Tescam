@@ -26,7 +26,7 @@ struct ExportCancelPartialTests {
     #expect(job.savedOutputURLs.map(\.lastPathComponent).allSatisfy { $0.hasPrefix("out_partial_") })
     #expect(job.savedOutputURLs.count == 1)
     #expect(job.failureReason == "Export cancelled. A partial video was saved.")
-    #expect(job.presentation.title == "Partial Movie Saved")
+    #expect(job.presentation.title == "Partial Video Saved")
     #expect(try #require(job.savedDuration) > 0)
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
@@ -90,9 +90,9 @@ struct ExportCancelPartialTests {
     let partial = try #require(job.savedOutputURLs.first)
     #expect(partial.lastPathComponent.contains("partial"))
     #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
-    #expect(job.presentation.title == "Export Failed, Partial Movie Kept")
+    #expect(job.presentation.title == "Export Failed, Partial Video Kept")
     #expect(job.presentation.detail.contains("no frame buffer"))
-    #expect(job.presentation.detail.contains("saved as a partial movie"))
+    #expect(job.presentation.detail.contains("saved as a partial video"))
   }
 
   @Test func aFailureThatSavesNothingSaysSo() async throws {
@@ -106,7 +106,7 @@ struct ExportCancelPartialTests {
     #expect(await waitForTerminalExport(controller))
     let job = try #require(controller.currentJob)
     #expect(job.presentation.title == "Export Failed")
-    #expect(job.presentation.detail.hasSuffix("No movie was saved."))
+    #expect(job.presentation.detail.hasSuffix("No video was saved."))
   }
 
   @Test func recordingsThatDisappearStopTheExportInsteadOfTurningItBlack() async throws {

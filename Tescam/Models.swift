@@ -851,7 +851,7 @@ enum ExportJobPhase: String {
     case .preparing: return "Preparing clips"
     case .renderingParts: return "Rendering"
     case .concatenating: return "Concatenating"
-    case .finishing: return "Finalizing movie"
+    case .finishing: return "Finalizing video"
     case .failed: return "Failed"
     case .cancelled: return "Cancelled"
     case .completed: return "Completed"
@@ -1997,7 +1997,7 @@ nonisolated struct ClockRewind: Equatable, Hashable {
   let seconds: Double
 
   var message: String {
-    "The clock goes back \(ClockText.duration(seconds)) at \(ExportCoverageGap.clock(movieSeconds)) in the movie."
+    "The clock goes back \(ClockText.duration(seconds)) at \(ExportCoverageGap.clock(movieSeconds)) in the video."
   }
 
   /// The joins of `intervals` in movie order, with the tolerance of `clockJumps`.
@@ -2070,6 +2070,13 @@ nonisolated enum ClockText {
     return m == 0 ? "\(total / 3600) h" : "\(total / 3600) h \(String(format: "%02d", m)) min"
   }
 
+  /// Length of a selection or a movie: `duration`, with tenths below one minute ("8.7 s").
+  static func length(_ seconds: Double) -> String {
+    let tenths = Int((max(0, seconds) * 10).rounded())
+    guard tenths < 600, tenths % 10 != 0 else { return duration(seconds) }
+    return "\(tenths / 10).\(tenths % 10) s"
+  }
+
   static func timeOfDay(_ date: Date, timeZone: TimeZone, withDate: Bool = false) -> String {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -2129,7 +2136,7 @@ nonisolated enum ClockText {
     let withDate = change != nil || spansDays(start, end, timeZone: timeZone)
     var line = "\(timeOfDay(start, timeZone: timeZone, withDate: withDate)) → "
       + "\(timeOfDay(end, timeZone: timeZone, withDate: withDate))"
-    line += " · \(duration(footageSeconds)) of footage"
+    line += " · \(length(footageSeconds)) of footage"
     if let change { line += " · \(change)" }
     let elapsed = end.timeIntervalSince(start)
     if !jumpsInside.isEmpty {
@@ -2225,7 +2232,7 @@ nonisolated struct ExportQuitPrompt: Equatable {
     if movieIsComplete {
       message += ExportEvidenceNotes.stopKeepsWholeMovie
     } else {
-      message += "Stopping keeps the footage rendered so far as a partial movie at the place you chose. "
+      message += "Stopping keeps the footage rendered so far as a partial video at the place you chose. "
         + "If nothing has been rendered yet, nothing is saved."
       if writesEvidence { message += " " + ExportEvidenceNotes.stopWritesNone }
     }
@@ -2297,7 +2304,7 @@ nonisolated enum ExportTransferOutcome: Equatable {
 }
 
 nonisolated enum ExportEvidenceNotes {
-  static let stopKeepsWholeMovie = "The movie is complete. Stopping now leaves it without evidence files."
+  static let stopKeepsWholeMovie = "The video is complete. Stopping now leaves it without evidence files."
   static let stopWritesNone = "No evidence files are written if you stop."
 
   /// "a.mp4, b.mp4, c.mp4 and 2 more".
@@ -2364,7 +2371,7 @@ extension ExportJobSnapshot {
   /// Companion files that were asked for and are missing, with the reason.
   var evidenceOmissionNotes: [String] {
     if savedDuration != nil, request.evidenceFiles {
-      return ["No evidence files were written, because the movie is partial."]
+      return ["No evidence files were written, because the video is partial."]
     }
     guard phase == .completed, failureReason == nil else { return [] }
     let files = evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -2390,7 +2397,7 @@ extension ExportJobSnapshot {
     let shown = missingFootage.prefix(6)
     let more = missingFootage.count - shown.count
     let rest = "\(more) more\(request.evidenceFiles && phase == .completed ? ", all listed in the manifest" : "")."
-    return ["Missing from this movie:"] + shown + (more > 0 ? [rest] : [])
+    return ["Missing from this video:"] + shown + (more > 0 ? [rest] : [])
   }
 
   /// The recorded time in a result, to tell one from another in a list.
@@ -2438,7 +2445,8 @@ extension ExportJobSnapshot {
     let temporary = placement == .temporaryStorage
     let names = savedOutputURLs.map(\.lastPathComponent)
     func withSaved(_ text: String) -> String {
-      var lines = [text]
+      let text = text.trimmingCharacters(in: .newlines)
+      var lines = text.isEmpty ? [] : [text]
       if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
       if saved { lines += missingFootageLines + incompleteTelemetryLines + evidenceOmissionNotes }
       if temporary, saved {
@@ -2452,7 +2460,7 @@ extension ExportJobSnapshot {
     }
     var partialNote: String {
       guard let savedDuration else { return "" }
-      var note = " It is \(formatPlaybackDuration(savedDuration)) long; the selection was \(formatPlaybackDuration(totalDuration))."
+      var note = " It is \(ClockText.length(savedDuration)) long; the selection was \(ClockText.length(totalDuration))."
       if suggestedPartialName != nil {
         note += outputURL.deletingLastPathComponent().path == request.outputURL.deletingLastPathComponent().path
           ? " Its name still gives the whole selection, so rename it before you pass it on."
@@ -2470,7 +2478,7 @@ extension ExportJobSnapshot {
         return ExportStatusPresentation(
           title: "Stopping Export",
           detail: movieIsComplete
-            ? "The movie is complete. Waiting for the evidence files to stop.\(queueNote)"
+            ? "The video is complete. Waiting for the evidence files to stop.\(queueNote)"
             : "Waiting for the export to settle: \(phaseLabel.lowercased()). What is saved depends on how far it got, and is shown here when it is done.\(queueNote)",
           bar: .indeterminate, showsCancel: true, cancelEnabled: false
         )
@@ -2482,7 +2490,7 @@ extension ExportJobSnapshot {
       if movieIsComplete {
         lines.append(ExportEvidenceNotes.stopKeepsWholeMovie)
       } else {
-        var stop = "Stopping keeps the footage rendered so far as a partial movie. If nothing has been rendered yet, nothing is saved."
+        var stop = "Stopping keeps the footage rendered so far as a partial video. If nothing has been rendered yet, nothing is saved."
         if request.evidenceFiles { stop += " " + ExportEvidenceNotes.stopWritesNone }
         lines.append(stop)
       }
@@ -2500,7 +2508,7 @@ extension ExportJobSnapshot {
     if isBlocked {
       return ExportStatusPresentation(
         title: "Export Blocked",
-        detail: (failureReason ?? "The export cannot start.") + "\nNo movie was created.",
+        detail: (failureReason ?? "The export cannot start.") + "\nNo video was created.",
         bar: .none, showsCancel: false, cancelEnabled: false
       )
     }
@@ -2514,14 +2522,15 @@ extension ExportJobSnapshot {
         if let failureReason { missing += "\n\(failureReason)" }
         if saved { missing += "\nOnly these files are left: \(names.joined(separator: ", "))" }
         return ExportStatusPresentation(
-          title: "Movie Not Found",
+          title: "Video Not Found",
           detail: missing,
           bar: .none, showsCancel: false, cancelEnabled: false
         )
       }
-      var detail = failureReason ?? detailText
+      // The sheet shows the length and size with the file itself.
+      var detail = failureReason ?? ""
       if cancelRequested, failureReason == nil {
-        detail += "\nThe stop request arrived after the movie was finished, so the whole movie was kept."
+        detail += "\nThe stop request arrived after the video was finished, so the whole video was kept."
       }
       if temporary, !confirmedInFiles {
         detail += "\nThe video is in temporary storage on this device. Choose Save to Files or Share to keep it."
@@ -2541,13 +2550,13 @@ extension ExportJobSnapshot {
     case .failed:
       var detail = failureReason ?? detailText
       if savedDuration != nil, saved {
-        detail += "\nThe footage rendered before that was \(temporary ? "kept in temporary storage" : "saved") as a partial movie.\(partialNote)"
+        detail += "\nThe footage rendered before that was \(temporary ? "kept in temporary storage" : "saved") as a partial video.\(partialNote)"
         if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
       } else if !canRevealOutput {
-        detail += "\nNo movie was saved."
+        detail += "\nNo video was saved."
       }
       return ExportStatusPresentation(
-        title: savedDuration != nil && saved ? "Export Failed, Partial Movie Kept" : "Export Failed", detail: withSaved(detail),
+        title: savedDuration != nil && saved ? "Export Failed, Partial Video Kept" : "Export Failed", detail: withSaved(detail),
         bar: .none, showsCancel: false, cancelEnabled: false
       )
     case .cancelled:
@@ -2558,7 +2567,7 @@ extension ExportJobSnapshot {
         if temporary, !confirmedInFiles { detail += "\nChoose Save to Files or Share to keep it." }
         detail += queueNote
         return ExportStatusPresentation(
-          title: temporary ? (confirmedInFiles ? "Partial Movie Saved to Files" : "Partial video ready to save") : "Partial Movie Saved",
+          title: temporary ? (confirmedInFiles ? "Partial Video Saved to Files" : "Partial video ready to save") : "Partial Video Saved",
           detail: withSaved(detail),
           bar: .none, showsCancel: false, cancelEnabled: false
         )
@@ -2988,25 +2997,33 @@ nonisolated struct TrimTrackGeometry: Equatable {
   let totalWidth: Double
   let inset: Double
   let duration: Double
+  /// The part of the timeline the track shows; all of it unless zoomed in.
+  var windowStart: Double = 0
+  var windowLength: Double?
 
   var trackWidth: Double { max(totalWidth - inset * 2, 1) }
-  private var safeDuration: Double { max(duration, 1e-9) }
+  private var shownLength: Double { windowLength ?? duration }
+  var windowEnd: Double { windowStart + shownLength }
+
+  func shows(seconds: Double) -> Bool {
+    seconds >= windowStart - 1e-6 && seconds <= windowEnd + 1e-6
+  }
 
   /// Visible centre of a mark at `seconds`. Not clamped by the control size: the
   /// inset leaves room for the grab area instead.
   func x(forSeconds seconds: Double) -> Double {
-    let fraction = max(0, min(1, seconds / safeDuration))
+    let fraction = max(0, min(1, (seconds - windowStart) / max(shownLength, 1e-9)))
     return inset + trackWidth * fraction
   }
 
   func seconds(forX x: Double) -> Double {
     let fraction = max(0, min(1, (x - inset) / trackWidth))
-    return duration * fraction
+    return windowStart + shownLength * fraction
   }
 
   /// Time change for a horizontal drag of `points`.
   func seconds(forTranslation points: Double) -> Double {
-    points / trackWidth * duration
+    points / trackWidth * shownLength
   }
 
   /// Evenly spaced interior ticks (`count` of them, e.g. 4 gives 20/40/60/80 %).
@@ -3017,12 +3034,12 @@ nonisolated struct TrimTrackGeometry: Equatable {
 
   /// Grab-area extents either side of a handle's visible centre. Nearby handles
   /// share the gap between them, so each stays individually reachable; the
-  /// outer side always keeps the full reach.
+  /// outer side always keeps its full reach.
   static func handleReach(
-    startX: Double, endX: Double, fullReach: Double = 12
+    startX: Double, endX: Double, fullReach: Double = 12, outerReach: Double = 12
   ) -> (start: (left: Double, right: Double), end: (left: Double, right: Double)) {
     let inner = max(0, min(fullReach, (endX - startX) / 2))
-    return ((fullReach, inner), (inner, fullReach))
+    return ((outerReach, inner), (inner, outerReach))
   }
 }
 
@@ -3035,7 +3052,9 @@ nonisolated enum TrimRejection: Equatable {
 
   var message: String {
     switch self {
-    case .notANumber: return "Enter a time as hours:minutes:seconds, for example 0:12 or 1:05:30."
+    case .notANumber:
+      return "Enter a time from the start as hours:minutes:seconds, for example 0:12 or 1:05:30, "
+        + "or the recorded date and time, for example 2026-12-23 14:32:00."
     case .beforeStart: return "That time is before the start of the timeline."
     case .pastEnd(let limit): return "That time is past the end of the timeline (\(formatPreciseHMS(limit)))."
     case .crossed: return "Export start must be before export end. The range was not changed."
@@ -3053,6 +3072,9 @@ nonisolated enum TrimEdit: Equatable {
 /// snapping happens only inside the preset helpers that ask for it.
 nonisolated enum TrimRules {
   static let minimumDuration = 1.0 / 30.0
+  /// Times are shown to hundredths of a second, so the end of the timeline can
+  /// read up to this much later than it is.
+  static let displayRounding = 0.005
 
   /// An explicit edit (typed time, set at playhead). Valid values are accepted
   /// exactly as given; anything crossed or out of range is rejected so the
@@ -3061,12 +3083,14 @@ nonisolated enum TrimRules {
     guard start.isFinite, end.isFinite else { return .rejected(.notANumber) }
     if start < 0 || end < 0 { return .rejected(.beforeStart) }
     let slack = 1e-6
-    if start > totalDuration + slack || end > totalDuration + slack {
+    let limit = totalDuration + displayRounding + slack
+    if start > limit || end > limit {
       return .rejected(.pastEnd(limit: totalDuration))
     }
+    let start = min(start, totalDuration), end = min(end, totalDuration)
     if end < start || end == start { return .rejected(.crossed) }
     if end - start < minimumDuration - slack { return .rejected(.tooShort) }
-    return .accepted(start: min(start, totalDuration), end: min(end, totalDuration))
+    return .accepted(start: start, end: end)
   }
 
   enum Handle { case start, end }
@@ -3103,17 +3127,15 @@ nonisolated enum TrimRules {
     return (start, start + length)
   }
 
-  /// The last `minutes` of the timeline: exactly that long, or all of it when
-  /// the timeline is shorter.
-  static func recentRange(minutes: Int, totalDuration: Double) -> (start: Double, end: Double) {
-    let window = Double(max(1, minutes) * 60)
-    return (max(0, totalDuration - window), totalDuration)
-  }
-
   /// The minute containing `currentSeconds` (a deliberate whole-minute choice).
+  /// Where the timeline ends within a few seconds of that minute's start, the last
+  /// 60 seconds stand in for it.
   static func currentMinuteRange(currentSeconds: Double, totalDuration: Double) -> (start: Double, end: Double) {
-    let start = min(floor(max(0, currentSeconds) / 60) * 60, max(0, totalDuration - minimumDuration))
-    return (start, min(totalDuration, start + 60))
+    // At the end of the timeline the playhead shows the last frame.
+    let position = max(0, min(currentSeconds, totalDuration - minimumDuration))
+    let start = floor(position / 60) * 60
+    let end = min(totalDuration, start + 60)
+    return end - start < 5 ? (max(0, totalDuration - 60), totalDuration) : (start, end)
   }
 
   /// A `minutes`-long window centred on the playhead, shifted to stay inside the

@@ -117,7 +117,7 @@ struct ExportResultPlacementTests {
     let temp = partial.presentation(placement: .temporaryStorage, transfer: nil)
     #expect(temp.title == "Partial video ready to save")
     #expect(temp.detail.contains("kept in temporary storage"))
-    #expect(partial.presentation(placement: .chosenDestination, transfer: nil).title == "Partial Movie Saved")
+    #expect(partial.presentation(placement: .chosenDestination, transfer: nil).title == "Partial Video Saved")
   }
 
   @Test func aMovieThatTheSystemRemovedSaysSoAndOffersNoFiles() throws {
@@ -127,7 +127,7 @@ struct ExportResultPlacementTests {
     try FileManager.default.removeItem(at: folder)
 
     let view = snapshot.presentation(placement: .temporaryStorage, transfer: nil)
-    #expect(view.title == "Movie Not Found")
+    #expect(view.title == "Video Not Found")
     #expect(view.detail.contains("no longer in temporary storage"))
     #expect(snapshot.savedOutputURLs.isEmpty)
   }
