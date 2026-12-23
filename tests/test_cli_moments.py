@@ -65,6 +65,20 @@ class ClockChangeRangeTests(unittest.TestCase):
                         ]
                         self.assertEqual(wrong, [], (name, start, end, windows))
 
+    def test_the_zone_of_the_computer_reads_like_a_named_one(self):
+        if not hasattr(time, "tzset"):
+            self.skipTest("the time zone of the process cannot be set")
+        london = ClipClock(zone=zone("Europe/London"))
+        times = [datetime(2026, month, day, hour, 30) for month, day in ((3, 29), (10, 25)) for hour in range(4)]
+        with patch.dict(os.environ, {"TZ": "Europe/London"}):
+            time.tzset()
+            try:
+                local = [ClipClock().readings(wall) for wall in times]
+            finally:
+                os.environ.pop("TZ")
+                time.tzset()
+        self.assertEqual(local, [london.readings(wall) for wall in times])
+
     def plan(self, first, minutes, *options, trigger=None):
         """The plan for a clip per minute from the instant ``first``, recorded in London."""
         if not hasattr(time, "tzset"):
