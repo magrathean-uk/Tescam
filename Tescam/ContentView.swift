@@ -118,6 +118,16 @@ struct ContentView: View {
 }
 
 #if os(macOS)
+/// Which screen fills the main window. A scan behind a loaded recording keeps that recording.
+nonisolated enum MacScreen: Equatable {
+  case indexing, start, loaded
+
+  static func current(isIndexing: Bool, hasClips: Bool) -> MacScreen {
+    if hasClips { return .loaded }
+    return isIndexing ? .indexing : .start
+  }
+}
+
 private struct MacContentView: View {
   @ObservedObject var state: AppState
 
@@ -126,11 +136,12 @@ private struct MacContentView: View {
       TescamSceneBackground()
 
       Group {
-        if state.isIndexing && state.clipSets.isEmpty {
+        switch MacScreen.current(isIndexing: state.isIndexing, hasClips: !state.clipSets.isEmpty) {
+        case .indexing:
           IndexingScreen(state: state, scan: state.scanStatus)
-        } else if state.clipSets.isEmpty {
+        case .start:
           OnboardingScreen(state: state)
-        } else {
+        case .loaded:
           loadedScreen
         }
       }
@@ -1525,7 +1536,7 @@ private struct CoverageWarningLabel: View {
   }
 }
 
-private extension AppState {
+extension AppState {
   /// Clock jumps inside the selection, from the covered source intervals.
   var selectedClockJumps: [ClockJump] {
     clockCoverage.jumps(inSelection: trimStartSeconds, trimEndSeconds)

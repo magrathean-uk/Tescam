@@ -2,7 +2,6 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
-import Metal
 import Testing
 @testable import Tescam
 
@@ -230,7 +229,7 @@ struct ExportOrientationColourTests {
     let output = dir.url.appendingPathComponent("out.mov")
     let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
     // The path that was asked for is the one that composed the frames.
-    #expect(controller.log.contains(forceCPU ? "metal_frames=0" : "cpu_frames=0"), "composite path", sourceLocation: sourceLocation)
+    #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path", sourceLocation: sourceLocation)
     let frame = try firstFrame(of: output)
     for (camera, name) in assignments {
       let variant = try #require(Self.variants[name])
@@ -275,9 +274,8 @@ struct ExportOrientationColourTests {
     (.right, "rot90"), (.left_pillar, "anamorphic"), (.right_pillar, "rot90-mirror"),
   ]
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func metalExportShowsRotatedMirroredAndAnamorphicClipsUpright() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
     try await assertCells(Self.sixUpright, forceCPU: false)
   }
 
@@ -286,9 +284,8 @@ struct ExportOrientationColourTests {
     try await assertCells(Self.sixUpright, forceCPU: true)
   }
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func metalExportFitsPortraitAndLandscapePicturesIntoOneGrid() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
     try await assertCells(Self.sixMixed, forceCPU: false)
   }
 
@@ -362,7 +359,8 @@ struct ExportOrientationColourTests {
       shown[camera] = CGSize(width: 160, height: 180)
     }
     let output = dir.url.appendingPathComponent("out.mov")
-    let (plan, _) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
+    let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
+    #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path")
 
     let keys = try await formatDescriptionKeys(of: output)
     #expect(keys.primaries == kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String)
@@ -382,9 +380,8 @@ struct ExportOrientationColourTests {
     }
   }
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func metalExportConvertsEverySourceMatrixAndRangeToTaggedRec709() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
     try await assertColour(forceCPU: false)
   }
 

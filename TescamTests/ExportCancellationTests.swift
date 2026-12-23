@@ -311,7 +311,7 @@ struct ExportCancellationTests {
     let request = try await evidenceRequest(root: root.url, output: output)
     let controller = NativeExportController()
     controller.exportTestHook = { stage in
-      if stage == "beforeEvidenceWrite" { throw NSError(domain: "TescamTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "disk full"]) }
+      if stage == "beforeEvidenceWrite" { throw NSError(domain: "TescamTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "evidence refused"]) }
     }
     controller.export(request: request)
     #expect(await waitForTerminalExport(controller, timeout: 90))

@@ -1,7 +1,6 @@
 import Foundation
 import AVFoundation
 import CoreVideo
-import Metal
 import Testing
 @testable import Tescam
 
@@ -360,8 +359,10 @@ struct ExportCoverageTests {
         #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
       }
     }
-    // The log names the cameras whose coverage was lost.
     let log = controller.log
+    // The path that was asked for composed every frame.
+    #expect(log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+    // The log names the cameras whose coverage was lost.
     #expect(log.contains("Back camera ended early: black from 0:01.3 to 0:02.0."))
     #expect(log.contains("Front camera in clip synthetic_0 ended at 1.0s of 2.0s; black in the movie from 0:01.3 to 0:02.0."))
     // Front was not in the plan, so the result says it; Back was, and is not repeated.
@@ -371,8 +372,8 @@ struct ExportCoverageTests {
     #expect(job.presentation.detail.contains(job.missingFootage[0]))
   }
 
-  @Test func metalExportBlacksOutShortAndTruncatedCameras() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func metalExportBlacksOutShortAndTruncatedCameras() async throws {
     try await assertEndpoints(forceCPU: false)
   }
 

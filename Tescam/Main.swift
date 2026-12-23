@@ -510,8 +510,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
   }
 
   private func commandContext() -> MacCommandContext {
-    let keyWindow = NSApp.keyWindow
-    return MacCommandContext(
+    MacCommandContext(state: state, mainWindow: window, keyWindow: NSApp.keyWindow)
+  }
+}
+
+extension MacCommandContext {
+  /// What the menu bar goes by: the state of the app and which window has the keys.
+  @MainActor
+  init(state: AppState, mainWindow: NSWindow?, keyWindow: NSWindow?) {
+    self.init(
       hasClips: !state.clipSets.isEmpty,
       isDemo: state.isDemo,
       hasSource: !state.sourceURLs.isEmpty,
@@ -524,8 +531,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       isEventBrowserVisible: state.isEventBrowserVisible,
       // The field editor is an editable NSText while a search or time field has focus.
       isTextEditing: (keyWindow?.firstResponder as? NSText)?.isEditable == true,
-      isMainWindowKey: keyWindow != nil && keyWindow === window,
-      isSheetPresented: window?.attachedSheet != nil
+      isMainWindowKey: keyWindow != nil && keyWindow === mainWindow,
+      isSheetPresented: mainWindow?.attachedSheet != nil
     )
   }
 }

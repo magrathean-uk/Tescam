@@ -208,6 +208,13 @@ final class NativeMovieStaging {
     if !useReplacementDirectory && mkdir(sibling.path, 0o700) == 0 {
       directory = sibling
     } else {
+      // The sandbox answers EPERM where only the chosen name was granted. A folder
+      // or volume that takes no files at all would refuse the finished movie too.
+      let refusal = errno
+      let folder = destination.deletingLastPathComponent().path
+      if !useReplacementDirectory, refusal == EACCES || refusal == EROFS, access(folder, W_OK) != 0 {
+        throw Self.moveError(refusal)
+      }
       // Foundation creates a new temporary directory on the destination volume.
       directory = try FileManager.default.url(
         for: .itemReplacementDirectory,
@@ -416,9 +423,12 @@ struct FileManagerExportPreflightFileAccess: ExportPreflightFileAccess {
 
   func availableCapacity(forWritingTo outputURL: URL) -> Int64? {
     let targetDirectory = outputURL.deletingLastPathComponent()
+    let scopeURL = beginSecurityScope(outputURL: outputURL, targetDirectory: targetDirectory)
+    defer { scopeURL?.stopAccessingSecurityScopedResource() }
     do {
       let values = try targetDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-      if let important = values.volumeAvailableCapacityForImportantUsage {
+      // Some volumes that cannot tell answer 0; the plain figure below says whether they are full.
+      if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
         return important
       }
       let fallback = try fileManager.attributesOfFileSystem(forPath: targetDirectory.path)
@@ -1394,8 +1404,13 @@ final class NativeExportController: ObservableObject {
       let frameRate = self.resolveExportFrameRate(for: plan)
       let fps = frameRate.fps
       appendLog("Render fps: \(String(format: "%.3f", fps)) (\(frameRate.summary))\n")
-      let writer = try NativeMovieWriter(outputURL: staging.movieURL, size: plan.canvasSize, preset: plan.preset, frameRate: fps)
+      let writer = try NativeMovieWriter(
+        outputURL: staging.movieURL, size: plan.canvasSize, preset: plan.preset, frameRate: fps,
+        allowSoftwareEncoder: exportFaults.allowSoftwareEncoder
+      )
       writer.testHoldAfterAppends = exportFaults.writerNotReadyAfterFrames
+      writer.testDriveFullAfterAppends = exportFaults.driveFullAfterFrames
+      writer.testDriveFullAtFinish = exportFaults.driveFullAtFinish
       writer.onWait = { [weak self] in try? self?.exportTestHook?("writerWaiting") }
       try writer.start()
       do {
@@ -3589,6 +3604,13 @@ nonisolated struct ExportFaultInjection {
   /// Once this many frames are appended the writer reports not-ready until the
   /// export is cancelled, as a stalled disk would.
   var writerNotReadyAfterFrames: Int?
+  /// The writer fails for lack of space when it is given the frame after this many.
+  var driveFullAfterFrames: Int?
+  /// The writer takes every frame and fails for lack of space when it closes the file.
+  var driveFullAtFinish = false
+  /// Take a software encoder where the computer has no hardware one, as a virtual
+  /// Mac does. The app itself always asks for hardware.
+  var allowSoftwareEncoder = false
   /// The frame buffer pool never returns a buffer, so the render waits for one.
   var withholdPoolBuffers = false
   /// Called each time the render starts waiting on the pool (once per buffer).
@@ -3627,7 +3649,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     layout: TimelineFrameLayout,
     enabledCameras: Set<Camera>,
     overlayOptions: ExportOverlayOptions = ExportOverlayOptions(),
-    timeZone: TimeZone = .current,
+    timeZone: TimeZone,
     usage: EvidenceSourceUsage? = nil
   ) {
     self.usage = usage
@@ -3793,7 +3815,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
             }
             self.stats.metalFrames += 1
             if set != nil, self.overlayOptions.privacyMask || self.overlayOptions.needsTelemetry {
-              self.withCGContext(for: buffer, width: width, height: height) { context in
+              try self.withCGContext(for: buffer, width: width, height: height) { context in
                 self.drawOverlays(
                   in: context,
                   set: set,
@@ -3975,7 +3997,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 
   /// Runs `body` with a CoreGraphics context bound to `buffer` (locked for the
   /// duration), for drawing the overlay on top of the GPU-composited frame.
-  private func withCGContext(for buffer: CVPixelBuffer, width: Int, height: Int, _ body: (CGContext) -> Void) {
+  /// Throws when there is none: a frame without its overlay must not pass as complete.
+  private func withCGContext(for buffer: CVPixelBuffer, width: Int, height: Int, _ body: (CGContext) -> Void) throws {
     CVPixelBufferLockBaseAddress(buffer, [])
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
     guard let baseAddress = CVPixelBufferGetBaseAddress(buffer),
@@ -3984,7 +4007,9 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
             data: baseAddress, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-          ) else { return }
+          ) else {
+      throw NSError(domain: "Tescam", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to create drawing context."])
+    }
     body(context)
   }
 
@@ -4089,7 +4114,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   }
 }
 
-nonisolated private enum ExportOverlayDrawing {
+nonisolated enum ExportOverlayDrawing {
   /// The burned-in clock is the footage's own (index-time) zone, not the
   /// device's current one, so it matches the evidence files after a zone change.
   static func timestampText(_ date: Date, timeZone: TimeZone) -> String {
@@ -4387,7 +4412,9 @@ private final class NativeMovieWriter {
   private let input: AVAssetWriterInput
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
 
-  init(outputURL: URL, size: CGSize, preset: ExportPreset, frameRate: Double = 30.0) throws {
+  init(
+    outputURL: URL, size: CGSize, preset: ExportPreset, frameRate: Double = 30.0, allowSoftwareEncoder: Bool = false
+  ) throws {
     writer = try AVAssetWriter(outputURL: outputURL, fileType: preset.defaultExtension == "mov" ? .mov : .mp4)
     // A MOV written in fragments stays playable when the disk fills up or the
     // drive goes away. The writer has no such option for an MP4 file.
@@ -4432,7 +4459,7 @@ private final class NativeMovieWriter {
       settings[AVVideoCompressionPropertiesKey] = compression
     }
     #if os(macOS)
-    if requiresHardwareEncoder {
+    if requiresHardwareEncoder, !allowSoftwareEncoder {
       settings[AVVideoEncoderSpecificationKey] = Self.hardwareEncoderSpecification()
     }
     #endif
@@ -4484,7 +4511,16 @@ private final class NativeMovieWriter {
   /// first wait begins.
   var testHoldAfterAppends: Int?
   var onWait: (() -> Void)?
+  /// Test seams: the drive is full after this many appends, or when the file is closed.
+  var testDriveFullAfterAppends: Int?
+  var testDriveFullAtFinish = false
   private var appendedFrames = 0
+
+  /// Leaves the writer as a full drive does: it takes nothing more and its file cannot be played.
+  private func failForFullDrive() -> Error {
+    writer.cancelWriting()
+    return NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+  }
 
   private var isReady: Bool {
     if let hold = testHoldAfterAppends, appendedFrames >= hold { return false }
@@ -4497,6 +4533,7 @@ private final class NativeMovieWriter {
   /// Returns the seconds spent waiting.
   @discardableResult
   func append(buffer: CVPixelBuffer, at time: CMTime, shouldCancel: () -> Bool = { false }) throws -> TimeInterval {
+    if let limit = testDriveFullAfterAppends, appendedFrames >= limit { throw failForFullDrive() }
     let waitStarted = ContinuousClock.now
     var waited = false
     var interval = 0.0005
@@ -4519,6 +4556,7 @@ private final class NativeMovieWriter {
   }
 
   func finishWriting() throws {
+    if testDriveFullAtFinish { throw failForFullDrive() }
     input.markAsFinished()
     let group = DispatchGroup()
     group.enter()

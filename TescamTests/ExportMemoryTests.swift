@@ -1,7 +1,6 @@
 import Foundation
 import AVFoundation
 import CoreVideo
-import Metal
 import Testing
 @testable import Tescam
 
@@ -62,7 +61,8 @@ struct ExportMemoryTests {
 
   // MARK: Driven exports
 
-  @Test func gpuFailureFramesAreRedrawnOnCPUAndExportCompletes() async throws {
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func gpuFailureFramesAreRedrawnOnCPUAndExportCompletes() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
     let controller = NativeExportController()
@@ -71,16 +71,14 @@ struct ExportMemoryTests {
     _ = await waitForTerminalExport(controller)
     #expect(controller.currentJob?.phase == .completed)
     let stats = try await stats(of: controller)
-    // Only meaningful where a Metal device exists; on CPU-only hosts nothing fails.
-    if MTLCreateSystemDefaultDevice() != nil {
-      #expect(stats.gpuFailureFrames == 2)
-      #expect(stats.cpuFrames >= 2)
-    }
+    #expect(stats.gpuFailureFrames == 2)
+    #expect(stats.cpuFrames == 2)
+    #expect(stats.metalFrames > 0)
     #expect(fixture.outputSize > 0)
   }
 
-  @Test func gpuFailureWithoutCPUFallbackFailsExportAndLeavesNoOutput() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func gpuFailureWithoutCPUFallbackFailsExportAndLeavesNoOutput() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
     let controller = NativeExportController()
@@ -139,8 +137,8 @@ struct ExportMemoryTests {
 
   /// Reading several cameras at once can stall the video decoder on clips with
   /// irregular timing.
-  @Test func camerasAreDecodedOneAtATime() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func camerasAreDecodedOneAtATime() async throws {
     let fixture = try await Fixture.make(sets: 1, seconds: 1)
     defer { try? fixture.root.remove() }
     let controller = NativeExportController()
@@ -166,9 +164,9 @@ struct ExportMemoryTests {
     #expect(stats.peakCachedTelemetrySources <= 1)
   }
 
-  @Test func unreadableSourceKeepsGridOnGPUAndIsReportedOnce() async throws {
-    guard MTLCreateSystemDefaultDevice() != nil else { return }
-    let fixture = try await Fixture.make(sets: 1, seconds: 1, corrupt: .left_repeater)
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func unreadableSourceKeepsGridOnGPUAndIsReportedOnce() async throws {
+    let fixture = try await Fixture.make(sets: 1, seconds: 1, corrupt: [.left_repeater])
     defer { try? fixture.root.remove() }
     let controller = NativeExportController()
     controller.export(request: fixture.request)
@@ -177,6 +175,29 @@ struct ExportMemoryTests {
     let stats = try await stats(of: controller)
     #expect(stats.unreadableSources.count == 1)
     #expect(stats.decodeFallbackFrames == 0)
+    #expect(stats.metalFrames > 0 && stats.cpuFrames == 0)
+    let job = try #require(controller.currentJob)
+    let name = Camera.left_repeater.displayName
+    #expect(job.missingFootage == ["\(name): black from 0:00.0 to 0:01.0, its recording could not be read."])
+    #expect(job.presentation.title == "Exported with Missing Footage")
+    #expect(job.presentation.detail.contains(job.missingFootage[0]))
+  }
+
+  /// The movie keeps its length and place even if every picture is black, but the
+  /// result never calls it complete.
+  @Test func anExportWithoutAnyReadablePictureNamesEveryCamera() async throws {
+    let fixture = try await Fixture.make(sets: 1, seconds: 1, corrupt: Set(Fixture.cameras))
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController()
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller))
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .completed)
+    #expect(job.missingFootage.count == Fixture.cameras.count)
+    for camera in Fixture.cameras {
+      #expect(job.missingFootage.contains("\(camera.displayName): black from 0:00.0 to 0:01.0, its recording could not be read."))
+    }
+    #expect(job.presentation.title == "Exported with Missing Footage")
   }
 
   // MARK: Helpers
@@ -219,7 +240,7 @@ struct ExportMemoryTests {
     }
 
     /// Synthetic six-camera footage, one clip set per minute.
-    static func make(sets count: Int, seconds: Double, corrupt: Camera? = nil) async throws -> Fixture {
+    static func make(sets count: Int, seconds: Double, corrupt: Set<Camera> = []) async throws -> Fixture {
       let root = try TemporaryDirectory.make()
       let size = CGSize(width: 160, height: 120)
       let base = Date(timeIntervalSince1970: 1_775_650_200)
@@ -230,7 +251,7 @@ struct ExportMemoryTests {
         var files: [Camera: URL] = [:]
         for camera in cameras {
           let url = root.url.appendingPathComponent("\(stamp)-\(camera.rawValue).mov")
-          if camera == corrupt {
+          if corrupt.contains(camera) {
             try Data("not a movie".utf8).write(to: url)
           } else {
             try await makeVideo(at: url, duration: seconds, size: size, fill: 120)

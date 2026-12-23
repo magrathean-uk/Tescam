@@ -1548,10 +1548,14 @@ final class AppState: ObservableObject {
       let recorded = Set(selected.flatMap { $0.set.files.keys })
       // Only a camera that has a cell and is switched on can be missing from a span.
       let plan = makeCameraControlPlan(recorded: recorded)
+      // A camera that misses the whole selection is missing as well. The Demo has no files at all.
+      let absent = recorded.isEmpty ? [] : plan.missingRecordings.filter {
+        enabled.contains($0) && camerasDetected.contains($0)
+      }
       // The same rule as the export plan, so the two never contradict each other.
       let gaps = selected.map {
         ExportCoverageGap.gaps(
-          in: $0.set, cameras: plan.exported, localStart: $0.localStart, localEnd: $0.localEnd, renderStart: 0
+          in: $0.set, cameras: plan.exported + absent, localStart: $0.localStart, localEnd: $0.localEnd, renderStart: 0
         ).map(\.reason)
       }
       return SelectionSummary(
