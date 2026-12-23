@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Set
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set
 
 from .models import Camera, ClipSet, DuplicatePolicy, ScanResult
 
@@ -13,6 +13,23 @@ _FILENAME_RE = re.compile(
     r"^(?P<timestamp>\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(?P<camera>[A-Za-z0-9_-]+)\.(mp4|mov)$",
     re.IGNORECASE,
 )
+
+# C0 and C1 control characters and the Unicode direction controls. A terminal
+# acts on them instead of showing them.
+_UNPRINTABLE_RE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def printable(value: object, keep_line_breaks: bool = False) -> str:
+    """Text safe to print: control and direction characters become visible escapes."""
+
+    def escape(match: "re.Match[str]") -> str:
+        char = match.group()
+        if keep_line_breaks and char in "\n\t":
+            return char
+        code = ord(char)
+        return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+    return _UNPRINTABLE_RE.sub(escape, str(value))
 
 
 def parse_clip_timestamp(value: str) -> datetime:
@@ -55,12 +72,33 @@ def normalize_camera(raw: str) -> Optional[Camera]:
         return None
 
 
+def require_source_folder(root: Path) -> None:
+    """Stop with the real reason when the source is missing or cannot be listed."""
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"Source directory does not exist: {_safe_path_for_error(root)}")
+    try:
+        with os.scandir(root):
+            pass
+    except OSError as exc:
+        raise RuntimeError(
+            f"Source directory cannot be read: {_safe_path_for_error(root)} ({exc.strerror or exc})"
+        ) from exc
+
+
 def scan_source(
     root: Path,
     duplicate_policy: DuplicatePolicy = DuplicatePolicy.MERGE_BY_TIME,
+    on_unreadable_folder: Optional[Callable[[Path, OSError], None]] = None,
 ) -> ScanResult:
-    if not root.exists() or not root.is_dir():
-        raise FileNotFoundError(f"Source directory does not exist: {_safe_path_for_error(root)}")
+    """Scan ``root`` for clips. ``on_unreadable_folder`` gets every folder left out because it could not be listed."""
+    require_source_folder(root)
+    unreadable_count = 0
+
+    def report_unreadable(folder: Path, error: OSError) -> None:
+        nonlocal unreadable_count
+        unreadable_count += 1
+        if on_unreadable_folder is not None:
+            on_unreadable_folder(folder, error)
 
     grouped: Dict[str, Dict[Camera, Path]] = {}
     dates: Dict[str, datetime] = {}
@@ -71,7 +109,7 @@ def scan_source(
     duplicate_timestamp_count = 0
     seen_duplicate_timestamps: Set[str] = set()
 
-    for path in _candidate_clip_paths(root):
+    for path in _candidate_clip_paths(root, report_unreadable):
         match = _FILENAME_RE.match(path.name)
         if not match:
             continue
@@ -135,7 +173,10 @@ def scan_source(
         ]
     clip_sets.sort(key=lambda item: (item.start_time, item.timestamp, tuple(sorted(str(path) for path in item.files.values()))))
     if not clip_sets:
-        raise RuntimeError(f"No Tescam clips found under: {_safe_path_for_error(root)}")
+        message = f"No Tescam clips found under: {_safe_path_for_error(root)}"
+        if unreadable_count:
+            message += f" ({unreadable_count} folder(s) could not be read and may hold clips)"
+        raise RuntimeError(message)
     return ScanResult(
         clip_sets=clip_sets,
         cameras=cameras_found,
@@ -155,7 +196,7 @@ def cameras_in_sets(clip_sets: Iterable[ClipSet]) -> Set[Camera]:
     return cameras
 
 
-def _candidate_clip_paths(root: Path) -> Iterator[Path]:
+def _candidate_clip_paths(root: Path, on_unreadable: Callable[[Path, OSError], None]) -> Iterator[Path]:
     root = root.resolve()
     candidates: List[str] = []
     stack: List[str] = [str(root)]
@@ -164,7 +205,8 @@ def _candidate_clip_paths(root: Path) -> Iterator[Path]:
         directory = stack.pop()
         try:
             entries = list(os.scandir(directory))
-        except OSError:
+        except OSError as exc:
+            on_unreadable(Path(directory), exc)
             continue
 
         child_dirs: List[str] = []
@@ -228,8 +270,7 @@ def _is_hidden_path(path: Path, root: Path) -> bool:
 
 
 def _safe_path_for_error(path: Path, max_chars: int = 240) -> str:
-    text = str(path)
-    text = "".join(ch if ch >= " " and ch != "\x7f" else "?" for ch in text)
+    text = printable(path)
     if len(text) > max_chars:
         return "..." + text[-max_chars:]
     return text

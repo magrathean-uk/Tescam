@@ -6,7 +6,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from .composer import (
     RenderConcatStarted,
@@ -16,6 +16,7 @@ from .composer import (
     RenderReporter,
     RenderStarted,
     RenderUnreadableClips,
+    _concurrent_probe,
     clip_set_duration,
     compose,
     prepare_workdir,
@@ -26,7 +27,7 @@ from .composer import (
 from .domain_contract import dry_run_manifest, write_manifest_json
 from .events import CamEvent, scan_events
 from .frame_rate import ResolvedFrameRate
-from .ffmpeg_tools import FfmpegRunner, MediaProbe, ToolResolutionError, resolve_tools
+from .ffmpeg_tools import FfmpegRunner, FfmpegRuntimeError, MediaProbe, ToolResolutionError, resolve_tools
 from .layouts import PROFILE_LABELS, build_camera_layout_plan, fill_missing_dimensions
 from .models import (
     Camera,
@@ -41,16 +42,18 @@ from .models import (
 )
 from .plan_report import FileState, plan_lines, reason_cell, unfinished_lines
 from .probe_cache import RunProbeCache
-from .scanner import cameras_in_sets, format_clip_timestamp, scan_source
+from .scanner import cameras_in_sets, format_clip_timestamp, printable, require_source_folder, scan_source
 from .safe_output import protect_sources
+
+UNREADABLE_FOLDERS_SHOWN = 10
 
 
 @dataclass(frozen=True)
 class RunOptions:
     source_dir: Path
     output_arg: Optional[str]
-    start_arg: Optional[str]
-    end_arg: Optional[str]
+    start_arg: Union[str, datetime, None]  # text is parsed, a datetime is used as it is
+    end_arg: Union[str, datetime, None]
     profile: str
     mode: str
     ffmpeg: Path
@@ -139,13 +142,13 @@ class RunPlanBuilder:
         self.media_probe = media_probe or MediaProbe()
 
     def build(self, options: RunOptions) -> RunPlan:
-        scan_result = scan_source(options.source_dir, duplicate_policy=options.duplicate_policy)
+        scan_result = scan_source_with_warnings(options.source_dir, options.duplicate_policy)
         all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
                      else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
         protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
         start_default, end_default = dataset_range(scan_result.clip_sets, options.ffprobe, self.media_probe)
-        start_time = parse_user_datetime(options.start_arg) if options.start_arg else start_default
-        end_time = parse_user_datetime(options.end_arg) if options.end_arg else end_default
+        start_time = resolve_time_arg(options.start_arg) if options.start_arg else start_default
+        end_time = resolve_time_arg(options.end_arg) if options.end_arg else end_default
         if end_time <= start_time:
             raise RuntimeError("End time must be after start time.")
 
@@ -246,25 +249,25 @@ class CliPresenter:
         replaced: bool = False,
     ) -> None:
         """``keep_workdir`` means the work directory still exists after the run."""
-        print(f"Done: {output}")
+        print(f"Done: {printable(output)}")
         if planned_output is not None and output != planned_output:
             print(
-                f"Note: {planned_output} was planned but is taken, so this run published {output}. "
+                f"Note: {printable(planned_output)} was planned but is taken, so this run published {printable(output)}. "
                 "The existing file was not changed."
             )
         elif replaced:
-            print(f"Note: replaced the file that was already at {output}.")
+            print(f"Note: replaced the file that was already at {printable(output)}.")
         if keep_workdir:
-            print(f"Workdir kept: {workdir}")
+            print(f"Workdir kept: {printable(workdir)}")
 
     def print_unfinished(self, lines: list[str]) -> None:
         for line in lines:
-            print(line, file=sys.stderr)
+            print(printable(line), file=sys.stderr)
 
     def handle_render_event(self, event: RenderEvent) -> None:
         if isinstance(event, RenderStarted):
-            print(f"Using ffmpeg: {event.ffmpeg}")
-            print(f"Using ffprobe: {event.ffprobe}")
+            print(f"Using ffmpeg: {printable(event.ffmpeg)}")
+            print(f"Using ffprobe: {printable(event.ffprobe)}")
             print(
                 f"Canvas: {event.canvas_width}x{event.canvas_height} | "
                 f"Layout: {event.layout} | FPS: {event.fps:.3f} | Mode: {event.mode}"
@@ -273,15 +276,13 @@ class CliPresenter:
         elif isinstance(event, RenderUnreadableClips):
             print(f"Warning: {len(event.paths)} unreadable or missing clip(s) will render as black placeholders.")
             for clip_path in event.paths[:5]:
-                print(f"  - {clip_path}")
+                print(f"  - {printable(clip_path)}")
             if len(event.paths) > 5:
                 print(f"  ... {len(event.paths) - 5} more")
         elif isinstance(event, RenderCoverageGaps):
             print(f"Warning: {len(event.gaps)} camera interval(s) have no video and will render black.")
-            for gap in event.gaps[:8]:
+            for gap in event.gaps:
                 print(f"  - {gap.describe()}")
-            if len(event.gaps) > 8:
-                print(f"  ... {len(event.gaps) - 8} more")
         elif isinstance(event, RenderPartStarted):
             print(
                 f"[{event.index}/{event.total}] {event.timestamp} "
@@ -299,7 +300,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Every mode encodes one new MP4 of the composed camera grid: cameras are scaled, tiled and "
             "converted to 8-bit 4:2:0 first. 'lossless' is lossless for that grid, not a copy of the "
             "original streams. Original tracks, audio, SEI telemetry and telemetry overlays are not kept; "
-            "the native app's Original export preserves source streams. "
+            "the original clips themselves are the unaltered copy. "
             "Exit codes: 0 done, 1 error, 130 interrupted."
         ),
     )
@@ -397,6 +398,11 @@ class RunState:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # A name that the output encoding lacks must not stop the run.
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
     parser = build_parser()
     args = parser.parse_args(argv)
     run_state: Optional[RunState] = None
@@ -414,14 +420,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             if args.source is None:
                 raise RuntimeError("--list-events / --event require a source folder.")
             source_dir = Path(args.source).expanduser().resolve()
+            require_source_folder(source_dir)
             events = scan_events(source_dir)
             if args.list_events:
                 print_events_table(events, full_reasons=args.full_reasons)
                 return 0
             event_start, event_end = resolve_event_window(events, args.event, args.pre, args.post)
             selected_event = (args.event, events[args.event - 1])
-            args.start = format_clip_timestamp(event_start)
-            args.end = format_clip_timestamp(event_end)
+            args.start = event_start
+            args.end = event_end
             interactive = False
 
         if interactive:
@@ -498,7 +505,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         report_unfinished("interrupted", run_state, presenter)
         return 130
     except (RuntimeError, OSError, ToolResolutionError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        # An ffmpeg failure is a report of several lines; every other message is one.
+        text = printable(exc, keep_line_breaks=isinstance(exc, FfmpegRuntimeError))
+        print(f"ERROR: {text}", file=sys.stderr)
         report_unfinished("failed", run_state, presenter)
         return 1
 
@@ -515,7 +524,7 @@ def report_unfinished(kind: str, state: Optional[RunState], presenter: CliPresen
 def describe_event(number: int, event: CamEvent) -> str:
     when = event.timestamp.strftime("%Y-%m-%d %H:%M:%S") if event.timestamp else "(no timestamp)"
     kind = "sentry" if event.category == "SentryClips" else "saved"
-    return f"Event {number}: {when} {kind} | {event.reason or '-'} | {event.location}"
+    return f"Event {number}: {when} {kind} | {printable(event.reason or '-')} | {printable(event.location)}"
 
 
 def selected_sets_to_clip_sets(selected_sets):
@@ -533,9 +542,9 @@ def print_events_table(events: list[CamEvent], full_reasons: bool = False) -> No
     for index, event in enumerate(events, start=1):
         when = event.timestamp.strftime("%Y-%m-%d %H:%M:%S") if event.timestamp else "(no timestamp)"
         kind = "sentry" if event.category == "SentryClips" else "saved"
-        reason = event.reason or "-"
+        reason = printable(event.reason or "-")
         cell = reason_cell(reason, full=False)
-        print(f"  {index:>3}  {when:19}  {kind:6}  {cell:32}  {event.location}")
+        print(f"  {index:>3}  {when:19}  {kind:6}  {cell:32}  {printable(event.location)}")
         if cell != reason:
             if full_reasons:
                 print(f"       Reason: {reason}")
@@ -573,6 +582,36 @@ def resolve_event_window(
 
 
 
+def scan_source_with_warnings(source_dir: Path, duplicate_policy: DuplicatePolicy) -> ScanResult:
+    """Scan, and name on standard error the folders whose clips had to be left out."""
+    skipped: list[tuple[Path, OSError]] = []
+    try:
+        return scan_source(
+            source_dir,
+            duplicate_policy=duplicate_policy,
+            on_unreadable_folder=lambda folder, error: skipped.append((folder, error)),
+        )
+    finally:
+        for folder, error in skipped[:UNREADABLE_FOLDERS_SHOWN]:
+            print(
+                f"Warning: folder could not be read, its clips are left out: {printable(folder)} "
+                f"({error.strerror or error})",
+                file=sys.stderr,
+            )
+        if len(skipped) > UNREADABLE_FOLDERS_SHOWN:
+            print(
+                f"Warning: {len(skipped) - UNREADABLE_FOLDERS_SHOWN} more folder(s) could not be read "
+                f"({len(skipped)} in total).",
+                file=sys.stderr,
+            )
+        if skipped:
+            print("Warning: time shown as having no footage may be recorded in these folders.", file=sys.stderr)
+
+
+def resolve_time_arg(value: Union[str, datetime]) -> datetime:
+    return value if isinstance(value, datetime) else parse_user_datetime(value)
+
+
 def parse_user_datetime(value: str) -> datetime:
     candidates = [
         "%d/%m/%Y-%H:%M:%S",
@@ -600,10 +639,14 @@ def dataset_range(
     ffprobe: Path,
     media_probe: Optional[MediaProbe] = None,
 ) -> tuple[datetime, datetime]:
-    first = clip_sets[0]
-    last = clip_sets[-1]
-    last_duration = clip_set_duration(last, ffprobe, media_probe=media_probe)
-    return first.start_time, last.start_time + timedelta(seconds=last_duration)
+    # Sets can overlap, so the last one to start is not always the last to end.
+    # The selection needs every duration anyway and the run cache keeps them.
+    durations = _concurrent_probe([
+        (index, lambda cs=clip_set: clip_set_duration(cs, ffprobe, media_probe=media_probe))
+        for index, clip_set in enumerate(clip_sets)
+    ])
+    end = max(clip_set.start_time + timedelta(seconds=durations[index]) for index, clip_set in enumerate(clip_sets))
+    return clip_sets[0].start_time, end
 
 
 
@@ -635,6 +678,11 @@ def resolve_output_path(
             path = raw_path
     else:
         output_dir = source_dir / "output"
+        if output_dir.is_symlink():
+            raise RuntimeError(
+                f"The default output folder is a symbolic link: {output_dir}. "
+                "Give the source folder on the command line and name the destination with -o."
+            )
         path = output_dir.resolve() / default_output_filename(mode, start_time, end_time)
 
     if output_conflict == OutputConflictPolicy.OVERWRITE and path.is_symlink():
@@ -692,7 +740,7 @@ def prompt_run_options(
                 break
         print("Invalid folder.")
 
-    scan_result = scan_source(source_dir, duplicate_policy=duplicate_policy)
+    scan_result = scan_source_with_warnings(source_dir, duplicate_policy)
     clip_sets = scan_result.clip_sets
     start_default, end_default = dataset_range(clip_sets, ffprobe, media_probe)
     cameras = cameras_in_sets(clip_sets)
@@ -744,9 +792,18 @@ def prompt_run_options(
         mode,
         start_time,
         end_time,
-        output_conflict=OutputConflictPolicy.UNIQUE,
+        output_conflict=(
+            OutputConflictPolicy.OVERWRITE
+            if output_conflict == OutputConflictPolicy.OVERWRITE
+            else OutputConflictPolicy.UNIQUE
+        ),
     )
-    raw_output = input(f"Output MP4 [{default_output}]: ").strip()
+    replaces = output_conflict == OutputConflictPolicy.OVERWRITE and default_output.exists()
+    replace_note = " (exists and will be replaced)" if replaces else ""
+    raw_output = input(f"Output MP4 [{printable(default_output)}]{replace_note}: ").strip()
+    if not raw_output and output_conflict == OutputConflictPolicy.ERROR:
+        # The plan would go back to the taken name and stop; use the free one shown.
+        raw_output = str(default_output)
 
     raw_workdir = input("Workdir [temporary]: ").strip()
     workdir_arg = Path(raw_workdir).expanduser().resolve() if raw_workdir else None
@@ -759,8 +816,8 @@ def prompt_run_options(
     return RunOptions(
         source_dir=source_dir,
         output_arg=raw_output or None,
-        start_arg=start_time.strftime("%Y-%m-%d %H:%M:%S"),
-        end_arg=end_time.strftime("%Y-%m-%d %H:%M:%S"),
+        start_arg=start_time,
+        end_arg=end_time,
         profile=profile,
         mode=mode,
         ffmpeg=ffmpeg,
@@ -816,8 +873,8 @@ def print_summary(
         for camera, dims in sorted(camera_dimensions.items(), key=lambda item: item[0].value)
     )
     print("Plan:")
-    print(f"  Source: {source_dir}")
-    print(f"  Output: {output_file}")
+    print(f"  Source: {printable(source_dir)}")
+    print(f"  Output: {printable(output_file)}")
     print(f"  Range:  {start_time} -> {end_time}")
     print(f"  Layout: {layout} | Sets: {sets}")
     print(f"  Mode:   {mode}")
