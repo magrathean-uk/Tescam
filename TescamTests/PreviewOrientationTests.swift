@@ -77,9 +77,17 @@ struct PreviewOrientationTests {
     return [Int(px[2]), Int(px[1]), Int(px[0])]
   }
 
-  private func cornerColours(_ texture: MTLTexture) -> [[Int]] {
+  private func cornerColours(_ texture: MTLTexture, inset: Int = 5) -> [[Int]] {
     let w = texture.width, h = texture.height
-    return [rgb(texture, 5, 5), rgb(texture, w - 5, 5), rgb(texture, 5, h - 5), rgb(texture, w - 5, h - 5)]
+    return [rgb(texture, inset, inset), rgb(texture, w - inset, inset), rgb(texture, inset, h - inset), rgb(texture, w - inset, h - inset)]
+  }
+
+  @Test func reducedFramesKeepTheirShapeAndNeverGrow() {
+    let native = CGSize(width: 1280, height: 960)
+    #expect(PreviewOrientation.reducedSize(native: native, bound: CGSize(width: 384, height: 320)) == CGSize(width: 384, height: 288))
+    #expect(PreviewOrientation.reducedSize(native: native, bound: CGSize(width: 1280, height: 320)) == CGSize(width: 428, height: 320))
+    #expect(PreviewOrientation.reducedSize(native: native, bound: CGSize(width: 2048, height: 1152)) == native)
+    #expect(PreviewOrientation.reducedSize(native: native, bound: .zero) == native)
   }
 
   @Test func playbackFramesMatchSeekImagesForRotatedAndMirroredClips() async throws {
@@ -120,7 +128,25 @@ struct PreviewOrientationTests {
         if playFrame == nil { try await Task.sleep(nanoseconds: 20_000_000) }
       }
       let play = try #require(playFrame).texture
+
+      // The same frame for a small tile: same picture, fewer pixels.
+      decoder.reposition(url: url, at: 0.4, maxSize: CGSize(width: 128, height: 128))
+      var smallFrame: PreviewFrame?
+      for _ in 0..<300 where smallFrame == nil {
+        smallFrame = decoder.requestFrame(url: url, at: 0.5, interval: 1.0 / 30.0, onReady: {})
+        if smallFrame == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+      }
+      let small = try #require(smallFrame)
       decoder.tearDown()
+      #expect(!small.isFullQuality)
+      #expect(CGSize(width: small.texture.width, height: small.texture.height)
+              == (item.size.width > item.size.height ? CGSize(width: 128, height: 72) : CGSize(width: 72, height: 128)), "reduced size \(item.name)")
+      let full = cornerColours(play), reduced = cornerColours(small.texture, inset: 3)
+      for corner in 0..<4 {
+        for channel in 0..<3 {
+          #expect(abs(full[corner][channel] - reduced[corner][channel]) <= 25, "\(item.name) corner \(corner) channel \(channel): native \(full[corner]) reduced \(reduced[corner])")
+        }
+      }
 
       #expect(CGSize(width: seek.width, height: seek.height) == item.size, "seek size \(item.name)")
       #expect(CGSize(width: play.width, height: play.height) == item.size, "playback size \(item.name)")

@@ -1093,21 +1093,6 @@ private struct PreviewPanelCard: View {
           DemoBadge()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
-
-        if state.currentGapRange != nil {
-          Label {
-            Text("No recording in this span")
-          } icon: {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(TescamTheme.Colors.warning)
-          }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, TescamTheme.Spacing.l)
-            .padding(.vertical, TescamTheme.Spacing.m)
-            .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        }
       }
       .frame(width: proxy.size.width, height: height)
       .clipShape(RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous))
@@ -1164,6 +1149,7 @@ private struct PreviewPanelCard: View {
               .padding(TescamTheme.Spacing.s)
               .help("Expand \(camera.displayName)")
               .accessibilityLabel("Expand \(camera.displayName)")
+              .accessibilityValue(playbackUI.cameraStates[camera]?.label ?? "")
               .accessibilityIdentifier("expand-camera-\(camera.rawValue)")
             }
             .frame(width: cell.width * size.width, height: cell.height * size.height)
@@ -1179,7 +1165,7 @@ private struct PreviewPanelCard: View {
     // Read the clock so the header follows the camera ending mid-playback.
     _ = playbackUI.currentSeconds
     let snapshot = state.playback.snapshot()
-    let previewState = CameraPreviewState.resolve(
+    let previewState = playbackUI.cameraStates[camera] ?? CameraPreviewState.resolve(
       hasFile: snapshot.files[camera] != nil,
       isUnreadable: snapshot.unreadableCameras.contains(camera),
       seconds: snapshot.itemSeconds,

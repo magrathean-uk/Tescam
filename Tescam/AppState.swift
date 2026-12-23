@@ -17,7 +17,6 @@ struct TimelineStore {
   private(set) var trimEndSeconds: Double = 0
   private(set) var isDraggingTrim: Bool = false
   private(set) var totalDuration: Double = 0
-  private(set) var gapRanges: [TimelineGapRange] = []
   /// Recorded duration, clock span and the clock jumps between covered
   /// intervals (the joins the compressed timeline hides).
   private(set) var clockCoverage = ClockCoverage.empty
@@ -34,7 +33,6 @@ struct TimelineStore {
     trimEndSeconds = 0
     isDraggingTrim = false
     totalDuration = 0
-    gapRanges = []
     clockCoverage = .empty
     coverage = TimelineCoverageMap(sets: [])
   }
@@ -46,9 +44,8 @@ struct TimelineStore {
     }
 
     clipSets = sets
-    coverage = TimelineCoverageMap(sets: sets, scale: .recordedClips)
+    coverage = TimelineCoverageMap(sets: sets)
     totalDuration = coverage.totalDuration
-    gapRanges = coverage.gapRanges(minimumDuration: 5)
     clockCoverage = ClockCoverage(sets: sets)
     self.minDate = minDate ?? coverage.date(forGlobalSeconds: 0)
     self.maxDate = maxDate ?? coverage.date(forGlobalSeconds: totalDuration)
@@ -166,10 +163,6 @@ struct TimelineStore {
     return intervals.compactMap { byID[$0.clipID] }
   }
 
-  func currentGapRange(at seconds: Double) -> TimelineGapRange? {
-    gapRanges.first { $0.contains(seconds) }
-  }
-
   func date(forGlobalSeconds seconds: Double) -> Date {
     coverage.date(forGlobalSeconds: seconds) ?? Date()
   }
@@ -184,10 +177,6 @@ struct TimelineStore {
 
   func activeClipIndex(at globalSeconds: Double) -> Int? {
     coverage.activeClipIndex(at: globalSeconds)
-  }
-
-  func nearestClipIndex(to globalSeconds: Double) -> Int {
-    coverage.nearestClipIndex(to: globalSeconds)
   }
 
   func playbackSegment(at globalSeconds: Double) -> TimelinePlaybackSegment {
@@ -591,6 +580,9 @@ final class AppState: ObservableObject {
     playback.onFinished = { [weak self] in
       self?.advanceToNextTimelineSegment()
     }
+    playback.onCameraStates = { [weak self] states in
+      self?.playbackUI.cameraStates = states
+    }
   }
 
   var previewTimelineState: PreviewTimelineState {
@@ -599,10 +591,6 @@ final class AppState: ObservableObject {
       activeClipSetIndex: currentIndex,
       playing: playback.isPlaying
     )
-  }
-
-  var currentGapRange: TimelineGapRange? {
-    timelineStore.currentGapRange(at: currentSeconds)
   }
 
   var trimSelection: TimelineTrimSelection {
@@ -894,7 +882,7 @@ final class AppState: ObservableObject {
 
   func stepPlayback(by seconds: Double) {
     guard totalDuration > 0 else { return }
-    seekToGlobalTime(currentSeconds + seconds, exact: true)
+    seekToGlobalTime(currentSeconds + seconds, exact: true, autoplay: playback.isPlaying)
   }
 
   /// Every event's trigger, resolved once per events/timeline change. Row
@@ -913,7 +901,7 @@ final class AppState: ObservableObject {
   func jumpToEvent(_ event: TescamEventSummary) {
     guard clipSets.indices.contains(event.clipIndex) else { return }
     let seconds = eventTriggers.seconds(for: event) ?? clipStartOffset(at: event.clipIndex)
-    seekToGlobalTime(seconds, exact: true)
+    seekToGlobalTime(seconds, exact: true, autoplay: playback.isPlaying)
     currentEvent = event
     debug("event jump \(event.id) -> \(String(format: "%.1f", seconds))s", category: "event")
   }
@@ -942,7 +930,7 @@ final class AppState: ObservableObject {
   func restart() {
     guard !clipSets.isEmpty else { return }
     currentIndex = 0
-    seekToGlobalTime(0, exact: true)
+    seekToGlobalTime(0, exact: true, autoplay: playback.isPlaying)
   }
 
   func normalizeRange() {
@@ -1676,30 +1664,36 @@ final class AppState: ObservableObject {
     timelineStore.activeClipIndex(at: globalSeconds)
   }
 
-  private func nearestClipIndex(to globalSeconds: Double) -> Int {
-    timelineStore.nearestClipIndex(to: globalSeconds)
-  }
-
   private func timelineSegment(at globalSeconds: Double) -> TimelinePlaybackSegment {
     timelineStore.playbackSegment(at: globalSeconds)
   }
 
-  private func advanceToNextTimelineSegment() {
-    guard totalDuration > 0 else { return }
-    // The next segment starts exactly where this one ends (gaps skipped, #22);
-    // no fraction is added, so its first frame is shown.
-    let finished = PlaybackBoundary.SegmentID(clipIndex: currentSegmentClipIndex, startSeconds: currentSegmentStartSeconds)
-    let next = PlaybackBoundary.next(
-      after: finished,
+  /// Where playback goes when the loaded clip ends.
+  private func nextTimelineSegment() -> PlaybackBoundary.Next {
+    // The next segment starts exactly where this one ends (clock jumps are not
+    // on the timeline, #22); no fraction is added, so its first frame is shown.
+    PlaybackBoundary.next(
+      after: PlaybackBoundary.SegmentID(clipIndex: currentSegmentClipIndex, startSeconds: currentSegmentStartSeconds),
       duration: playback.currentDuration,
       totalDuration: totalDuration,
-      gapEnd: { [timelineStore] in timelineStore.currentGapRange(at: $0)?.endSeconds },
       resolve: { [timelineStore] in
         let segment = timelineStore.playbackSegment(at: $0)
         return PlaybackBoundary.SegmentID(clipIndex: segment.clipIndex, startSeconds: segment.startSeconds)
       }
     )
-    guard case .segment(let nextStart) = next else {
+  }
+
+  /// Readable files of the clip that playback continues with, if there is one.
+  private func upcomingClipFiles() -> [Camera: URL] {
+    guard case .segment(let start) = nextTimelineSegment(),
+          let index = timelineSegment(at: start).clipIndex, clipSets.indices.contains(index) else { return [:] }
+    let set = clipSets[index]
+    return set.files.filter { !set.unreadableCameras.contains($0.key) }
+  }
+
+  private func advanceToNextTimelineSegment() {
+    guard totalDuration > 0 else { return }
+    guard case .segment(let nextStart) = nextTimelineSegment() else {
       currentSeconds = totalDuration
       updateOverlayAndTelemetry(
         globalSeconds: totalDuration,
@@ -1716,48 +1710,31 @@ final class AppState: ObservableObject {
     let upperBound = max(0, totalDuration - (1.0 / 30.0))
     let clamped = max(0, min(time, upperBound))
     let segment = timelineSegment(at: clamped)
-    let loadedFilesMatch = segment.clipIndex.map { clipSets.indices.contains($0) && playback.files == clipSets[$0].files } ?? playback.files.isEmpty
-    let segmentChanged = playbackNeedsReload || !loadedFilesMatch || !segment.matchesLoadedSegment(
+    guard let clipIndex = segment.clipIndex, clipSets.indices.contains(clipIndex) else { return }
+    let isNewRecording = playbackNeedsReload
+    let segmentChanged = isNewRecording || playback.files != clipSets[clipIndex].files || !segment.matchesLoadedSegment(
       clipIndex: currentSegmentClipIndex,
       startSeconds: currentSegmentStartSeconds,
       duration: playback.currentDuration
     )
     playbackNeedsReload = false
     currentSegmentStartSeconds = segment.startSeconds
-    currentSegmentClipIndex = segment.clipIndex
+    currentSegmentClipIndex = clipIndex
     let local = max(0, min(clamped - segment.startSeconds, segment.duration))
+    currentIndex = clipIndex
 
     if segmentChanged {
-      if let clipIndex = segment.clipIndex {
-        currentIndex = clipIndex
-        playback.load(set: clipSets[clipIndex], startSeconds: local)
-        if !exact {
-          debug("seek live clip \(clipIndex) local=\(String(format: "%.2f", local))", category: "seek")
-        } else {
-          debug("seek exact clip \(clipIndex) local=\(String(format: "%.2f", local))", category: "seek")
-        }
-        if exact {
-          loadTelemetry(for: clipSets[clipIndex])
-        } else {
-          clearTelemetry()
-        }
+      playback.load(set: clipSets[clipIndex], startSeconds: local, sameRecording: !isNewRecording)
+      playback.upcomingFiles = upcomingClipFiles()
+      debug("seek \(exact ? "exact" : "live") clip \(clipIndex) local=\(String(format: "%.2f", local))", category: "seek")
+      if exact {
+        loadTelemetry(for: clipSets[clipIndex])
       } else {
-        currentIndex = nearestClipIndex(to: clamped)
-        playback.loadGap(duration: segment.duration, startSeconds: local)
-        debug("seek \(exact ? "exact" : "live") gap start=\(String(format: "%.2f", segment.startSeconds)) duration=\(String(format: "%.2f", segment.duration))", category: "seek")
         clearTelemetry()
       }
     } else {
-      if let clipIndex = segment.clipIndex {
-        currentIndex = clipIndex
-        if exact, telemetryURL != TelemetrySource.choose(for: clipSets[clipIndex])?.url {
-          loadTelemetry(for: clipSets[clipIndex])
-        }
-      } else {
-        currentIndex = nearestClipIndex(to: clamped)
-        if exact {
-          clearTelemetry()
-        }
+      if exact, telemetryURL != TelemetrySource.choose(for: clipSets[clipIndex])?.url {
+        loadTelemetry(for: clipSets[clipIndex])
       }
       playback.seek(to: local, exact: exact)
     }
@@ -2270,6 +2247,7 @@ final class AppState: ObservableObject {
     rebuildTimeline()
     setTrimRange(startSeconds: 0, endSeconds: totalDuration)
     currentSeconds = 0
+    playbackNeedsReload = true
     seekToGlobalTime(0, exact: true)
     applyDemoTelemetry(for: sampleSets)
   }
