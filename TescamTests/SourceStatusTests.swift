@@ -112,8 +112,11 @@ struct ClipDetailsCacheTests {
     let folder = root.url.standardizedFileURL.appendingPathComponent("drive", isDirectory: true)
     let url = try clip(in: folder).standardizedFileURL
     let first = ClipDetailsCache(fileURL: file)
-    first.keep(probe, stamp: try #require(ClipDetailsCache.Stamp(url)), for: url)
+    first.keep(probe, for: try #require(ClipDetailsCache.Key(url)))
     first.save()
+    let written = try String(contentsOf: file, encoding: .utf8)
+    #expect(!written.contains("2024-01-01"))
+    #expect(!written.contains("drive"))
 
     // The file itself cannot be read as a movie, so its length can only come from the cache.
     let index = try ClipIndexer.index(inputURLs: [folder], clipDetails: ClipDetailsCache(fileURL: file), progress: { _ in })
@@ -126,21 +129,26 @@ struct ClipDetailsCacheTests {
     #expect(changed.sets.first?.unreadableCameras == [.front])
   }
 
-  @Test func unreadableClipsAndFoldersThatWereReplacedAreNotKept() throws {
+  @Test func unreadableClipsAndClipsThatNoScanAskedForAreNotKept() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
+    let file = root.url.appendingPathComponent("details.json")
     let old = try clip(in: root.url.appendingPathComponent("drive"))
     let new = try clip(in: root.url.appendingPathComponent("drive 2"))
     let damaged = try clip(in: root.url.appendingPathComponent("drive 2"), 1)
-    let cache = ClipDetailsCache(fileURL: nil)
-    for url in [old, new] { cache.keep(probe, stamp: try #require(ClipDetailsCache.Stamp(url)), for: url) }
+    let cache = ClipDetailsCache(fileURL: file)
+    for url in [old, new] { cache.keep(probe, for: try #require(ClipDetailsCache.Key(url))) }
     var unreadable = probe
     unreadable.isReadable = false
-    cache.keep(unreadable, stamp: try #require(ClipDetailsCache.Stamp(damaged)), for: damaged)
-    #expect(cache.probe(for: old) != nil)
+    cache.keep(unreadable, for: try #require(ClipDetailsCache.Key(damaged)))
     #expect(cache.probe(for: damaged) == nil)
-    cache.keepOnly(under: [root.url.appendingPathComponent("drive 2")])
-    #expect(cache.probe(for: old) == nil)
+    cache.save()
+
+    let nextLaunch = ClipDetailsCache(fileURL: file)
+    #expect(nextLaunch.probe(for: new) != nil)
+    nextLaunch.keepOnlyUsed()
+    #expect(nextLaunch.probe(for: old) == nil)
+    #expect(nextLaunch.probe(for: new) != nil)
   }
 
   @Test func theFileHoldsNoMoreThanItsLimit() throws {
@@ -149,7 +157,7 @@ struct ClipDetailsCacheTests {
     let file = root.url.appendingPathComponent("details.json")
     let clips = try (0..<3).map { try clip(in: root.url, $0) }
     let cache = ClipDetailsCache(fileURL: file, entryLimit: 2)
-    for url in clips { cache.keep(probe, stamp: try #require(ClipDetailsCache.Stamp(url)), for: url) }
+    for url in clips { cache.keep(probe, for: try #require(ClipDetailsCache.Key(url))) }
     cache.save()
     let reread = ClipDetailsCache(fileURL: file)
     #expect(clips.filter { reread.probe(for: $0) != nil }.count == 2)

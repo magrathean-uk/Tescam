@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Owns the URLs the user picked as inputs, the security-scoped access lifecycle,
@@ -254,13 +255,13 @@ final class SourceStore {
 
 /// What earlier scans read from the clips (length, picture size, frame rate and
 /// codec), kept in the caches folder so that a launch or a reload opens only new
-/// and changed files. The system may delete the file at any time; the next scan
-/// then reads the clips again.
+/// and changed files. The file names no clip: paths and times stay out of it. The
+/// system may delete it at any time; the next scan then reads the clips again.
 nonisolated final class ClipDetailsCache: @unchecked Sendable {
-  /// What a file looked like when it was read. Any difference makes it a new file.
-  nonisolated struct Stamp: Codable, Equatable {
-    var size: Int
-    var modified: Date
+  /// One state of one file: a hash of its path, size and date. A changed file gets
+  /// another key, and nothing about the recording can be read from it.
+  nonisolated struct Key: Hashable {
+    fileprivate let text: String
 
     init?(_ url: URL) {
       guard
@@ -268,19 +269,16 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
         let size = values.fileSize,
         let modified = values.contentModificationDate
       else { return nil }
-      self.size = size
-      self.modified = modified
+      // The system names the same file with and without this prefix.
+      let path = url.path.hasPrefix("/private/") ? String(url.path.dropFirst("/private".count)) : url.path
+      let state = "\(path)\n\(size)\n\(modified.timeIntervalSinceReferenceDate)"
+      text = SHA256.hash(data: Data(state.utf8)).map { String(format: "%02x", $0) }.joined()
     }
-  }
-
-  nonisolated private struct Entry: Codable {
-    var stamp: Stamp
-    var probe: ClipAssetProbe
   }
 
   nonisolated private struct Contents: Codable {
     var version: Int
-    var entries: [String: Entry]
+    var entries: [String: ClipAssetProbe]
   }
 
   static let version = 1
@@ -288,8 +286,10 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
   private let fileURL: URL?
   private let entryLimit: Int
   private let lock = NSLock()
-  /// Keyed by path; nil until the first use has read the file.
-  private var loaded: [String: Entry]?
+  /// Nil until the first use has read the file.
+  private var loaded: [String: ClipAssetProbe]?
+  /// What the scans of this launch asked for.
+  private var used = Set<String>()
   private var hasChanges = false
 
   init(fileURL: URL? = ClipDetailsCache.defaultFileURL, entryLimit: Int = 20_000) {
@@ -305,28 +305,30 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
 
   /// The earlier result for this file, nil when it is new or has changed.
   func probe(for url: URL) -> ClipAssetProbe? {
-    guard let entry = lock.withLock({ readEntries()[Self.key(url)] }), entry.stamp == Stamp(url) else { return nil }
-    return entry.probe
+    guard let key = Key(url) else { return nil }
+    return lock.withLock {
+      let found = readEntries()[key.text]
+      if found != nil { used.insert(key.text) }
+      return found
+    }
   }
 
   /// A clip that could not be read is not kept: it may be repaired or still be copied.
-  func keep(_ probe: ClipAssetProbe, stamp: Stamp, for url: URL) {
+  func keep(_ probe: ClipAssetProbe, for key: Key) {
     guard probe.isReadable else { return }
     lock.withLock {
       if loaded == nil { loaded = readEntries() }
-      loaded?[Self.key(url)] = Entry(stamp: stamp, probe: probe)
+      loaded?[key.text] = probe
+      used.insert(key.text)
       hasChanges = true
     }
   }
 
-  /// Forgets every clip outside these sources.
-  func keepOnly(under sources: [URL]) {
-    let paths = sources.map { Self.key($0.standardizedFileURL) }
+  /// Forgets every clip that no scan of this launch asked for.
+  func keepOnlyUsed() {
     lock.withLock {
       let all = readEntries()
-      let kept = all.filter { path, _ in
-        paths.contains { path == $0 || path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
-      }
+      let kept = all.filter { used.contains($0.key) }
       guard kept.count != all.count else { return }
       loaded = kept
       hasChanges = true
@@ -338,8 +340,8 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
       guard hasChanges, let fileURL else { return }
       var entries = readEntries()
       if entries.count > entryLimit {
-        let newest = entries.sorted { $0.value.stamp.modified > $1.value.stamp.modified }.prefix(entryLimit)
-        entries = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
+        let wanted = entries.keys.sorted { used.contains($0) && !used.contains($1) }.prefix(entryLimit)
+        entries = Dictionary(uniqueKeysWithValues: wanted.compactMap { key in entries[key].map { (key, $0) } })
         loaded = entries
       }
       hasChanges = false
@@ -349,13 +351,8 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
     }
   }
 
-  /// The system names the same file with and without this prefix.
-  private static func key(_ url: URL) -> String {
-    url.path.hasPrefix("/private/") ? String(url.path.dropFirst("/private".count)) : url.path
-  }
-
   /// Call with the lock held.
-  private func readEntries() -> [String: Entry] {
+  private func readEntries() -> [String: ClipAssetProbe] {
     if let loaded { return loaded }
     guard
       let fileURL,

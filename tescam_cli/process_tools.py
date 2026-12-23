@@ -127,7 +127,7 @@ def _wait_and_pass_lines(
         if line is None:
             break
         if line:
-            on_line(_printable_text(line).strip())
+            on_line(_printable_text(line.strip()).strip())
         if deadline is not None and time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired(process.args, timeout_seconds)
     return process.wait(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))

@@ -892,7 +892,7 @@ final class AppState: ObservableObject {
           if missingNames.isEmpty, self.scanRunner == nil {
             let clipDetails = self.clipDetails
             DispatchQueue.global(qos: .utility).async {
-              clipDetails.keepOnly(under: normalizedSources)
+              clipDetails.keepOnlyUsed()
               clipDetails.save()
             }
           }
@@ -1954,6 +1954,8 @@ final class AppState: ObservableObject {
   private func loadTelemetry(for set: ClipSet?) {
     guard showsVehicleReadings else {
       clearTelemetry()
+      // Nothing of the clip is read here, so its first picture alone decides.
+      if set != nil { finishOpening(of: telemetryLoadToken) }
       return
     }
     telemetryTask?.cancel()
@@ -2001,8 +2003,9 @@ final class AppState: ObservableObject {
     refreshTelemetryOverlay()
   }
 
-  /// The clip's telemetry has been read. After a moment for its first picture the
-  /// source counts as opened, and the next launch may open it again.
+  /// The clip is open and its telemetry, where it is shown, has been read. After a
+  /// moment for its first picture the source counts as opened, and the next launch
+  /// may open it again.
   private func finishOpening(of loadToken: Int) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
       guard let self, self.telemetryLoadToken == loadToken else { return }

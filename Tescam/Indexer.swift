@@ -470,7 +470,7 @@ final class ClipIndexer {
     }
   }
 
-  /// Opens the clip and keeps what it says for the next scan. The stamp is taken
+  /// Opens the clip and keeps what it says for the next scan. The key is taken
   /// first, so a file that grows while it is read counts as changed afterwards.
   private static nonisolated func readDetails(
     of url: URL,
@@ -478,9 +478,9 @@ final class ClipIndexer {
     isCancelled: () -> Bool,
     using probe: (@Sendable (URL) -> ClipAssetProbe)?
   ) -> ClipAssetProbe {
-    let stamp = clipDetails == nil ? nil : ClipDetailsCache.Stamp(url)
+    let key = clipDetails == nil ? nil : ClipDetailsCache.Key(url)
     let details = probe?(url) ?? computeMetadataAwayFromMainThread(for: url, isCancelled: isCancelled)
-    if let stamp { clipDetails?.keep(details, stamp: stamp, for: url) }
+    if let key { clipDetails?.keep(details, for: key) }
     return details
   }
 
