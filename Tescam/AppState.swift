@@ -398,13 +398,16 @@ final class AppState: ObservableObject {
     duplicateTimestampCount: 0,
     overlapMinuteCount: 0
   )
-  @Published var telemetryRoute: [TelemetryRoutePoint] = []
-  @Published var telemetryEventMarkers: [TelemetryEventMarker] = []
-  /// Whether the currently-loaded clip carries usable telemetry. Presence is
-  /// per-clip (SavedClips typically embed it, RecentClips often don't), so the
-  /// map/HUD would otherwise be silently empty on a telemetry-less clip; the
-  /// UI uses this to show an explicit "no telemetry" state.
-  @Published var telemetryAvailability: TelemetryAvailability = .unknown
+  /// Whether the vehicle readings are on screen. Clips are read for them only
+  /// then; an export reads its own telemetry.
+  @Published var showsVehicleReadings = false {
+    didSet {
+      guard showsVehicleReadings != oldValue, !isDemo else { return }
+      let set = currentSegmentClipIndex.flatMap { clipSets.indices.contains($0) ? clipSets[$0] : nil }
+      loadTelemetry(for: set)
+      refreshTelemetryOverlay()
+    }
+  }
   @Published var eventSummaries: [TescamEventSummary] = [] {
     didSet { eventsRevision &+= 1 }
   }
@@ -452,8 +455,12 @@ final class AppState: ObservableObject {
     routeMap: false,
     privacyMask: false,
     includeReport: false,
-    includeScreenshot: false
-  )
+    includeScreenshot: false,
+    telemetryHUDMode: TelemetryPanelDefaults.mode(),
+    speedUnit: TelemetryPanelDefaults.speedUnit()
+  ) {
+    didSet { TelemetryPanelDefaults.store(exportOverlayOptions, replacing: oldValue) }
+  }
   /// Opt-in evidence files (a manifest with SHA-256 hashes) written next to each
   /// export. Persisted; off by default.
   @Published var evidenceFilesEnabled: Bool = UserDefaults.standard.bool(forKey: AppState.evidenceFilesDefaultsKey) {
@@ -510,7 +517,7 @@ final class AppState: ObservableObject {
   private var telemetryURL: URL?
   private var telemetryChoice: TelemetrySource.Choice?
   private var telemetryIsLoading = false
-  private var telemetryRouteByURL: [URL: [TelemetryRoutePoint]] = [:]
+  private var telemetryTask: Task<Void, Never>?
   /// Bumped whenever telemetry is cleared or reloaded, so a parse that finishes
   /// for retired footage (even at an identical path) cannot publish.
   private var telemetryLoadToken = 0
@@ -684,7 +691,6 @@ final class AppState: ObservableObject {
     playback.stop()
     playbackNeedsReload = true
     clearTelemetry()
-    telemetryRouteByURL.removeAll()
     isDemo = false
     isEventBrowserPresented = false
     currentEvent = nil
@@ -857,11 +863,10 @@ final class AppState: ObservableObject {
           self.inspectedCameraRequest = nil
           // Retire the previous recording's frames and telemetry together: the
           // controller drops its files and cached frames (new load epoch), and
-          // the telemetry timeline, route cache and in-flight parses go too.
+          // the telemetry timeline and in-flight parses go too.
           self.playback.stop()
           self.playbackNeedsReload = true
           self.clearTelemetry()
-          self.telemetryRouteByURL.removeAll()
           self.eventSearchText = ""
           self.eventReasonFilter = "all"
           self.cameraTrack = .empty
@@ -1894,6 +1899,7 @@ final class AppState: ObservableObject {
   }
 
   private func clearTelemetry() {
+    telemetryTask?.cancel()
     telemetryLoadToken &+= 1
     telemetryTimeline = nil
     telemetryURL = nil
@@ -1901,13 +1907,15 @@ final class AppState: ObservableObject {
     telemetryIsLoading = false
     telemetryModel = nil
     telemetryReading = .unavailable(source: nil, requestedSeconds: 0)
-    telemetryRoute = []
-    telemetryEventMarkers = []
     telemetryText = ""
-    telemetryAvailability = .unknown
   }
 
   private func loadTelemetry(for set: ClipSet?) {
+    guard showsVehicleReadings else {
+      clearTelemetry()
+      return
+    }
+    telemetryTask?.cancel()
     // The shared source rule: the same camera the HUD and evidence files use.
     let choice = set.flatMap { TelemetrySource.choose(for: $0) }
     let url = choice?.url
@@ -1915,8 +1923,6 @@ final class AppState: ObservableObject {
     let loadToken = telemetryLoadToken
     telemetryTimeline = nil
     telemetryModel = nil
-    telemetryRoute = url.flatMap { telemetryRouteByURL[$0] } ?? []
-    telemetryEventMarkers = []
     telemetryURL = url
     telemetryChoice = choice
     telemetryIsLoading = url != nil
@@ -1924,37 +1930,34 @@ final class AppState: ObservableObject {
       ? .unavailable(source: nil, requestedSeconds: 0)
       : .pending(source: choice, requestedSeconds: 0)
     telemetryText = ""
-    telemetryAvailability = url == nil ? .unavailable : .unknown
     guard let fileURL = url else {
       finishOpening(of: loadToken)
       return
     }
     debug("telemetry load \(fileURL.lastPathComponent)", category: "telemetry")
-    DispatchQueue.global(qos: .utility).async {
-      let timeline = try? TelemetryParser.parseTimeline(url: fileURL)
-      let route = timeline.map { TelemetryProcessor.routePoints(from: $0) } ?? []
-      let markers = timeline.map { TelemetryEventMarker.markers(from: $0) } ?? []
-      DispatchQueue.main.async {
-        guard self.telemetryURL == fileURL, self.telemetryLoadToken == loadToken else { return }
-        self.telemetryTimeline = timeline
-        self.telemetryIsLoading = false
-        self.finishOpening(of: loadToken)
-        self.telemetryRouteByURL[fileURL] = route
-        self.telemetryRoute = route
-        self.telemetryEventMarkers = markers
-        self.telemetryAvailability = route.isEmpty ? .unavailable : .available
-        self.debug(
-          timeline == nil ? "telemetry unavailable for \(fileURL.lastPathComponent)" : "telemetry ready for \(fileURL.lastPathComponent)",
-          category: "telemetry"
-        )
-        let local = max(0, self.currentSeconds - self.currentSegmentStartSeconds)
-        self.updateOverlayAndTelemetry(
-          globalSeconds: self.currentSeconds,
-          clipIndex: self.currentSegmentClipIndex,
-          localSeconds: local
-        )
-      }
+    telemetryTask = Task.detached(priority: .utility) { [weak self] in
+      // Someone stepping through events skips most clips: wait until they stay on one.
+      try? await Task.sleep(for: .milliseconds(150))
+      guard !Task.isCancelled else { return }
+      let timeline = try? TelemetryParser.parseTimeline(url: fileURL, shouldStop: { Task.isCancelled })
+      guard !Task.isCancelled else { return }
+      await self?.finishTelemetryLoad(timeline, from: fileURL, token: loadToken)
     }
+  }
+
+  private func finishTelemetryLoad(_ timeline: TelemetryTimeline?, from fileURL: URL, token: Int) {
+    guard telemetryURL == fileURL, telemetryLoadToken == token else { return }
+    telemetryTimeline = timeline
+    telemetryIsLoading = false
+    finishOpening(of: token)
+    debug(
+      timeline == nil ? "telemetry unavailable for \(fileURL.lastPathComponent)" : "telemetry ready for \(fileURL.lastPathComponent)",
+      category: "telemetry"
+    )
+    if let version = timeline?.unknownVersion {
+      debug("telemetry message version \(version) is newer than this app knows", category: "telemetry")
+    }
+    refreshTelemetryOverlay()
   }
 
   /// The clip's telemetry has been read. After a moment for its first picture the
@@ -2432,7 +2435,7 @@ final class AppState: ObservableObject {
     setTrimRange(startSeconds: 0, endSeconds: totalDuration)
     currentSeconds = 0
     seekToGlobalTime(0, exact: true)
-    applyDemoTelemetry(for: sampleSets)
+    applyDemoTelemetry()
   }
 
   private func demoEventSummaries(for sets: [ClipSet]) -> [TescamEventSummary] {
@@ -2459,11 +2462,9 @@ final class AppState: ObservableObject {
     }
   }
 
-  private func applyDemoTelemetry(for sets: [ClipSet]) {
+  private func applyDemoTelemetry() {
     telemetryTimeline = demoTelemetryTimeline()
     telemetryURL = nil
-    telemetryRoute = demoTelemetryRoute(for: sets)
-    telemetryEventMarkers = demoTelemetryEventMarkers()
     updateOverlayAndTelemetry(globalSeconds: 0, clipIndex: 0, localSeconds: 0)
   }
 
@@ -2486,27 +2487,6 @@ final class AppState: ObservableObject {
     metadata.longitudeDeg = demoCoordinates[0].longitude
     metadata.headingDeg = 272
     return metadata
-  }
-
-  private func demoTelemetryRoute(for sets: [ClipSet]) -> [TelemetryRoutePoint] {
-    let coordinates = demoCoordinates
-    return sets.enumerated().map { index, set in
-      TelemetryRoutePoint(
-        id: index,
-        seconds: max(0, set.date.timeIntervalSince(sets.first?.date ?? set.date)),
-        coordinate: coordinates[index % coordinates.count],
-        speedKmh: [48, 52, 41][index % 3],
-        headingDeg: [272, 279, 285][index % 3]
-      )
-    }
-  }
-
-  private func demoTelemetryEventMarkers() -> [TelemetryEventMarker] {
-    [
-      TelemetryEventMarker(seconds: 12, kind: .accelerator, intensity: 0.52),
-      TelemetryEventMarker(seconds: 66, kind: .autopilot, intensity: 1),
-      TelemetryEventMarker(seconds: 126, kind: .brake, intensity: 0.8)
-    ]
   }
 
   private var demoCoordinates: [TelemetryCoordinate] {

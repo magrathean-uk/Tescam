@@ -9,6 +9,7 @@ Engraving stays optional (`Engrave telemetry`, off by default). With it off `dra
 - **Same rows on both platforms, no icon gutter.** The Mac drew SF Symbols through AppKit and iOS drew nothing, leaving an empty 44 px column. Now no row has a symbol; every row starts with its own label (`Speed`, `Brake`, `Steer`, `GPS`, `Signal`, `Assist`) and the clock row is emphasised. This also removes AppKit drawing from the export's background queue. Core Text only, identical on macOS and iOS.
 - **One layout for both render paths.** The GPU path (`MetalExportCompositor` then CPU overlay) and the CPU fallback both call `drawOverlays`, which calls the same `TelemetryPanelRenderer`. The panel is anchored top left, as before.
 - **Placement indication.** `TelemetryPanelGeometry.indicativeBounds(canvas:rowCount:)` is the region the panel can take, with the same top-left corner as the drawn panel; the drawn panel always lies inside it (`indicatedPlacementContainsTheDrawnPanelAndSharesItsCorner`). The export controls draw it as a small diagram.
+- **What the panel shows is a choice.** With engraving on, the export controls offer `Detailed` or `Minimal` rows and km/h or mph. The first unit follows the region of the device; both choices are kept for the next start.
 - **Brighter text and panel** (panel alpha 0.58 to 0.68, text 0.70/0.78 to 0.90/0.97) so rows hold against a bright scene.
 
 ## Inspection (synthetic, `script/measure_overlay.sh render <new folder>`)
@@ -20,7 +21,7 @@ Four-camera (2896x1876) and six-camera (4344x1876) canvases of road-like blocks,
 | 4 cameras | 23 % x 18 % | 39 % x 18 % | 34 % x 10 % | 18 % x 10 % |
 | 6 cameras | 23 % x 28 % | 39 % x 28 % | 33 % x 16 % | 18 % x 16 % |
 
-(width x height of the canvas, top left.) At 10 pt on a phone a six-row panel inevitably covers more than a quarter of the height of a six-camera movie; `Minimal` mode is the way to give less of the cameras away. Viewed images were read by eye here (bright and dark, full and phone size); no device was used.
+(width x height of the canvas, top left.) At 10 pt on a phone a six-row panel inevitably covers more than a quarter of the height of a six-camera movie; `Minimal`, beside the switch in the export controls, is the way to give less of the cameras away. Viewed images were read by eye here (bright and dark, full and phone size); no device was used.
 
 ## Drawing cost (`script/measure_overlay.sh cost`, Apple M3 Pro, 600 frames, rows changing as in a real export)
 

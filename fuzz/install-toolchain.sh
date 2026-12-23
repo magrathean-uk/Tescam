@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Installs the swift.org release toolchain for Ubuntu 24.04 (x86_64 or aarch64) without sudo.
 # Idempotent: does nothing when $ROOT/$VER/usr/bin/swiftc already exists.
-#   FUZZ_SWIFT_ROOT  install root          (default /work/fuzz-swift-toolchain)
+#   FUZZ_SWIFT_ROOT  install root          (default ~/.cache/fuzz-swift-toolchain)
 #   SWIFT_VERSION    release to install    (default 6.4.3)
 # The tarball signature is verified against the swift.org PGP keys; the install aborts if it does not verify.
-# Shared by the termex and nodex fuzz campaigns (same file in both repos).
 set -euo pipefail
 
 VER="${SWIFT_VERSION:-6.4.3}"
-ROOT="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}"
+ROOT="${FUZZ_SWIFT_ROOT:-$HOME/.cache/fuzz-swift-toolchain}"
 DEST="$ROOT/$VER"
 
 if [ -x "$DEST/usr/bin/swiftc" ]; then

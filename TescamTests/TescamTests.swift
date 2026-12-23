@@ -177,12 +177,13 @@ struct TescamTests {
     var first = SeiMetadata()
     first.brakeApplied = true
     first.blinkerLeft = true
+    first.linearAccelX = 5 // about half a g
     var second = SeiMetadata()
     second.acceleratorPedalPosition = 80
     second.steeringWheelAngle = -52
     second.autopilotState = .autosteer
-    second.linearAccelX = 0.7
-    second.linearAccelY = 0.8
+    second.linearAccelX = 7
+    second.linearAccelY = 8
     let timeline = TelemetryTimeline(
       frames: [
         TelemetryFrame(timestampMs: 0, sei: first),
@@ -190,14 +191,15 @@ struct TescamTests {
       ]
     )
 
-    let kinds = Set(TelemetryEventMarker.markers(from: timeline).map(\.kind))
+    let markers = TelemetryEventMarker.markers(from: timeline)
+    let kinds = Set(markers.map(\.kind))
 
     #expect(kinds.contains(.brake))
     #expect(kinds.contains(.leftBlinker))
     #expect(kinds.contains(.accelerator))
     #expect(kinds.contains(.steering))
     #expect(kinds.contains(.autopilot))
-    #expect(kinds.contains(.gForce))
+    #expect(markers.filter { $0.kind == .gForce }.map(\.seconds) == [1])
   }
 
   @Test func layoutPresetRoundTripsCameraTrackAndOverlayOptions() async throws {
@@ -265,9 +267,10 @@ struct TescamTests {
     metadata.headingDeg = 271.5
     metadata.latitudeDeg = 51.5074
     metadata.longitudeDeg = -0.1278
-    metadata.linearAccelX = 0.12
-    metadata.linearAccelY = -0.34
-    metadata.linearAccelZ = 0.98
+    // The file stores metres per second squared.
+    metadata.linearAccelX = -4.903325
+    metadata.linearAccelY = 0.980665
+    metadata.linearAccelZ = 9.80665
 
     let text = TelemetryProcessor.formatTelemetryDetailed(metadata, unit: .milesPerHour)
 
@@ -278,7 +281,7 @@ struct TescamTests {
     #expect(text.contains("Signal: Left"))
     #expect(text.contains("Heading: 272 deg"))
     #expect(text.contains("GPS: 51.50740, -0.12780"))
-    #expect(text.contains("G: 0.12/-0.34/0.98"))
+    #expect(text.contains("G: -0.50/0.10/1.00"))
   }
 
   @Test func themeKeepsSharedCardGeometry() async throws {
@@ -299,7 +302,6 @@ struct TescamTests {
     #expect(state.camerasDetected.contains(.front))
     #expect(state.eventSummaries.count == state.clipSets.count)
     #expect(state.telemetryModel != nil)
-    #expect(state.telemetryRoute.count == state.clipSets.count)
   }
 
   #if os(macOS)

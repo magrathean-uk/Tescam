@@ -644,6 +644,9 @@ private struct IOSWorkspace: View {
         }
         .accessibilityIdentifier("telemetry-placement")
       }
+      if state.effectiveExportOverlayOptions.telemetryHUD {
+        TelemetryPanelPickers(options: $state.exportOverlayOptions)
+      }
 
       Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
         .accessibilityIdentifier("evidence-files-toggle")
@@ -1533,6 +1536,17 @@ private struct TimelineExportCard: View {
           TelemetryPlacementDiagram(canvas: plan.canvas, mode: state.exportOverlayOptions.telemetryHUDMode, height: 26)
             .accessibilityIdentifier("telemetry-placement")
         }
+        if state.effectiveExportOverlayOptions.telemetryHUD {
+          Menu("\(state.exportOverlayOptions.telemetryHUDMode.displayName), \(state.exportOverlayOptions.speedUnit.displayName)") {
+            TelemetryPanelPickers(options: $state.exportOverlayOptions)
+              .pickerStyle(.inline)
+          }
+          .fixedSize()
+          .help("What the engraved telemetry panel shows")
+          .accessibilityLabel("Telemetry panel")
+          .accessibilityValue("\(state.exportOverlayOptions.telemetryHUDMode.displayName), \(state.exportOverlayOptions.speedUnit.displayName)")
+          .accessibilityIdentifier("telemetry-panel-menu")
+        }
 
         Toggle("Evidence files", isOn: $state.evidenceFilesEnabled)
           .toggleStyle(.switch)
@@ -1774,8 +1788,6 @@ private struct ClipInformationPanel: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
 
-  @State private var showsVehicle = false
-
   var body: some View {
     GroupBox {
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
@@ -1801,7 +1813,15 @@ private struct ClipInformationPanel: View {
           .foregroundStyle(.secondary)
 
         // Vehicle readings stay out of the way until asked for.
-        DisclosureGroup("Vehicle", isExpanded: $showsVehicle) {
+        DisclosureGroup("Vehicle", isExpanded: $state.showsVehicleReadings) {
+          // One status for all tiles: each shows the same reading.
+          if !state.privacyMode, let caveat = state.telemetryReading.caveat {
+            Text(caveat)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityIdentifier("vehicle-readings-status")
+          }
           LazyVGrid(columns: infoColumns, alignment: .leading, spacing: TescamTheme.Spacing.xs) {
             ClipInfoTile(title: "Speed", value: speedText)
             ClipInfoTile(title: "GPS", value: gpsText)
@@ -1853,7 +1873,7 @@ private struct ClipInformationPanel: View {
     if state.privacyMode {
       return "Hidden"
     }
-    return telemetryModel?.locationText ?? "No GPS"
+    return state.telemetryReading.locationLabel
   }
 
   private var headingText: String {
@@ -2124,6 +2144,22 @@ private struct ExportPlanDetails: View {
         Text("Working out the export…").foregroundStyle(.secondary)
       }
     }
+  }
+}
+
+/// What the engraved panel shows: all rows or the short form, and the speed unit.
+private struct TelemetryPanelPickers: View {
+  @Binding var options: ExportOverlayOptions
+
+  var body: some View {
+    Picker("Telemetry panel", selection: $options.telemetryHUDMode) {
+      ForEach(ExportTelemetryHUDMode.allCases) { Text($0.displayName).tag($0) }
+    }
+    .accessibilityIdentifier("telemetry-panel-mode-picker")
+    Picker("Speed unit", selection: $options.speedUnit) {
+      ForEach(TelemetrySpeedUnit.allCases) { Text($0.displayName).tag($0) }
+    }
+    .accessibilityIdentifier("telemetry-speed-unit-picker")
   }
 }
 

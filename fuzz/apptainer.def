@@ -1,7 +1,7 @@
 Bootstrap: docker
 From: swift:6.4.3-noble
 
-# Apptainer twin of fuzz/Containerfile (build on an AIRR login node: apptainer build tescam-fuzz.sif fuzz/apptainer.def).
+# Apptainer twin of fuzz/Containerfile (apptainer build tescam-fuzz.sif fuzz/apptainer.def).
 %post
     apt-get update
     apt-get install -y --no-install-recommends python3 git ca-certificates util-linux

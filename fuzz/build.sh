@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
 # Builds the Tescam fuzz targets with -sanitize=fuzzer,address and copies the binaries to $FZ/bin/<target>.
-# Run from anywhere inside the synced source tree: on hm-build-2 through hostman-run (x86_64), or inside the
-# swift:6.4.3-noble container on AIRR (aarch64; see fuzz/Containerfile). Idempotent.
+# Run from anywhere on a Linux build host (x86_64), or inside the swift:6.4.3-noble container (x86_64 or aarch64; see
+# fuzz/Containerfile). Idempotent.
 #
-#   FZ                 output root        (default /work/fuzz-tescam)
-#   FUZZ_SWIFT_ROOT    toolchain install  (default /work/fuzz-swift-toolchain, read-only reuse if 6.x is already there)
+#   FZ                 output root        (default ~/.cache/tescam-fuzz)
+#   FUZZ_SWIFT_ROOT    toolchain install  (default ~/.cache/fuzz-swift-toolchain, read-only reuse if 6.x is already there)
 #   SWIFT_VERSION      release to install when no suitable swiftc is on PATH (default 6.4.3)
-#   HOSTMAN_JOBS       parallelism hint, halved here (default 8)
+#   FUZZ_JOBS          parallel build jobs (default 4)
 #   FUZZ_TARGETS       space separated subset to build (default: all)
 #   FUZZ_SWIFTPM_CACHE SwiftPM cache dir (default $FZ/cache)
 # Also builds mp4_dump (plain build, no sanitizer runtime) for fuzz/differential.py into $FZ/bin/mp4_dump.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FZ="${FZ:-/work/fuzz-tescam}"
-JOBS=$(( ${HOSTMAN_JOBS:-8} / 2 ))
-[ "$JOBS" -ge 1 ] || JOBS=1
+FZ="${FZ:-$HOME/.cache/tescam-fuzz}"
+JOBS="${FUZZ_JOBS:-4}"
 TARGETS="${FUZZ_TARGETS:-mp4_telemetry}"
-ROOT="${FUZZ_SWIFT_ROOT:-/work/fuzz-swift-toolchain}"
+ROOT="${FUZZ_SWIFT_ROOT:-$HOME/.cache/fuzz-swift-toolchain}"
 
 # --- toolchain: a Swift 6.x already on PATH (container), else the shared swift.org install (installed only if missing) ---
 have_swift6() { command -v swiftc >/dev/null 2>&1 && swiftc --version 2>&1 | grep -Eq 'Swift version 6\.[2-9]'; }
@@ -39,7 +38,7 @@ export TMPDIR="${TMPDIR:-$FZ/tmp}"
 
 # Known product bugs (fuzz/README.md, "Known findings"): by default the fuzz build uses a patched COPY of the product
 # package (fuzz/patches/*.patch, `git apply`, no repository needed) so the campaign does not burn its cores re-finding
-# crashes that are already written up (guard on by default, KNOWN-CRASHES.md). FUZZ_STRICT=1 or FUZZ_APPLY_KNOWN_FIXES=0 builds the product source exactly as it is.
+# crashes that are already written up. FUZZ_STRICT=1 or FUZZ_APPLY_KNOWN_FIXES=0 builds the product source exactly as it is.
 # The checkout is never modified. $FZ/bin/VARIANT records which one was built.
 VARIANT=product
 if [ "${FUZZ_STRICT:-0}" != 1 ] && [ "${FUZZ_APPLY_KNOWN_FIXES:-1}" = 1 ] && compgen -G "$HERE/patches/*.patch" >/dev/null; then

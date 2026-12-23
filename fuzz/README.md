@@ -1,17 +1,26 @@
 # Tescam fuzzing
 
 Coverage-guided libFuzzer harness for the MP4 telemetry parser (`Packages/TescamTelemetry`, the code that reads the
-SEI telemetry out of a dashcam file the user picked), plus a replay script that compares the Swift parser with an
-independent Python reading of the format. Nothing here ships; the app does not depend on `fuzz/`.
+SEI telemetry out of a dashcam file the user picked), plus a replay script that compares the Swift parser with a second
+reading in Python and with the values the generated clips were built from. Nothing here ships; the app does not depend
+on `fuzz/`.
 
 | Target | Weight | Kind | What it covers |
 |---|---|---|---|
 | `mp4_telemetry` | 3 | libFuzzer + ASan | `TelemetryParser.parseTimeline(data:)`: box walker (32-bit, 64-bit and run-to-end sizes), `moov/trak/mdia/minf/stbl/stsd/avc1/avcC`, `mdhd`, `stts`, length-prefixed NAL units, SEI extraction, emulation-prevention stripping, the protobuf decoder, `TelemetryTimeline.closest(to:)` |
-| `mp4_python_differential` | 1 | replay job (`differential.py`), not a fuzzer | every file of a corpus through Swift (`mp4_dump`) and `py_reference.py`; disagreements are findings |
+| `mp4_python_differential` | 1 | replay job (`differential.py`), not a fuzzer | every file of a corpus through Swift (`mp4_dump`) and `py_reference.py`; disagreements are findings. A crash and arithmetic check, except for the generated clips, whose values are checked too |
 
 `tescam.py` and `tescam_cli` have no MP4 or SEI parser (the CLI says so: `sei_inspection: not_performed`), so
-`py_reference.py` is an independent Python implementation of the format, not product code. It was written from the format,
-not translated line by line, but by the same author, so a shared misreading of the format would not show up.
+`py_reference.py` is a second implementation of the format, not product code. It has the same author and makes the same
+choices as the Swift parser where the format leaves one, so "agree" means that neither crashed or miscounted. It does not
+mean that a value is right.
+
+Right values come from another place: `seedgen.py` knows what it puts into each clip and writes that to
+`expected/mp4_telemetry.json`. The package tests compare the Swift parser with it, `tests/test_fuzz_tools.py` compares the
+Python reference with it, and `differential.py` reports a generated clip with another result as `wrong-value`. Three things
+stay unchecked, because no real recording is in this repository: that the generated clips look like the ones a car
+writes, that the type and length of the SEI payload are right (both parsers go by the marker bytes alone), and that a
+picture is always one unit (the Swift parser counts units; the reference uses the sample tables where a clip has them).
 
 ## Oracles beyond crashes (`Sources/mp4_telemetry/Harness.swift`)
 - no trap, no hang (libFuzzer `-timeout=10`), no ASan finding;
@@ -27,11 +36,13 @@ Caps: input at most 1 MiB (campaign `max_len` 65536). The parser caps its durati
 ## Layout
 - `Package.swift`, `Sources/mp4_telemetry/Harness.swift`, `Sources/mp4_dump/main.swift`: fuzz-only SwiftPM package; the product
   package is the unchanged `../Packages/TescamTelemetry`.
-- `seedgen.py`: writes `seeds/mp4_telemetry/` (66 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, every SEI field
-  and edge value, malformed structure) and `regressions/mp4_telemetry/` (inputs that crashed the product before the fix). Deterministic; no
-  real dashcam footage or real telemetry (fictional coordinates).
+- `seedgen.py`: writes `seeds/mp4_telemetry/` (70 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, every SEI field
+  and edge value, malformed structure), `regressions/mp4_telemetry/` (inputs that crashed the product before the fix) and
+  `expected/mp4_telemetry.json`. Deterministic; no real dashcam footage or real telemetry (fictional coordinates). It replaces
+  its own files and refuses a folder that holds anything else, so it cannot delete a corpus; `--seeds`, `--regressions` and
+  `--expected` write to other places.
 - `dicts/mp4_telemetry.dict`, `campaign.tsv` (`target workers max_len timeout_s rss_mb`; workers are the plan weights, 3 for
-  `mp4_telemetry`), `hostman-build.sh`, `smoke.sh`, `install-toolchain.sh`, `Containerfile` and `apptainer.def`.
+  `mp4_telemetry`), `build.sh`, `smoke.sh`, `install-toolchain.sh`, `Containerfile` and `apptainer.def`.
 - `patches/`: product fixes that are not merged yet; none at present.
 
 ## Build and run
@@ -39,16 +50,20 @@ On Linux with Swift 6.2 or later, or inside the image from `fuzz/Containerfile` 
 root of the repository:
 ```
 export FZ=<output folder>          # build products, logs and crash files
-bash fuzz/hostman-build.sh
+bash fuzz/build.sh
 bash fuzz/smoke.sh                 # 60 s, taskset -c 0-1
 ```
 If no Swift 6 compiler is found, the build script installs one under `FUZZ_SWIFT_ROOT`, which needs the network. The build
 itself needs none: the only dependency is the local product package. While `patches/` holds no patch file, the script
 builds the product source as it is and `$FZ/bin/VARIANT` says `product`; see `patches/README.md` for the other case.
 
+The smoke run ends with 0 only when every target ran and found nothing, with 1 for a crash or an empty run and with 2
+when it could not start. Each run keeps its crash files in a new folder, `$FZ/crashes/<target>/<time>-<process>`.
+
 Reproduce a crash: `$FZ/bin/mp4_telemetry <file>` (add `-runs=1`). Minimise: `-minimize_crash=1 -exact_artifact_path=min.bin <file>`.
 Replay a corpus: `python3 -I fuzz/differential.py <corpus dir> --dump $FZ/bin/mp4_dump --out <report dir>`; a file that
-makes `mp4_dump` trap is reported as `swift-crash` and the replay carries on with the next one.
+makes `mp4_dump` trap is reported as `swift-crash` and the replay carries on with the next one. It ends with 2 when it
+compared nothing. Files over 1 MiB, such as real one-minute clips, are skipped and counted in the summary.
 
 ## Known findings
 Findings 1 and 2 are fixed in the product and covered by the package tests
@@ -61,8 +76,7 @@ Findings 1 and 2 are fixed in the product and covered by the package tests
    as one without a timing table and takes estimated times (`seeds/mp4_telemetry/bad-timescale-zero`).
 3. **Fixed: duplicate parser.** An unused overlay generator carried an older copy of the same parser with the same traps. It
    has been removed.
-4. **Open: the Python reference follows the old rules.** `py_reference.py` still divides by a zero time scale, reads every unit
-   type in a clip without an index and has no 64 KB limit for a telemetry unit. `differential.py` reports such files as
-   `frames-differ`, among them the seed `bad-timescale-zero`, until the reference is changed too.
+4. **Fixed: the Python reference followed old rules.** It now has the same rules for a zero time scale, for clips without an
+   index and for the 64 KB limit of a telemetry unit, so a disagreement is worth reading again.
 5. Not a bug: a hostile `stts` makes the parser build its 1,000,000-sample duration table (the existing cap), which is why
    exec/s is a few hundred rather than thousands.

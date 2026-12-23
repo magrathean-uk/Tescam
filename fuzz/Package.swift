@@ -2,7 +2,7 @@
 //
 // Fuzz-only package for the Tescam MP4 telemetry parser. It never ships; nothing in the app depends on it.
 // The parser is the unchanged product package Packages/TescamTelemetry (the same source the app links).
-// Build with hostman-build.sh, which adds -sanitize=fuzzer,address to every Swift module.
+// Build with build.sh, which adds -sanitize=fuzzer,address to every Swift module.
 import PackageDescription
 
 let harnessSettings: [SwiftSetting] = [.unsafeFlags(["-parse-as-library"])]

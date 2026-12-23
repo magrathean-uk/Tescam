@@ -129,11 +129,11 @@ nonisolated struct EvidenceTelemetrySample: Equatable {
     case .selfDriving: autopilotState = "self_driving"
     case .autosteer: autopilotState = "autosteer"
     case .tacc: autopilotState = "tacc"
+    case .unknown: autopilotState = "unknown"
     }
     acceleratorPercent = finite(Double(sei.acceleratorPedalPosition))
     brakeApplied = sei.brakeApplied
     steeringAngleDeg = finite(Double(sei.steeringWheelAngle))
-    headingDeg = finite(sei.headingDeg)
     switch sei.gearState {
     case .park: gear = "park"
     case .drive: gear = "drive"
@@ -147,6 +147,8 @@ nonisolated struct EvidenceTelemetrySample: Equatable {
     if coordinate.isUsable {
       latitude = coordinate.latitude
       longitude = coordinate.longitude
+      // A heading the file left out reads as 0, which is north, so it counts only with a position.
+      headingDeg = finite(sei.headingDeg)
     }
   }
 }
@@ -587,6 +589,10 @@ nonisolated struct EvidenceManifestInput {
   var telemetrySources: [EvidenceSourceRecord] = []
   var telemetrySampleCount = 0
   var telemetryEstimatedCount = 0
+  /// Readings timed after the end of their clip, which are not in the files.
+  var telemetryOutsideClipCount = 0
+  /// Selected clips whose telemetry could not be read (H.265 or damaged).
+  var telemetryUnreadableClipCount = 0
   /// Dashcam file names carry local wall-clock time; this is the zone assumed to
   /// turn them into UTC.
   var timeZone = TimeZone.current
@@ -728,6 +734,8 @@ nonisolated enum EvidenceManifest {
         "files": input.telemetryFiles,
         "samples": input.telemetrySampleCount,
         "estimated_time_samples": input.telemetryEstimatedCount,
+        "samples_after_clip_end": input.telemetryOutsideClipCount,
+        "unreadable_clips": input.telemetryUnreadableClipCount,
         "timing": timing,
         "source_clips": clips(input.telemetrySources)
       ] as [String: Any],
@@ -1061,6 +1069,8 @@ nonisolated enum EvidenceExporter {
     var clipStarts: [Date] = []
     var sampleCount = 0
     var estimatedCount = 0
+    var outsideClipCount = 0
+    var unreadableClipCount = 0
   }
 
   /// Reads telemetry set by set and writes each sample straight to the CSV and
@@ -1083,13 +1093,21 @@ nonisolated enum EvidenceExporter {
         defer { movieStart += item.duration }
         let set = item.set
         // Nothing is quoted from a clip that the manifest cannot name with a hash.
-        guard let choice = TelemetrySource.choose(for: set), prepared.unreadable[choice.url.path] == nil,
-              let timeline = try? TelemetryParser.parseTimeline(url: choice.url) else { continue }
+        guard let choice = TelemetrySource.choose(for: set), prepared.unreadable[choice.url.path] == nil else { continue }
+        guard let timeline = try? TelemetryParser.parseTimeline(url: choice.url, shouldStop: shouldCancel) else {
+          if shouldCancel() { throw EvidenceError.cancelled }
+          result.unreadableClipCount += 1
+          continue
+        }
         let clipPath = relativePath(of: choice.url, roots: input.sourceRoots)
         var contributed = false
         for frame in timeline.frames {
           let local = frame.timestampMs / 1000
-          if local < item.localStart || local > item.localEnd { continue }
+          if local < item.localStart || local > item.localEnd {
+            // A reading after the end of the whole clip is missing without anyone having cut it off.
+            if local > set.duration, item.localEnd >= set.duration - 0.001 { result.outsideClipCount += 1 }
+            continue
+          }
           let date = set.date.addingTimeInterval(local)
           var sample = EvidenceTelemetrySample(sei: frame.sei, date: date, timeEstimated: frame.isTimeEstimated)
           sample.sourceClip = clipPath
@@ -1276,6 +1294,8 @@ nonisolated enum EvidenceExporter {
         telemetrySources: telemetrySources,
         telemetrySampleCount: telemetry.sampleCount,
         telemetryEstimatedCount: telemetry.estimatedCount,
+        telemetryOutsideClipCount: telemetry.outsideClipCount,
+        telemetryUnreadableClipCount: telemetry.unreadableClipCount,
         timeZone: input.timeZone,
         camerasInMovie: names(shown),
         camerasLeftOutByLayout: names(leftOut),

@@ -1,19 +1,65 @@
 import Foundation
 
-public nonisolated struct SeiMetadata: Hashable {
-  public enum Gear: Int {
-    case park = 0
-    case drive = 1
-    case reverse = 2
-    case neutral = 3
+public nonisolated struct SeiMetadata: Hashable, Sendable {
+  /// A number this app does not know is kept as `unknown`, never read as a known one.
+  public enum Gear: Hashable, Sendable {
+    case park
+    case drive
+    case reverse
+    case neutral
+    case unknown(UInt64)
+
+    public init(rawValue: UInt64) {
+      switch rawValue {
+      case 0: self = .park
+      case 1: self = .drive
+      case 2: self = .reverse
+      case 3: self = .neutral
+      default: self = .unknown(rawValue)
+      }
+    }
+
+    public var rawValue: UInt64 {
+      switch self {
+      case .park: return 0
+      case .drive: return 1
+      case .reverse: return 2
+      case .neutral: return 3
+      case .unknown(let value): return value
+      }
+    }
   }
 
-  public enum AutopilotState: Int {
-    case none = 0
-    case selfDriving = 1
-    case autosteer = 2
-    case tacc = 3
+  public enum AutopilotState: Hashable, Sendable {
+    case none
+    case selfDriving
+    case autosteer
+    case tacc
+    case unknown(UInt64)
+
+    public init(rawValue: UInt64) {
+      switch rawValue {
+      case 0: self = .none
+      case 1: self = .selfDriving
+      case 2: self = .autosteer
+      case 3: self = .tacc
+      default: self = .unknown(rawValue)
+      }
+    }
+
+    public var rawValue: UInt64 {
+      switch self {
+      case .none: return 0
+      case .selfDriving: return 1
+      case .autosteer: return 2
+      case .tacc: return 3
+      case .unknown(let value): return value
+      }
+    }
   }
+
+  /// The newest message version this decoder was written for.
+  public static let newestKnownVersion: UInt32 = 1
 
   public var version: UInt32 = 0
   public var gearState: Gear = .park
@@ -28,6 +74,7 @@ public nonisolated struct SeiMetadata: Hashable {
   public var latitudeDeg: Double = 0
   public var longitudeDeg: Double = 0
   public var headingDeg: Double = 0
+  /// Linear acceleration in metres per second squared, as the file stores it.
   public var linearAccelX: Double = 0
   public var linearAccelY: Double = 0
   public var linearAccelZ: Double = 0
@@ -35,11 +82,11 @@ public nonisolated struct SeiMetadata: Hashable {
   public init() {}
 }
 
-public nonisolated struct TelemetryFrame: Hashable {
+public nonisolated struct TelemetryFrame: Hashable, Sendable {
   public let timestampMs: Double
   public let sei: SeiMetadata
-  /// True when the clip had no sample timing and `timestampMs` is a nominal
-  /// frame-interval guess rather than a time read from the file.
+  /// True when the clip has no sample timing for this reading and `timestampMs`
+  /// counts nominal frame intervals instead of times read from the file.
   public var isTimeEstimated = false
 
   public init(timestampMs: Double, sei: SeiMetadata, isTimeEstimated: Bool = false) {
@@ -49,11 +96,19 @@ public nonisolated struct TelemetryFrame: Hashable {
   }
 }
 
-public nonisolated struct TelemetryTimeline {
+public nonisolated struct TelemetryTimeline: Sendable {
+  /// Pictures per second the car writes, used where a clip has no sample timing.
+  public static let nominalFramesPerSecond = 36.027
+
   public let frames: [TelemetryFrame]
 
   public init(frames: [TelemetryFrame]) {
     self.frames = frames
+  }
+
+  /// The first message version in the clip that is newer than this decoder, if any.
+  public var unknownVersion: UInt32? {
+    frames.first { $0.sei.version > SeiMetadata.newestKnownVersion }?.sei.version
   }
 
   public func closest(to timeMs: Double) -> TelemetryFrame? {
@@ -75,17 +130,116 @@ public nonisolated struct TelemetryTimeline {
   }
 }
 
+public nonisolated enum TelemetryParserError: Error, Equatable {
+  /// The video is not H.264, the only format whose readings can be read.
+  case unsupportedVideoFormat
+  case boxNotFound(String)
+  case missingTimeScale
+  case tooManyReadings
+  case tooManyUnits
+  case tooManyBoxes
+  /// The path is not a regular file, or it cannot be read.
+  case unreadableFile
+  /// `shouldStop` asked for it.
+  case stopped
+}
+
 public nonisolated final class TelemetryParser {
-  public static func parseTimeline(url: URL) throws -> TelemetryTimeline {
-    let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-    return try parseTimeline(data: data)
+  /// Reads the clip in small pieces, so its size does not matter for memory.
+  /// `shouldStop` is asked before each unit; the parse then throws `stopped`.
+  public static func parseTimeline(url: URL, shouldStop: () -> Bool = { false }) throws -> TelemetryTimeline {
+    try parseTimeline(bytes: ClipBytes(url: url), shouldStop: shouldStop)
   }
 
-  /// Parses an MP4 already in memory. `parseTimeline(url:)` is this plus the file read.
+  /// Parses an MP4 already in memory, with the same code as `parseTimeline(url:)`.
   public static func parseTimeline(data: Data) throws -> TelemetryTimeline {
-    let mp4 = DashcamMP4(data: data)
-    let frames = try mp4.parseSeiFrames()
-    return TelemetryTimeline(frames: frames)
+    try parseTimeline(bytes: ClipBytes(data: data), shouldStop: { false })
+  }
+
+  private static func parseTimeline(bytes: ClipBytes, shouldStop: () -> Bool) throws -> TelemetryTimeline {
+    TelemetryTimeline(frames: try DashcamMP4(bytes: bytes).parseSeiFrames(shouldStop: shouldStop))
+  }
+}
+
+/// Random access to one clip. Data in memory is used as it is. A file is read
+/// through one small window, because a mapped file can still end up in memory
+/// as a whole, and a mapped file on a drive that is pulled out ends the process.
+nonisolated final class ClipBytes {
+  /// A picture is skipped by its length, so mostly its first bytes are wanted.
+  private static let windowSize = 4096
+
+  let count: Int
+  private let descriptor: Int32?
+  private var window: Data
+  private var windowStart = 0
+
+  init(data: Data) {
+    count = data.count
+    descriptor = nil
+    window = data
+  }
+
+  init(url: URL) throws {
+    let file = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+      guard let path else { return -1 }
+      return open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    }
+    guard file >= 0 else { throw TelemetryParserError.unreadableFile }
+    var info = stat()
+    guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, let size = Int(exactly: info.st_size) else {
+      close(file)
+      throw TelemetryParserError.unreadableFile
+    }
+    count = size
+    descriptor = file
+    window = Data()
+  }
+
+  deinit {
+    if let descriptor { close(descriptor) }
+  }
+
+  /// A big-endian number of up to eight bytes.
+  func integer(at offset: Int, length: Int) throws -> UInt64 {
+    let start = try load(offset, length)
+    var value: UInt64 = 0
+    for index in start..<(start + length) { value = (value << 8) | UInt64(window[index]) }
+    return value
+  }
+
+  func copy(at offset: Int, length: Int) throws -> Data {
+    let start = try load(offset, length)
+    return window.subdata(in: start..<(start + length))
+  }
+
+  /// Makes sure the window holds the bytes and returns their place in it.
+  private func load(_ offset: Int, _ length: Int) throws -> Data.Index {
+    guard offset >= 0, length >= 0, offset <= count, length <= count - offset else {
+      throw SafeBinaryReaderError.outOfBounds(offset: offset, requested: length, count: count)
+    }
+    if offset < windowStart || offset + length > windowStart + window.count {
+      try fill(from: offset, atLeast: length)
+    }
+    return window.startIndex + (offset - windowStart)
+  }
+
+  private func fill(from offset: Int, atLeast length: Int) throws {
+    guard let descriptor else { throw TelemetryParserError.unreadableFile }
+    var next = Data(count: min(max(Self.windowSize, length), count - offset))
+    let wanted = next.count
+    var filled = 0
+    while filled < wanted {
+      let got = next.withUnsafeMutableBytes { buffer in
+        pread(descriptor, buffer.baseAddress! + filled, wanted - filled, off_t(offset + filled))
+      }
+      if got < 0, errno == EINTR { continue }
+      if got <= 0 { break }
+      filled += got
+    }
+    // The file can shrink or its drive can go away while it is read.
+    guard filled >= length else { throw TelemetryParserError.unreadableFile }
+    window = filled == wanted ? next : next.prefix(filled)
+    windowStart = offset
   }
 }
 
@@ -96,73 +250,42 @@ nonisolated enum SafeBinaryReaderError: Error, Equatable {
 }
 
 nonisolated struct SafeBinaryReader {
-  private let data: Data
+  private let bytes: ClipBytes
   private(set) var offset: Int
   let end: Int
 
-  init(data: Data, offset: Int = 0, end: Int? = nil) throws {
-    let resolvedEnd = end ?? data.count
-    guard offset >= 0, resolvedEnd >= offset, resolvedEnd <= data.count else {
-      throw SafeBinaryReaderError.outOfBounds(offset: offset, requested: 0, count: data.count)
+  init(bytes: ClipBytes, offset: Int = 0, end: Int? = nil) throws {
+    let resolvedEnd = end ?? bytes.count
+    guard offset >= 0, resolvedEnd >= offset, resolvedEnd <= bytes.count else {
+      throw SafeBinaryReaderError.outOfBounds(offset: offset, requested: 0, count: bytes.count)
     }
-    self.data = data
+    self.bytes = bytes
     self.offset = offset
     self.end = resolvedEnd
   }
 
-  var isAtEnd: Bool { offset >= end }
+  mutating func readUInt8() throws -> UInt8 { UInt8(try read(1)) }
+  mutating func readUInt16BE() throws -> UInt16 { UInt16(try read(2)) }
+  mutating func readUInt32BE() throws -> UInt32 { UInt32(try read(4)) }
+  mutating func readUInt64BE() throws -> UInt64 { try read(8) }
 
-  mutating func readUInt8() throws -> UInt8 {
-    try require(1)
-    let value = data[offset]
-    offset += 1
-    return value
-  }
-
-  mutating func readUInt16BE() throws -> UInt16 {
-    try require(2)
-    let value = (UInt16(data[offset]) << 8) | UInt16(data[offset + 1])
-    offset += 2
-    return value
-  }
-
-  mutating func readUInt32BE() throws -> UInt32 {
-    try require(4)
-    let value = (UInt32(data[offset]) << 24)
-      | (UInt32(data[offset + 1]) << 16)
-      | (UInt32(data[offset + 2]) << 8)
-      | UInt32(data[offset + 3])
-    offset += 4
-    return value
-  }
-
-  mutating func readUInt64BE() throws -> UInt64 {
-    try require(8)
-    var value: UInt64 = 0
-    for index in 0..<8 {
-      value = (value << 8) | UInt64(data[offset + index])
-    }
-    offset += 8
-    return value
-  }
-
-  mutating func skip(_ count: Int) throws {
-    guard count >= 0 else { throw SafeBinaryReaderError.invalidLength(count) }
+  mutating func readBytes(_ count: Int) throws -> Data {
     try require(count)
+    let value = try bytes.copy(at: offset, length: count)
     offset += count
+    return value
   }
 
-  func slice(start: Int, length: Int) throws -> Data.SubSequence {
-    guard length >= 0 else { throw SafeBinaryReaderError.invalidLength(length) }
-    guard start >= 0, start + length <= data.count, start + length >= start else {
-      throw SafeBinaryReaderError.outOfBounds(offset: start, requested: length, count: data.count)
-    }
-    return data[start..<(start + length)]
+  private mutating func read(_ count: Int) throws -> UInt64 {
+    try require(count)
+    let value = try bytes.integer(at: offset, length: count)
+    offset += count
+    return value
   }
 
   private func require(_ count: Int) throws {
-    guard count >= 0, offset + count <= end, offset + count >= offset else {
-      throw SafeBinaryReaderError.outOfBounds(offset: offset, requested: count, count: data.count)
+    guard count >= 0, count <= end - offset else {
+      throw SafeBinaryReaderError.outOfBounds(offset: offset, requested: count, count: bytes.count)
     }
   }
 }
@@ -179,9 +302,7 @@ nonisolated extension SafeBinaryReader {
     guard offset + 8 <= parentEnd else { return nil }
     let boxStart = offset
     let size32 = try readUInt32BE()
-    let typeBytesStart = offset
-    try skip(4)
-    let type = String(bytes: try slice(start: typeBytesStart, length: 4), encoding: .ascii) ?? "????"
+    let type = String(bytes: try readBytes(4), encoding: .ascii) ?? "????"
 
     let headerSize: Int
     let boxSize: UInt64
@@ -225,91 +346,127 @@ nonisolated private final class DashcamMP4 {
   private static let maxTelemetryUnitBytes = 64 * 1024
   /// A one-minute clip has about 2,200 readings. A file with this many is refused.
   private static let maxFrames = 200_000
-  private let data: Data
+  /// Bounds the time a file of nothing but tiny units or boxes can take.
+  private static let maxUnits = 1_000_000
+  private static let maxBoxes = 100_000
+  private static let nominalFrameMs = 1000 / TelemetryTimeline.nominalFramesPerSecond
 
-  init(data: Data) {
-    self.data = data
+  private struct Box {
+    let start: Int
+    let end: Int
   }
 
-  func parseSeiFrames() throws -> [TelemetryFrame] {
-    let mdat = try findMdat()
-    guard let config = try? getConfig() else {
-      return try parseUntimedSeiFrames(in: mdat)
+  private let bytes: ClipBytes
+
+  init(bytes: ClipBytes) {
+    self.bytes = bytes
+  }
+
+  func parseSeiFrames(shouldStop: () -> Bool) throws -> [TelemetryFrame] {
+    let mediaData = try findMediaData()
+    let video = findVideoTrack()
+    if case .unsupported = video { throw TelemetryParserError.unsupportedVideoFormat }
+    guard case .h264(let media, let samples, let entry) = video,
+          let durations = try? readDurations(media: media, samples: samples, entry: entry) else {
+      return try parseUntimedSeiFrames(in: mediaData, shouldStop: shouldStop)
     }
     var frames: [TelemetryFrame] = []
     frames.reserveCapacity(1024)
-
-    var cursor = mdat.offset
-    let end = mdat.offset + mdat.size
 
     var pendingSei: SeiMetadata? = nil
     var currentTime: Double = 0
     var frameIndex = 0
 
-    while cursor + 4 <= end {
-      let len = Int(try readUInt32BE(at: cursor))
-      cursor += 4
-      if len < 1 || cursor + len > end { break }
-
-      let type = try readUInt8(at: cursor) & 0x1F
-
+    try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
       if type == Self.telemetryUnitType {
-        pendingSei = decodeSei(at: cursor, length: len)
+        pendingSei = try decodeSei(at: offset, length: length)
       } else if type == 5 || type == 1 {
-        let duration = (frameIndex < config.durations.count) ? config.durations[frameIndex] : 33.333
         if let sei = pendingSei, currentTime.isFinite {
           try requireRoom(for: frames)
-          frames.append(TelemetryFrame(timestampMs: currentTime, sei: sei))
+          // A picture the table does not list has no time of its own in the file.
+          let isEstimated = frameIndex >= durations.count
+          frames.append(TelemetryFrame(timestampMs: currentTime, sei: sei, isTimeEstimated: isEstimated))
         }
-        currentTime += duration
+        currentTime += frameIndex < durations.count ? durations[frameIndex] : Self.nominalFrameMs
         frameIndex += 1
         pendingSei = nil
       }
-
-      cursor += len
     }
 
     return frames
   }
 
   private func requireRoom(for frames: [TelemetryFrame]) throws {
-    guard frames.count < Self.maxFrames else {
-      throw NSError(domain: "DashcamMP4", code: 3, userInfo: [NSLocalizedDescriptionKey: "Too many telemetry readings for one clip"])
-    }
+    guard frames.count < Self.maxFrames else { throw TelemetryParserError.tooManyReadings }
   }
 
-  private func parseUntimedSeiFrames(in mdat: (offset: Int, size: Int)) throws -> [TelemetryFrame] {
+  private func parseUntimedSeiFrames(in mediaData: [Box], shouldStop: () -> Bool) throws -> [TelemetryFrame] {
     var frames: [TelemetryFrame] = []
-    var cursor = mdat.offset
-    let end = mdat.offset + mdat.size
-
-    while cursor + 4 <= end {
-      guard let nalSize = try? readUInt32BE(at: cursor) else { break }
-      let len = Int(nalSize)
-      cursor += 4
-      if len < 2 || cursor + len > end { break }
-
-      guard let header = try? readUInt8(at: cursor) else { break }
-      if header & 0x1F == Self.telemetryUnitType, let sei = decodeSei(at: cursor, length: len) {
-        try requireRoom(for: frames)
-        let timestampMs = Double(frames.count) * 33.333
-        frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
-      }
-      cursor += len
+    try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
+      guard type == Self.telemetryUnitType, let sei = try decodeSei(at: offset, length: length) else { return }
+      try requireRoom(for: frames)
+      let timestampMs = Double(frames.count) * Self.nominalFrameMs
+      frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
     }
-
     return frames
   }
 
-  private func getConfig() throws -> MP4Config {
-    let moov = try findBox(start: 0, end: data.count, name: "moov")
-    let trak = try findBox(start: moov.start, end: moov.end, name: "trak")
-    let mdia = try findBox(start: trak.start, end: trak.end, name: "mdia")
-    let minf = try findBox(start: mdia.start, end: mdia.end, name: "minf")
-    let stbl = try findBox(start: minf.start, end: minf.end, name: "stbl")
-    let stsd = try findBox(start: stbl.start, end: stbl.end, name: "stsd")
-    let avc1 = try findBox(start: stsd.start + 8, end: stsd.end, name: "avc1")
-    let avcC = try findBox(start: avc1.start + 78, end: avc1.end, name: "avcC")
+  /// Calls `body` with the place, length and type of every unit. Only the header
+  /// is read here, so pictures cost nothing. A length that cannot be right ends
+  /// the walk: the pictures after it could no longer be counted.
+  private func forEachUnit(
+    in mediaData: [Box],
+    shouldStop: () -> Bool,
+    _ body: (_ offset: Int, _ length: Int, _ type: UInt8) throws -> Void
+  ) throws {
+    var count = 0
+    for box in mediaData {
+      var reader = try SafeBinaryReader(bytes: bytes, offset: box.start, end: box.end)
+      while reader.end - reader.offset >= 4 {
+        if shouldStop() { throw TelemetryParserError.stopped }
+        let length = Int(try reader.readUInt32BE())
+        let offset = reader.offset
+        guard length >= 1, length <= reader.end - offset else { return }
+        count += 1
+        guard count <= Self.maxUnits else { throw TelemetryParserError.tooManyUnits }
+        try body(offset, length, try reader.readUInt8() & 0x1F)
+        reader = try SafeBinaryReader(bytes: bytes, offset: offset + length, end: box.end)
+      }
+    }
+  }
+
+  private enum VideoTrack {
+    case h264(media: Box, samples: Box, entry: Box)
+    /// H.265, whose units are built differently.
+    case unsupported
+    case none
+  }
+
+  private func findVideoTrack() -> VideoTrack {
+    guard let movie = try? findBox(in: Box(start: 0, end: bytes.count), name: "moov"),
+          let tracks = try? findBoxes(in: movie, name: "trak") else { return .none }
+    var hasUnsupported = false
+    for track in tracks {
+      guard let media = try? findBox(in: track, name: "mdia"),
+            let information = try? findBox(in: media, name: "minf"),
+            let samples = try? findBox(in: information, name: "stbl"),
+            let descriptions = try? findBox(in: samples, name: "stsd"),
+            descriptions.end - descriptions.start >= 8 else { continue }
+      let entries = Box(start: descriptions.start + 8, end: descriptions.end)
+      if let entry = try? findBox(in: entries, name: "avc1") {
+        return .h264(media: media, samples: samples, entry: entry)
+      }
+      if ["hvc1", "hev1"].contains(where: { (try? findBox(in: entries, name: $0)) != nil }) {
+        hasUnsupported = true
+      }
+    }
+    return hasUnsupported ? .unsupported : .none
+  }
+
+  /// The duration of each picture in milliseconds. The list can be shorter than
+  /// the clip has pictures, and is empty in a file whose times are in fragments.
+  private func readDurations(media: Box, samples: Box, entry: Box) throws -> [Double] {
+    let avcC = try findBox(in: Box(start: entry.start + 78, end: entry.end), name: "avcC")
 
     let o = avcC.start
     _ = try readUInt8(at: o + 1) // profile
@@ -320,7 +477,7 @@ nonisolated private final class DashcamMP4 {
     p += 2 + spsLen + 1
     let _ = Int(try readUInt16BE(at: p))
 
-    let mdhd = try findBox(start: mdia.start, end: mdia.end, name: "mdhd")
+    let mdhd = try findBox(in: media, name: "mdhd")
     let mdhdVersion = try readUInt8(at: mdhd.start)
     let timescale: UInt32
     if mdhdVersion == 1 {
@@ -330,58 +487,66 @@ nonisolated private final class DashcamMP4 {
     }
 
     // Without a time scale the durations mean nothing, so the clip counts as one without timing.
-    guard timescale > 0 else {
-      throw NSError(domain: "DashcamMP4", code: 2, userInfo: [NSLocalizedDescriptionKey: "Media time scale is zero"])
-    }
+    guard timescale > 0 else { throw TelemetryParserError.missingTimeScale }
 
-    let stts = try findBox(start: stbl.start, end: stbl.end, name: "stts")
-    let entryCount = Int(try readUInt32BE(at: stts.start + 4))
+    let stts = try findBox(in: samples, name: "stts")
+    var table = try SafeBinaryReader(bytes: bytes, offset: stts.start, end: stts.end)
+    _ = try table.readUInt32BE() // version and flags
+    // The count is only a claim: entries stop where the table's own box stops.
+    let entryCount = min(Int(try table.readUInt32BE()), (table.end - table.offset) / 8)
     var durations: [Double] = []
-    durations.reserveCapacity(min(2048, Self.maxDurationSamples))
+    durations.reserveCapacity(2048)
 
-    var pos = stts.start + 8
     for _ in 0..<entryCount {
-      let count = Int(try readUInt32BE(at: pos))
-      let delta = Int(try readUInt32BE(at: pos + 4))
+      let count = Int(try table.readUInt32BE())
+      let delta = try table.readUInt32BE()
       let ms = (Double(delta) / Double(timescale)) * 1000.0
-      if count > 0 {
-        let allowed = min(count, Self.maxDurationSamples - durations.count)
-        for _ in 0..<max(0, allowed) {
-          durations.append(ms)
-        }
-        if durations.count >= Self.maxDurationSamples {
-          break
-        }
-      }
-      pos += 8
+      durations.append(contentsOf: repeatElement(ms, count: min(count, Self.maxDurationSamples - durations.count)))
+      if durations.count >= Self.maxDurationSamples { break }
     }
 
-    return MP4Config(durations: durations)
+    return durations
   }
 
-  private func findMdat() throws -> (offset: Int, size: Int) {
-    let mdat = try findBox(start: 0, end: data.count, name: "mdat")
-    return (offset: mdat.start, size: mdat.size)
+  /// Every media data box: a file recorded in fragments has one for each of them.
+  private func findMediaData() throws -> [Box] {
+    let boxes = try findBoxes(in: Box(start: 0, end: bytes.count), name: "mdat")
+    guard !boxes.isEmpty else { throw TelemetryParserError.boxNotFound("mdat") }
+    return boxes
   }
 
-  private func findBox(start: Int, end: Int, name: String) throws -> (start: Int, end: Int, size: Int) {
-    var reader = try SafeBinaryReader(data: data, offset: start, end: end)
-    while let header = try reader.readMP4BoxHeader(parentEnd: end) {
-      if header.type == name {
-        return (
-          start: header.contentStart,
-          end: header.contentEnd,
-          size: header.contentEnd - header.contentStart
-        )
-      }
-      reader = try SafeBinaryReader(data: data, offset: header.boxEnd, end: end)
+  private func findBox(in parent: Box, name: String) throws -> Box {
+    guard let box = try findBoxes(in: parent, name: name, limit: 1).first else {
+      throw TelemetryParserError.boxNotFound(name)
     }
-    throw NSError(domain: "DashcamMP4", code: 1, userInfo: [NSLocalizedDescriptionKey: "Box not found: \(name)"])
+    return box
   }
 
-  private func decodeSei(at start: Int, length: Int) -> SeiMetadata? {
+  /// Boxes after a damaged one cannot be found; those before it still count.
+  private func findBoxes(in parent: Box, name: String, limit: Int = .max) throws -> [Box] {
+    var found: [Box] = []
+    var walked = 0
+    var reader = try SafeBinaryReader(bytes: bytes, offset: parent.start, end: parent.end)
+    while found.count < limit {
+      let header: SafeMP4BoxHeader?
+      do {
+        header = try reader.readMP4BoxHeader(parentEnd: parent.end)
+      } catch {
+        if found.isEmpty { throw error }
+        break
+      }
+      guard let header else { break }
+      walked += 1
+      guard walked <= Self.maxBoxes else { throw TelemetryParserError.tooManyBoxes }
+      if header.type == name { found.append(Box(start: header.contentStart, end: header.contentEnd)) }
+      reader = try SafeBinaryReader(bytes: bytes, offset: header.boxEnd, end: parent.end)
+    }
+    return found
+  }
+
+  private func decodeSei(at start: Int, length: Int) throws -> SeiMetadata? {
     guard length <= Self.maxTelemetryUnitBytes else { return nil }
-    return decodeSei(nal: data.subdata(in: start..<(start + length)))
+    return decodeSei(nal: try bytes.copy(at: start, length: length))
   }
 
   private func decodeSei(nal: Data) -> SeiMetadata? {
@@ -411,24 +576,20 @@ nonisolated private final class DashcamMP4 {
   }
 
   private func readUInt8(at offset: Int) throws -> UInt8 {
-    var reader = try SafeBinaryReader(data: data, offset: offset, end: data.count)
+    var reader = try SafeBinaryReader(bytes: bytes, offset: offset)
     return try reader.readUInt8()
   }
 
   private func readUInt16BE(at offset: Int) throws -> UInt16 {
-    var reader = try SafeBinaryReader(data: data, offset: offset, end: data.count)
+    var reader = try SafeBinaryReader(bytes: bytes, offset: offset)
     return try reader.readUInt16BE()
   }
 
   private func readUInt32BE(at offset: Int) throws -> UInt32 {
-    var reader = try SafeBinaryReader(data: data, offset: offset, end: data.count)
+    var reader = try SafeBinaryReader(bytes: bytes, offset: offset)
     return try reader.readUInt32BE()
   }
 
-}
-
-nonisolated private struct MP4Config {
-  let durations: [Double]
 }
 
 // MARK: - Minimal protobuf decoder for SeiMetadata
@@ -443,38 +604,39 @@ nonisolated private enum ProtoSeiDecoder {
       let field = Int(key >> 3)
       let wire = Int(key & 0x7)
 
-      switch field {
-      case 1:
+      // A known field in an unexpected encoding is skipped like an unknown one.
+      switch (field, wire) {
+      case (1, 0):
         if let v = reader.readVarint() { msg.version = UInt32(truncatingIfNeeded: v) } else { return nil }
-      case 2:
-        if let v = reader.readVarint() { msg.gearState = Int(exactly: v).flatMap(SeiMetadata.Gear.init(rawValue:)) ?? .park } else { return nil }
-      case 3:
+      case (2, 0):
+        if let v = reader.readVarint() { msg.gearState = SeiMetadata.Gear(rawValue: v) } else { return nil }
+      case (3, 0):
         if let v = reader.readVarint() { msg.frameSeqNo = v } else { return nil }
-      case 4:
+      case (4, 5):
         if let v = reader.readFixed32() { msg.vehicleSpeedMps = Float(bitPattern: v) } else { return nil }
-      case 5:
+      case (5, 5):
         if let v = reader.readFixed32() { msg.acceleratorPedalPosition = Float(bitPattern: v) } else { return nil }
-      case 6:
+      case (6, 5):
         if let v = reader.readFixed32() { msg.steeringWheelAngle = Float(bitPattern: v) } else { return nil }
-      case 7:
+      case (7, 0):
         if let v = reader.readVarint() { msg.blinkerLeft = v != 0 } else { return nil }
-      case 8:
+      case (8, 0):
         if let v = reader.readVarint() { msg.blinkerRight = v != 0 } else { return nil }
-      case 9:
+      case (9, 0):
         if let v = reader.readVarint() { msg.brakeApplied = v != 0 } else { return nil }
-      case 10:
-        if let v = reader.readVarint() { msg.autopilotState = Int(exactly: v).flatMap(SeiMetadata.AutopilotState.init(rawValue:)) ?? .none } else { return nil }
-      case 11:
+      case (10, 0):
+        if let v = reader.readVarint() { msg.autopilotState = SeiMetadata.AutopilotState(rawValue: v) } else { return nil }
+      case (11, 1):
         if let v = reader.readFixed64() { msg.latitudeDeg = Double(bitPattern: v) } else { return nil }
-      case 12:
+      case (12, 1):
         if let v = reader.readFixed64() { msg.longitudeDeg = Double(bitPattern: v) } else { return nil }
-      case 13:
+      case (13, 1):
         if let v = reader.readFixed64() { msg.headingDeg = Double(bitPattern: v) } else { return nil }
-      case 14:
+      case (14, 1):
         if let v = reader.readFixed64() { msg.linearAccelX = Double(bitPattern: v) } else { return nil }
-      case 15:
+      case (15, 1):
         if let v = reader.readFixed64() { msg.linearAccelY = Double(bitPattern: v) } else { return nil }
-      case 16:
+      case (16, 1):
         if let v = reader.readFixed64() { msg.linearAccelZ = Double(bitPattern: v) } else { return nil }
       default:
         if !reader.skipField(wireType: wire) { return nil }
