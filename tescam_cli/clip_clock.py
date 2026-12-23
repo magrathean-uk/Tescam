@@ -37,7 +37,14 @@ class ClipClock:
             )
         except (OverflowError, ValueError, OSError):
             return wall, wall  # outside the years the system can convert
+        # Up to Python 3.11 the zone of this computer gives the two readings of a
+        # skipped time the wrong way round. Only a repeated time leads back to itself.
+        if before < after and self._shown(before) != wall:
+            return after, before
         return before, after
+
+    def _shown(self, instant: datetime) -> datetime:
+        return instant.replace(tzinfo=timezone.utc).astimezone(self.zone).replace(tzinfo=None, fold=0)
 
     def is_repeated(self, wall: datetime) -> bool:
         before, after = self.readings(wall)
@@ -56,7 +63,7 @@ class ClipClock:
         if self.fixed_offset is not None:
             return instant + self.fixed_offset
         try:
-            wall = instant.replace(tzinfo=timezone.utc).astimezone(self.zone).replace(tzinfo=None, fold=0)
+            wall = self._shown(instant)
         except (ValueError, OSError):
             return instant
         before, after = self.readings(wall)
