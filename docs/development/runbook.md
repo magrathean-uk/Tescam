@@ -114,6 +114,12 @@ Releases are built with Xcode 27.3. `script/release.sh` stops with any other ver
 
 The version of sentry-cocoa that the apps contain is recorded in `Tescam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. To raise it, choose File > Packages > Update to Latest Package Versions in Xcode, read the changes of the new version, and commit the file on its own.
 
+Before step 1 of an update, prepare the store pictures and the release notes:
+
+- **Screenshots.** Take new pictures for every family before the next store update. The sets in `marketing/screenshots/asc_out/en-GB/` show the interface before the source menu, the camera captions, the single-camera view and the export plan (see `mac/01-overview.png`). Capture them from generated road footage as described under [Debugging and acceptance](#debugging-and-acceptance).
+- **Mac icon.** The five Mac pictures still show an old icon that differs from the app's. `marketing/screenshots/asc-screens.json` already points at the icon that ships, so run `asc-screens --config marketing/screenshots/asc-screens.json`, check the Dock icon in each Mac picture, commit the images and upload them with the submission.
+- **Release notes and privacy.** Compare What's New and the privacy section of the store description with `Tescam/Resources/PrivacyInfo.xcprivacy` whenever the manifest has changed. The notes of 2027.1.0 said that data was unchanged although that version began to send usage counts and crash reports. The correcting sentences are under [Texts for the next version](current-asc-platform-version.md#texts-for-the-next-version) and go in with the next version.
+
 1. Merge the version, the build number and the `CHANGELOG.md` heading `## <version> (build <build>)` to `main`, and wait for both workflows to finish.
 2. `script/release.sh check` stops unless the tree is clean, the commit is on `main`, both workflows are green for exactly this commit, the changelog names the version, the package versions are tracked and the release Xcode is selected.
 3. `script/release.sh archive` repeats the check, then archives and exports both apps into `build/release/<version>-<build>/` with `script/ExportOptions.plist`. It uploads nothing.
