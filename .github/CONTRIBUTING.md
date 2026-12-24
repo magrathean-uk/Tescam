@@ -24,7 +24,8 @@ MAGRATHEAN UK LTD ("Magrathean") also distributes Tescam through the Apple App S
 terms are not compatible with the GPL. So that accepted contributions can ship in that build,
 by submitting a contribution you:
 
-1. license it under GPL-3.0-only, the licence of this repository;
+1. license it under GPL-3.0-only with the additional permission in LICENSE-EXCEPTION, the
+   licence of this repository;
 2. also grant Magrathean a perpetual, worldwide, non-exclusive, royalty-free and irrevocable
    licence to use, modify and distribute your contribution as part of Tescam under other
    terms, including those of app stores; and

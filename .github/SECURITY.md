@@ -32,6 +32,8 @@ MAGRATHEAN UK LTD will not pursue a good-faith researcher for security disclosur
 - Report promptly and permit reasonable time for remediation;
 - Do not condition non-disclosure on financial compensation.
 
+We recognise good-faith security research only against your own installation of Tescam. Testing anyone else's system, account or data, or a third-party service, is not authorised by this policy and is not covered by it.
+
 ## Excluded Conduct
 
 No safe harbour covers phishing, credential stuffing, accessing private production infrastructure, large-scale scanning, denial of service, or unlawful conduct.
