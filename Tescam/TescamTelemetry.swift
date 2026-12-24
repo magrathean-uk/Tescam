@@ -34,20 +34,26 @@ enum TescamTelemetry {
     /// The error type of an export that did not finish.
     static let exportFailed = "export_failed"
 
+    /// What became of the evidence files of an export.
+    enum EvidenceResult: String, CaseIterable {
+        case off, ok, cancelled, failed
+    }
+
     /// One export's settings and result. Never footage, places, times or car details; demo exports do not count.
     @MainActor
-    static func recordExport(_ request: ExportRequest, ok: Bool) {
-        Telemetry.event("export", exportData(request, ok: ok))
+    static func recordExport(_ request: ExportRequest, ok: Bool, evidence: EvidenceResult) {
+        Telemetry.event("export", exportData(request, ok: ok, evidence: evidence))
         if !ok { Telemetry.count(.error, exportFailed) }
     }
 
     /// The values of an `export` event. Each is one short token without a space or a dot: the package drops any other
-    /// without a word.
-    static func exportData(_ request: ExportRequest, ok: Bool) -> [String: UsageValue] {
+    /// without a word. `evidence` counts only when the request asked for evidence files; otherwise they are off.
+    static func exportData(_ request: ExportRequest, ok: Bool, evidence: EvidenceResult) -> [String: UsageValue] {
         var data: [String: UsageValue] = [
             "cameras": .string(String(cameraCount(in: request))),
             "overlay": .bool(request.overlayOptions.telemetryHUD),
             "result": ok ? "ok" : "failed",
+            "evidence": .string((request.evidenceFiles ? evidence : .off).rawValue),
         ]
         switch request.preset {
         case .maxQualityH264: data["codec"] = "h264"

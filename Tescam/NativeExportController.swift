@@ -1228,7 +1228,8 @@ final class NativeExportController: ObservableObject {
       } catch {
         self.runOnMain {
           if case ExportError.cancelled = error {} else {
-            TescamTelemetry.recordExport(request, ok: false)
+            // Evidence files come after the movie, so none were written.
+            TescamTelemetry.recordExport(request, ok: false, evidence: .failed)
           }
           self.finishFailure(request: request, error: error)
         }
@@ -1874,7 +1875,7 @@ final class NativeExportController: ObservableObject {
       let incomplete = telemetryProblems.map(\.url.lastPathComponent)
       runOnMain {
         self.finishCompleted(
-          request: request, outputURL: plan.outputURL, renderDuration: renderDuration, missingFootage: missingFootage,
+          request: request, outputURL: plan.outputURL, renderDuration: renderDuration, evidence: .off, missingFootage: missingFootage,
           incompleteTelemetry: incomplete
         )
       }
@@ -1934,6 +1935,7 @@ final class NativeExportController: ObservableObject {
           request: request,
           outputURL: plan.outputURL,
           renderDuration: renderDuration,
+          evidence: .ok,
           evidenceFiles: urls,
           missingFootage: missingFootage,
           incompleteTelemetry: incomplete
@@ -1954,6 +1956,7 @@ final class NativeExportController: ObservableObject {
           request: request,
           outputURL: plan.outputURL,
           renderDuration: renderDuration,
+          evidence: cancelled ? .cancelled : .failed,
           evidenceError: message,
           missingFootage: missingFootage,
           incompleteTelemetry: incomplete
@@ -1966,12 +1969,13 @@ final class NativeExportController: ObservableObject {
     request: ExportRequest,
     outputURL: URL,
     renderDuration: Double,
+    evidence: TescamTelemetry.EvidenceResult,
     evidenceFiles: [URL] = [],
     evidenceError: String? = nil,
     missingFootage: [String] = [],
     incompleteTelemetry: [String] = []
   ) {
-    TescamTelemetry.recordExport(request, ok: true)
+    TescamTelemetry.recordExport(request, ok: true, evidence: evidence)
     // Before the session settles: quitting may follow at once.
     appendLog("\nDone: \(outputURL.lastPathComponent)\n")
     appendStructuredLogEvent("export_completed", fields: ["output": outputURL.lastPathComponent])
@@ -2079,7 +2083,7 @@ final class NativeExportController: ObservableObject {
     incompleteTelemetry: [String],
     failure: String?
   ) {
-    if failure != nil { TescamTelemetry.recordExport(request, ok: false) }
+    if failure != nil { TescamTelemetry.recordExport(request, ok: false, evidence: .failed) }
     appendLog("\(failure.map { "Export failed: \($0)" } ?? "Export cancelled") — partial saved: \(outputURL.lastPathComponent)\n")
     appendStructuredLogEvent(
       failure == nil ? "export_cancelled" : "export_failed",

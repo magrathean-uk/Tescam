@@ -7,7 +7,8 @@ import Testing
 @MainActor
 struct UsageEventTests {
   private func request(
-    recorded: [Camera], enabled: Set<Camera>, preset: ExportPreset = .maxQualityHEVC, seconds: Double = 60
+    recorded: [Camera], enabled: Set<Camera>, preset: ExportPreset = .maxQualityHEVC, seconds: Double = 60,
+    evidenceFiles: Bool = false
   ) -> ExportRequest {
     let start = Date(timeIntervalSince1970: 0)
     let set = ClipSet(
@@ -18,7 +19,7 @@ struct UsageEventTests {
     return ExportRequest(
       sets: [set], outputURL: URL(fileURLWithPath: "/tmp/usage.mp4"), preset: preset,
       enabledCameras: enabled, trimStartSeconds: 0, trimEndSeconds: seconds, trimStartDate: start,
-      trimEndDate: start.addingTimeInterval(seconds), selectedRangeText: "sample", partialClipCount: 0
+      trimEndDate: start.addingTimeInterval(seconds), selectedRangeText: "sample", partialClipCount: 0, evidenceFiles: evidenceFiles
     )
   }
 
@@ -29,6 +30,13 @@ struct UsageEventTests {
     #expect(TescamTelemetry.cameraCount(in: request(recorded: [.front], enabled: Set(Camera.allCases))) == 1)
   }
 
+  @Test func anExportWithoutEvidenceFilesSaysOffHoweverItEnded() {
+    for evidence in TescamTelemetry.EvidenceResult.allCases {
+      let data = TescamTelemetry.exportData(request(recorded: [.front], enabled: [.front]), ok: false, evidence: evidence)
+      #expect(data["evidence"].map(Self.text) == "off")
+    }
+  }
+
   /// The usage package drops a value it does not accept without a word, so every value goes through the package here.
   @Test func everyValueOfAnExportReachesTheServer() async throws {
     var events: [[String: UsageValue]] = []
@@ -36,15 +44,24 @@ struct UsageEventTests {
       for seconds in [30.0, 60, 300, 900] {
         for ok in [true, false] {
           events.append(
-            TescamTelemetry.exportData(request(recorded: [.front], enabled: [.front], preset: preset, seconds: seconds), ok: ok))
+            TescamTelemetry.exportData(request(recorded: [.front], enabled: [.front], preset: preset, seconds: seconds), ok: ok, evidence: .off))
         }
       }
     }
     for count in 0...Camera.allCases.count {
       let cameras = Array(Camera.allCases.prefix(count))
-      events.append(TescamTelemetry.exportData(request(recorded: cameras, enabled: Set(cameras)), ok: true))
+      events.append(TescamTelemetry.exportData(request(recorded: cameras, enabled: Set(cameras)), ok: true, evidence: .off))
+    }
+    for evidence in TescamTelemetry.EvidenceResult.allCases {
+      for ok in [true, false] {
+        events.append(
+          TescamTelemetry.exportData(
+            request(recorded: [.front], enabled: [.front], evidenceFiles: true), ok: ok, evidence: evidence))
+      }
     }
     #expect(Set(events.compactMap { $0["clip"].map(Self.text) }) == ["<1m", "1-5m", "5-15m", ">15m"])
+    #expect(Set(events.compactMap { $0["evidence"].map(Self.text) }) == ["off", "ok", "cancelled", "failed"])
+    #expect(events.allSatisfy { $0["evidence"] != nil })
 
     let recorded = events
     let sent = try await sentPayloads { reporter, day in

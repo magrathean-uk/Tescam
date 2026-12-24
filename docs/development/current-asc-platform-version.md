@@ -110,6 +110,61 @@ Keywords on both platforms:
 dash cam,car camera,driving recorder,export,evidence,hevc,h264,timeline,multi camera,trim,clips
 ```
 
+## Texts for the next version
+
+These texts are approved and not published yet. Remove this section once they are.
+
+### Store description, both platforms
+
+Under REVIEW EVERY ANGLE:
+
+```text
+• Open a saved event from a searchable list with its time, place and reason, when the car recorded them.
+• Play from quarter speed to 4×, or expand a single camera.
+```
+
+After WHAT IT READS:
+
+```text
+• No recordings to hand? Look around with the built-in Demo.
+```
+
+### What's New, and the privacy section of the description
+
+iPhone and iPad, in both places:
+
+```text
+Since version 2027.1.0 Tescam sends anonymous usage counts and crash reports to Magrathean's own servers. They never contain footage, file names, places or recording times.
+```
+
+Mac versions up to 2027.1.1 had no network access and sent nothing, so the Mac wording differs. What's New:
+
+```text
+From this version Tescam sends anonymous usage counts and crash reports to Magrathean's own servers. They never contain footage, file names, places or recording times.
+```
+
+Privacy section of the Mac description:
+
+```text
+Tescam sends anonymous usage counts and crash reports to Magrathean's own servers. They never contain footage, file names, places or recording times.
+```
+
+### Privacy notice
+
+The notice is published on the website, not from this repository. Publish both additions before the version is released.
+
+In the list of usage data:
+
+```text
+whether evidence files were off, written, cancelled or failed
+```
+
+In the section on stored data:
+
+```text
+Tescam keeps the log of the last export on your device. It holds file names, cameras and recording times, and is replaced by the next export. While an export runs, Tescam also keeps a note of its folder, so that it can clean up after a crash. A cache of clip lengths and picture sizes holds no names, places or times. On iPhone and iPad the app remembers the range, position, cameras and codec of the last session until you choose another folder. Exported videos carry the time of recording as their creation date.
+```
+
 ## Screenshots
 
 From 2027.1.0 the sets come from the iOS 27 design and are built with the shared `asc-screens`

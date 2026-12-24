@@ -6,14 +6,14 @@ your responsibility for the recordings you process with Tescam.
 ## Licence and App Store distribution
 
 The source in this repository is licensed under the GNU General Public License, version 3
-only ([LICENSE](../../LICENSE)). MAGRATHEAN UK LTD ("Magrathean") owns the copyright and also
-distributes a built Tescam app through the Apple App Store, where Apple's Licensed
-Application End User Licence Agreement governs that copy. The two are separate grants from
+only ([LICENSE](../../LICENSE)). MAGRATHEAN UK LTD ("Magrathean") owns the copyright, except in
+contributions, whose authors keep theirs, and also distributes a built Tescam app through the
+Apple App Store, where Apple's Licensed Application End User Licence Agreement governs that copy. The two are separate grants from
 the copyright owner: the App Store terms do not reduce your rights under the GPL to the
 source here, and the GPL does not change Apple's terms for the App Store copy.
 
-The App Store build contains only Magrathean's code and Apple frameworks; it does not include
-FFmpeg. Contributions are accepted on the terms in [CONTRIBUTING](../../.github/CONTRIBUTING.md),
+The App Store build contains Magrathean's code, Apple frameworks and the sentry-cocoa
+crash-report library ([third-party notices](third-party-notices.md)); it does not include FFmpeg. Contributions are accepted on the terms in [CONTRIBUTING](../../.github/CONTRIBUTING.md),
 which let Magrathean ship them in that build.
 
 ## Your recordings

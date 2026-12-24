@@ -25,6 +25,7 @@ SHIPPING_ROOT = REPO_ROOT / "tescam_cli"
 SWIFT_SHIPPING_ROOT = REPO_ROOT / "Tescam"
 XCODE_PROJECT_FILE = REPO_ROOT / "Tescam.xcodeproj" / "project.pbxproj"
 IPAD_INFO_PLIST = SWIFT_SHIPPING_ROOT / "Tescam_iPad_Info.plist"
+MAC_ENTITLEMENTS = SWIFT_SHIPPING_ROOT / "Tescam.entitlements"
 
 
 def _shipping_python_files() -> Iterable[Path]:
@@ -172,6 +173,20 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
             source = (SWIFT_SHIPPING_ROOT / name).read_text(encoding="utf-8")
             self.assertIn("TescamTelemetry.start()", source)
             self.assertRegex(source, foreground + r"TescamTelemetry\.sceneBecameActive\(\)")
+
+    def test_mac_app_may_send_its_reports_and_nothing_wider(self):
+        # Justification: the Mac app runs in the sandbox. Without the network
+        # client permission its usage counts and crash reports never leave it,
+        # and nothing says so. Any other permission needs a decision first.
+        text = XCODE_PROJECT_FILE.read_text(encoding="utf-8")
+        self.assertEqual(text.count("CODE_SIGN_ENTITLEMENTS = Tescam/Tescam.entitlements;"), 2)
+        with MAC_ENTITLEMENTS.open("rb") as fh:
+            entitlements = plistlib.load(fh)
+        self.assertEqual(entitlements, {
+            "com.apple.security.app-sandbox": True,
+            "com.apple.security.files.user-selected.read-write": True,
+            "com.apple.security.network.client": True,
+        })
 
     def test_ios_target_supports_portrait_and_landscape(self):
         # Justification: the iOS app is a proper portrait-first phone/pad app with
