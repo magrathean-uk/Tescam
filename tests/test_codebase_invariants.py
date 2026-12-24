@@ -159,6 +159,20 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
             f"app source must use the MagratheanTelemetry package, not the crash library:\n{_format_hits(hits)}",
         )
 
+    def test_both_apps_count_coming_to_the_foreground(self):
+        # Justification: starting the telemetry does not count the app as
+        # opened, because the system also launches apps in the background. Only
+        # sceneBecameActive() does, so an entry point that never calls it would
+        # drop out of the usage counts without an error. Development builds
+        # leave the telemetry out, so the native tests cannot see it.
+        for name, foreground in (
+            ("Main.swift", r"func applicationDidBecomeActive\(_ notification: Notification\) \{\s*"),
+            ("IPadMain.swift", r"\.onChange\(of: scenePhase\) \{ _, phase in\s*if phase == \.active \{\s*"),
+        ):
+            source = (SWIFT_SHIPPING_ROOT / name).read_text(encoding="utf-8")
+            self.assertIn("TescamTelemetry.start()", source)
+            self.assertRegex(source, foreground + r"TescamTelemetry\.sceneBecameActive\(\)")
+
     def test_ios_target_supports_portrait_and_landscape(self):
         # Justification: the iOS app is a proper portrait-first phone/pad app with
         # a dedicated vertical workspace (IOSPhoneWorkspace) plus a landscape review

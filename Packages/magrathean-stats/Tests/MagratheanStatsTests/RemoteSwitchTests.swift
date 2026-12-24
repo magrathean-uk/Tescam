@@ -16,18 +16,24 @@ struct RemoteSwitchTests {
     private func json(_ text: String) -> Data { Data(text.utf8) }
 
     @Test func globalAndAppEntriesCombine() {
-        let doc = json(#"{"schema":1,"crash":true,"usage":true,"apps":{"nodex":{"usage":false}}}"#)
+        let doc = json(#"{"schema":1,"crash":true,"usage":true,"apps":{"nodex":{"crash":true,"usage":false},"tescam":{"crash":true,"usage":true}}}"#)
         #expect(RemoteSwitch.parse(doc, app: "nodex") == RemoteSwitchState(crash: true, usage: false))
-        #expect(RemoteSwitch.parse(doc, app: "termex") == RemoteSwitchState(crash: true, usage: true))
+        #expect(RemoteSwitch.parse(doc, app: "tescam") == RemoteSwitchState(crash: true, usage: true))
+        // An app without an entry is closed.
+        #expect(RemoteSwitch.parse(doc, app: "termex") == .closed)
     }
 
     @Test func globalOffWinsOverAppOn() {
-        let doc = json(#"{"schema":1,"crash":false,"usage":true,"apps":{"nodex":{"crash":true}}}"#)
+        let doc = json(#"{"schema":1,"crash":false,"usage":true,"apps":{"nodex":{"crash":true,"usage":true}}}"#)
         #expect(RemoteSwitch.parse(doc, app: "nodex") == RemoteSwitchState(crash: false, usage: true))
     }
 
-    @Test func missingKeysCountAsOn() {
-        #expect(RemoteSwitch.parse(json(#"{"schema":1}"#), app: "unsaid") == RemoteSwitchState(crash: true, usage: true))
+    @Test func missingKeysCountAsOff() {
+        #expect(RemoteSwitch.parse(json(#"{"schema":1}"#), app: "unsaid") == .closed)
+        let noGlobal = json(#"{"schema":1,"usage":true,"apps":{"unsaid":{"crash":true,"usage":true}}}"#)
+        #expect(RemoteSwitch.parse(noGlobal, app: "unsaid") == RemoteSwitchState(crash: false, usage: true))
+        let noOwn = json(#"{"schema":1,"crash":true,"usage":true,"apps":{"unsaid":{"crash":true}}}"#)
+        #expect(RemoteSwitch.parse(noOwn, app: "unsaid") == RemoteSwitchState(crash: true, usage: false))
     }
 
     @Test func malformedDocumentsDoNotParse() {
@@ -49,7 +55,7 @@ struct RemoteSwitchTests {
     @Test func refreshCachesTheAnswer() async {
         let store = defaults()
         let remote = RemoteSwitch(app: "nodex", defaults: store) { _ in
-            (Data(#"{"schema":1,"crash":true,"usage":false}"#.utf8),
+            (Data(#"{"schema":1,"crash":true,"usage":false,"apps":{"nodex":{"crash":true,"usage":true}}}"#.utf8),
              HTTPURLResponse(url: RemoteSwitch.defaultURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -64,6 +70,8 @@ struct RemoteSwitchTests {
         struct Offline: Error {}
         let remote = RemoteSwitch(app: "nodex", defaults: defaults()) { _ in throw Offline() }
         #expect(await remote.refresh() == .closed)
+        // Closed, but not by the server: nothing may be deleted.
+        #expect(remote.cachedState() == nil)
     }
 
     @Test func serverErrorFailsClosedWithoutCache() async {
@@ -77,23 +85,54 @@ struct RemoteSwitchTests {
         let store = defaults()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let online = RemoteSwitch(app: "nodex", defaults: store) { _ in
-            (Data(#"{"schema":1}"#.utf8),
+            (Data(Self.open.utf8),
              HTTPURLResponse(url: RemoteSwitch.defaultURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         await online.refresh(now: now)
         struct Offline: Error {}
         let offline = RemoteSwitch(app: "nodex", defaults: store) { _ in throw Offline() }
-        #expect(await offline.refresh(now: now.addingTimeInterval(60)) == RemoteSwitchState(crash: true, usage: true))
-        #expect(await offline.refresh(now: now.addingTimeInterval(30 * 3600)) == .closed)
+        #expect(await offline.refresh(now: now.addingTimeInterval(2 * 3600)) == RemoteSwitchState(crash: true, usage: true))
+        let late = now.addingTimeInterval(30 * 3600)
+        #expect(await offline.refresh(now: late) == .closed)
+        #expect(offline.cachedState(now: late) == nil)
+        #expect(offline.lastKnownState() == RemoteSwitchState(crash: true, usage: true))
     }
 
-    @Test func aBrokenDocumentClosesAndIsCached() async {
+    @Test func aBrokenDocumentClosesButIsNoAnswer() async {
         let store = defaults()
-        let remote = RemoteSwitch(app: "nodex", defaults: store) { _ in
-            (Data("<html>".utf8),
-             HTTPURLResponse(url: RemoteSwitch.defaultURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let valid = RemoteSwitch(app: "nodex", defaults: store) { _ in (Data(Self.open.utf8), Self.ok) }
+        await valid.refresh(now: now)
+        let broken = RemoteSwitch(app: "nodex", defaults: store) { _ in (Data("<html>".utf8), Self.ok) }
+        let later = now.addingTimeInterval(2 * 3600)
+        #expect(await broken.refresh(now: later) == .closed)
+        #expect(broken.cachedState(now: later) == nil)
+        #expect(broken.lastKnownState() == RemoteSwitchState(crash: true, usage: true))
+    }
+
+    @Test func requestTellsNothingAboutTheDeviceAndIsMadeOnceAnHour() async {
+        let requests = Requests()
+        let remote = RemoteSwitch(app: "nodex", userAgent: "Nodex/2027.1.0", defaults: defaults()) { request in
+            requests.add(request)
+            return (Data(Self.open.utf8), Self.ok)
         }
-        #expect(await remote.refresh() == .closed)
-        #expect(remote.cachedState() == .closed)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        await remote.refresh(now: now)
+        #expect(requests.all.first?.value(forHTTPHeaderField: "User-Agent") == "Nodex/2027.1.0")
+        #expect(requests.all.first?.value(forHTTPHeaderField: "Accept-Language") == "*")
+        #expect(await remote.refresh(now: now.addingTimeInterval(59 * 60)) == RemoteSwitchState(crash: true, usage: true))
+        #expect(requests.all.count == 1)
+        await remote.refresh(now: now.addingTimeInterval(61 * 60))
+        #expect(requests.all.count == 2)
+    }
+
+    private static let open = #"{"schema":1,"crash":true,"usage":true,"apps":{"nodex":{"crash":true,"usage":true}}}"#
+    private static let ok = HTTPURLResponse(url: RemoteSwitch.defaultURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+
+    private final class Requests: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [URLRequest] = []
+        func add(_ request: URLRequest) { lock.withLock { stored.append(request) } }
+        var all: [URLRequest] { lock.withLock { stored } }
     }
 }

@@ -1,2 +1,2 @@
-Vendored copy of magrathean-telemetry 0.5.0 (current) (commit 3c0d5e2ab78a) from the infra repository, mac/dev/apple-telemetry/magrathean-telemetry,
+Vendored copy of magrathean-telemetry 0.8.0 (current) (commit 0539b38dfede) from the infra repository, mac/dev/apple-telemetry/magrathean-telemetry,
 made by sync-into-app.sh. MIT licensed: see LICENSE. Change the source there and sync again; do not edit here.

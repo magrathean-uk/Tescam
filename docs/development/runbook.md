@@ -98,7 +98,7 @@ For playback, layout or export changes, verify the affected step with representa
 
 The Python workflow runs the full unittest suite on Linux with Python 3.10, 3.12 and 3.15 after installing FFmpeg and the package. On macOS and Windows it runs only the quick modules for publishing a movie, scanning and the shared rules, without FFmpeg, and starts the launcher once with `--help`. Rendering on those two systems is not tested.
 
-The native workflow runs `TescamTests` on `macos-26` with signing disabled, tests the telemetry parser package, and builds the iPhone and iPad app in Release. It names its Xcode version in `DEVELOPER_DIR`. When the unit tests fail, the run keeps their result bundle for 14 days as `TescamTests-xcresult`. It does not run the UI tests. Those cover the Mac app only; no automated test runs the iPhone and iPad app.
+The native workflow runs `TescamTests` on `xcode-27` with signing disabled, tests the telemetry parser package, and builds the iPhone and iPad app in Release. It names its Xcode version in `DEVELOPER_DIR`. When the unit tests fail, the run keeps their result bundle for 14 days as `TescamTests-xcresult`. It does not run the UI tests. Those cover the Mac app only; no automated test runs the iPhone and iPad app.
 
 Dependabot proposes updates for the workflow actions and the Python build tools once a month. It does not cover the Swift packages, see [Releases](#releases).
 
@@ -110,7 +110,7 @@ Keep release records in [docs/development/](.). Compare the Xcode project's vers
 
 Signing, uploads, publication and production access require their existing authority. Keep platform bundle identifiers, screenshots and App Store Connect operations separate. Do not replace owner holds with historical instructions.
 
-Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs still use Xcode 26.6, so run `script/test_native.sh` and `script/test_native.sh TescamUITests` once with the release Xcode for each version and note the results in the release record. No hosted run covers the UI tests. Move `DEVELOPER_DIR` in the native workflow to the release Xcode once the hosted image has it.
+Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs still use Xcode 27.2, so run `script/test_native.sh` and `script/test_native.sh TescamUITests` once with the release Xcode for each version and note the results in the release record. No hosted run covers the UI tests. Move `DEVELOPER_DIR` in the native workflow to the release Xcode once the hosted image has it.
 
 The version of sentry-cocoa that the apps contain is recorded in `Tescam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. To raise it, choose File > Packages > Update to Latest Package Versions in Xcode, read the changes of the new version, and commit the file on its own.
 

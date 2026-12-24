@@ -1,6 +1,7 @@
 import Foundation
 
-/// Anonymous usage events on their own: call `UsageTelemetry.start` once at launch.
+/// Anonymous usage events on their own: call `UsageTelemetry.start` once at launch and `sceneBecameActive()` each time
+/// the app comes to the foreground.
 ///
 /// Always on and anonymous: there is no setting in the app. The only gate before anything leaves the device is the
 /// remote kill switch (`RemoteSwitch`), which fails closed.
@@ -31,10 +32,13 @@ public final class UsageTelemetry {
     public private(set) var state: RemoteSwitchState
     private var switchHandlers: [@MainActor (RemoteSwitchState) -> Void] = []
     private var isSending = false
+    /// The read of the switch under way, shared by everyone who asks for one meanwhile.
+    private var reading: Task<RemoteSwitchState, Never>?
 
     private init(configuration: Configuration) {
         self.configuration = configuration
-        self.remoteSwitch = RemoteSwitch(app: configuration.app, url: configuration.remoteSwitchURL)
+        self.remoteSwitch = RemoteSwitch(app: configuration.app, url: configuration.remoteSwitchURL,
+                                         userAgent: configuration.usage?.userAgent)
         self.usage = configuration.usage.map { UsageReporter(configuration: $0) }
         self.state = remoteSwitch.cachedState() ?? .closed
     }
@@ -59,13 +63,26 @@ public final class UsageTelemetry {
         switchHandlers.append(handler)
     }
 
-    /// Reads the kill switch again and applies it.
+    /// Reads the kill switch again, unless its answer is younger than an hour, and applies it. When the server says
+    /// that usage is off, events not yet sent are deleted; when it cannot be read, they only wait.
     public func refresh() async {
-        state = await remoteSwitch.refresh()
+        let task = startReading()
+        state = await task.value
+        if reading == task { reading = nil }
+        if remoteSwitch.cachedState()?.usage == false { usage?.deleteQueue() }
         switchHandlers.forEach { $0(state) }
     }
 
-    /// Call when the app comes to the foreground: records `active` for the day and sends a due batch.
+    /// The read runs off the main actor, so its answer is stored even when the app is busy launching.
+    private func startReading() -> Task<RemoteSwitchState, Never> {
+        if let reading { return reading }
+        let task = Task.detached { [remoteSwitch] in await remoteSwitch.refresh() }
+        reading = task
+        return task
+    }
+
+    /// Call each time the app comes to the foreground, the first time after launch included: records `active` for the
+    /// day and sends a due batch. Nothing else does, because the system also launches apps in the background.
     public func sceneBecameActive() {
         usage?.recordActive()
         Task {
@@ -76,7 +93,8 @@ public final class UsageTelemetry {
 
     private func begin() {
         usage?.recordFirstLaunch()
-        sceneBecameActive()
+        _ = startReading()
+        Task { await refresh() }
     }
 
     private func sendUsage() async {
@@ -110,10 +128,5 @@ public final class UsageTelemetry {
     /// One occurrence of an app event from the catalogue.
     public static func event(_ name: String, _ data: [String: UsageValue] = [:]) {
         recorder?.event(name, data)
-    }
-
-    /// Unsaid: one round's topic picks, skips and answers as noised vectors over the whole catalogue.
-    public static func roundReport(catalogueVersion: String, topics: [Bool], skips: [Bool], answers: [Int]) {
-        recorder?.roundReport(catalogueVersion: catalogueVersion, topics: topics, skips: skips, answers: answers)
     }
 }
