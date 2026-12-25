@@ -101,6 +101,31 @@ struct RestorationBanner: View {
   }
 }
 
+/// Says that the timeline lacks recordings the car encrypted, and what can be done.
+struct EncryptedClipsBanner: View {
+  @ObservedObject var state: AppState
+  let count: Int
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: TescamTheme.Spacing.s) {
+      Label(EncryptedClipsText.noticeTitle(count: count), systemImage: "lock")
+        .font(.subheadline.weight(.semibold))
+      Text(EncryptedClipsText.waysOut(count: count))
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      Button("Dismiss") { state.dismissEncryptedClipNotice() }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+    .padding(TescamTheme.Spacing.m)
+    .frame(maxWidth: 520, alignment: .leading)
+    .background(.regularMaterial, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
+    .padding(TescamTheme.Spacing.s)
+    .accessibilityIdentifier("encrypted-clips-banner")
+  }
+}
+
 /// Shown over the window only while something is being dragged onto it.
 struct DropTargetOverlay: View {
   var body: some View {
@@ -168,8 +193,8 @@ struct OriginalClipsControl: View {
   }
 }
 
-/// Notices for a loaded workspace: the report of what did not open and a
-/// replacement scan in progress. Empty (zero height) when there is neither. Over
+/// Notices for a loaded workspace: the report of what did not open, encrypted clips
+/// and a replacement scan in progress. Empty (zero height) when there is none. Over
 /// the window on the Mac, first in the controls on iPhone and iPad.
 struct LoadedSourceNotices: View {
   @ObservedObject var state: AppState
@@ -178,6 +203,9 @@ struct LoadedSourceNotices: View {
     VStack(spacing: 0) {
       if !state.clipSets.isEmpty, let report = state.restorationReport {
         RestorationBanner(state: state, report: report)
+      }
+      if !state.clipSets.isEmpty, let count = state.encryptedClipNotice {
+        EncryptedClipsBanner(state: state, count: count)
       }
       if state.isIndexing, !state.clipSets.isEmpty {
         ScanProgressBanner(state: state, scan: state.scanStatus)

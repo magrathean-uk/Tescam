@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .clip_clock import WALL_CLOCK, ClipClock
 
@@ -191,6 +191,11 @@ class ScanResult:
     rejected_name_count: int = 0  # dated videos with an impossible date or an unknown camera
     repeated_time_count: int = 0  # clip sets from an hour that the clock showed twice
     skipped_time_count: int = 0  # clip sets named with a time that the clock skipped
+    encrypted_files: Tuple[Path, ...] = ()  # left out because the car encrypted them
+
+    @property
+    def encrypted_clip_count(self) -> int:
+        return len(self.encrypted_files)
 
     @property
     def has_conflicts(self) -> bool:

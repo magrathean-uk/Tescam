@@ -42,6 +42,9 @@ For the app, install it from the App Store, or open `Tescam.xcodeproj` in Xcode 
 
 - Adaptive review workspace on macOS and a touch interface on iPhone and iPad.
 - Tesla legacy four-camera and HW4 six-camera layouts; missing cameras show as black placeholders.
+- Encrypted recordings (the `EncryptedClips` folder of newer cars) cannot be opened. The app and the CLI say how many there are and
+  what to do: decrypt them at [dashcam.tesla.com](https://dashcam.tesla.com), or switch off Controls > Safety > Encrypt Dashcam
+  Recordings in the car for future recordings. Whether the clips that site returns open here has not been tested yet.
 - Timeline playback, trim range selection, duplicate resolution and codec selection.
 - Native export with an optional overlay of timestamp, speed, Autopilot, pedal, steering, heading and position when telemetry is present.
 - Copies of the original clips of a range, each checked against its SHA-256 hash, and full-size pictures of a single camera.

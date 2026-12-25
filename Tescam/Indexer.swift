@@ -4,6 +4,9 @@ import CoreGraphics
 
 enum ClipIndexError: Error {
   case noClipsFound
+  /// No clip set can be made, and `count` recordings are encrypted. `isPartial` when
+  /// something could not be read, so there may be other recordings.
+  case onlyEncryptedClips(count: Int, isPartial: Bool)
 }
 
 final class ClipIndexer {
@@ -136,11 +139,24 @@ final class ClipIndexer {
         }
       }
 
+      // Encrypted clips are taken out before the names are judged, so that they are
+      // never clip sets, duplicates or rejected names.
+      var openURLs: [URL] = []
+      openURLs.reserveCapacity(orderedURLs.count)
+      for url in orderedURLs {
+        if isCancelled() { throw CancellationError() }
+        if isEncryptedClip(url) {
+          notes.encryptedClipCount += 1
+        } else {
+          openURLs.append(url)
+        }
+      }
+
       // Pass 2: probe the actual clips' media metadata concurrently. This is
       // the cold-scan bottleneck on large dumps; parallelizing it is the win.
       let wallTimes = ClipClock.wallTimeParser()
       var clips: [NamedClip] = []
-      for url in orderedURLs where isRecordingName(url.lastPathComponent) {
+      for url in openURLs where isRecordingName(url.lastPathComponent) {
         if let match = firstMatch(in: url.lastPathComponent), let wall = wallTimes.date(from: match.timestamp) {
           clips.append(NamedClip(url: url, timestamp: match.timestamp, wall: wall, camera: match.camera))
         } else {
@@ -198,6 +214,11 @@ final class ClipIndexer {
       }
 
       guard let first = sets.first, let last = sets.last else {
+        if notes.encryptedClipCount > 0 {
+          throw ClipIndexError.onlyEncryptedClips(
+            count: notes.encryptedClipCount, isPartial: !notes.unreadableItems.isEmpty
+          )
+        }
         throw ClipIndexError.noClipsFound
       }
 
@@ -307,6 +328,35 @@ final class ClipIndexer {
   /// True for every name the camera system gives a clip, also with a camera this app does not know.
   static nonisolated func isRecordingName(_ filename: String) -> Bool {
     regex.firstMatch(in: filename, range: NSRange(filename.startIndex..., in: filename)) != nil
+  }
+
+  /// True for a video in a folder named EncryptedClips that does not begin like an
+  /// MP4. Newer cars write their encrypted recordings there. A file that does begin
+  /// like one may have been decrypted and put there, so it is an ordinary clip.
+  /// Only files in such a folder are opened here. As in the CLI, the name of the real
+  /// folder counts, not that of a link to it, and hidden files are no recordings.
+  static nonisolated func isEncryptedClip(_ url: URL) -> Bool {
+    let file = url.standardizedFileURL
+    guard ["mp4", "mov"].contains(file.pathExtension.lowercased()),
+          !file.lastPathComponent.hasPrefix("."),
+          file.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents.contains(where: {
+            $0.caseInsensitiveCompare("EncryptedClips") == .orderedSame
+          }),
+          (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+          let handle = try? FileHandle(forReadingFrom: file) else { return false }
+    defer { try? handle.close() }
+    // Every ordinary MP4 has `ftyp` in bytes 4 to 7. A read may return less than asked.
+    var head = Data()
+    do {
+      while head.count < 8 {
+        guard let more = try handle.read(upToCount: 8 - head.count), !more.isEmpty else { break }
+        head.append(more)
+      }
+    } catch {
+      // A file that cannot be read follows the normal rules.
+      return false
+    }
+    return head.count < 8 || !head.dropFirst(4).elementsEqual("ftyp".utf8)
   }
 
   /// A clip whose length cannot be read does not lengthen its set; without any

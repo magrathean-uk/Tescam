@@ -656,7 +656,7 @@ private struct IOSWorkspace: View {
   /// from the picture, the transport or Export.
   @ViewBuilder
   private var noticeSection: some View {
-    if state.restorationReport != nil || state.isIndexing {
+    if state.restorationReport != nil || state.encryptedClipNotice != nil || state.isIndexing {
       Section {
         LoadedSourceNotices(state: state)
           .listRowInsets(EdgeInsets())
@@ -1148,9 +1148,9 @@ private struct OnboardingScreen: View {
         Label("Open dashcam recordings", systemImage: "externaldrive")
       } description: {
         #if os(iOS)
-        Text("Plug the drive from your car into this device, then choose it in Files. You can also choose a copy of its folder. Tescam reads the RecentClips, SavedClips and SentryClips folders and keeps true clock time.")
+        Text("Plug the drive from your car into this device, then choose it in Files. You can also choose a copy of its folder. Tescam reads the RecentClips, SavedClips and SentryClips folders and keeps true clock time. Encrypted clips (EncryptedClips folder) must first be decrypted at dashcam.tesla.com.")
         #else
-        Text("Choose the folder from your dashcam drive, or drop it on this window. Tescam reads dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time.")
+        Text("Choose the folder from your dashcam drive, or drop it on this window. Tescam reads dashcam folders (RecentClips, SavedClips and SentryClips), a whole drive, or a copy on this device, and keeps true clock time. Encrypted clips (EncryptedClips folder) must first be decrypted at dashcam.tesla.com.")
         #endif
       } actions: {
         Button("Open Dashcam Recordings…") { state.chooseFolder() }

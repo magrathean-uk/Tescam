@@ -20,6 +20,17 @@ _FILENAME_RE = re.compile(
 _UNPRINTABLE_RE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
+# Newer cars can encrypt recordings and write them to a folder of this name.
+_ENCRYPTED_FOLDER = "encryptedclips"
+_VIDEO_SUFFIXES = (".mp4", ".mov")
+
+ENCRYPTED_WAYS_OUT = (
+    "To see this footage, decrypt the clips at dashcam.tesla.com with a Tesla account that was linked to the car "
+    "when it recorded them, then open the decrypted clips. You can also switch off Controls > Safety > "
+    "Encrypt Dashcam Recordings in the car, which affects future recordings only."
+)
+
+
 def printable(value: object, keep_line_breaks: bool = False) -> str:
     """Text safe to print: control and direction characters become visible escapes."""
 
@@ -145,7 +156,8 @@ def scan_source(
 
     clips: List[_NamedClip] = []
     rejected_name_count = 0
-    for path in _candidate_clip_paths(root, report_folder, report_file):
+    encrypted: List[Path] = []
+    for path in _candidate_clip_paths(root, report_folder, report_file, encrypted.append):
         match = _FILENAME_RE.match(path.name)
         if not match:
             continue
@@ -201,8 +213,15 @@ def scan_source(
     clip_sets.sort(key=lambda item: (item.instant, item.timestamp, sorted(map(_path_key, item.files.values()))))
     if not clip_sets:
         message = f"No Tescam clips found under: {_safe_path_for_error(root)}"
+        if encrypted:
+            message = (
+                f"The source holds {len(encrypted)} encrypted clip(s) and no other Tescam clips: "
+                f"{_safe_path_for_error(root)}"
+            )
         if unreadable_folders:
             message += f" ({unreadable_folders} folder(s) could not be read and may hold clips)"
+        if encrypted:
+            message += f". The car encrypted them, so they cannot be opened here. {ENCRYPTED_WAYS_OUT}"
         raise RuntimeError(message)
     return ScanResult(
         clip_sets=clip_sets,
@@ -216,6 +235,7 @@ def scan_source(
         rejected_name_count=rejected_name_count,
         repeated_time_count=sum(clock.is_repeated(item.start_time) for item in clip_sets),
         skipped_time_count=sum(zone_clock.is_skipped(item.start_time) for item in clip_sets),
+        encrypted_files=tuple(encrypted),
     )
 
 
@@ -271,6 +291,7 @@ def _candidate_clip_paths(
     root: Path,
     on_unreadable: Callable[[Path, OSError], None],
     on_unreadable_file: Callable[[Path, OSError], None],
+    on_encrypted: Callable[[Path], None],
 ) -> Iterator[Path]:
     root = root.resolve()
     candidates: List[str] = []
@@ -285,6 +306,7 @@ def _candidate_clip_paths(
             continue
 
         child_dirs: List[str] = []
+        may_be_encrypted = in_encrypted_folder(Path(directory))
         for entry in entries:
             name = entry.name
             if not name or name.startswith("."):
@@ -302,6 +324,10 @@ def _candidate_clip_paths(
                 on_unreadable_file(Path(entry.path), exc)
                 continue
 
+            # Before the name is judged: an encrypted clip is no clip set, duplicate or rejected name.
+            if may_be_encrypted and name.lower().endswith(_VIDEO_SUFFIXES) and _is_encrypted(Path(entry.path)):
+                on_encrypted(Path(entry.path))
+                continue
             if _FILENAME_RE.match(name) is None:
                 continue
             candidates.append(entry.path)
@@ -312,6 +338,31 @@ def _candidate_clip_paths(
         if _is_hidden_path(path, root):
             continue
         yield path
+
+
+def in_encrypted_folder(folder: Path) -> bool:
+    """Whether ``folder``, an absolute path, is or lies inside an EncryptedClips folder."""
+    return any(part.casefold() == _ENCRYPTED_FOLDER for part in folder.parts)
+
+
+def _is_encrypted(path: Path) -> bool:
+    """Whether a video lacks the mark of an ordinary MP4, which decrypted clips have again.
+
+    A file that cannot be opened is not called encrypted, because nothing is known about it.
+    """
+    try:
+        with path.open("rb") as handle:
+            return handle.read(8)[4:] != b"ftyp"
+    except OSError:
+        return False
+
+
+def count_encrypted_clips(root: Path) -> int:
+    """For a run that has no use for the clips themselves: nothing is grouped or probed."""
+    found: List[Path] = []
+    for _ in _candidate_clip_paths(root, lambda *_: None, lambda *_: None, found.append):
+        pass
+    return len(found)
 
 
 def _path_key(path: Path) -> bytes:

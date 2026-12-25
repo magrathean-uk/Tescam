@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional
 
+from .scanner import in_encrypted_folder
+
 # Folders Tesla groups discrete events under. RecentClips is a continuous
 # ring buffer with no per-event metadata, so it is intentionally excluded.
 EVENT_CATEGORIES = ("SentryClips", "SavedClips")
@@ -153,6 +155,11 @@ def scan_events(source_dir: Path, on_unreadable: Optional[UnreadableCallback] = 
         if on_unreadable is not None:
             on_unreadable(path, reason)
 
+    def report_content(path: Path, reason: str) -> None:
+        # The car probably encrypted this file along with its clips, so it is not damage to warn about.
+        if not in_encrypted_folder(path.parent.resolve()):
+            report(path, reason)
+
     events: List[CamEvent] = []
     for event_file in _event_files(source_dir, report):
         try:
@@ -160,9 +167,9 @@ def scan_events(source_dir: Path, on_unreadable: Optional[UnreadableCallback] = 
         except OSError as exc:
             report(event_file, exc.strerror or str(exc))
         except RecursionError:
-            report(event_file, "its JSON is nested too deeply")
+            report_content(event_file, "its JSON is nested too deeply")
         except ValueError as exc:
-            report(event_file, str(exc))
+            report_content(event_file, str(exc))
     events.sort(
         key=lambda e: (
             e.timestamp is None,
