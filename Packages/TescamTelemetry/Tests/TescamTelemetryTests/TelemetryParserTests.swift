@@ -73,12 +73,162 @@ struct TelemetryParserTests {
     #expect(last.isTimeEstimated)
   }
 
-  @Test func anH265ClipIsRefusedInsteadOfLookingEmpty() {
-    let clip = Clip.timed(entry: "hvc1", durations: [(1, 1_000)], units: [Clip.telemetry(sequence: 1), Clip.picture()])
+  @Test(arguments: ["hvc1", "hev1"])
+  func anH265ClipGivesReadingsWithTheirTimes(entry: String) throws {
+    let units = (1...6).flatMap { [Clip.hevcTelemetry(sequence: $0), Clip.hevcPicture(type: $0 == 1 ? 19 : 1)] }
+    let clip = Clip.hevc(entry: entry, durations: [(2, 1_000), (3, 500)], units: units)
 
-    #expect(throws: TelemetryParserError.unsupportedVideoFormat) {
-      try TelemetryParser.parseTimeline(data: clip)
+    let timeline = try TelemetryParser.parseTimeline(data: clip)
+
+    #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2, 3, 4, 5, 6])
+    #expect(timeline.frames.map(\.timestampMs) == [0, 100, 200, 250, 300, 350])
+    #expect(timeline.frames.map(\.isTimeEstimated) == [false, false, false, false, false, true])
+    #expect(timeline.isComplete)
+  }
+
+  @Test(arguments: [1, 2, 4])
+  func theLengthSizeOfTheH265ConfigurationIsHonoured(lengthSize: Int) throws {
+    let units = (1...3).flatMap { [Clip.hevcTelemetry(sequence: $0), Clip.hevcPicture()] }
+    let clip = Clip.hevc(lengthSize: lengthSize, durations: [(3, 1_000)], units: units)
+
+    let frames = try TelemetryParser.parseTimeline(data: clip).frames
+
+    #expect(frames.map(\.sei.frameSeqNo) == [1, 2, 3])
+    #expect(frames.map(\.timestampMs) == [0, 100, 200])
+  }
+
+  @Test func theSlicesOfOnePictureAreOnePicture() throws {
+    let units = (1...3).flatMap {
+      [Clip.hevcTelemetry(sequence: $0), Clip.hevcPicture(), Clip.hevcPicture(first: false), Clip.hevcPicture(first: false)]
     }
+
+    let timeline = try TelemetryParser.parseTimeline(data: Clip.hevc(durations: [(3, 1_000)], units: units))
+
+    #expect(timeline.frames.map(\.timestampMs) == [0, 100, 200])
+    #expect(timeline.isComplete)
+  }
+
+  @Test func otherUserDataDoesNotDiscardAnH265Reading() throws {
+    let units = [
+      Clip.hevcTelemetry(sequence: 1), Clip.otherUserData(), Clip.otherUserData(type: 40), Clip.hevcPicture(),
+      Clip.otherUserData(), Clip.hevcPicture(),
+      Clip.hevcTelemetry(sequence: 2), Clip.otherUserData(), Clip.hevcPicture(),
+    ]
+
+    let frames = try TelemetryParser.parseTimeline(data: Clip.hevc(durations: [(3, 1_000)], units: units)).frames
+
+    #expect(frames.map(\.sei.frameSeqNo) == [1, 2])
+    #expect(frames.map(\.timestampMs) == [0, 200])
+  }
+
+  /// Also the car's framing in a suffix unit, which is not read. A timeline without readings would look like a clip
+  /// without telemetry.
+  @Test(arguments: [true, false])
+  func h265UserDataThatGivesNoReadingIsRefused(hasIndex: Bool) {
+    var suffix = Clip.hevcTelemetry(sequence: 1)
+    suffix[0] = 40 << 1
+    // User data as the second message of a unit, behind one of type 1 and behind one with a long type.
+    let second = Data([39 << 1, 1, 1, 1, 0, 5, 2, 0xA7, 0xA7, 0x80])
+    let long = Data([39 << 1, 1, 0xFF, 1, 1, 0, 5, 2, 0xA7, 0xA7, 0x80])
+    for unit in [Clip.otherUserData(), Clip.otherUserData(type: 40), suffix, second, long] {
+      let clip = Clip.hevc(timescale: hasIndex ? 10_000 : 0, durations: [(1, 1_000)], units: [unit, Clip.hevcPicture()])
+
+      #expect(throws: TelemetryParserError.unsupportedVideoFormat) {
+        try TelemetryParser.parseTimeline(data: clip)
+      }
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func anH265ClipWithoutUserDataIsEmpty(hasIndex: Bool) throws {
+    // An SEI of another payload type is not user data.
+    let timing = Data([39 << 1, 1, 1, 1, 0, 0x80])
+    let clip = Clip.hevc(timescale: hasIndex ? 10_000 : 0, durations: [(1, 1_000)], units: [timing, Clip.hevcPicture()])
+
+    let timeline = try TelemetryParser.parseTimeline(data: clip)
+
+    #expect(timeline.frames.isEmpty)
+    #expect(timeline.isComplete)
+  }
+
+  @Test func anH265ClipWithoutATimeScaleGivesEstimatedTimes() throws {
+    let units = (1...3).flatMap { [Clip.hevcTelemetry(sequence: $0), Clip.otherUserData(), Clip.hevcPicture()] }
+
+    let frames = try TelemetryParser.parseTimeline(data: Clip.hevc(timescale: 0, durations: [(3, 1_000)], units: units)).frames
+
+    #expect(frames.map(\.sei.frameSeqNo) == [1, 2, 3])
+    #expect(frames.map(\.timestampMs) == (0..<3).map { Double($0) * nominalMs })
+    #expect(frames.allSatisfy { $0.isTimeEstimated })
+  }
+
+  @Test func aDamagedH265ClipSaysThatItStoppedAndAParseStopsWhenAsked() throws {
+    let units = [Clip.hevcTelemetry(sequence: 1), Clip.hevcPicture()]
+    let media = units.reduce(into: Data()) { $0 += Clip.unit($1) } + Clip.unitHeader(length: 1 << 30)
+    let clip = Clip.hevc(durations: [(2, 1_000)], units: []) + Clip.boxedMediaData(media)
+
+    let timeline = try TelemetryParser.parseTimeline(data: clip)
+    #expect(timeline.frames.map(\.sei.frameSeqNo) == [1])
+    #expect(!timeline.isComplete)
+
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("telemetry-\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try clip.write(to: file)
+    #expect(throws: TelemetryParserError.stopped) { try TelemetryParser.parseTimeline(url: file) { true } }
+  }
+
+  /// Without a usable box the usual four bytes are assumed, and the times still come from the tables.
+  @Test func aMissingOrShortH265ConfigurationCountsAsFourByteLengths() throws {
+    let units = [Clip.hevcTelemetry(sequence: 1), Clip.hevcPicture()]
+    let lying = Clip.be(UInt32(1_000)) + Data("hvcC".utf8) + Data(count: 4)
+    let configurations = [Data(), Clip.box("hvcC", Data()), Clip.box("hvcC", Data(count: 21)), lying, Data([0, 0, 0])]
+    for configuration in configurations {
+      let clip = Clip.timed(entry: "hvc1", configuration: configuration, durations: [(1, 1_000)], units: units)
+
+      let frames = try TelemetryParser.parseTimeline(data: clip).frames
+
+      #expect(frames.map(\.sei.frameSeqNo) == [1])
+      #expect(frames.allSatisfy { !$0.isTimeEstimated })
+    }
+  }
+
+  /// Only that the process survives: any result or error will do.
+  @Test(arguments: [1, 2, 3, 4])
+  func truncatedH265UnitsAndClipsDoNotTrap(lengthSize: Int) {
+    let long = Data([39 << 1, 1, 0xFF, 1, 1, 0, 5, 2, 0xA7, 0xA7, 0x80])
+    let whole = [Clip.hevcTelemetry(sequence: 1), Clip.otherUserData(), long, Clip.hevcPicture()]
+    let stubs = whole.flatMap { unit in (1...min(8, unit.count)).map { Data(unit.prefix($0)) } }
+    let clip = Clip.hevc(lengthSize: lengthSize, durations: [(1, 1_000)], units: stubs + whole)
+    for end in 0...clip.count {
+      _ = try? TelemetryParser.parseTimeline(data: clip.prefix(end))
+    }
+    for index in clip.indices {
+      var damaged = clip
+      damaged[index] = 0xFF
+      _ = try? TelemetryParser.parseTimeline(data: damaged)
+    }
+    // An entry too short to hold a configuration.
+    let short = Clip.box("moov", Clip.box("trak", Clip.box("mdia", Clip.box("minf", Clip.box("stbl",
+      Clip.box("stsd", Data(count: 8) + Clip.box("hvc1", Data(count: 4))))))))
+    _ = try? TelemetryParser.parseTimeline(data: short + Clip.mediaData(whole))
+  }
+
+  @Test func anH264TrackIsPreferredToAnH265Track() throws {
+    let tracks = Clip.track(entry: "hvc1", configuration: Clip.hvcC(lengthSize: 2), durations: [(1, 500)])
+      + Clip.track(entry: "avc1", configuration: Clip.avcC, durations: [(2, 1_000)])
+    let units = (1...2).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
+
+    let frames = try TelemetryParser.parseTimeline(data: Clip.box("moov", tracks) + Clip.mediaData(units)).frames
+
+    #expect(frames.map(\.timestampMs) == [0, 100])
+  }
+
+  /// H.264 has no second kind of user data: the last telemetry unit before a picture decides.
+  @Test func anUnreadableH264UnitStillReplacesTheReadingBeforeIt() throws {
+    let units = [Clip.telemetry(sequence: 1), Data([0x06, 0x05, 0x01, 0x00, 0x80]), Clip.picture()]
+
+    let timeline = try TelemetryParser.parseTimeline(data: Clip.timed(durations: [(1, 1_000)], units: units))
+
+    #expect(timeline.frames.isEmpty)
   }
 
   @Test func unknownNumbersStayUnknown() throws {
@@ -286,28 +436,64 @@ struct TelemetryParserTests {
 
 /// Builds small clips with the boxes the parser reads; fuzz/seedgen.py writes the same layout.
 private enum Clip {
+  static var avcC: Data {
+    let sps = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x01])
+    let pps = Data([0x68, 0xCE, 0x3C, 0x80])
+    return box("avcC", Data([1, 0x42, 0xC0, 0x1F, 0xFF, 0xE1])
+      + be(UInt16(sps.count)) + sps + Data([1]) + be(UInt16(pps.count)) + pps)
+  }
+
+  /// Only the version and the length size are set; byte 21 also holds bits that are not the length size.
+  static func hvcC(lengthSize: Int) -> Data {
+    box("hvcC", Data([1]) + Data(count: 20) + Data([0x0C | UInt8(lengthSize - 1), 0]))
+  }
+
+  static func hevc(
+    entry: String = "hvc1",
+    lengthSize: Int = 4,
+    timescale: UInt32 = 10_000,
+    durations: [(count: UInt32, delta: UInt32)],
+    units: [Data]
+  ) -> Data {
+    timed(
+      entry: entry, configuration: hvcC(lengthSize: lengthSize), lengthSize: lengthSize,
+      timescale: timescale, durations: durations, units: units)
+  }
+
   static func timed(
     entry: String = "avc1",
+    configuration: Data? = nil,
+    lengthSize: Int = 4,
     timescale: UInt32 = 10_000,
     mdhdVersion: UInt8 = 0,
     durations: [(count: UInt32, delta: UInt32)],
     claimedEntries: Int? = nil,
     units: [Data]
   ) -> Data {
-    let sps = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x01])
-    let pps = Data([0x68, 0xCE, 0x3C, 0x80])
-    let avcC = box("avcC", Data([1, 0x42, 0xC0, 0x1F, 0xFF, 0xE1])
-      + be(UInt16(sps.count)) + sps + Data([1]) + be(UInt16(pps.count)) + pps)
-    let stsd = box("stsd", be(UInt32(0)) + be(UInt32(1)) + box(entry, Data(count: 78) + avcC))
+    let trak = track(
+      entry: entry, configuration: configuration ?? avcC, timescale: timescale, mdhdVersion: mdhdVersion,
+      durations: durations, claimedEntries: claimedEntries)
+    return box("moov", trak) + mediaData(units, lengthSize: lengthSize)
+  }
+
+  static func track(
+    entry: String,
+    configuration: Data,
+    timescale: UInt32 = 10_000,
+    mdhdVersion: UInt8 = 0,
+    durations: [(count: UInt32, delta: UInt32)],
+    claimedEntries: Int? = nil
+  ) -> Data {
+    let stsd = box("stsd", be(UInt32(0)) + be(UInt32(1)) + box(entry, Data(count: 78) + configuration))
     let table = durations.reduce(into: Data()) { $0 += be($1.count) + be($1.delta) }
     let stts = box("stts", be(UInt32(0)) + be(UInt32(claimedEntries ?? durations.count)) + table)
     let minf = box("minf", box("stbl", stsd + stts))
     let mdia = box("mdia", mdhd(timescale: timescale, version: mdhdVersion) + minf)
-    return box("moov", box("trak", mdia)) + mediaData(units)
+    return box("trak", mdia)
   }
 
-  static func mediaData(_ units: [Data]) -> Data {
-    boxedMediaData(units.reduce(into: Data()) { $0 += unit($1) })
+  static func mediaData(_ units: [Data], lengthSize: Int = 4) -> Data {
+    boxedMediaData(units.reduce(into: Data()) { $0 += be(UInt32($1.count)).suffix(lengthSize) + $1 })
   }
 
   static func boxedMediaData(_ payload: Data) -> Data { box("mdat", payload) }
@@ -338,6 +524,21 @@ private enum Clip {
     Data([0x41]) + Data(repeating: 0x9A, count: size - 1)
   }
 
+  /// An H.265 prefix SEI unit with the car's framing around a sequence number.
+  static func hevcTelemetry(sequence: UInt8) -> Data {
+    Data([39 << 1, 1, 0x05, 0x00, 0x42, 0x42, 0x69, 3 << 3, sequence, 0x80])
+  }
+
+  /// User data without the framing: a made-up identifier and a few bytes.
+  static func otherUserData(type: UInt8 = 39) -> Data {
+    Data([type << 1, 1, 0x05, 20]) + Data(repeating: 0xA7, count: 16) + Data([1, 2, 3, 4, 0x80])
+  }
+
+  /// One slice; `first` sets the bit that starts a picture.
+  static func hevcPicture(type: UInt8 = 1, first: Bool = true) -> Data {
+    Data([type << 1, 1, first ? 0xAF : 0x2F, 0x9A, 0x9A])
+  }
+
   /// The creation, modification and duration values differ from the time scale, so a wrong offset shows.
   private static func mdhd(timescale: UInt32, version: UInt8) -> Data {
     let head = Data([version, 0, 0, 0])
@@ -349,11 +550,11 @@ private enum Clip {
     return box("mdhd", head + be(UInt32(7)) + be(UInt32(9)) + be(timescale) + be(UInt32(77)) + language)
   }
 
-  private static func box(_ type: String, _ payload: Data) -> Data {
+  static func box(_ type: String, _ payload: Data) -> Data {
     be(UInt32(8 + payload.count)) + Data(type.utf8) + payload
   }
 
-  private static func be<T: FixedWidthInteger>(_ value: T) -> Data {
+  static func be<T: FixedWidthInteger>(_ value: T) -> Data {
     withUnsafeBytes(of: value.bigEndian) { Data($0) }
   }
 

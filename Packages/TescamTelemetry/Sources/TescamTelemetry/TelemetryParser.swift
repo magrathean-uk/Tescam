@@ -135,7 +135,8 @@ public nonisolated struct TelemetryTimeline: Sendable {
 }
 
 public nonisolated enum TelemetryParserError: Error, Equatable {
-  /// The video is not H.264, the only format whose readings can be read.
+  /// H.265 video that gave no reading although it holds user data, so its
+  /// telemetry may be there in a form this parser does not know.
   case unsupportedVideoFormat
   case boxNotFound(String)
   case missingTimeScale
@@ -273,6 +274,9 @@ nonisolated struct SafeBinaryReader {
   mutating func readUInt32BE() throws -> UInt32 { UInt32(try read(4)) }
   mutating func readUInt64BE() throws -> UInt64 { try read(8) }
 
+  /// A big-endian number of up to eight bytes, for a field whose width the file chooses.
+  mutating func readUInt(bytes count: Int) throws -> UInt64 { try read(count) }
+
   mutating func readBytes(_ count: Int) throws -> Data {
     try require(count)
     let value = try bytes.copy(at: offset, length: count)
@@ -346,6 +350,11 @@ nonisolated private final class DashcamMP4 {
   private static let maxDurationSamples = 1_000_000
   /// H.264 unit type that carries the telemetry (SEI).
   private static let telemetryUnitType: UInt8 = 6
+  /// H.265 SEI units before and after a picture. The car's telemetry is in the first kind.
+  private static let prefixSeiUnitType: UInt8 = 39
+  private static let suffixSeiUnitType: UInt8 = 40
+  /// The SEI payload type of user data.
+  private static let userDataPayloadType = 5
   /// A telemetry unit is a few hundred bytes. A larger one is refused before it is copied.
   private static let maxTelemetryUnitBytes = 64 * 1024
   /// A one-minute clip has about 2,200 readings. A file with this many is refused.
@@ -366,13 +375,41 @@ nonisolated private final class DashcamMP4 {
     self.bytes = bytes
   }
 
+  /// How the units of the video are built.
+  private struct UnitFormat {
+    let isH265: Bool
+    /// The bytes of the length in front of each unit.
+    let lengthSize: Int
+  }
+
+  /// What one unit means for the timeline.
+  private enum Unit {
+    /// A telemetry unit. In H.264 it is nil when it cannot be decoded, and then
+    /// replaces an earlier one. H.265 clips hold other user data beside the
+    /// telemetry, so there only a decoded reading counts.
+    case telemetry(SeiMetadata?)
+    /// The first, or only, slice of a picture.
+    case picture
+    /// H.265 user data that gave no reading.
+    case unknownUserData
+    case other
+  }
+
   func parseTimeline(shouldStop: () -> Bool) throws -> TelemetryTimeline {
     let mediaData = try findMediaData()
-    let video = findVideoTrack()
-    if case .unsupported = video { throw TelemetryParserError.unsupportedVideoFormat }
-    guard case .h264(let media, let samples, let entry) = video,
-          let durations = try? readDurations(media: media, samples: samples, entry: entry) else {
-      return try parseUntimedTimeline(in: mediaData, shouldStop: shouldStop)
+    var format = UnitFormat(isH265: false, lengthSize: 4)
+    let timing: [Double]?
+    switch findVideoTrack() {
+    case .h264(let media, let samples, let entry):
+      timing = try? readDurations(media: media, samples: samples, avcEntry: entry)
+    case .h265(let media, let samples, let entry):
+      format = UnitFormat(isH265: true, lengthSize: readHevcLengthSize(entry: entry))
+      timing = try? readDurations(media: media, samples: samples)
+    case .none:
+      timing = nil
+    }
+    guard let durations = timing else {
+      return try parseUntimedTimeline(in: mediaData, format: format, shouldStop: shouldStop)
     }
     var frames: [TelemetryFrame] = []
     frames.reserveCapacity(1024)
@@ -380,11 +417,13 @@ nonisolated private final class DashcamMP4 {
     var pendingSei: SeiMetadata? = nil
     var currentTime: Double = 0
     var frameIndex = 0
+    var hasUnknownUserData = false
 
-    let reachedEnd = try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
-      if type == Self.telemetryUnitType {
-        pendingSei = try decodeSei(at: offset, length: length)
-      } else if type == 5 || type == 1 {
+    let reachedEnd = try forEachUnit(in: mediaData, lengthSize: format.lengthSize, shouldStop: shouldStop) { offset, length, header in
+      switch try readUnit(at: offset, length: length, header: header, isH265: format.isH265) {
+      case .telemetry(let sei):
+        pendingSei = sei
+      case .picture:
         if let sei = pendingSei, currentTime.isFinite {
           try requireRoom(for: frames)
           // A picture the table does not list has no time of its own in the file.
@@ -394,8 +433,13 @@ nonisolated private final class DashcamMP4 {
         currentTime += frameIndex < durations.count ? durations[frameIndex] : Self.nominalFrameMs
         frameIndex += 1
         pendingSei = nil
+      case .unknownUserData:
+        hasUnknownUserData = true
+      case .other:
+        break
       }
     }
+    try requireKnownTelemetry(frames, hasUnknownUserData: hasUnknownUserData)
 
     // The table says how many pictures there are. Fewer were lost with a damaged
     // part; what follows the last of them can be padding, which is no loss.
@@ -405,40 +449,111 @@ nonisolated private final class DashcamMP4 {
     return TelemetryTimeline(frames: frames, isComplete: isComplete)
   }
 
+  /// An empty timeline would claim that the clip holds no telemetry.
+  private func requireKnownTelemetry(_ frames: [TelemetryFrame], hasUnknownUserData: Bool) throws {
+    guard !frames.isEmpty || !hasUnknownUserData else { throw TelemetryParserError.unsupportedVideoFormat }
+  }
+
+  private func readUnit(at offset: Int, length: Int, header: UInt8, isH265: Bool) throws -> Unit {
+    guard isH265 else {
+      switch header & 0x1F {
+      case Self.telemetryUnitType: return .telemetry(try decodeSei(at: offset, length: length, framingStart: 3))
+      case 5, 1: return .picture
+      default: return .other
+      }
+    }
+    // The header is two bytes, so a unit without a third one says nothing.
+    guard length >= 3 else { return .other }
+    let type = (header >> 1) & 0x3F
+    switch type {
+    case 0...31:
+      // The first bit of a slice says whether it starts a picture.
+      return try readUInt8(at: offset + 2) & 0x80 != 0 ? .picture : .other
+    case Self.prefixSeiUnitType, Self.suffixSeiUnitType:
+      // The framing search starts after the header, the payload type and the size.
+      if type == Self.prefixSeiUnitType, let sei = try decodeSei(at: offset, length: length, framingStart: 4) {
+        return .telemetry(sei)
+      }
+      return try holdsUserData(at: offset, length: length) ? .unknownUserData : .other
+    default:
+      return .other
+    }
+  }
+
+  /// Whether an H.265 SEI unit has a message with user data. One unit can hold several
+  /// messages, each with a type and a size that go on while their bytes are 0xFF.
+  /// Of a very large unit only the beginning is searched.
+  private func holdsUserData(at offset: Int, length: Int) throws -> Bool {
+    let copied = try bytes.copy(at: offset + 2, length: min(length - 2, Self.maxTelemetryUnitBytes))
+    let messages = [UInt8](stripEmulationBytes(data: copied))
+    var place = 0
+    func readNumber() -> Int? {
+      var value = 0
+      while place < messages.count {
+        let byte = messages[place]
+        place += 1
+        value += Int(byte)
+        if byte != 0xFF { return value }
+      }
+      return nil
+    }
+    // The last byte of a unit ends it and starts no message.
+    while place + 1 < messages.count {
+      guard let type = readNumber() else { return false }
+      if type == Self.userDataPayloadType { return true }
+      guard let size = readNumber(), size <= messages.count - place else { return false }
+      place += size
+    }
+    return false
+  }
+
   private func requireRoom(for frames: [TelemetryFrame]) throws {
     guard frames.count < Self.maxFrames else { throw TelemetryParserError.tooManyReadings }
   }
 
-  private func parseUntimedTimeline(in mediaData: [Box], shouldStop: () -> Bool) throws -> TelemetryTimeline {
+  private func parseUntimedTimeline(
+    in mediaData: [Box],
+    format: UnitFormat,
+    shouldStop: () -> Bool
+  ) throws -> TelemetryTimeline {
     var frames: [TelemetryFrame] = []
-    let reachedEnd = try forEachUnit(in: mediaData, shouldStop: shouldStop) { offset, length, type in
-      guard type == Self.telemetryUnitType, let sei = try decodeSei(at: offset, length: length) else { return }
-      try requireRoom(for: frames)
-      let timestampMs = Double(frames.count) * Self.nominalFrameMs
-      frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
+    var hasUnknownUserData = false
+    let reachedEnd = try forEachUnit(in: mediaData, lengthSize: format.lengthSize, shouldStop: shouldStop) { offset, length, header in
+      switch try readUnit(at: offset, length: length, header: header, isH265: format.isH265) {
+      case .telemetry(let sei?):
+        try requireRoom(for: frames)
+        let timestampMs = Double(frames.count) * Self.nominalFrameMs
+        frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
+      case .unknownUserData:
+        hasUnknownUserData = true
+      case .telemetry(nil), .picture, .other:
+        break
+      }
     }
+    try requireKnownTelemetry(frames, hasUnknownUserData: hasUnknownUserData)
     return TelemetryTimeline(frames: frames, isComplete: reachedEnd)
   }
 
-  /// Calls `body` with the place, length and type of every unit. Only the header
-  /// is read here, so pictures cost nothing. A length that cannot be right ends
+  /// Calls `body` with the place, length and first header byte of every unit. Only
+  /// that byte is read here, so pictures cost nothing. A length that cannot be right ends
   /// the walk, and the result is false: the pictures after it could no longer be counted.
   private func forEachUnit(
     in mediaData: [Box],
+    lengthSize: Int,
     shouldStop: () -> Bool,
-    _ body: (_ offset: Int, _ length: Int, _ type: UInt8) throws -> Void
+    _ body: (_ offset: Int, _ length: Int, _ header: UInt8) throws -> Void
   ) throws -> Bool {
     var count = 0
     for box in mediaData {
       var reader = try SafeBinaryReader(bytes: bytes, offset: box.start, end: box.end)
-      while reader.end - reader.offset >= 4 {
+      while reader.end - reader.offset >= lengthSize {
         if shouldStop() { throw TelemetryParserError.stopped }
-        let length = Int(try reader.readUInt32BE())
+        let length = Int(try reader.readUInt(bytes: lengthSize))
         let offset = reader.offset
         guard length >= 1, length <= reader.end - offset else { return false }
         count += 1
         guard count <= Self.maxUnits else { throw TelemetryParserError.tooManyUnits }
-        try body(offset, length, try reader.readUInt8() & 0x1F)
+        try body(offset, length, try reader.readUInt8())
         reader = try SafeBinaryReader(bytes: bytes, offset: offset + length, end: box.end)
       }
     }
@@ -447,15 +562,15 @@ nonisolated private final class DashcamMP4 {
 
   private enum VideoTrack {
     case h264(media: Box, samples: Box, entry: Box)
-    /// H.265, whose units are built differently.
-    case unsupported
+    case h265(media: Box, samples: Box, entry: Box)
     case none
   }
 
+  /// The first H.264 track, or without one the first H.265 track.
   private func findVideoTrack() -> VideoTrack {
     guard let movie = try? findBox(in: Box(start: 0, end: bytes.count), name: "moov"),
           let tracks = try? findBoxes(in: movie, name: "trak") else { return .none }
-    var hasUnsupported = false
+    var h265 = VideoTrack.none
     for track in tracks {
       guard let media = try? findBox(in: track, name: "mdia"),
             let information = try? findBox(in: media, name: "minf"),
@@ -466,16 +581,25 @@ nonisolated private final class DashcamMP4 {
       if let entry = try? findBox(in: entries, name: "avc1") {
         return .h264(media: media, samples: samples, entry: entry)
       }
-      if ["hvc1", "hev1"].contains(where: { (try? findBox(in: entries, name: $0)) != nil }) {
-        hasUnsupported = true
+      if case .none = h265,
+         let entry = (try? findBox(in: entries, name: "hvc1")) ?? (try? findBox(in: entries, name: "hev1")) {
+        h265 = .h265(media: media, samples: samples, entry: entry)
       }
     }
-    return hasUnsupported ? .unsupported : .none
+    return h265
   }
 
-  /// The duration of each picture in milliseconds. The list can be shorter than
-  /// the clip has pictures, and is empty in a file whose times are in fragments.
-  private func readDurations(media: Box, samples: Box, entry: Box) throws -> [Double] {
+  /// The width of the unit lengths, from the hvcC box. A box that is missing or too
+  /// short counts as four bytes, the usual width; a wrong guess ends the walk early.
+  private func readHevcLengthSize(entry: Box) -> Int {
+    guard let hvcC = try? findBox(in: Box(start: entry.start + 78, end: entry.end), name: "hvcC"),
+          hvcC.end - hvcC.start > 21,
+          let value = try? readUInt8(at: hvcC.start + 21) else { return 4 }
+    return Int(value & 3) + 1
+  }
+
+  /// An H.264 clip is only timed when its configuration box can be read too.
+  private func readDurations(media: Box, samples: Box, avcEntry entry: Box) throws -> [Double] {
     let avcC = try findBox(in: Box(start: entry.start + 78, end: entry.end), name: "avcC")
 
     let o = avcC.start
@@ -487,6 +611,12 @@ nonisolated private final class DashcamMP4 {
     p += 2 + spsLen + 1
     let _ = Int(try readUInt16BE(at: p))
 
+    return try readDurations(media: media, samples: samples)
+  }
+
+  /// The duration of each picture in milliseconds. The list can be shorter than
+  /// the clip has pictures, and is empty in a file whose times are in fragments.
+  private func readDurations(media: Box, samples: Box) throws -> [Double] {
     let mdhd = try findBox(in: media, name: "mdhd")
     let mdhdVersion = try readUInt8(at: mdhd.start)
     let timescale: UInt32
@@ -554,16 +684,17 @@ nonisolated private final class DashcamMP4 {
     return found
   }
 
-  private func decodeSei(at start: Int, length: Int) throws -> SeiMetadata? {
+  private func decodeSei(at start: Int, length: Int, framingStart: Int) throws -> SeiMetadata? {
     guard length <= Self.maxTelemetryUnitBytes else { return nil }
-    return decodeSei(nal: try bytes.copy(at: start, length: length))
+    return decodeSei(nal: try bytes.copy(at: start, length: length), framingStart: framingStart)
   }
 
-  private func decodeSei(nal: Data) -> SeiMetadata? {
-    if nal.count < 4 { return nil }
-    var i = 3
+  /// `framingStart` is where the car's run of 0x42 bytes begins.
+  private func decodeSei(nal: Data, framingStart: Int) -> SeiMetadata? {
+    if nal.count <= framingStart { return nil }
+    var i = framingStart
     while i < nal.count && nal[i] == 0x42 { i += 1 }
-    if i <= 3 || i + 1 >= nal.count { return nil }
+    if i <= framingStart || i + 1 >= nal.count { return nil }
     if nal[i] != 0x69 { return nil }
     let payload = nal.subdata(in: (i + 1)..<(nal.count - 1))
     let stripped = stripEmulationBytes(data: payload)

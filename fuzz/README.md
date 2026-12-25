@@ -7,7 +7,7 @@ on `fuzz/`.
 
 | Target | Weight | Kind | What it covers |
 |---|---|---|---|
-| `mp4_telemetry` | 3 | libFuzzer + ASan | `TelemetryParser.parseTimeline(data:)`: box walker (32-bit, 64-bit and run-to-end sizes), `moov/trak/mdia/minf/stbl/stsd/avc1/avcC`, `mdhd`, `stts`, length-prefixed NAL units, SEI extraction, emulation-prevention stripping, the protobuf decoder, `TelemetryTimeline.closest(to:)` |
+| `mp4_telemetry` | 3 | libFuzzer + ASan | `TelemetryParser.parseTimeline(data:)`: box walker (32-bit, 64-bit and run-to-end sizes), `moov/trak/mdia/minf/stbl/stsd/{avc1/avcC, hvc1 or hev1/hvcC}`, `mdhd`, `stts`, length-prefixed H.264 and H.265 NAL units, SEI extraction, emulation-prevention stripping, the protobuf decoder, `TelemetryTimeline.closest(to:)` |
 | `mp4_python_differential` | 1 | replay job (`differential.py`), not a fuzzer | every file of a corpus through Swift (`mp4_dump`) and `py_reference.py`; disagreements are findings. A crash and arithmetic check, except for the generated clips, whose values are checked too |
 
 `tescam.py` and `tescam_cli` have no MP4 or SEI parser (the CLI says so: `sei_inspection: not_performed`), so
@@ -19,8 +19,9 @@ Right values come from another place: `seedgen.py` knows what it puts into each 
 `expected/mp4_telemetry.json`. The package tests compare the Swift parser with it, `tests/test_fuzz_tools.py` compares the
 Python reference with it, and `differential.py` reports a generated clip with another result as `wrong-value`. Three things
 stay unchecked, because no real recording is in this repository: that the generated clips look like the ones a car
-writes, that the type and length of the SEI payload are right (both parsers go by the marker bytes alone), and that a
-picture is always one unit (the Swift parser counts units; the reference uses the sample tables where a clip has them).
+writes, that the type and length of the SEI payload are right (both parsers find the message by the marker bytes alone), and that
+the pictures are counted rightly: an H.264 picture is taken to be one unit and an H.265 picture to start at the slice that
+says it is the first (the reference uses the sample tables where a clip has them).
 
 ## Oracles beyond crashes (`Sources/mp4_telemetry/Harness.swift`)
 - no trap, no hang (libFuzzer `-timeout=10`), no ASan finding;
@@ -36,7 +37,7 @@ Caps: input at most 1 MiB (campaign `max_len` 65536). The parser caps its durati
 ## Layout
 - `Package.swift`, `Sources/mp4_telemetry/Harness.swift`, `Sources/mp4_dump/main.swift`: fuzz-only SwiftPM package; the product
   package is the unchanged `../Packages/TescamTelemetry`.
-- `seedgen.py`: writes `seeds/mp4_telemetry/` (70 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, every SEI field
+- `seedgen.py`: writes `seeds/mp4_telemetry/` (73 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, H.265 clips, every SEI field
   and edge value, malformed structure), `regressions/mp4_telemetry/` (inputs that crashed the product before the fix) and
   `expected/mp4_telemetry.json`. Deterministic; no real dashcam footage or real telemetry (fictional coordinates). It replaces
   its own files and refuses a folder that holds anything else, so it cannot delete a corpus; `--seeds`, `--regressions` and
