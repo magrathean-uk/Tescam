@@ -160,7 +160,7 @@ nonisolated enum SourceFailure: Error, Equatable {
   case noRecordings
   /// The source holds recordings, and every one that could make a timeline is encrypted.
   /// `isPartial` when something in it could not be read, so there may be others.
-  case onlyEncryptedClips(isPartial: Bool)
+  case onlyEncryptedClips(count: Int, isPartial: Bool)
   /// The source was there and is not any more.
   case disappeared
   case notLoaded
@@ -177,7 +177,7 @@ nonisolated enum SourceFailure: Error, Equatable {
     } else if let indexError = error as? ClipIndexError {
       switch indexError {
       case .noClipsFound: self = .noRecordings
-      case .onlyEncryptedClips(_, let isPartial): self = .onlyEncryptedClips(isPartial: isPartial)
+      case .onlyEncryptedClips(let count, let isPartial): self = .onlyEncryptedClips(count: count, isPartial: isPartial)
       }
     } else {
       self = .notLoaded
@@ -189,11 +189,12 @@ nonisolated enum SourceFailure: Error, Equatable {
     switch self {
     case .noRecordings:
       return "No car recordings found in \(list). Choose the drive itself or the folder that contains RecentClips, SavedClips or SentryClips. Recordings from standalone dash cams are not supported."
-    case .onlyEncryptedClips(let isPartial):
+    case .onlyEncryptedClips(let count, let isPartial):
+      let clips = "\(count) \(count == 1 ? "clip" : "clips")"
       let found = isPartial
-        ? "Tescam found only encrypted recordings in \(list), which it cannot open. Some items could not be read and may hold others."
-        : "\(list) \(names.count == 1 ? "holds" : "hold") only encrypted recordings that Tescam cannot open."
-      return "\(found) \(EncryptedClipsText.waysOut(count: 2))"
+        ? "Tescam found only encrypted recordings (\(clips)) in \(list), and it cannot open those. Some items could not be read and may hold others."
+        : "\(list) \(names.count == 1 ? "holds" : "hold") only encrypted recordings (\(clips)) that Tescam cannot open."
+      return "\(found) \(EncryptedClipsText.waysOut(count: count))"
     case .disappeared:
       return "\(list) \(names.count == 1 ? "is" : "are") no longer available. Check that the drive is connected, then try again."
     case .notLoaded:
