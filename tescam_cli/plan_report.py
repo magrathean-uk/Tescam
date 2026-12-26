@@ -136,6 +136,11 @@ def scan_note_lines(scan_result: ScanResult, selected_sets: Sequence[SelectedSet
             f"  Names:  {scan_result.rejected_name_count} dated video(s) left out: "
             "impossible date or unknown camera in the name"
         )
+    if scan_result.encrypted_clip_count:
+        lines.append(
+            f"  Clips:  {scan_result.encrypted_clip_count} encrypted clip(s) left out; "
+            "the car encrypted them, so they cannot be opened here"
+        )
     repeated = sum(item.clip_set.clock.is_repeated(item.clip_set.start_time) for item in selected_sets)
     if repeated:
         lines.append(

@@ -69,9 +69,14 @@ nonisolated struct CoverageReport: Equatable {
     if !unreadableFiles.isEmpty {
       items.append(Item(severity: .warning, text: unreadableText(unreadableFiles, one: "file", many: "files")))
     }
+    if notes.encryptedClipCount > 0 {
+      let n = notes.encryptedClipCount
+      items.append(Item(severity: .warning, text: "\(n) encrypted \(n == 1 ? "clip" : "clips") left out"))
+    }
     if gapCount > 0 {
-      // What could not be read may hold this time, so it is only known to be missing here.
-      let mayExist = !notes.unreadableItems.isEmpty
+      // What could not be read or is encrypted may hold this time, so it is only known
+      // to be missing here.
+      let mayExist = !notes.unreadableItems.isEmpty || notes.encryptedClipCount > 0
       if skippedSeconds > 0 {
         items.append(Item(
           severity: .warning,

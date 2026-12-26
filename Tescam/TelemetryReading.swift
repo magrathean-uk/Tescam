@@ -34,7 +34,8 @@ nonisolated enum TelemetryStatus: Equatable {
   /// There is nothing to show: no source clip or no samples in it.
   case unavailable
   /// There is a source clip, but this app cannot read telemetry from it: an
-  /// H.265 video or a damaged file. Whether it holds any is not known.
+  /// H.265 video in a form it does not know, or a damaged file. Whether it holds
+  /// any is not known.
   case unreadable
   /// A sample timed by the file, close to the requested instant.
   case current

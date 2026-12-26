@@ -125,6 +125,12 @@ private struct SupportSheet: View {
             .textSelection(.enabled)
         }
 
+        Section("Missing Clips") {
+          Text(EncryptedClipsText.support)
+            .font(.callout)
+            .accessibilityIdentifier("missing-clips-help")
+        }
+
         Section {
           NavigationLink("Acknowledgements") {
             AcknowledgementsView()

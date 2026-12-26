@@ -65,9 +65,11 @@ from .plan_report import FileState, plan_lines, progress_text, reason_cell, scan
 from .probe_cache import RunProbeCache
 from .process_tools import LimitedProcessTimeout, run_limited_process, termination_as_interrupt
 from .scanner import (
+    ENCRYPTED_WAYS_OUT,
     CopyLengths,
     CopyLosses,
     cameras_in_sets,
+    count_encrypted_clips,
     format_clip_timestamp,
     printable,
     require_source_folder,
@@ -223,6 +225,7 @@ class RunPlanBuilder:
         all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
                      else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
         protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
+        protected_sources.extend(all_clips.encrypted_files)
         start_time, end_time, windows = self._range(options, scan_result.clip_sets)
 
         output_base = resolve_output_path(
@@ -652,14 +655,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             source_dir = Path(args.source).expanduser().resolve()
             require_source_folder(source_dir)
             events = scan_events_with_warnings(source_dir, name_folders=args.list_events)
+            # Without an event no clip scan follows that would mention encrypted clips.
+            encrypted = 0 if events else count_encrypted_clips(source_dir)
             if args.list_events:
-                print_events_table(events, full_reasons=args.full_reasons)
+                print_events_table(events, full_reasons=args.full_reasons, encrypted_clip_count=encrypted)
                 return 0
             event_window = resolve_event_window(
                 events,
                 args.event,
                 DEFAULT_EVENT_MARGIN_SECONDS if args.pre is None else args.pre,
                 DEFAULT_EVENT_MARGIN_SECONDS if args.post is None else args.post,
+                encrypted_clip_count=encrypted,
             )
             selected_event = (args.event, events[args.event - 1])
 
@@ -786,9 +792,18 @@ def selected_sets_to_clip_sets(selected_sets):
         yield selected.clip_set
 
 
-def print_events_table(events: list[CamEvent], full_reasons: bool = False) -> None:
+def encrypted_events_note(count: int) -> str:
+    return (
+        f"The source holds {count} encrypted clip(s). The car encrypted them, so they cannot be opened here. "
+        f"{ENCRYPTED_WAYS_OUT}"
+    )
+
+
+def print_events_table(events: list[CamEvent], full_reasons: bool = False, encrypted_clip_count: int = 0) -> None:
     if not events:
         print("No Sentry/Saved events found (no readable event.json in this folder or below it).")
+        if encrypted_clip_count:
+            print(encrypted_events_note(encrypted_clip_count))
         return
     print(f"{len(events)} event(s):")
     print(f"  {'#':>3}  {'When':19}  {'Kind':6}  {'Reason':32}  Location")
@@ -814,10 +829,14 @@ def resolve_event_window(
     index: int,
     pre_seconds: float,
     post_seconds: float,
+    encrypted_clip_count: int = 0,
 ) -> EventWindow:
     """Resolve a 1-based --event index to the window around its trigger."""
     if not events:
-        raise RuntimeError("No Sentry/Saved events found to export.")
+        message = "No Sentry/Saved events found to export."
+        if encrypted_clip_count:
+            message += f" {encrypted_events_note(encrypted_clip_count)}"
+        raise RuntimeError(message)
     if index < 1 or index > len(events):
         raise RuntimeError(f"--event {index} is out of range (1..{len(events)}). Use --list-events to see them.")
     event = events[index - 1]
@@ -864,11 +883,12 @@ def scan_source_with_warnings(
     copy_lengths: Optional[CopyLengths] = None,
     copy_losses: Optional[CopyLosses] = None,
 ) -> ScanResult:
-    """Scan, and name on standard error the folders and files that had to be left out."""
+    """Scan, and name on standard error what had to be left out."""
     skipped: list[tuple[Path, OSError]] = []
     skipped_files: list[tuple[Path, OSError]] = []
+    encrypted = 0
     try:
-        return scan_source(
+        result = scan_source(
             source_dir,
             duplicate_policy=duplicate_policy,
             on_unreadable_folder=lambda folder, error: skipped.append((folder, error)),
@@ -876,6 +896,8 @@ def scan_source_with_warnings(
             copy_lengths=copy_lengths,
             copy_losses=copy_losses,
         )
+        encrypted = result.encrypted_clip_count
+        return result
     finally:
         for folder, error in skipped[:UNREADABLE_FOLDERS_SHOWN]:
             print(
@@ -900,7 +922,14 @@ def scan_source_with_warnings(
                 f"({len(skipped_files)} in total).",
                 file=sys.stderr,
             )
-        if skipped or skipped_files:
+        # A scan that found nothing else raises an error that says all of this.
+        if encrypted:
+            print(
+                f"Warning: {encrypted} encrypted clip(s) are left out: the car encrypted them, so they cannot be "
+                f"opened here. {ENCRYPTED_WAYS_OUT}",
+                file=sys.stderr,
+            )
+        if skipped or skipped_files or encrypted:
             print("Warning: time shown as having no footage may be recorded there.", file=sys.stderr)
 
 

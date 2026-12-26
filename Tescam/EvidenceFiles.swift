@@ -305,7 +305,7 @@ nonisolated final class EvidenceStreamFile {
 /// Without it a car that recorded nothing and a failed read look the same.
 nonisolated struct TelemetryProblem: Equatable {
   enum Reason: String {
-    /// H.265 video, whose telemetry this app cannot read.
+    /// H.265 video that holds its telemetry in a form this app does not know.
     case unsupportedVideo = "unsupported_video"
     case unreadable
     /// Damaged part of the way through; the readings before that were used.
@@ -332,7 +332,7 @@ nonisolated struct TelemetryProblem: Equatable {
   var message: String {
     let name = url.lastPathComponent
     switch reason {
-    case .unsupportedVideo: return "The telemetry of \(name) cannot be read, because its video is H.265."
+    case .unsupportedVideo: return "The telemetry of \(name) cannot be read, because its H.265 video holds it in a form Tescam does not know."
     case .unreadable: return "The telemetry of \(name) could not be read."
     case .endedEarly: return "The telemetry of \(name) stops early, because the clip is damaged."
     }

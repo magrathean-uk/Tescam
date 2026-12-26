@@ -121,6 +121,8 @@ nonisolated struct ScanNotes: Equatable {
   var repeatedTimeSetIDs: Set<String> = []
   /// Clip sets named with a time that was skipped when the clocks went forward.
   var skippedTimeCount = 0
+  /// Encrypted recordings, which nothing on a computer can play, so they are left out.
+  var encryptedClipCount = 0
 }
 
 // MARK: - Movie length

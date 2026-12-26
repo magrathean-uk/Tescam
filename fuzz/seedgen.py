@@ -3,7 +3,8 @@
 
 Every file is a tiny MP4 built here from the layout TescamTelemetry reads (see Packages/TescamTelemetry): top-level
 boxes, moov/trak/mdia/{mdhd, minf/stbl/{stsd/avc1/avcC, stts}}, and an mdat that holds 4-byte length-prefixed H.264
-NAL units, where an SEI NAL (type 6) carries the Tesla protobuf after `06 05 <len> 42.. 69`. Values are made up
+NAL units, where an SEI NAL (type 6) carries the Tesla protobuf after `06 05 <len> 42.. 69`. The H.265 clips have an
+hvc1 or hev1 entry with hvcC, and the same message in a prefix SEI (type 39) after a two-byte header. Values are made up
 (fictional coordinates, a simple speed ramp). The output is deterministic.
 
     python3 fuzz/seedgen.py
@@ -88,6 +89,17 @@ def moov(timescale=30000, entries=((10, 1001),), version=0, avc_inner=None, extr
     return box(b"moov", box(b"mvhd", bytes(100)) + trak)
 
 
+def hevc_moov(entry_kind: bytes, length_size: int, entries) -> bytes:
+    """moov of an H.265 clip. Of hvcC only the version and the length size are filled in."""
+    hvcc = box(b"hvcC", b"\x01" + bytes(20) + bytes([0x0C | (length_size - 1), 0]))
+    entry = avc1(hvcc)
+    entry = entry[:4] + entry_kind + entry[8:]
+    stbl = box(b"stbl", stsd(entry) + stts(entries))
+    minf = box(b"minf", box(b"vmhd", b"\x00\x00\x00\x01" + bytes(8)) + stbl)
+    mdia = box(b"mdia", mdhd(30000) + minf)
+    return box(b"moov", box(b"mvhd", bytes(100)) + box(b"trak", box(b"tkhd", bytes(84)) + mdia))
+
+
 FTYP = box(b"ftyp", b"isom" + struct.pack(">I", 512) + b"isomiso2avc1mp41")
 
 
@@ -168,6 +180,36 @@ IDR = b"\x65\x88\x84\x00\x33\xff"
 SLICE = b"\x41\x9a\x24\x6c\x42\x13"
 SPS = b"\x67\x42\xc0\x1f\xda\x01"
 PPS = b"\x68\xce\x3c\x80"
+
+
+def hevc_sei_nal(proto: bytes) -> bytes:
+    # The H.264 unit without its one-byte header, behind the two bytes of a prefix SEI.
+    return bytes([39 << 1, 1]) + sei_nal(proto)[1:]
+
+
+def hevc_user_data(kind: int = 39) -> bytes:
+    """User data without the car's framing: a made-up identifier and a few bytes."""
+    return bytes([kind << 1, 1, 5, 20]) + b"\xa7" * 16 + b"\x01\x02\x03\x04\x80"
+
+
+def hevc_slice(kind: int = 1, first: bool = True) -> bytes:
+    return bytes([kind << 1, 1, 0xAF if first else 0x2F]) + b"\x9a\x24\x6c"
+
+
+def hevc_mp4(count: int, entry_kind: bytes = b"hvc1", length_size: int = 4, slices: int = 1, other: bool = False,
+             telemetry: bool = True) -> bytes:
+    def prefixed(nal: bytes) -> bytes:
+        return len(nal).to_bytes(length_size, "big") + nal
+
+    media = b""
+    for i in range(count):
+        kind = 19 if i == 0 else 1
+        if telemetry:
+            media += prefixed(hevc_sei_nal(sei_proto(i)))
+        if other:
+            media += prefixed(hevc_user_data()) + prefixed(hevc_user_data(40))
+        media += prefixed(hevc_slice(kind)) + b"".join(prefixed(hevc_slice(kind, False)) for _ in range(slices - 1))
+    return FTYP + hevc_moov(entry_kind, length_size, ((count, 1001),)) + box(b"mdat", media)
 
 
 def mdat_frames(count: int, with_sei: bool = True, first: int = 0, **sei_kw) -> bytes:
@@ -291,9 +333,15 @@ expected["untimed-with-slices"] = untimed(4)
 expected["untimed-moov-without-avc1"] = untimed(3)
 expected["untimed-empty-moov"] = untimed(3)
 
-# H.265 units are built differently, so the clip is refused rather than reported as one without readings.
-seeds["video-h265"] = FTYP + moov(entry_kind=b"hvc1") + box(b"mdat", mdat_frames(3))
-expected["video-h265"] = None
+# H.265: both sample entries, a short length size, and several slices with other user data between reading and picture.
+seeds["video-h265"] = hevc_mp4(5)
+seeds["video-h265-hev1"] = hevc_mp4(4, entry_kind=b"hev1", length_size=2)
+seeds["video-h265-slices"] = hevc_mp4(4, slices=3, other=True)
+expected["video-h265"] = timed(5)
+expected["video-h265-hev1"] = expected["video-h265-slices"] = timed(4)
+# Only user data in an unknown form: refused rather than reported as a clip without readings.
+seeds["video-h265-unframed"] = hevc_mp4(3, other=True, telemetry=False)
+expected["video-h265-unframed"] = None
 
 # Telemetry values at the edges.
 for name, count, values in (

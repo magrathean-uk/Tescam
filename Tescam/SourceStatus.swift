@@ -130,21 +130,55 @@ final class ScanStatus: ObservableObject {
   @Published var progress: ScanProgress?
 }
 
+// MARK: Encrypted clips
+
+/// What is said about recordings that the car encrypted. Kept in one place so that
+/// every notice gives the same two ways out.
+nonisolated enum EncryptedClipsText {
+  /// How to watch them, and how to stop the car from making more.
+  static func waysOut(count: Int) -> String {
+    let them = count == 1 ? "it" : "them"
+    return "To watch \(them), decrypt \(them) at dashcam.tesla.com with a Tesla account that was linked to the car when it recorded \(them), then open the decrypted \(count == 1 ? "clip" : "clips"). For future recordings, switch off Controls > Safety > Encrypt Dashcam Recordings in the car."
+  }
+
+  /// The title of the notice beside a timeline that has some of the recordings.
+  static func noticeTitle(count: Int) -> String {
+    "\(count) encrypted \(count == 1 ? "clip is" : "clips are") not shown"
+  }
+
+  /// Why clips can be missing, for the support sheet.
+  static var support: String {
+    "Newer cars can encrypt recordings and put them in the EncryptedClips folder. Tescam cannot open those. " + waysOut(count: 2)
+  }
+}
+
 // MARK: Failure
 
 /// Why a chosen source did not open, in words for the person who chose it.
 nonisolated enum SourceFailure: Error, Equatable {
   /// The scan went through and no file is named like a car recording.
   case noRecordings
+  /// The source holds recordings, and every one that could make a timeline is encrypted.
+  /// `isPartial` when something in it could not be read, so there may be others.
+  case onlyEncryptedClips(count: Int, isPartial: Bool)
   /// The source was there and is not any more.
   case disappeared
   case notLoaded
 
+  /// This failure if it is `onlyEncryptedClips`, otherwise nil.
+  var encryptedOnly: SourceFailure? {
+    if case .onlyEncryptedClips = self { return self }
+    return nil
+  }
+
   init(_ error: Error) {
     if let failure = error as? SourceFailure {
       self = failure
-    } else if let indexError = error as? ClipIndexError, case .noClipsFound = indexError {
-      self = .noRecordings
+    } else if let indexError = error as? ClipIndexError {
+      switch indexError {
+      case .noClipsFound: self = .noRecordings
+      case .onlyEncryptedClips(let count, let isPartial): self = .onlyEncryptedClips(count: count, isPartial: isPartial)
+      }
     } else {
       self = .notLoaded
     }
@@ -155,6 +189,12 @@ nonisolated enum SourceFailure: Error, Equatable {
     switch self {
     case .noRecordings:
       return "No car recordings found in \(list). Choose the drive itself or the folder that contains RecentClips, SavedClips or SentryClips. Recordings from standalone dash cams are not supported."
+    case .onlyEncryptedClips(let count, let isPartial):
+      let clips = "\(count) \(count == 1 ? "clip" : "clips")"
+      let found = isPartial
+        ? "Tescam found only encrypted recordings (\(clips)) in \(list), and it cannot open those. Some items could not be read and may hold others."
+        : "\(list) \(names.count == 1 ? "holds" : "hold") only encrypted recordings (\(clips)) that Tescam cannot open."
+      return "\(found) \(EncryptedClipsText.waysOut(count: count))"
     case .disappeared:
       return "\(list) \(names.count == 1 ? "is" : "are") no longer available. Check that the drive is connected, then try again."
     case .notLoaded:
@@ -191,6 +231,10 @@ nonisolated struct RestorationReport: Equatable {
   /// Remembered folders that are there but could not be loaded.
   var unloadedNames: [String] = []
   var cause: Cause = .reopening
+  /// Set to `onlyEncryptedClips` when the unloaded folders hold encrypted recordings,
+  /// so the drive is not at fault.
+  var encryptedFailure: SourceFailure?
+  private var unloadedAreEncrypted: Bool { encryptedFailure != nil }
 
   /// nil when every remembered folder came back (or none was remembered).
   static func make(restored: [String], missing: [String], cause: Cause = .reopening) -> RestorationReport? {
@@ -211,6 +255,9 @@ nonisolated struct RestorationReport: Equatable {
       return total == 1 ? "The previous folder was not reopened" : "The previous folders were not reopened"
     case .reopening:
       if isPartial { return "Reopened \(restoredNames.count) of \(total) folders" }
+      if unloadedAreEncrypted, missingNames.isEmpty {
+        return total == 1 ? "The previous folder has encrypted recordings" : "The previous folders have encrypted recordings"
+      }
       if !unloadedNames.isEmpty {
         return total == 1 ? "The previous folder could not be loaded" : "The previous folders could not be loaded"
       }
@@ -227,7 +274,9 @@ nonisolated struct RestorationReport: Equatable {
       return "Tescam stopped while it was opening \(SourceNames.list(missingNames)). Try again, or choose another folder."
     case .reopening:
       var parts: [String] = []
-      if !unloadedNames.isEmpty {
+      if let encryptedFailure {
+        parts.append(encryptedFailure.message(names: unloadedNames))
+      } else if !unloadedNames.isEmpty {
         let verb = unloadedNames.count == 1 ? "was" : "were"
         parts.append("\(SourceNames.list(unloadedNames)) \(verb) found, but no recordings could be loaded.")
       }
@@ -236,7 +285,10 @@ nonisolated struct RestorationReport: Equatable {
         parts.append("\(SourceNames.list(missingNames)) \(verb) not found.")
       }
       if isPartial { parts.append("The timeline shows only what was reopened.") }
-      parts.append("\(missingNames.isEmpty ? "Check" : "Reconnect") the drive and try again, or choose a folder.")
+      // Checking the drive does not help against encryption.
+      if !unloadedAreEncrypted || !missingNames.isEmpty {
+        parts.append("\(missingNames.isEmpty ? "Check" : "Reconnect") the drive and try again, or choose a folder.")
+      }
       return parts.map(Self.sentence).joined(separator: " ")
     }
   }

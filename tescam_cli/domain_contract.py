@@ -84,6 +84,7 @@ def scan_manifest(scan_result: ScanResult, source_dir: Path) -> Dict[str, Any]:
         "damaged_copy_count": scan_result.damaged_copy_count,
         "unreadable_item_count": scan_result.unreadable_item_count,
         "rejected_name_count": scan_result.rejected_name_count,
+        "encrypted_clip_count": scan_result.encrypted_clip_count,
         "repeated_time_count": scan_result.repeated_time_count,
         "skipped_time_count": scan_result.skipped_time_count,
         "cameras": camera_values(scan_result.cameras),

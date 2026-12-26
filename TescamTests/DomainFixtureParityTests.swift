@@ -41,6 +41,7 @@ struct DomainFixtureParityTests {
     let rejectedNameCount: Int
     let repeatedTimeCount: Int
     let skippedTimeCount: Int
+    let encryptedClipCount: Int
     let cameras: [String]
     let clipSets: [ScannedSet]
   }
@@ -224,6 +225,7 @@ struct DomainFixtureParityTests {
         rejectedNameCount: index.notes.rejectedNameCount,
         repeatedTimeCount: index.notes.repeatedTimeSetIDs.count,
         skippedTimeCount: index.notes.skippedTimeCount,
+        encryptedClipCount: index.notes.encryptedClipCount,
         cameras: manifest.cameras,
         clipSets: manifest.clipSets.map {
           ScannedSet(timestamp: $0.timestamp, startTime: $0.startTime, cameras: $0.cameras, files: $0.files)

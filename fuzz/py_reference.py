@@ -6,8 +6,8 @@ nothing in the Python product to replay a corpus through. This file reads the sa
 cannot overflow or trap: a Swift crash on an input that it accepts shows up in the differential as `swift-crash`.
 
 What it is not: independent evidence that a value is right. It was written by the same author and shares these choices
-with the Swift parser: the SEI payload type and length are not checked, the message is found by its 0x42 run and 0x69
-marker, and pictures without a duration are spaced at the nominal rate. Values and times are checked against
+with the Swift parser: the SEI payload length is not checked and its type only tells unknown H.265 user data apart, the
+message is found by its 0x42 run and 0x69 marker, and pictures without a duration are spaced at the nominal rate. Values and times are checked against
 fuzz/expected/mp4_telemetry.json instead, which holds what the seeds were built from.
 
 One thing it does differently on purpose: where a clip has the tables for the size and place of its samples, it reads the
@@ -100,13 +100,13 @@ def has_box(data: bytes, start: int, end: int, name: bytes) -> bool:
 
 
 def find_video_track(data: bytes):
-    """(mdia, stbl, avc1) of the first H.264 track, or None. Rejects a file that has only H.265 video."""
+    """(mdia, stbl, entry, is_h265) of the first H.264 track, without one of the first H.265 track, or None."""
     try:
         moov = find_box(data, 0, len(data), b"moov")
         tracks = find_boxes(data, moov[0], moov[1], b"trak")
     except Reject:
         return None
-    unsupported = False
+    h265 = None
     for trak in tracks:
         try:
             mdia = find_box(data, trak[0], trak[1], b"mdia")
@@ -118,22 +118,31 @@ def find_video_track(data: bytes):
         if stsd[1] - stsd[0] < 8:
             continue
         if has_box(data, stsd[0] + 8, stsd[1], b"avc1"):
-            return mdia, stbl, find_box(data, stsd[0] + 8, stsd[1], b"avc1")
-        if any(has_box(data, stsd[0] + 8, stsd[1], kind) for kind in (b"hvc1", b"hev1")):
-            unsupported = True
-    if unsupported:
-        raise Reject("H.265 video")
-    return None
+            return mdia, stbl, find_box(data, stsd[0] + 8, stsd[1], b"avc1"), False
+        for name in (b"hvc1", b"hev1"):
+            if h265 is None and has_box(data, stsd[0] + 8, stsd[1], name):
+                h265 = mdia, stbl, find_box(data, stsd[0] + 8, stsd[1], name), True
+    return h265
 
 
-def get_durations(data: bytes, mdia, stbl, avc1):
-    avcc = find_box(data, avc1[0] + 78, avc1[1], b"avcC")
-    o = avcc[0]
-    be(data, o + 1, 1)
-    p = o + 6
-    sps_len = be(data, p, 2)
-    p += 2 + sps_len + 1
-    be(data, p, 2)
+def get_length_size(data: bytes, entry) -> int:
+    """The width of the unit lengths of an H.265 clip; four when hvcC is missing or too short."""
+    try:
+        hvcc = find_box(data, entry[0] + 78, entry[1], b"hvcC")
+        return (be(data, hvcc[0] + 21, 1, hvcc[1]) & 3) + 1
+    except Reject:
+        return 4
+
+
+def get_durations(data: bytes, mdia, stbl, entry, is_h265):
+    if not is_h265:
+        avcc = find_box(data, entry[0] + 78, entry[1], b"avcC")
+        o = avcc[0]
+        be(data, o + 1, 1)
+        p = o + 6
+        sps_len = be(data, p, 2)
+        p += 2 + sps_len + 1
+        be(data, p, 2)
     mdhd = find_box(data, mdia[0], mdia[1], b"mdhd")
     version = be(data, mdhd[0], 1)
     timescale = be(data, mdhd[0] + (20 if version == 1 else 12), 4)
@@ -277,13 +286,13 @@ def decode_proto(buf: bytes):
     return msg
 
 
-def decode_sei(nal: bytes):
-    if len(nal) < 4 or len(nal) > MAX_TELEMETRY_UNIT:
+def decode_sei(nal: bytes, framing_start: int = 3):
+    if len(nal) <= framing_start or len(nal) > MAX_TELEMETRY_UNIT:
         return None
-    i = 3
+    i = framing_start
     while i < len(nal) and nal[i] == 0x42:
         i += 1
-    if i <= 3 or i + 1 >= len(nal):
+    if i <= framing_start or i + 1 >= len(nal):
         return None
     if nal[i] != 0x69:
         return None
@@ -302,25 +311,70 @@ def frame(t: float, estimated: bool, sei: dict) -> dict:
     return out
 
 
-def units(data: bytes, start: int, end: int):
-    """(type, bytes) of the length-prefixed units, then (None, None) if a length was wrong."""
+def units(data: bytes, start: int, end: int, length_size: int):
+    """The bytes of each length-prefixed unit, then None if a length was wrong."""
     cursor = start
-    while cursor + 4 <= end:
-        length = be(data, cursor, 4)
-        cursor += 4
+    while cursor + length_size <= end:
+        length = be(data, cursor, length_size)
+        cursor += length_size
         if length < 1 or cursor + length > end:
-            yield None, None
+            yield None
             return
-        yield data[cursor] & 0x1F, data[cursor:cursor + length]
+        yield data[cursor:cursor + length]
         cursor += length
 
 
-def units_of(data: bytes, ranges):
+def units_of(data: bytes, ranges, length_size: int):
     for start, end in ranges:
-        for kind, nal in units(data, start, end):
-            if kind is None:
+        for nal in units(data, start, end, length_size):
+            if nal is None:
                 return
-            yield kind, nal
+            yield nal
+
+
+def holds_user_data(nal: bytes) -> bool:
+    """Whether an H.265 SEI unit has a message of type 5. A type or size goes on while its bytes are 0xFF."""
+    messages = strip_emulation(nal[2:2 + MAX_TELEMETRY_UNIT])
+    place = 0
+    while place + 1 < len(messages):
+        numbers = []
+        for _ in range(2):
+            value = 0
+            while True:
+                if place >= len(messages):
+                    return numbers == [5]
+                value += messages[place]
+                place += 1
+                if messages[place - 1] != 0xFF:
+                    break
+            numbers.append(value)
+        if numbers[0] == 5:
+            return True
+        if numbers[1] > len(messages) - place:
+            return False
+        place += numbers[1]
+    return False
+
+
+def classify(nal: bytes, is_h265: bool):
+    """("sei", reading or None), ("picture", None), ("unknown", None) for user data without a reading, or other."""
+    if not is_h265:
+        kind = nal[0] & 0x1F
+        if kind == 6:
+            return "sei", decode_sei(nal)
+        return ("picture" if kind in (5, 1) else "other"), None
+    if len(nal) < 3:
+        return "other", None
+    kind = (nal[0] >> 1) & 0x3F
+    if kind <= 31:
+        return ("picture" if nal[2] & 0x80 else "other"), None
+    if kind in (39, 40):
+        sei = decode_sei(nal, 4) if kind == 39 else None
+        if sei is not None:
+            return "sei", sei
+        if holds_user_data(nal):
+            return "unknown", None
+    return "other", None
 
 
 def parse(data: bytes):
@@ -332,23 +386,21 @@ def parse(data: bytes):
     except Reject:
         return None
     durations = None
+    is_h265 = False
+    length_size = 4
     if track is not None:
+        is_h265 = track[3]
+        if is_h265:
+            length_size = get_length_size(data, track[2])
         try:
             durations = get_durations(data, *track)
         except Reject:
             pass
     frames = []
-    if durations is None:
-        for kind, nal in units_of(data, media):
-            sei = decode_sei(nal) if kind == 6 else None
-            if sei is not None:
-                frames.append(frame(len(frames) * DEFAULT_FRAME_MS, True, sei))
-        return frames
-
-    samples = get_samples(data, track[1])
+    unknown = False
+    pending = None
     current = 0.0
     index = 0
-    pending = None
 
     def picture():
         nonlocal current, index, pending
@@ -358,19 +410,30 @@ def parse(data: bytes):
         index += 1
         pending = None
 
+    def take(nal):
+        """Keeps what a telemetry unit says and returns whether the unit starts a picture."""
+        nonlocal pending, unknown
+        kind, sei = classify(nal, is_h265)
+        if kind == "sei":
+            pending = sei
+            if durations is None and sei is not None:
+                frames.append(frame(len(frames) * DEFAULT_FRAME_MS, True, sei))
+        elif kind == "unknown":
+            unknown = True
+        return kind == "picture"
+
+    samples = None if durations is None else get_samples(data, track[1])
     if samples is not None:
         for sample in samples:
-            for kind, nal in units_of(data, [sample]):
-                if kind == 6:
-                    pending = decode_sei(nal)
+            for nal in units_of(data, [sample], length_size):
+                take(nal)
             picture()
-        return frames
-    for kind, nal in units_of(data, media):
-        if kind == 6:
-            pending = decode_sei(nal)
-        elif kind in (5, 1):
-            picture()
-    return frames
+    else:
+        for nal in units_of(data, media, length_size):
+            if take(nal) and durations is not None:
+                picture()
+    # H.265 user data in a form that is not known: refused, not reported as a clip without readings.
+    return None if unknown and not frames else frames
 
 
 if __name__ == "__main__":

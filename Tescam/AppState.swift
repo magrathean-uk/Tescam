@@ -318,6 +318,8 @@ final class AppState: ObservableObject {
   let scanStatus = ScanStatus()
   /// Set when opening several folders, or the remembered ones, did not open everything.
   @Published private(set) var restorationReport: RestorationReport?
+  /// How many encrypted clips the folders just opened left out, until dismissed.
+  @Published private(set) var encryptedClipNotice: Int?
   @Published var minDate: Date?
   @Published var maxDate: Date?
   @Published var trimStartSeconds: Double = 0
@@ -636,6 +638,7 @@ final class AppState: ObservableObject {
     eventSearchText = ""
     eventReasonFilter = "all"
     scanNotes = ScanNotes()
+    encryptedClipNotice = nil
     camerasDetected = []
     sourceURLs = []
     rootURL = nil
@@ -699,12 +702,21 @@ final class AppState: ObservableObject {
       debug("index failed: selected source was unreadable", category: "index")
       return
     }
-    guard survey.found.contains(where: { sourceStore.mayHoldRecordings($0) }) else {
+    guard survey.found.contains(where: { sourceStore.mayHoldRecordings($0) })
+      || holdsEncryptedClip(survey.found) else {
       reportSourceError(SourceFailure.noRecordings.message(names: survey.found.map(\.lastPathComponent)))
       debug("index failed: the selected files are not recordings", category: "index")
       return
     }
     startScan(survey.found, purpose: .choice, missingNames: unavailableNames + survey.missingNames)
+  }
+
+  /// An encrypted clip can have any name, so one chosen by itself is not turned away
+  /// for its name: the scan then says why it cannot be opened.
+  private func holdsEncryptedClip(_ urls: [URL]) -> Bool {
+    let access = sourceStore.beginScanAccess(for: urls)
+    defer { sourceStore.endScanAccess(access) }
+    return urls.contains { ClipIndexer.isEncryptedClip($0) }
   }
 
   /// Ends the running scan, if any: its reports and its result reach nobody, and
@@ -804,6 +816,9 @@ final class AppState: ObservableObject {
           self.eventSummaries = index.events
           self.duplicateSummary = index.duplicateSummary
           let openedNames = normalizedSources.map(\.lastPathComponent)
+          let encrypted = index.notes.encryptedClipCount
+          // A restoration was not asked for just now, so only the coverage list says it then.
+          self.encryptedClipNotice = purpose != .restoration && encrypted > 0 ? encrypted : nil
           switch purpose {
           case .choice:
             self.rememberLastSources(normalizedSources)
@@ -843,6 +858,9 @@ final class AppState: ObservableObject {
           if unreadableEventFiles > 0 {
             self.debug("event files that could not be read: \(unreadableEventFiles)", category: "event")
           }
+          if encrypted > 0 {
+            self.debug("encrypted clips left out: \(encrypted)", category: "index")
+          }
           for item in index.notes.unreadableItems.prefix(50) {
             self.debug("could not read \(item.url.path): \(item.reason)", category: "index")
           }
@@ -854,7 +872,8 @@ final class AppState: ObservableObject {
           if purpose == .restoration && self.clipSets.isEmpty {
             // Nobody asked for this scan just now: the start screen says what became of it.
             self.restorationReport = RestorationReport(
-              restoredNames: [], missingNames: missingNames, unloadedNames: names
+              restoredNames: [], missingNames: missingNames, unloadedNames: names,
+              encryptedFailure: SourceFailure(error).encryptedOnly
             )
           } else {
             self.reportSourceError(
@@ -2134,6 +2153,10 @@ final class AppState: ObservableObject {
     restorationReport = nil
   }
 
+  func dismissEncryptedClipNotice() {
+    encryptedClipNotice = nil
+  }
+
   private func deactivateSecurityScopedAccess() {
     sourceStore.deactivateSecurityScope()
   }
@@ -2374,6 +2397,7 @@ final class AppState: ObservableObject {
       overlapSeconds: 0
     )
     scanNotes = ScanNotes()
+    encryptedClipNotice = nil
     currentEvent = eventSummaries.first
     eventSearchText = ""
     eventReasonFilter = "all"
