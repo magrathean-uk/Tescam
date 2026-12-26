@@ -84,6 +84,9 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
     /// so an app never spends time on the file in its main thread.
     private let queue = DispatchQueue(label: "uk.magrathean.telemetry.usage", qos: .utility)
 
+    /// Accessed only on queue. Clearing the file also invalidates an already selected batch.
+    private var deletionGeneration: UInt64 = 0
+
     public init(
         configuration: Configuration,
         send: @escaping Send = { try await RemoteSwitch.ephemeralSession.data(for: $0) },
@@ -275,7 +278,8 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
 
     /// Deletes everything not yet sent except `first_launch`, which is never recorded again.
     public func deleteQueue() {
-        record(now: Date()) { state in
+        record(now: Date()) { [self] state in
+            deletionGeneration &+= 1
             state.queue.removeAll { $0.name != Self.firstLaunch }
             state.counters = [:]
             state.settings = [:]
@@ -300,24 +304,33 @@ public nonisolated final class UsageReporter: @unchecked Sendable {
     /// an app that is closed on the way repeats at most the one event whose answer it missed.
     @discardableResult
     public func sendDue(now: Date = Date(), allowed: Bool) async -> Int {
-        guard allowed else { return 0 }
+        await sendDue(now: now, whileAllowed: { allowed })
+    }
+
+    /// A batch can span a change to the switch or a long suspension. Read the cached answer
+    /// again after pacing each event, without issuing another network request.
+    @discardableResult
+    func sendDue(now: Date = Date(), whileAllowed: @Sendable () -> Bool) async -> Int {
+        guard !Task.isCancelled, whileAllowed() else { return 0 }
         let today = Self.day(of: now)
-        let batch: [QueuedEvent] = queue.sync {
+        let (generation, batch): (UInt64, [QueuedEvent]) = queue.sync {
             var state = load()
             Self.materialise(&state, before: today)
             Self.prune(&state, now: now)
             guard let after = state.nextSendAfter, now >= after else {
                 save(state)
-                return []
+                return (deletionGeneration, [])
             }
             let due = Array(state.queue.filter { $0.day < today }.prefix(Self.maxEventsPerBatch))
             if !due.isEmpty { state.nextSendAfter = Self.nextMoment(after: now) }
             save(state)
-            return due
+            return (deletionGeneration, due)
         }
         var sent = 0
         for (index, event) in batch.enumerated() {
             if index > 0 { await pause(.milliseconds(1100)) }
+            guard !Task.isCancelled, queue.sync(execute: { deletionGeneration == generation }),
+                  whileAllowed() else { return sent }
             switch await post(event) {
             case .sent:
                 sent += 1

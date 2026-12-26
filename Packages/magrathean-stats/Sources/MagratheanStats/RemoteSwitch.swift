@@ -73,12 +73,6 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
         }
     }
 
-    private func cachedState(now: Date, youngerThan age: TimeInterval) -> RemoteSwitchState? {
-        guard let cached = loadCached(), now.timeIntervalSince(cached.fetchedAt) >= 0,
-              now.timeIntervalSince(cached.fetchedAt) < age else { return nil }
-        return cached.state
-    }
-
     private func store(_ answer: Cached) {
         lock.withLock {
             if let encoded = try? JSONEncoder().encode(answer) { defaults.set(encoded, forKey: cacheKey) }
@@ -88,7 +82,9 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
     /// The answer of the last valid document if it was read within `maxAge`, else nil. Nil means that the switch
     /// could not be read, which only holds data back; a value of false in an answer is the server's own no.
     public func cachedState(now: Date = Date()) -> RemoteSwitchState? {
-        cachedState(now: now, youngerThan: maxAge)
+        guard let cached = loadCached() else { return nil }
+        let age = now.timeIntervalSince(cached.fetchedAt)
+        return age >= 0 && age < maxAge ? cached.state : nil
     }
 
     /// The answer of the last valid document, however old it is. It never allows sending.
@@ -100,7 +96,10 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
     /// server cannot be reached, the answer cached within `maxAge` stays valid; else the result is `.closed`.
     @discardableResult
     public func refresh(now: Date = Date()) async -> RemoteSwitchState {
-        if let recent = cachedState(now: now, youngerThan: minInterval) { return recent }
+        if let cached = loadCached() {
+            let age = now.timeIntervalSince(cached.fetchedAt)
+            if age >= 0, age < minInterval { return age < maxAge ? cached.state : .closed }
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
         request.httpShouldHandleCookies = false
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")

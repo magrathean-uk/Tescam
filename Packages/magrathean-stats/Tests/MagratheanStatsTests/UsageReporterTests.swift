@@ -16,7 +16,7 @@ struct UsageReporterTests {
         var all: [URLRequest] { lock.withLock { requests } }
     }
 
-    private func reporter(_ recorder: Recorder) -> (UsageReporter, URL) {
+    private func reporter(_ recorder: Recorder, pause: @escaping UsageReporter.Pause = { _ in }) -> (UsageReporter, URL) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("UsageReporterTests-\(UUID().uuidString)", isDirectory: true)
         let configuration = UsageReporter.Configuration(
@@ -25,7 +25,7 @@ struct UsageReporterTests {
         let reporter = UsageReporter(configuration: configuration, send: { request in
             let status = recorder.record(request)
             return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
-        }, pause: { _ in })
+        }, pause: pause)
         return (reporter, directory)
     }
 
@@ -182,6 +182,61 @@ struct UsageReporterTests {
         #expect(usage.pendingCount == 10)
         // The rest waits for the next day's moment.
         #expect(await usage.sendDue(now: Self.nextDayLate.addingTimeInterval(60), allowed: true) == 0)
+    }
+
+    @Test func expiryDuringPacingHoldsTheRemainingEvents() async {
+        let recorder = Recorder()
+        let pauses = Recorder()
+        let remote = RemoteSwitch(app: "nodex", defaults: UserDefaults(suiteName: UUID().uuidString)!) { request in
+            let doc = #"{"schema":1,"usage":true,"apps":{"nodex":{"usage":true}}}"#
+            return (Data(doc.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        await remote.refresh(now: Self.nextDayLate.addingTimeInterval(-86_399))
+        let (usage, directory) = reporter(recorder, pause: { _ in
+            _ = pauses.record(URLRequest(url: RemoteSwitch.defaultURL))
+        })
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for _ in 0..<3 { usage.event("export", now: Self.day1) }
+        let allowed: @Sendable () -> Bool = {
+            let now = Self.nextDayLate.addingTimeInterval(Double(pauses.all.count))
+            return remote.cachedState(now: now)?.usage == true
+        }
+        #expect(await usage.sendDue(now: Self.nextDayLate, whileAllowed: allowed) == 1)
+        #expect(recorder.all.count == 1)
+        #expect(usage.pendingCount == 2)
+        // An interruption leaves the original next-day schedule in place.
+        #expect(await usage.sendDue(now: Self.nextDayLate.addingTimeInterval(60), allowed: true) == 0)
+        #expect(await usage.sendDue(now: Self.nextDayLate.addingTimeInterval(86_400), allowed: true) == 2)
+    }
+
+    @Test func deletingTheQueueStopsTheBatchAlreadyInMemory() async {
+        let recorder = Recorder()
+        actor Holder {
+            weak var usage: UsageReporter?
+            func set(_ reporter: UsageReporter) { usage = reporter }
+            func clear() { usage?.deleteQueue() }
+        }
+        let holder = Holder()
+        let (usage, directory) = reporter(recorder, pause: { _ in await holder.clear() })
+        await holder.set(usage)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for _ in 0..<3 { usage.event("export", now: Self.day1) }
+        #expect(await usage.sendDue(now: Self.nextDayLate, allowed: true) == 1)
+        #expect(recorder.all.count == 1)
+        #expect(usage.pendingCount == 0)
+    }
+
+    @Test func cancellationDuringPacingDoesNotStartAnotherRequest() async {
+        let recorder = Recorder()
+        let (usage, directory) = reporter(recorder, pause: { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+        })
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for _ in 0..<3 { usage.event("export", now: Self.day1) }
+        let task = Task { await usage.sendDue(now: Self.nextDayLate, allowed: true) }
+        #expect(await task.value == 1)
+        #expect(recorder.all.count == 1)
+        #expect(usage.pendingCount == 2)
     }
 
     @Test func serverErrorsKeepTheBatchAndOldEventsAreDropped() async {

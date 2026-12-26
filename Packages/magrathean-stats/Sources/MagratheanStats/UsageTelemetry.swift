@@ -100,7 +100,9 @@ public final class UsageTelemetry {
     private func sendUsage() async {
         guard let usage, !isSending, isUsageAllowed else { return }
         isSending = true
-        await usage.sendDue(allowed: true)
+        await usage.sendDue(whileAllowed: { [remoteSwitch] in
+            remoteSwitch.cachedState()?.usage == true
+        })
         isSending = false
     }
 

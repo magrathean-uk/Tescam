@@ -110,6 +110,21 @@ struct RemoteSwitchTests {
         #expect(broken.lastKnownState() == RemoteSwitchState(crash: true, usage: true))
     }
 
+    @Test func expiryCannotBeExtendedByThePollingInterval() async {
+        let requests = Requests()
+        let remote = RemoteSwitch(app: "nodex", maxAge: 60, minInterval: 120, defaults: defaults()) { request in
+            requests.add(request)
+            return (Data(Self.open.utf8), Self.ok)
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        await remote.refresh(now: now)
+        #expect(await remote.refresh(now: now.addingTimeInterval(59)).usage)
+        #expect(await remote.refresh(now: now.addingTimeInterval(60)) == .closed)
+        #expect(requests.all.count == 1)
+        #expect(await remote.refresh(now: now.addingTimeInterval(120)).usage)
+        #expect(requests.all.count == 2)
+    }
+
     @Test func requestTellsNothingAboutTheDeviceAndIsMadeOnceAnHour() async {
         let requests = Requests()
         let remote = RemoteSwitch(app: "nodex", userAgent: "Nodex/2027.1.0", defaults: defaults()) { request in

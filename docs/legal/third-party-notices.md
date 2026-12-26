@@ -42,7 +42,7 @@ The Xcode project uses three local packages (TescamTelemetry, magrathean-telemet
 magrathean-stats) and Apple frameworks (including AVFoundation and Metal). Its only external
 dependency is sentry-cocoa, described below. The Python package
 (`tescam-cli`) declares no runtime dependencies; its build requirements are
-`setuptools>=82.0.1` and `wheel>=0.48.0`. Both are MIT-licensed build tools and are not
+`setuptools>=84.2.1` and `wheel>=0.48.0`. Both are MIT-licensed build tools and are not
 distributed with the package.
 
 ## Names
