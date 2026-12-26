@@ -28,6 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The image has Xcode 27.3 without its Metal compiler. The download sometimes fails, so try again.
+      - name: Install the Metal compiler
+        run: for i in 1 2 3 4; do xcodebuild -downloadComponent MetalToolchain && exit 0; sleep 30; done; exit 1
+
       - name: Show toolchain
         run: |
           xcodebuild -version
@@ -93,6 +97,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The image has Xcode 27.3 without its Metal compiler. The download sometimes fails, so try again.
+      - name: Install the Metal compiler
+        run: for i in 1 2 3 4; do xcodebuild -downloadComponent MetalToolchain && exit 0; sleep 30; done; exit 1
 
       - name: Build
         run: |
