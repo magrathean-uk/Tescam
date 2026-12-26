@@ -1,5 +1,5 @@
 Bootstrap: docker
-From: swift:6.4.4-noble
+From: swift:6.4.4-resolute
 
 # Apptainer twin of fuzz/Containerfile (apptainer build tescam-fuzz.sif fuzz/apptainer.def).
 %post

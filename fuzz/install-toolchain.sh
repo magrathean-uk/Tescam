@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs the swift.org release toolchain for Ubuntu 24.04 (x86_64 or aarch64) without sudo.
+# Installs the swift.org release toolchain (x86_64 or aarch64) without sudo: the Ubuntu 24.04 build on a 24.04 host,
+# the Ubuntu 26.04 build everywhere else.
 # Idempotent: does nothing when $ROOT/$VER/usr/bin/swiftc already exists.
 #   FUZZ_SWIFT_ROOT  install root          (default ~/.cache/fuzz-swift-toolchain)
 #   SWIFT_VERSION    release to install    (default 6.4.4)
@@ -16,9 +17,13 @@ if [ -x "$DEST/usr/bin/swiftc" ]; then
   exit 0
 fi
 
+# A toolchain built for a newer Ubuntu does not run on an older one.
+OS=26.04
+if [ "$(. /etc/os-release && echo "${VERSION_ID:-}")" = 24.04 ]; then OS=24.04; fi
+
 case "$(uname -m)" in
-  x86_64)  DIR=ubuntu2404;         SUFFIX="ubuntu24.04" ;;
-  aarch64) DIR=ubuntu2404-aarch64; SUFFIX="ubuntu24.04-aarch64" ;;
+  x86_64)  DIR="ubuntu${OS/./}";         SUFFIX="ubuntu$OS" ;;
+  aarch64) DIR="ubuntu${OS/./}-aarch64"; SUFFIX="ubuntu$OS-aarch64" ;;
   *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Tescam fuzz targets with -sanitize=fuzzer,address and copies the binaries to $FZ/bin/<target>.
-# Run from anywhere on a Linux build host (x86_64), or inside the swift:6.4.4-noble container (x86_64 or aarch64; see
+# Run from anywhere on a Linux build host (x86_64), or inside the swift:6.4.4-resolute container (x86_64 or aarch64; see
 # fuzz/Containerfile). Idempotent.
 #
 #   FZ                 output root        (default ~/.cache/tescam-fuzz)

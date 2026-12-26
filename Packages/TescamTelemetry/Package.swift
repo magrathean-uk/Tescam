@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.4
 //
 // Dashcam MP4 telemetry (SEI) parser, shared by the Tescam macOS and iOS targets and by the fuzz harness in
 // fuzz/. Foundation only, so it also builds and tests on Linux. The parser source is the one that
