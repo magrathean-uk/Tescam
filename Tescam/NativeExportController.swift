@@ -1474,7 +1474,13 @@ final class NativeExportController: ObservableObject {
 
   func revealLog() {
     #if os(macOS)
-    NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
+    var shown = logFileURL
+    if logFileFailed.value {
+      // What is at the usual place may belong to an earlier attempt.
+      shown = fm.temporaryDirectory.appendingPathComponent(logFileURL.lastPathComponent)
+      guard (try? log.write(to: shown, atomically: true, encoding: .utf8)) != nil else { return }
+    }
+    NSWorkspace.shared.activateFileViewerSelecting([shown])
     #endif
   }
 
