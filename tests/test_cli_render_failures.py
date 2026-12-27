@@ -194,6 +194,48 @@ class LastStepTests(unittest.TestCase):
         self.run_with(runner, "--workdir", str(workdir))
         self.assertEqual(runner.parts, 3)  # the published movie ended the reuse
 
+    def count_frames(self, part=None, movie=None, runner=None, extra=()):
+        """Run with these answers to how many frames a part and the joined movie hold. The plan is 1500 a part."""
+        class Probe(FakeMediaProbe):
+            def frame_count(self, _ffprobe, path):
+                return part if path.parent.name == "parts" else movie
+
+            def decoded_end(self, _ffprobe, _path):
+                return 60.0
+
+        runner = runner or PartWritingRunner()
+        code, _out, err = run_main([str(self.source), "-o", str(self.root / "out.mp4"), *extra], runner, Probe())
+        return code, runner.parts, err
+
+    def test_the_plan_decides_whether_the_movie_is_complete(self):
+        class LogsErrors(PartWritingRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                return ["something is wrong"]
+
+        for part, movie, runner, code, parts, text in (
+            (1500, 4500, None, 0, 3, ""),
+            (1499, 4497, None, 1, 1, "it has 1499 of 1500 frames"),  # the join only repeats what the parts lack
+            (None, 4497, None, 1, 3, "it has 4497 of 4500 frames"),
+            (None, 4500, LogsErrors(), 0, 3, "logged errors"),
+            (None, None, None, 0, 3, ""),
+            (None, None, LogsErrors(), 1, 3, "the result could not be checked"),
+        ):
+            with self.subTest(part=part, movie=movie, logs=runner is not None):
+                result = self.count_frames(part, movie, runner)
+                self.assertEqual(result[:2], (code, parts), result[2])
+                self.assertIn(text, result[2])
+
+    def test_a_short_part_of_an_earlier_run_is_not_reused(self):
+        self.assertEqual(self.count_frames(1500, 4400)[0], 1)
+        workdir, = self.temporary.iterdir()
+        record, = workdir.glob("run_*/finished.json")
+        kept = record.read_text(encoding="ascii")
+        extra = ("--workdir", str(workdir))
+        self.assertEqual(self.count_frames(1500, 4400, extra=extra)[:2], (1, 0))
+        record.write_text(kept.replace("1500", "1499", 1), encoding="ascii")
+        self.assertEqual(self.count_frames(1500, 4500, extra=extra)[:2], (0, 3))
+
     def test_an_interrupted_render_still_removes_its_parts(self):
         def stop(part):
             if part == 2:

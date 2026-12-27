@@ -95,6 +95,27 @@ class RealMovieTests(unittest.TestCase):
         self.assertEqual(previous.read_bytes(), b"the previous movie")
         self.assertEqual(list(self.root.glob(".*")), [])
 
+    def test_a_part_one_frame_short_stops_the_run_and_keeps_the_previous_movie(self):
+        class LosesAFrame(FfmpegRunner):
+            parts = 0
+
+            def run(self, args, cwd=None):
+                args = list(args)
+                if "concat" not in args:
+                    self.parts += 1
+                    if self.parts == 2:
+                        args[args.index("-frames:v") + 1] = "99"
+                return super().run(args, cwd)
+
+        previous = self.root / "out.mp4"
+        previous.write_bytes(b"the previous movie")
+        runner = LosesAFrame()
+        with self.assertRaisesRegex(RuntimeError, r"Part 2/3 \(clip .*\) is incomplete: it has 99 of 100 frames"):
+            self.render([(self.good, self.good)] * 3, runner, output_conflict=OutputConflictPolicy.OVERWRITE)
+        self.assertEqual(runner.parts, 2)
+        self.assertEqual(previous.read_bytes(), b"the previous movie")
+        self.assertEqual(list(self.root.glob(".*")), [])
+
     def test_a_clip_cut_between_two_pictures_is_reported(self):
         back = self.root / "back.mp4"
         back.write_bytes(self.data[: self.starts[50]])  # FFmpeg logs nothing about this one
