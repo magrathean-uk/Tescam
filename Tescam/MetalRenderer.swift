@@ -108,9 +108,6 @@ nonisolated protocol PreviewFrameCaching: AnyObject {
   /// - keepingShown: keep the one picture each camera has on screen.
   /// - keepingReaders: keep the playback readers and the decodes that are under way.
   func releaseMemory(keepingShown: Bool, keepingReaders: Bool)
-
-  func invalidate(camera: Camera)
-  func invalidateAll()
 }
 
 nonisolated extension PreviewFrameCaching {
@@ -1412,13 +1409,6 @@ nonisolated enum SmallTileMips {
   static func wantsMips(paused: Bool, fullQuality: Bool, scale: Double?) -> Bool {
     guard paused, fullQuality, let scale, scale > 0 else { return false }
     return scale < scaleThreshold
-  }
-
-  static func levelCount(width: Int, height: Int) -> Int {
-    var levels = 1
-    var side = max(width, height)
-    while side > 1 { side /= 2; levels += 1 }
-    return levels
   }
 
   /// A full chain is the base level plus a third.

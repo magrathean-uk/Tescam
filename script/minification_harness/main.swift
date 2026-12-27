@@ -96,7 +96,6 @@ func areaReference(_ src: [UInt8], tw: Int, th: Int) -> [Double] {
 }
 
 // MARK: GPU paths
-struct Staged { let sizes: [(Int, Int)]; let textures: [MTLTexture] }
 func stagedPlan(tw: Int, th: Int) -> [(Int, Int)] {
   var sizes: [(Int, Int)] = []
   var w = sw, h = sh

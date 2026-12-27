@@ -36,7 +36,6 @@ MARKS: Tuple[Tuple[str, int, int, int, int, Tuple[int, int, int]], ...] = (
     ("bottom-left", 0, DISPLAY_HEIGHT - 20, 30, 20, (0, 0, 255)),
     ("bottom-right", DISPLAY_WIDTH - 40, DISPLAY_HEIGHT - 10, 40, 10, (255, 255, 255)),
 )
-COLOUR_NAMES = {(255, 0, 0): "red", (0, 255, 0): "lime", (0, 0, 255): "blue", (255, 255, 255): "white"}
 
 # name -> (filter that turns the upright picture into the stored pixels, ffmpeg input
 # options that write the display matrix). Applying the matrix to the stored pixels

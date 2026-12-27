@@ -163,7 +163,6 @@ class RunPlan:
             fps=self.fps,
             encoder=self.encoder,
             selected_sets=self.selected_sets,
-            dimensions_by_camera=self.dimensions,
             workdir=workdir,
             keep_workdir=self.keep_workdir,
             loglevel=self.loglevel,

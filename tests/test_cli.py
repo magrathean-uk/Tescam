@@ -406,7 +406,6 @@ class CliPathTests(unittest.TestCase):
                     label="lossless_fake",
                 ),
                 selected_sets=[selected],
-                dimensions_by_camera={Camera.FRONT: Dimensions(width=160, height=90)},
                 workdir=root / "work",
                 keep_workdir=False,
                 loglevel="info",

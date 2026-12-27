@@ -29,8 +29,6 @@ struct SmallTileMipTests {
   }
 
   @Test func chainSizeAndLevels() {
-    #expect(SmallTileMips.levelCount(width: 1280, height: 960) == 11)
-    #expect(SmallTileMips.levelCount(width: 1, height: 1) == 1)
     // 1280x960 BGRA8 chain: about 6.25 MiB, as measured.
     #expect(abs(Double(SmallTileMips.chainBytes(width: 1280, height: 960)) / 1_048_576 - 6.25) < 0.01)
   }

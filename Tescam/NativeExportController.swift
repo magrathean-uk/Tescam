@@ -3406,7 +3406,6 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
   /// returns nil so the CPU path can try.
   func composite(
     requests: [FrameImageRequest],
-    canvasSize: CGSize,
     into outputBuffer: CVPixelBuffer,
     injectFailure: Bool = false,
     onSourceBlack: (FrameImageRequest, ExportSourceLoss, String?) -> Void = { _, _, _ in }
@@ -3871,7 +3870,6 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       defer { stats.peakConcurrentDecodes = metalCompositor.peakConcurrentDecodes }
       if let composite = metalCompositor.composite(
         requests: metalRequests,
-        canvasSize: layout.canvasSize,
         into: buffer,
         injectFailure: faults.failGPUFrames.contains(frameNumber),
         onSourceBlack: { [weak self] request, loss, detail in

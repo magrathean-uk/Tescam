@@ -4,7 +4,6 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
   private var window: NSWindow?
-  private var mainContentController: NSViewController?
   private var logWindow: NSWindow?
   private var acknowledgementsWindow: NSWindow?
   /// Filled when it opens, with the cameras of the recording shown then.
@@ -60,7 +59,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     NSApp.setActivationPolicy(.regular)
 
     self.window = window
-    self.mainContentController = hostingController
     // Once: later calls would pull the app to the front again and steal focus.
     showMainWindow()
   }

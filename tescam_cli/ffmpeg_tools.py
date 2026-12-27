@@ -494,15 +494,6 @@ def _has_colour_matrix(payload: Dict[str, Any]) -> bool:
     return _video_stream(payload).get("color_space") not in {None, "unknown", "unspecified", "reserved"}
 
 
-def probe_duration(
-    ffprobe: Path,
-    media_path: Path,
-    timeout_seconds: Optional[float] = DEFAULT_FFPROBE_TIMEOUT_SECONDS,
-) -> Optional[float]:
-    """When the pictures end by the clip's index; ``None`` when it does not say."""
-    return _duration_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
-
-
 def _duration_of(payload: Dict[str, Any]) -> Optional[float]:
     """The end of the pictures. Sound can last longer; it counts only when the video names no length."""
     for part, start in (
@@ -649,7 +640,7 @@ def probe_decoded_pictures(
 ) -> Optional[PictureTimes]:
     """The pictures of a clip that decode; ``end`` is the end of the last one.
 
-    ``probe_duration`` reports what the index declares, which stays the full
+    ``_duration_of`` reports what the index declares, which stays the full
     length when the picture data is cut off or damaged. This decodes the whole
     clip instead, so it is only worth running on a clip under suspicion.
     An ``end`` of ``0.0`` means that no picture decodes, ``None`` as the result

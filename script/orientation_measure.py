@@ -82,10 +82,6 @@ def expected_mark_rects(display: Rect) -> Dict[str, Rect]:
     return {name: (x0 + x * sx, y0 + y * sy, mw * sx, mh * sy) for name, x, y, mw, mh, _rgb in MARKS}
 
 
-def _near(pixel: Tuple[int, int, int], target: Tuple[int, int, int], tolerance: int) -> bool:
-    return all(abs(a - b) <= tolerance for a, b in zip(pixel, target))
-
-
 def find_mark(frame: Frame, rgb: Tuple[int, int, int], search: Rect, tolerance: int = 70) -> Optional[Rect]:
     """Bounding box (x, y, w, h) of pixels near ``rgb`` inside ``search``; None if absent."""
     sx, sy, sw, sh = search

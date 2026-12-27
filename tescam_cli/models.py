@@ -171,7 +171,6 @@ class ComposePlan:
     fps: float
     encoder: EncoderPlan
     selected_sets: List[SelectedSet]
-    dimensions_by_camera: Dict[Camera, Dimensions]
     workdir: Path
     keep_workdir: bool
     loglevel: str

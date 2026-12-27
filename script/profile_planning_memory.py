@@ -42,7 +42,7 @@ from tescam_cli.domain_contract import (
     selected_sets_manifest,
 )
 from tescam_cli.layouts import build_camera_layout_plan, fill_missing_dimensions
-from tescam_cli.models import Camera, Dimensions, DuplicatePolicy, LayoutKind
+from tescam_cli.models import Dimensions, DuplicatePolicy, LayoutKind
 from tescam_cli.scanner import scan_source
 
 DATASET_SIZES = (10, 100, 1_000, 10_000)
