@@ -908,9 +908,10 @@ def _render_parts(
         # Pictures that are stored but do not decode leave a hole as well. The part
         # shows a still picture there, so it is rendered once more.
         holes.update(_collect_holes(plan.ffprobe, ends, media_probe.decoded_holes))
+        same = set(known_holes)  # nearly all of them, and there can be thousands
         new_holes = [
             gap for gap in hole_gaps(selected, plan.layout.cameras, holes, offset)
-            if not _already_reported(gap, known_holes)
+            if gap not in same and not _already_reported(gap, known_holes)
         ]
         if new_holes:
             report_gaps(new_holes)

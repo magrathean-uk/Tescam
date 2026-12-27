@@ -351,6 +351,14 @@ class HoleListTests(unittest.TestCase):
         ):
             self.assertEqual(graph_file_option(version), option, version)
 
+    def test_a_version_that_comes_late_still_counts(self):
+        command = ["ffmpeg", "-filter_complex", "x" * (MAX_INLINE_GRAPH_CHARACTERS + 1), "out.mp4"]
+        with TemporaryDirectory() as temp, patch("tescam_cli.ffmpeg_tools.ffmpeg_version", side_effect=[None, "6.1"]):
+            file = Path(temp) / "part.filter"
+            moved = with_graph_in_file(command, file)
+            self.assertEqual(moved, ["ffmpeg", "-filter_complex_script", str(file), "out.mp4"])
+            self.assertEqual(file.read_text(encoding="utf-8"), command[2])
+
     def test_a_short_graph_stays_on_the_command_line(self):
         command = ["ffmpeg", "-filter_complex", "x" * MAX_INLINE_GRAPH_CHARACTERS, "out.mp4"]
         with TemporaryDirectory() as temp:

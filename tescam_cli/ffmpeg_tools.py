@@ -889,7 +889,9 @@ def with_graph_in_file(command: Sequence[str], graph_file: Path) -> List[str]:
         return list(command)
     graph_file.write_text(graph, encoding="utf-8", newline="\n")
     at = list(command).index("-filter_complex")
-    option = graph_file_option(ffmpeg_version(Path(command[0])))
+    ffmpeg = Path(command[0])
+    # A busy computer often answers the second time, and the wrong option ends the render.
+    option = graph_file_option(ffmpeg_version(ffmpeg) or ffmpeg_version(ffmpeg))
     return [*command[:at], option, str(graph_file), *command[at + 2:]]
 
 
