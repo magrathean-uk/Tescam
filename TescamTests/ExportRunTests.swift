@@ -235,8 +235,10 @@ struct ExportRunTests {
 
   @Test func theEngravedClockTellsTheTwoPassesOfTheAutumnHourApart() throws {
     let start = try #require(ISO8601DateFormatter().date(from: "2026-10-25T00:59:50Z"))
-    #expect(EngravedClock.text(start, timeZone: Self.london) == "2026-10-25  01:59:50 +01:00")
-    #expect(EngravedClock.text(start.addingTimeInterval(20), timeZone: Self.london) == "2026-10-25  01:00:10 +00:00")
+    let clock = EngravedClock(timeZone: Self.london)
+    #expect(clock.text(start) == "2026-10-25  01:59:50 +01:00")
+    #expect(clock.text(start.addingTimeInterval(20)) == "2026-10-25  01:00:10 +00:00")
+    #expect(clock.text(start) == "2026-10-25  01:59:50 +01:00")
   }
 
   // MARK: Leaving the app
