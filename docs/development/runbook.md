@@ -100,6 +100,8 @@ The Python workflow runs the full unittest suite on Linux with Python 3.11, 3.13
 
 The native workflow runs `TescamTests` on `xcode-27` with signing disabled, tests the telemetry parser package, and builds the iPhone and iPad app in Release. It names its Xcode version in `DEVELOPER_DIR`. When the unit tests fail, the run keeps their result bundle for 14 days as `TescamTests-xcresult`. It does not run the UI tests. Those cover the Mac app only; no automated test runs the iPhone and iPad app.
 
+On a pull request the two Mac jobs are skipped when every changed file is on the short list of paths in the `changes` job of the native workflow: documents, store and brand pictures, and the Python CLI with its tests and scripts. Any other file runs them, including the shared fixtures and the workflows. Runs on `main` always include them. When the Mac build or tests start to read a listed path, take it off the list.
+
 Dependabot proposes updates for the workflow actions and the Python build tools once a month. It does not cover the Swift packages, see [Releases](#releases).
 
 These descriptions refer to [.github/workflows/python-tests.yml](../../.github/workflows/python-tests.yml) and [.github/workflows/native-tests.yml](../../.github/workflows/native-tests.yml). Do not treat a workflow description as evidence of a current green run.
