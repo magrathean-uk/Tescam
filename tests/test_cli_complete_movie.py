@@ -19,6 +19,7 @@ from tescam_cli.composer import (
     RenderProgress,
     RenderProgressEnded,
     RenderUnreadableClips,
+    _ProgressMeter,
     assumed_length_lines,
     clip_set_duration,
     compose,
@@ -169,6 +170,22 @@ class RealMovieTests(unittest.TestCase):
             self.render([(self.good, self.good)], NoEncoder())
         self.assertEqual(self.unreadable, [])
         self.assertFalse((self.root / "out.mp4").exists())
+
+
+class ProgressTests(unittest.TestCase):
+    def test_retry_starts_at_the_same_boundary_and_overshoot_stops_at_the_end(self):
+        reporter = _EventCollector()
+        meter = _ProgressMeter(reporter, [30, 10, 60], 25)
+        with patch("tescam_cli.composer.time.monotonic", side_effect=[0, 1, 2, 4]):
+            for index, frames in [(1, 0), (2, 5), (2, 12), (3, 60)]:
+                meter.start_part(index)
+                meter.frames_written(frames)
+                meter.end_part()
+        self.assertEqual(reporter.events, [
+            RenderProgress(2, 3, 0.35, 35 / 25, 65 / 35), RenderProgressEnded(),
+            RenderProgress(2, 3, 0.4, 20 / 25, 3), RenderProgressEnded(),
+            RenderProgress(3, 3, 1.0, 1, 0), RenderProgressEnded(),
+        ])
 
 
 class SetLengthTests(unittest.TestCase):
