@@ -1424,6 +1424,21 @@ struct TescamTests {
     #expect(coverage.activeClipIndex(at: 35) == 0)
   }
 
+  @Test func recordedOffsetsChooseTheNextClipAtAJoinAndKeepTheLastAtTheEnd() {
+    let anchor = Date(timeIntervalSince1970: 1_700_000_000)
+    let coverage = TimelineCoverageMap(sets: [
+      ClipSet(timestamp: "b", date: anchor, duration: 2, files: [:]),
+      ClipSet(timestamp: "a", date: anchor, duration: 60, files: [:])
+    ])
+    #expect(coverage.totalDuration == 62)
+    #expect(coverage.activeClipIndex(at: -1) == 1)
+    #expect(coverage.activeClipIndex(at: 59.999) == 1)
+    #expect(coverage.activeClipIndex(at: 60) == 0)
+    #expect(coverage.activeClipIndex(at: 62) == 0)
+    #expect(coverage.activeClipIndex(at: 63) == 0)
+    #expect(TimelineCoverageMap(sets: []).activeClipIndex(at: 0) == nil)
+  }
+
   @Test func timelineStoreOwnsCoverageAndTrimSelection() async throws {
     let anchor = Date(timeIntervalSince1970: 1_700_000_000)
     let sets = [
