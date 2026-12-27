@@ -1025,7 +1025,7 @@ private struct DemoVideoWallPlaceholder: View {
                 let index = row * columns + column
                 if displayCameras.indices.contains(index) {
                   let camera = displayCameras[index]
-                  DemoVideoWallTile(camera: camera)
+                  DemoVideoWallTile()
                     .aspectRatio(normalizedAspectRatio(for: camera), contentMode: .fill)
                     .frame(width: cellWidth, height: cellHeight)
                     .clipped()
@@ -1047,21 +1047,13 @@ private struct DemoVideoWallPlaceholder: View {
     cameras.isEmpty ? Camera.hw3ClassicOrder : cameras
   }
 
-  private var effectiveNaturalSizes: [Camera: CGSize] {
-    var sizes = naturalSizes
-    for camera in displayCameras where sizes[camera] == nil {
-      sizes[camera] = defaultSize(for: camera)
-    }
-    return sizes
-  }
-
   private func normalizedAspectRatio(for camera: Camera) -> CGFloat {
-    let size = effectiveNaturalSizes[camera] ?? defaultSize(for: camera)
+    let size = naturalSizes[camera] ?? defaultSize
     let raw = size.height > 0 ? size.width / size.height : 16.0 / 9.0
     return raw > 1.45 ? 16.0 / 9.0 : 4.0 / 3.0
   }
 
-  private func defaultSize(for _: Camera) -> CGSize {
+  private var defaultSize: CGSize {
     if usesHW4Layout {
       return CGSize(width: 1920, height: 1080)
     }
@@ -1074,8 +1066,6 @@ private struct DemoVideoWallPlaceholder: View {
 }
 
 private struct DemoVideoWallTile: View {
-  let camera: Camera
-
   var body: some View {
     ZStack {
       Rectangle()
@@ -1229,8 +1219,8 @@ private struct PreviewPanelCard: View {
           .overlay(
             Group {
               if state.isDemo {
-                if let camera = state.inspectedCamera {
-                  DemoVideoWallTile(camera: camera)
+                if state.inspectedCamera != nil {
+                  DemoVideoWallTile()
                 } else {
                   DemoVideoWallPlaceholder(
                     cameras: state.gridPreviewCameras,
