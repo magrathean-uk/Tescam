@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .concat_safety import ffconcat_path as _safe_ffconcat_path
+from .concat_safety import ffconcat_path as ffconcat_path
 from .models import Dimensions, EncoderPlan
 from .probe_cache import RunProbeCache
 from .process_tools import LimitedProcessTimeout, executable_regular_file, run_limited_process
@@ -1046,7 +1046,3 @@ def run_command(
             stderr_tail=payload["stderr_tail"],
         )
     return list(result.stderr_matches)
-
-
-def ffconcat_path(path: Path) -> str:
-    return _safe_ffconcat_path(path)
