@@ -418,9 +418,7 @@ private struct IOSWorkspace: View {
       PreviewPanelCard(
         state: state,
         playbackUI: playbackUI,
-        maxAvailableHeight: fixedHeight ?? 0,
         fixedHeight: fixedHeight,
-        fillsContainer: fixedHeight == nil,
         showsCaptions: !playback.isPlaying
       )
     }
@@ -444,8 +442,6 @@ private struct IOSWorkspace: View {
       PreviewPanelCard(
         state: state,
         playbackUI: playbackUI,
-        maxAvailableHeight: 0,
-        fillsContainer: true,
         showsCaptions: !playback.isPlaying || showsFullScreenControls,
         onPictureTap: toggleFullScreenControls
       )
@@ -1118,9 +1114,7 @@ struct MacTimelineWorkspace: View {
     ) {
       PreviewPanelCard(
         state: state,
-        playbackUI: playbackUI,
-        maxAvailableHeight: 0,
-        fillsContainer: true
+        playbackUI: playbackUI
       )
 
       TimelineExportCard(
@@ -1205,13 +1199,8 @@ private struct IndexingScreen: View {
 private struct PreviewPanelCard: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
-  let maxAvailableHeight: CGFloat
-  /// When set, the card uses exactly this height (portrait, aspect-driven) instead
-  /// of the landscape "fill the remaining space" math — avoids letterbox gaps.
+  /// The stacked player supplies its height. All other layouts fill the proposed space.
   var fixedHeight: CGFloat? = nil
-  /// When true, the card fills its container (used by the wide layout's player
-  /// column); the video letterboxes inside. Overrides `fixedHeight`/`maxAvailableHeight`.
-  var fillsContainer: Bool = false
   /// The camera names step back from moving footage; the caller says when.
   var showsCaptions = true
   /// Takes the tap on the picture instead of opening or closing a camera.
@@ -1221,7 +1210,7 @@ private struct PreviewPanelCard: View {
 
   var body: some View {
     GeometryReader { proxy in
-      let height = fillsContainer ? proxy.size.height : (fixedHeight ?? previewHeight(for: proxy.size.width))
+      let height = fixedHeight ?? proxy.size.height
 
       ZStack(alignment: .topLeading) {
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous)
@@ -1268,19 +1257,8 @@ private struct PreviewPanelCard: View {
           .stroke(TescamTheme.Colors.stroke, lineWidth: 0.5)
       )
     }
-    .frame(maxWidth: .infinity, maxHeight: fillsContainer ? .infinity : nil)
-    .frame(height: fillsContainer ? nil : (fixedHeight ?? maxAvailableHeight))
-  }
-
-  private var previewHeightFactor: CGFloat {
-    switch state.camerasDetected.count {
-    case 0...4:
-      return 0.75
-    case 5...6:
-      return 0.66
-    default:
-      return 0.58
-    }
+    .frame(maxWidth: .infinity, maxHeight: fixedHeight == nil ? .infinity : nil)
+    .frame(height: fixedHeight)
   }
 
   /// Tap targets and camera names over the grid, placed from the same layout
@@ -1446,10 +1424,6 @@ private struct PreviewPanelCard: View {
     .padding(.horizontal, isSmall ? 6 : TescamTheme.Metrics.chipPaddingHorizontal)
     .padding(.vertical, isSmall ? 3 : TescamTheme.Metrics.chipPaddingVertical)
     .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
-  }
-
-  private func previewHeight(for width: CGFloat) -> CGFloat {
-    min(maxAvailableHeight, max(320, width * previewHeightFactor))
   }
 }
 
