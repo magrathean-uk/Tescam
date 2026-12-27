@@ -191,17 +191,25 @@ nonisolated enum VideoEncoderCheck {
 /// What the encoder has said so far. A plan is made again with every change of the
 /// settings, so each codec is asked only once about each size.
 nonisolated final class VideoEncoderAnswers: Sendable {
+  /// Every device this app runs on encodes a picture of this size with both codecs.
+  static let unquestionedSide: CGFloat = 4096
+  static let unquestionedArea: CGFloat = 4096 * 2304
+
   private let answers = Mutex<[String: Bool]>([:])
   private let ask: @Sendable (ExportPreset, Int32, Int32) -> Bool
+  private let patience: TimeInterval
 
-  init(ask: @escaping @Sendable (ExportPreset, Int32, Int32) -> Bool) {
+  /// `patience` is how long the encoder may take to answer, in seconds.
+  init(patience: TimeInterval = 3, ask: @escaping @Sendable (ExportPreset, Int32, Int32) -> Bool) {
+    self.patience = patience
     self.ask = ask
   }
 
   func accepts(_ preset: ExportPreset, _ size: CGSize) -> Bool {
+    if max(size.width, size.height) <= Self.unquestionedSide, size.width * size.height <= Self.unquestionedArea { return true }
     // Where not even a small picture is taken, as in a virtual machine without
     // the encoder, the answer says nothing about the size.
-    takes(preset, size) || !takes(preset, CGSize(width: 1280, height: 720))
+    return takes(preset, size) || !takes(preset, CGSize(width: 1280, height: 720))
   }
 
   func takes(_ preset: ExportPreset, _ size: CGSize) -> Bool {
@@ -209,7 +217,17 @@ nonisolated final class VideoEncoderAnswers: Sendable {
     let height = Int32(clamping: Int(size.height.rounded(.up)))
     let key = "\(preset.rawValue) \(width)x\(height)"
     if let known = answers.withLock({ $0[key] }) { return known }
-    let answer = ask(preset, width, height)
+    // An encoder whose driver is blocked never answers. The plan must not wait for it
+    // for ever, and no answer says nothing about the size.
+    let reply = LockedBox<Bool?>(nil)
+    let answered = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async { [ask] in
+      let answer = ask(preset, width, height)
+      reply.update { $0 = answer }
+      answered.signal()
+    }
+    _ = answered.wait(timeout: .now() + patience)
+    let answer = reply.value ?? true
     answers.withLock { $0[key] = answer }
     return answer
   }
@@ -4254,7 +4272,7 @@ nonisolated private final class NativeMovieWriter {
     writer.add(input)
   }
 
-  /// Whether the encoder this writer would use starts with a picture of this size.
+  /// Whether the encoder this writer would use takes a picture of this size.
   static func canEncode(_ preset: ExportPreset, width: Int32, height: Int32) -> Bool {
     #if os(macOS)
     let specification = hardwareEncoderSpecification() as CFDictionary
@@ -4270,7 +4288,21 @@ nonisolated private final class NativeMovieWriter {
     )
     guard status == noErr, let session = created else { return false }
     defer { VTCompressionSessionInvalidate(session) }
-    return VTCompressionSessionPrepareToEncodeFrames(session) == noErr
+    // An iPad starts a session with any size, and only the first picture fails.
+    let attributes: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+    var made: CVPixelBuffer?
+    CVPixelBufferCreate(
+      nil, Int(width), Int(height), kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes as CFDictionary, &made
+    )
+    guard let picture = made, VTCompressionSessionPrepareToEncodeFrames(session) == noErr else { return false }
+    let isEncoded = AtomicFlag()
+    let sent = VTCompressionSessionEncodeFrame(
+      session, imageBuffer: picture, presentationTimeStamp: .zero, duration: .invalid, frameProperties: nil, infoFlagsOut: nil
+    ) { status, _, sample in
+      if status == noErr, sample != nil { isEncoded.value = true }
+    }
+    guard sent == noErr else { return false }
+    return VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) == noErr && isEncoded.value
   }
 
   private static func hardwareEncoderSpecification() -> [String: Any] {

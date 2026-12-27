@@ -183,6 +183,31 @@ struct ExportRunTests {
     ])
   }
 
+  @Test func aSizeThatEveryDeviceEncodesIsNotAskedAbout() {
+    let encoder = VideoEncoderAnswers { _, _, _ in false }
+    #expect(encoder.accepts(.maxQualityHEVC, CGSize(width: 2560, height: 1920)))
+    #expect(encoder.accepts(.maxQualityH264, CGSize(width: 4096, height: 2304)))
+    let picky = VideoEncoderAnswers { _, width, _ in width <= 4096 }
+    #expect(!picky.accepts(.maxQualityH264, CGSize(width: 8190, height: 3536)))
+    #expect(picky.accepts(.maxQualityH264, CGSize(width: 4096, height: 4096)))
+  }
+
+  /// A blocked encoder never answers. The plan goes on without it, and asks once.
+  @Test func anEncoderThatDoesNotAnswerHoldsNothingUp() {
+    let asked = LockedBox(0)
+    let release = DispatchSemaphore(value: 0)
+    let encoder = VideoEncoderAnswers(patience: 0.05) { _, _, _ in
+      asked.update { $0 += 1 }
+      release.wait()
+      return false
+    }
+    let size = CGSize(width: 8190, height: 3536)
+    #expect(encoder.accepts(.maxQualityHEVC, size))
+    #expect(encoder.accepts(.maxQualityHEVC, size))
+    release.signal()
+    #expect(asked.value <= 1)
+  }
+
   // MARK: Source files
 
   @Test func aClipThatKeepsItsPicturesInAnotherFileIsUnreadable() async throws {
