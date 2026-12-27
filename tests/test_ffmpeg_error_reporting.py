@@ -10,6 +10,14 @@ from tescam_cli.ffmpeg_tools import (
 )
 
 
+class ProcessTextTests(unittest.TestCase):
+    def test_decoding_keeps_tabs_newlines_and_unicode(self):
+        from tescam_cli.process_tools import _printable_text
+
+        self.assertEqual(_printable_text("A\tB\nC\rD – café".encode()), "A\tB\nC?D – café")
+        self.assertEqual(_printable_text(b"\x00\x1f \xff"), "?? \ufffd")
+
+
 class ExtractFilterComplexTests(unittest.TestCase):
     def test_returns_value_when_present(self):
         args = ["ffmpeg", "-i", "a.mp4", "-filter_complex", "[0:v]scale=w:h[v]", "-y", "out.mp4"]
