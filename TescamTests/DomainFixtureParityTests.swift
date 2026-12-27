@@ -25,6 +25,7 @@ struct DomainFixtureParityTests {
     let mtime: Double?
     let duration: Double?
     let readable: Bool?
+    let size: Int?
   }
 
   private struct EventFile: Decodable {
@@ -166,7 +167,7 @@ struct DomainFixtureParityTests {
       for file in item.files {
         let target = root.url.appendingPathComponent(file.path)
         try makeFolder(for: target)
-        try Data("fixture".utf8).write(to: target)
+        try (file.size.map { Data(repeating: 0x78, count: $0) } ?? Data("fixture".utf8)).write(to: target)
         if let mtime = file.mtime {
           try FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSince1970: mtime)], ofItemAtPath: target.path

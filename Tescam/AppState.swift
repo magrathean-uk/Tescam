@@ -1222,7 +1222,12 @@ final class AppState: ObservableObject {
 
   func recordExportTransfer(_ outcome: ExportTransferOutcome, for jobID: UUID) {
     exportTransfers[jobID] = outcome
-    if case .savedToFiles = outcome { confirmedExportCopies[jobID] = outcome }
+    switch outcome {
+    case .savedToFiles: confirmedExportCopies[jobID] = outcome
+    // This attempt may have replaced the copy that was confirmed before.
+    case .copyNotConfirmed: confirmedExportCopies[jobID] = nil
+    case .shared, .cancelled, .failed: break
+    }
   }
 
   /// Every result whose files are still there, newest first.
@@ -1306,10 +1311,27 @@ final class AppState: ObservableObject {
     let url = folder.appendingPathComponent(name)
     try CameraPicture.writePNG(image, to: url)
     PlatformFileAccess.saveToFiles([url]) { [weak self] outcome in
-      if case .failed(let reason) = outcome { self?.reportPictureError(reason) }
+      if let notice = Self.pictureNotice(for: outcome) {
+        self?.errorMessage = notice
+        self?.showError = true
+      }
+      // The picture can be taken again from the recording, so it need not be kept.
       try? FileManager.default.removeItem(at: folder)
     }
     #endif
+  }
+
+  /// What to say about a picture after Save to Files, or nil when nothing is wrong.
+  nonisolated static func pictureNotice(for outcome: ExportTransferOutcome) -> String? {
+    switch outcome {
+    case .failed(let reason):
+      return "The picture was not saved. \(reason)"
+    case .copyNotConfirmed(let folder):
+      let place = folder.map { "the folder \"\($0)\"" } ?? "the place you chose"
+      return "The saved picture could not be checked. Open it in \(place); if it is not right, save the picture again."
+    case .savedToFiles, .shared, .cancelled:
+      return nil
+    }
   }
 
   private func reportPictureError(_ reason: String) {
@@ -1323,6 +1345,16 @@ final class AppState: ObservableObject {
   @Published private(set) var originalsCopy: OriginalsCopyStatus?
   private var originalsCopyCancel: AtomicFlag?
   private var afterCopyingOriginals: [() -> Void] = []
+  private var originalsScreenHold: ScreenAwake.Hold?
+  /// Left when the background thread of the copy has done all it will do.
+  private var originalsWriting: DispatchGroup?
+  /// Set when the copy is stopped because the app is not on screen.
+  private var originalsLeftScreen: AtomicFlag?
+  /// Keep the device awake and the app running while files are copied; replaced in tests.
+  var screenAwake = ScreenAwake.shared
+  var copyBackgroundWatch = BackgroundTimeWatch()
+  /// Runs on the thread of the copy after each file; tests hold the copy there.
+  var originalsCopySeam: (@Sendable (_ done: Int, _ cancel: AtomicFlag) -> Void)?
 
   /// Also true while the place for the copy is being chosen.
   var isCopyingOriginals: Bool { originalsCopyCancel != nil }
@@ -1336,6 +1368,11 @@ final class AppState: ObservableObject {
   /// Copies the unchanged files of the selected range, from every camera, into a
   /// new folder at a place the user chooses.
   func copyOriginalClips() {
+    copyOriginalClips(choosingFolder: PlatformFileAccess.chooseDestinationFolder)
+  }
+
+  /// `choosingFolder` hands over the folder for the copy, or nil when none was chosen.
+  func copyOriginalClips(choosingFolder: (@escaping (URL?) -> Void) -> Void) {
     guard !isDemo, !sourceURLs.isEmpty, !selectedSetsForExport.isEmpty, !isCopyingOriginals else { return }
     let sets = selectedSetsForExport
     let sources = sourceURLs
@@ -1346,20 +1383,31 @@ final class AppState: ObservableObject {
     // A scan can finish while the panel is open or the copy runs, so the copy
     // holds its own access to the recordings.
     let access = sourceStore.beginScanAccess(for: sources)
-    PlatformFileAccess.chooseDestinationFolder { [weak self] destination in
+    choosingFolder { [weak self] destination in
       guard let self else { return }
       guard let destination else {
         self.finishCopyingOriginals(nil, access: access)
         return
       }
       self.originalsCopy = .running(done: 0, total: sets.reduce(0) { $0 + $1.files.count })
+      self.originalsScreenHold = self.screenAwake.hold()
+      let writing = DispatchGroup()
+      writing.enter()
+      self.originalsWriting = writing
+      let leftScreen = AtomicFlag()
+      self.originalsLeftScreen = leftScreen
+      let seam = self.originalsCopySeam
       DispatchQueue.global(qos: .userInitiated).async {
-        let status = Self.copyOriginals(of: sets, sources: sources, into: destination, named: name, cancel: cancel) { done, total in
+        let status = Self.copyOriginals(
+          of: sets, sources: sources, into: destination, named: name, cancel: cancel, leftScreen: leftScreen
+        ) { done, total in
+          seam?(done, cancel)
           DispatchQueue.main.async {
             guard self.originalsCopyCancel === cancel else { return }
             self.originalsCopy = .running(done: done, total: total)
           }
         }
+        writing.leave()
         DispatchQueue.main.async { self.finishCopyingOriginals(status, access: access) }
       }
     }
@@ -1376,7 +1424,27 @@ final class AppState: ObservableObject {
     cancelCopyingOriginals()
   }
 
+  /// iPhone and iPad: the copy goes on in the time the system gives. When that
+  /// runs out it stops like a cancelled copy, which removes its unfinished folder.
+  private func stopCopyingOriginalsForBackground() {
+    guard isWritingOriginals, let cancel = originalsCopyCancel,
+          let writing = originalsWriting, let leftScreen = originalsLeftScreen else { return }
+    copyBackgroundWatch.leftScreen(stop: {
+      // A copy that the user cancelled needs no explanation.
+      guard !cancel.value else { return }
+      leftScreen.value = true
+      cancel.value = true
+    }, settle: {
+      _ = writing.wait(timeout: .now() + 2)
+    })
+  }
+
   private func finishCopyingOriginals(_ status: OriginalsCopyStatus?, access: [URL]) {
+    copyBackgroundWatch.finish()
+    originalsScreenHold?.release()
+    originalsScreenHold = nil
+    originalsWriting = nil
+    originalsLeftScreen = nil
     sourceStore.endScanAccess(access)
     originalsCopyCancel = nil
     originalsCopy = status
@@ -1385,11 +1453,11 @@ final class AppState: ObservableObject {
     handlers.forEach { $0() }
   }
 
-  /// Runs in the background. Returns nil when the copy was cancelled and the new
-  /// folder is gone.
+  /// Runs in the background. Returns nil when the user cancelled the copy and the
+  /// new folder is gone.
   nonisolated private static func copyOriginals(
     of sets: [ClipSet], sources: [URL], into destination: URL, named name: String, cancel: AtomicFlag,
-    progress: @escaping (Int, Int) -> Void
+    leftScreen: AtomicFlag, progress: @escaping (Int, Int) -> Void
   ) -> OriginalsCopyStatus? {
     func failure(_ message: String) -> OriginalsCopyStatus { .finished(message: message, isComplete: false) }
     let scoped = destination.startAccessingSecurityScopedResource()
@@ -1410,8 +1478,16 @@ final class AppState: ObservableObject {
         failed = try OriginalClips.copy(files, to: folder, onFile: { progress($0, files.count) }, isCancelled: { cancel.value })
       } catch {
         try? FileManager.default.removeItem(at: folder)
-        guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
-        return failure("The copy was stopped, but “\(folder.lastPathComponent)” could not be removed.")
+        let keepOpen = "Keep Tescam open while it copies."
+        guard FileManager.default.fileExists(atPath: folder.path) else {
+          guard leftScreen.value else { return nil }
+          return failure("The copy stopped because Tescam was not on the screen. Nothing was kept, and the originals are unchanged. \(keepOpen)")
+        }
+        var message = "The copy was stopped, but “\(folder.lastPathComponent)” could not be removed."
+        if leftScreen.value {
+          message += " It stopped because Tescam was not on the screen. The originals are unchanged. \(keepOpen)"
+        }
+        return failure(message)
       }
       let isComplete = failed.isEmpty
       let place = isComplete ? try OriginalClips.finish(folder, as: name) : folder
@@ -2105,6 +2181,11 @@ final class AppState: ObservableObject {
 
   func sceneMoved(toBackground isInBackground: Bool) {
     sourceStore.setInBackground(isInBackground)
+    if isInBackground {
+      stopCopyingOriginalsForBackground()
+    } else {
+      copyBackgroundWatch.finish()
+    }
   }
 
   /// Opens the remembered folders without being asked, unless the app stopped while

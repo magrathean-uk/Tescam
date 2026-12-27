@@ -1,5 +1,5 @@
 {
-  "description": "Copies of one clip that are not equally good. 12:00 front: the first and newest copy cannot be read. 12:01 front: the first copy stops after 20 s. 12:02 front: the copies differ by 0.05 s, which counts as equally long. 12:03 front: neither copy can be read.",
+  "description": "Copies of one clip that are not equally good. 12:00 front: the first and newest copy cannot be read. 12:01 front: the first copy stops after 20 s. 12:02 front: the copies differ by 0.05 s, which counts as equally long. 12:03 front: neither copy can be read. 12:04 front: both copies declare the same length, and the first path holds the smaller file, so the larger one is used.",
   "expected_layout": {
     "auto": {
       "canvas": {
@@ -160,21 +160,21 @@
     }
   },
   "expected_output": {
-    "app_default_filename": "tescam_2026-05-01_12-00-00_to_2026-05-01_12-04-00_evidence_hevc.mp4",
+    "app_default_filename": "tescam_2026-05-01_12-00-00_to_2026-05-01_12-05-00_evidence_hevc.mp4",
     "default_filename_by_mode": {
-      "lossless": "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-04-00.mp4",
-      "quality": "tescam_quality_2026-05-01_12-00-00_to_2026-05-01_12-04-00.mp4"
+      "lossless": "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-05-00.mp4",
+      "quality": "tescam_quality_2026-05-01_12-00-00_to_2026-05-01_12-05-00.mp4"
     },
     "error_with_conflict": {
       "exception_type": "RuntimeError",
       "message_contains": "Output file already exists",
       "raises": true
     },
-    "overwrite_with_conflict": "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-04-00.mp4",
+    "overwrite_with_conflict": "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-05-00.mp4",
     "unique_resolution": [
-      "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-04-00.mp4",
-      "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-04-00-2.mp4",
-      "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-04-00-3.mp4"
+      "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-05-00.mp4",
+      "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-05-00-2.mp4",
+      "tescam_lossless_2026-05-01_12-00-00_to_2026-05-01_12-05-00-3.mp4"
     ]
   },
   "expected_scan": {
@@ -182,7 +182,7 @@
       "cameras": [
         "front"
       ],
-      "clip_set_count": 8,
+      "clip_set_count": 10,
       "clip_sets": [
         {
           "cameras": [
@@ -263,11 +263,31 @@
           },
           "start_time": "2026-05-01T12:03:00",
           "timestamp": "2026-05-01_12-03-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "RecentClips/2026-05-01_12-04-00-front.mp4"
+          },
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SavedClips/a/2026-05-01_12-04-00-front.mp4"
+          },
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00"
         }
       ],
       "damaged_copy_count": 0,
-      "duplicate_file_count": 4,
-      "duplicate_timestamp_count": 4,
+      "duplicate_file_count": 5,
+      "duplicate_timestamp_count": 5,
       "encrypted_clip_count": 0,
       "rejected_name_count": 0,
       "repeated_time_count": 0,
@@ -278,7 +298,7 @@
       "cameras": [
         "front"
       ],
-      "clip_set_count": 4,
+      "clip_set_count": 5,
       "clip_sets": [
         {
           "cameras": [
@@ -319,11 +339,21 @@
           },
           "start_time": "2026-05-01T12:03:00",
           "timestamp": "2026-05-01_12-03-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "SavedClips/a/2026-05-01_12-04-00-front.mp4"
+          },
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00"
         }
       ],
       "damaged_copy_count": 1,
-      "duplicate_file_count": 4,
-      "duplicate_timestamp_count": 4,
+      "duplicate_file_count": 5,
+      "duplicate_timestamp_count": 5,
       "encrypted_clip_count": 0,
       "rejected_name_count": 0,
       "repeated_time_count": 0,
@@ -334,7 +364,7 @@
       "cameras": [
         "front"
       ],
-      "clip_set_count": 4,
+      "clip_set_count": 5,
       "clip_sets": [
         {
           "cameras": [
@@ -375,11 +405,21 @@
           },
           "start_time": "2026-05-01T12:03:00",
           "timestamp": "2026-05-01_12-03-00"
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "files": {
+            "front": "RecentClips/2026-05-01_12-04-00-front.mp4"
+          },
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00"
         }
       ],
       "damaged_copy_count": 1,
-      "duplicate_file_count": 4,
-      "duplicate_timestamp_count": 4,
+      "duplicate_file_count": 5,
+      "duplicate_timestamp_count": 5,
       "encrypted_clip_count": 0,
       "rejected_name_count": 0,
       "repeated_time_count": 0,
@@ -389,7 +429,7 @@
   },
   "expected_selection": {
     "keep-all": {
-      "clip_set_count": 8,
+      "clip_set_count": 10,
       "clip_sets": [
         {
           "cameras": [
@@ -505,12 +545,40 @@
           "timestamp": "2026-05-01_12-03-00",
           "trim_end": 60.0,
           "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "RecentClips/2026-05-01_12-04-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SavedClips/a/2026-05-01_12-04-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
         }
       ],
-      "rendered_duration": 440.01
+      "rendered_duration": 560.01
     },
     "merge-by-time": {
-      "clip_set_count": 4,
+      "clip_set_count": 5,
       "clip_sets": [
         {
           "cameras": [
@@ -568,12 +636,26 @@
           "timestamp": "2026-05-01_12-03-00",
           "trim_end": 60.0,
           "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "SavedClips/a/2026-05-01_12-04-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
         }
       ],
-      "rendered_duration": 239.98
+      "rendered_duration": 299.98
     },
     "prefer-newest": {
-      "clip_set_count": 4,
+      "clip_set_count": 5,
       "clip_sets": [
         {
           "cameras": [
@@ -631,9 +713,23 @@
           "timestamp": "2026-05-01_12-03-00",
           "trim_end": 60.0,
           "trim_start": 0.0
+        },
+        {
+          "cameras": [
+            "front"
+          ],
+          "duration": 60.0,
+          "files": {
+            "front": "RecentClips/2026-05-01_12-04-00-front.mp4"
+          },
+          "rendered_duration": 60.0,
+          "start_time": "2026-05-01T12:04:00",
+          "timestamp": "2026-05-01_12-04-00",
+          "trim_end": 60.0,
+          "trim_start": 0.0
         }
       ],
-      "rendered_duration": 200.03
+      "rendered_duration": 260.03
     }
   },
   "files": [
@@ -674,6 +770,16 @@
       "mtime": 1700000000,
       "path": "SavedClips/a/2026-05-01_12-03-00-front.mp4",
       "readable": false
+    },
+    {
+      "mtime": 1700000000,
+      "path": "RecentClips/2026-05-01_12-04-00-front.mp4",
+      "size": 100
+    },
+    {
+      "mtime": 1700000000,
+      "path": "SavedClips/a/2026-05-01_12-04-00-front.mp4",
+      "size": 200
     }
   ],
   "name": "copies_damaged_or_short",

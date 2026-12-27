@@ -409,20 +409,15 @@ final class ClipIndexer {
     return Camera(rawValue: token)
   }
 
-  /// Loads one clip's duration + natural size. Marks the clip unreadable when
-  /// the asset has no valid duration or no video track (corrupt/truncated).
+  /// Loads one clip's duration + natural size. `ClipLengthRule` says whether the
+  /// clip is readable and which length it counts with.
   private static nonisolated func computeMetadata(for fileURL: URL, isCancelled: @Sendable () -> Bool) -> ClipAssetProbe {
     let asset = SourceAsset.open(fileURL, preciseTiming: true)
     let loaded = loadAssetMetadata(for: asset, isCancelled: isCancelled)
-    let seconds = CMTimeGetSeconds(loaded.duration)
-    let durationValid = loaded.duration.isValid && seconds.isFinite && seconds > 0
-    let isReadable = durationValid && loaded.naturalSize != nil
-    let durationSeconds = max(0.1, normalizedDuration(loaded.duration))
-    return ClipAssetProbe(
-      duration: durationSeconds,
-      naturalSize: loaded.naturalSize ?? CGSize(width: 1280, height: 960),
-      frameRate: loaded.frameRate,
-      isReadable: isReadable
+    return ClipLengthRule.probe(
+      declaredSeconds: CMTimeGetSeconds(loaded.duration),
+      naturalSize: loaded.naturalSize,
+      frameRate: loaded.frameRate
     )
   }
 
@@ -511,12 +506,6 @@ final class ClipIndexer {
       }
     }
     return computeMetadata(for: fileURL, isCancelled: isCancelled)
-  }
-
-  private static nonisolated func normalizedDuration(_ time: CMTime) -> Double {
-    let seconds = CMTimeGetSeconds(time)
-    guard seconds.isFinite, seconds > 0 else { return 60.0 }
-    return seconds
   }
 
   /// How long one clip may take to answer. After that it counts as unreadable, so
@@ -614,10 +603,10 @@ nonisolated struct ClipAssetProbe: Codable {
   let duration: Double
   let naturalSize: CGSize
   let frameRate: Double?
-  /// `false` when the asset failed to load a valid duration / video track —
-  /// i.e. a corrupt or truncated clip. Such clips still get a fallback
-  /// duration so the timeline stays intact, but they are flagged rather than
-  /// silently presented as a healthy 60-second set.
+  /// `false` when the asset failed to load a valid duration / video track, or
+  /// declares more than a clip can last, i.e. a damaged clip. Such clips still
+  /// get a fallback duration so the timeline stays intact, but they are flagged
+  /// rather than silently presented as a healthy 60-second set.
   var isReadable: Bool = true
 
   static let unreadable = ClipAssetProbe(

@@ -105,6 +105,32 @@ class ClockChangeRangeTests(unittest.TestCase):
                 time.tzset()
         return code, out, err
 
+    def test_an_event_in_a_repeated_hour_opens_the_footage_that_was_recorded(self):
+        """The shared case on which the app chooses the first of the two instants."""
+        if not hasattr(time, "tzset"):
+            self.skipTest("the time zone of the process cannot be set")
+        zone("Europe/London")
+        path = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases" / "event_repeated_hour.json"
+        case = json.loads(path.read_text(encoding="utf-8"))
+        with patch.dict(os.environ, {"TZ": "Europe/London"}), TemporaryDirectory() as temp_dir:
+            time.tzset()
+            try:
+                root = Path(temp_dir)
+                for entry in case["files"]:
+                    clip = root / entry["path"]
+                    clip.parent.mkdir(parents=True, exist_ok=True)
+                    clip.write_bytes(b"x")
+                    os.utime(clip, (entry["mtime"], entry["mtime"]))
+                for entry in case["event_files"]:
+                    (root / entry["path"]).write_text(json.dumps(entry["content"]), encoding="utf-8")
+                code, out, err = run_cli([temp_dir, "--event", "1", "--dry-run-json"])
+            finally:
+                os.environ.pop("TZ")
+                time.tzset()
+        self.assertEqual(code, 0, err)
+        selected = json.loads(out)["selection"]["clip_sets"]
+        self.assertEqual([item["files"]["front"] for item in selected], ["SentryClips/a/2026-10-25_01-30-00-front.mp4"])
+
     def test_an_event_beside_a_clock_change_keeps_its_window(self):
         cases = {
             # Trigger: (first recorded instant, range shown, footage, clip sets)

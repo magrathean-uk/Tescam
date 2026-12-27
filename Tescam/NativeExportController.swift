@@ -171,25 +171,45 @@ nonisolated struct ExportPlan {
   }
 }
 
-/// Whether this device can encode a picture of a certain size. The limit for H.265
-/// is the same on every supported device. The one for H.264 is not, and follows
-/// the area as well as the sides, so the system is asked.
+/// Whether this device can encode a picture of a certain size. The sides have a
+/// limit of their own, but a device can take less, for H.264 and for H.265, and
+/// that follows the area as well as the sides, so the system is asked.
 nonisolated enum VideoEncoderCheck {
-  private static let answers = Mutex<[String: Bool]>([:])
-
-  static func accepts(_ preset: ExportPreset, _ size: CGSize) -> Bool {
-    guard case .maxQualityH264 = preset else { return true }
-    // Where not even a small picture is taken, as in a virtual machine without
-    // the encoder, the answer says nothing about the size.
-    return takesH264(size) || !takesH264(CGSize(width: 1280, height: 720))
+  private static let system = VideoEncoderAnswers {
+    NativeMovieWriter.canEncode($0, width: $1, height: $2)
   }
 
-  static func takesH264(_ size: CGSize) -> Bool {
+  static func accepts(_ preset: ExportPreset, _ size: CGSize) -> Bool {
+    system.accepts(preset, size)
+  }
+
+  static func takes(_ preset: ExportPreset, _ size: CGSize) -> Bool {
+    system.takes(preset, size)
+  }
+}
+
+/// What the encoder has said so far. A plan is made again with every change of the
+/// settings, so each codec is asked only once about each size.
+nonisolated final class VideoEncoderAnswers: Sendable {
+  private let answers = Mutex<[String: Bool]>([:])
+  private let ask: @Sendable (ExportPreset, Int32, Int32) -> Bool
+
+  init(ask: @escaping @Sendable (ExportPreset, Int32, Int32) -> Bool) {
+    self.ask = ask
+  }
+
+  func accepts(_ preset: ExportPreset, _ size: CGSize) -> Bool {
+    // Where not even a small picture is taken, as in a virtual machine without
+    // the encoder, the answer says nothing about the size.
+    takes(preset, size) || !takes(preset, CGSize(width: 1280, height: 720))
+  }
+
+  func takes(_ preset: ExportPreset, _ size: CGSize) -> Bool {
     let width = Int32(clamping: Int(size.width.rounded(.up)))
     let height = Int32(clamping: Int(size.height.rounded(.up)))
-    let key = "\(width)x\(height)"
+    let key = "\(preset.rawValue) \(width)x\(height)"
     if let known = answers.withLock({ $0[key] }) { return known }
-    let answer = NativeMovieWriter.canEncodeH264(width: width, height: height)
+    let answer = ask(preset, width, height)
     answers.withLock { $0[key] = answer }
     return answer
   }
@@ -221,7 +241,9 @@ nonisolated extension ExportPlan {
     let side = maximumCanvasSide
     let size = "From \(Int(full.width.rounded())) × \(Int(full.height.rounded())) px, "
     guard side == preset.maximumCanvasSide else {
-      return size + "because the \(codecLabel) encoder of this device takes no larger picture. Choose H.265 for a larger one."
+      let reason = size + "because the \(codecLabel) encoder of this device takes no larger picture."
+      // H.265 is only worth advising to someone who has not chosen it already.
+      return preset == .maxQualityH264 ? reason + " Choose H.265 for a larger one." : reason
     }
     return size + "because the \(codecLabel) encoder takes at most \(side) px per side."
   }
@@ -1072,9 +1094,9 @@ final class NativeExportController: ObservableObject {
   private let endSourceAccess: ([URL]) -> Void
   /// The access each prepared or running export took, by request.
   private var heldSourceAccess: [UUID: [URL]] = [:]
+  /// Keeps the screen on during an export; nil while none runs.
+  private var screenHold: ScreenAwake.Hold?
   #if os(iOS)
-  /// The idle timer setting from before the export; nil while none is held.
-  private var idleTimerDisabledBefore: Bool?
   /// Time the system gave to end an export after the app left the screen.
   private var backgroundTask = UIBackgroundTaskIdentifier.invalid
   #endif
@@ -1571,6 +1593,9 @@ final class NativeExportController: ObservableObject {
         usage: usage
       )
       composer.faults = seams.faults
+      composer.onPoolGrowth = { cap in
+        self.appendLog("Frame buffers: none came back for a second, so up to \(cap) may be in use now.\n")
+      }
       composer.frameDuration = 1 / fps
       defer {
         let finalStats = composer.stats
@@ -2248,21 +2273,15 @@ final class NativeExportController: ObservableObject {
   /// iPhone and iPad lock after their idle time, which suspends the app and with
   /// it the export. Main thread only; does nothing on the Mac.
   private func keepScreenAwake() {
-    #if os(iOS)
-    guard idleTimerDisabledBefore == nil else { return }
-    idleTimerDisabledBefore = UIApplication.shared.isIdleTimerDisabled
-    UIApplication.shared.isIdleTimerDisabled = true
-    #endif
+    if screenHold == nil { screenHold = ScreenAwake.shared.hold() }
   }
 
-  /// Restores the earlier setting unless another export has already started.
+  /// Gives up the hold unless another export has already started.
   private func letScreenSleepIfIdle() {
     if !isExporting { endBackgroundTime() }
-    #if os(iOS)
-    guard !isExporting, let before = idleTimerDisabledBefore else { return }
-    UIApplication.shared.isIdleTimerDisabled = before
-    idleTimerDisabledBefore = nil
-    #endif
+    guard !isExporting else { return }
+    screenHold?.release()
+    screenHold = nil
   }
 
   /// Earlier versions made an empty folder in the temporary folder for each export.
@@ -3505,9 +3524,54 @@ nonisolated enum ExportMemoryPolicy {
   /// Buffers the pool keeps allocated. One being composed, one pending on the
   /// GPU and one in the writer is enough to keep the pipeline moving.
   static let poolMinimumBuffers = 3
-  /// Hard cap on buffers in flight (pending + encoder backlog). Allocation waits
-  /// for a buffer to come back instead of growing past this.
-  static let poolAllocationThreshold = 12
+  /// Most buffers ever in flight (pending + encoder backlog).
+  static let poolMaximumBuffers = 12
+  /// What the buffers in flight may take together. The largest canvas is about
+  /// 110 MiB per buffer, too much for an iPhone twelve times over.
+  static let poolByteBudget = 600 * 1024 * 1024
+  /// How long a wait without any buffer lasts before the cap grows by one.
+  static let poolGrowthWait: TimeInterval = 1
+
+  /// Cap on buffers in flight for a BGRA canvas. Allocation waits for a buffer to
+  /// come back instead of growing past it.
+  static func poolAllocationThreshold(width: Int, height: Int) -> Int {
+    let bytesPerBuffer = max(1, width * height * 4)
+    return min(poolMaximumBuffers, max(poolMinimumBuffers, poolByteBudget / bytesPerBuffer))
+  }
+}
+
+/// The cap of one export. It is soft: the encoder holds frames back before it
+/// returns the first, to reorder them, and a cap below that number would leave the
+/// render waiting for a buffer that never comes back.
+nonisolated struct FramePoolCap: Equatable {
+  private(set) var buffers: Int
+  private(set) var growth = 0
+  /// How much of the current wait has already been answered with a buffer more.
+  private var answeredWait: TimeInterval = 0
+
+  init(buffers: Int) {
+    self.buffers = buffers
+  }
+
+  init(width: Int, height: Int) {
+    self.init(buffers: ExportMemoryPolicy.poolAllocationThreshold(width: width, height: height))
+  }
+
+  /// Call before waiting for the next buffer.
+  mutating func startWait() {
+    answeredWait = 0
+  }
+
+  /// Adds one buffer when the wait has lasted long enough since it began or since
+  /// the last step, and says whether it did. The larger cap stays for the export.
+  mutating func grow(after wait: FrameBufferWait) -> Bool {
+    guard buffers < ExportMemoryPolicy.poolMaximumBuffers,
+          wait.waited - answeredWait >= ExportMemoryPolicy.poolGrowthWait else { return false }
+    answeredWait = wait.waited
+    buffers += 1
+    growth += 1
+    return true
+  }
 }
 
 /// How long the render has waited for a frame buffer. Only time spent polling
@@ -3607,11 +3671,14 @@ nonisolated struct ExportRenderStats: Equatable, Sendable {
   /// A telemetry message version newer than this app knows (the first one met).
   var unknownTelemetryVersion: UInt32?
   var poolWaits = 0
+  /// Steps by which the cap on frame buffers grew, and the cap it ended at.
+  var poolGrowth = 0
+  var poolCap = 0
   /// Most cameras the GPU path read at the same time.
   var peakConcurrentDecodes = 0
 
   var summary: String {
-    "perf fallback metal_frames=\(metalFrames) cpu_frames=\(cpuFrames) decode_fallback_frames=\(decodeFallbackFrames) gpu_failure_frames=\(gpuFailureFrames) unreadable_sources=\(unreadableSources.count) lost_sources=\(sourceLosses.count) writer_waits=\(writerWaits) writer_wait_ms=\(String(format: "%.1f", writerWaitSeconds * 1000)) pool_waits=\(poolWaits) peak_retained_images=\(peakRetainedImages)\n"
+    "perf fallback metal_frames=\(metalFrames) cpu_frames=\(cpuFrames) decode_fallback_frames=\(decodeFallbackFrames) gpu_failure_frames=\(gpuFailureFrames) unreadable_sources=\(unreadableSources.count) lost_sources=\(sourceLosses.count) writer_waits=\(writerWaits) writer_wait_ms=\(String(format: "%.1f", writerWaitSeconds * 1000)) pool_waits=\(poolWaits) pool_growth=\(poolGrowth) pool_cap=\(poolCap) peak_retained_images=\(peakRetainedImages)\n"
   }
 }
 
@@ -3637,6 +3704,8 @@ nonisolated struct ExportFaultInjection: Sendable {
   var allowSoftwareEncoder = false
   /// The frame buffer pool never returns a buffer, so the render waits for one.
   var withholdPoolBuffers = false
+  /// The cap the frame buffer pool starts at, instead of the one for the canvas.
+  var initialPoolCap: Int?
   /// Called each time the render starts waiting on the pool (once per buffer).
   var onPoolWait: (@Sendable () -> Void)?
 }
@@ -3653,7 +3722,16 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   private static let framesBeforeRelease = 12
   private var framesSinceFallback = 0
   var stats = ExportRenderStats()
-  var faults = ExportFaultInjection()
+  var faults = ExportFaultInjection() {
+    didSet {
+      guard let start = faults.initialPoolCap else { return }
+      poolCap = FramePoolCap(buffers: start)
+      stats.poolCap = start
+    }
+  }
+  private var poolCap: FramePoolCap
+  /// Told the new cap each time it grows, for the export log.
+  var onPoolGrowth: ((Int) -> Void)?
   /// How long one frame of the movie is shown.
   var frameDuration = 0.0
   /// Clips that failed and were looked up on disk, and the first one that is gone.
@@ -3686,6 +3764,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     self.metalCompositor = MetalExportCompositor()
     let width = Int(layout.canvasSize.width.rounded(.up))
     let height = Int(layout.canvasSize.height.rounded(.up))
+    let poolCap = FramePoolCap(width: width, height: height)
+    self.poolCap = poolCap
     let poolAttributes: [String: Any] = [
       kCVPixelBufferPoolMinimumBufferCountKey as String: ExportMemoryPolicy.poolMinimumBuffers
     ]
@@ -3706,6 +3786,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       &pool
     )
     pixelBufferPool = pool
+    stats.poolCap = poolCap.buffers
   }
 
   var pipelineDescription: String {
@@ -3734,15 +3815,14 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     if let pixelBufferPool {
       // Bounded pool: when the cap is reached the writer still holds buffers,
       // so wait for one to come back rather than growing without limit.
-      let auxiliary = [
-        kCVPixelBufferPoolAllocationThresholdKey as String: ExportMemoryPolicy.poolAllocationThreshold
-      ] as CFDictionary
+      poolCap.startWait()
       var wait = FrameBufferWait()
       var announcedWait = false
       repeat {
         if faults.withholdPoolBuffers {
           status = kCVReturnWouldExceedAllocationThreshold
         } else {
+          let auxiliary = [kCVPixelBufferPoolAllocationThresholdKey as String: poolCap.buffers] as CFDictionary
           status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pixelBufferPool, auxiliary, &buffer)
         }
         if status != kCVReturnWouldExceedAllocationThreshold { break }
@@ -3757,6 +3837,11 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         let pauseStarted = ProcessInfo.processInfo.systemUptime
         Thread.sleep(forTimeInterval: 0.002)
         wait.record(ProcessInfo.processInfo.systemUptime - pauseStarted)
+        if poolCap.grow(after: wait) {
+          stats.poolGrowth = poolCap.growth
+          stats.poolCap = poolCap.buffers
+          onPoolGrowth?(poolCap.buffers)
+        }
       } while true
     } else {
       status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
@@ -4151,7 +4236,7 @@ nonisolated private final class NativeMovieWriter {
   }
 
   /// Whether the encoder this writer would use starts with a picture of this size.
-  static func canEncodeH264(width: Int32, height: Int32) -> Bool {
+  static func canEncode(_ preset: ExportPreset, width: Int32, height: Int32) -> Bool {
     #if os(macOS)
     let specification = hardwareEncoderSpecification() as CFDictionary
     #else
@@ -4159,7 +4244,8 @@ nonisolated private final class NativeMovieWriter {
     #endif
     var created: VTCompressionSession?
     let status = VTCompressionSessionCreate(
-      allocator: nil, width: width, height: height, codecType: kCMVideoCodecType_H264,
+      allocator: nil, width: width, height: height,
+      codecType: preset == .maxQualityH264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC,
       encoderSpecification: specification, imageBufferAttributes: nil, compressedDataAllocator: nil,
       outputCallback: nil, refcon: nil, compressionSessionOut: &created
     )

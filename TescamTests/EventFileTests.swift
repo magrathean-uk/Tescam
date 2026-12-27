@@ -178,6 +178,79 @@ struct EventFileTests {
     #expect(event.locationTitle == place.title)
   }
 
+  // MARK: the hour that comes twice
+
+  /// An event at 01:30 on 25 October 2026 in London, which is 00:30 and 01:30 UTC.
+  /// `clips` maps a clip's name to the seconds after 00:30 UTC at which its file was
+  /// last changed, which proves its pass.
+  private func repeatedHourEvent(
+    clips: [String: Double], trigger: String = "2026-10-25T01:30:00"
+  ) async throws -> TescamEventSummary {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let folder = root.url.appendingPathComponent("SentryClips/a", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for (name, changed) in clips {
+      let clip = folder.appendingPathComponent("2026-10-25_\(name)-front.mp4")
+      try Data("clip".utf8).write(to: clip)
+      try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSince1970: 1_792_888_200 + changed)], ofItemAtPath: clip.path
+      )
+    }
+    try writeEvent(#"{"timestamp":"\#(trigger)"}"#, in: "SentryClips/a", of: root.url)
+    let london = try #require(TimeZone(identifier: "Europe/London"))
+    let source = root.url
+    let index = try await Task.detached {
+      try ClipIndexer.index(inputURLs: [source], timeZone: london)
+    }.value
+    return try #require(index.events.first)
+  }
+
+  private func utcTime(_ event: TescamEventSummary) -> String {
+    ISO8601DateFormatter().string(from: event.timestamp)
+  }
+
+  @Test func aTriggerInARepeatedHourFollowsTheFootageOfTheFirstPass() async throws {
+    let event = try await repeatedHourEvent(clips: ["01-30-00": 60])
+    #expect(event.hasRecordedTrigger)
+    #expect(utcTime(event) == "2026-10-25T00:30:00Z")
+  }
+
+  /// Footage that ends before the trigger still decides by its nearest edge.
+  @Test func aTriggerInARepeatedHourGoesToTheNearerFootage() async throws {
+    let event = try await repeatedHourEvent(clips: ["01-28-00": -60])
+    #expect(utcTime(event) == "2026-10-25T00:30:00Z")
+  }
+
+  @Test func aTriggerInARepeatedHourFollowsTheFootageOfTheSecondPass() async throws {
+    let event = try await repeatedHourEvent(clips: ["01-30-00": 3_660])
+    #expect(utcTime(event) == "2026-10-25T01:30:00Z")
+  }
+
+  /// Both passes hold the trigger: 01:30:00 of the first and 01:29:30 of the second.
+  @Test func aTriggerThatBothPassesHoldIsTheSecond() async throws {
+    let event = try await repeatedHourEvent(clips: ["01-30-00": 60, "01-29-30": 3_630])
+    #expect(utcTime(event) == "2026-10-25T01:30:00Z")
+  }
+
+  @Test func theWallTimeOfATriggerIsReadInTheZoneOfTheFootage() throws {
+    let london = EventTimestampParser(timeZone: try #require(TimeZone(identifier: "Europe/London")))
+    let formatter = ISO8601DateFormatter()
+    func utc(_ text: String, near recorded: [ClosedRange<Date>] = []) -> String? {
+      london.date(from: text, near: recorded).map(formatter.string(from:))
+    }
+    let first = Date(timeIntervalSince1970: 1_792_888_200)           // 00:30:00 UTC
+    for text in ["2026-10-25T01:30:00", "2026-10-25_01-30-00", "2026-10-25T01:30"] {
+      #expect(utc(text) == "2026-10-25T01:30:00Z")
+      #expect(utc(text, near: [first...first.addingTimeInterval(60)]) == "2026-10-25T00:30:00Z")
+    }
+    // Ordinary summer and winter times have one instant, wherever the footage is.
+    #expect(utc("2026-07-01T12:00:00", near: [first...first]) == "2026-07-01T11:00:00Z")
+    #expect(utc("2026-12-01T12:00:00", near: [first...first]) == "2026-12-01T12:00:00Z")
+    #expect(utc("half past one") == nil)
+    #expect(utc("") == nil)
+  }
+
   // MARK: picture
 
   private func writePicture(side: Int, to url: URL) throws {

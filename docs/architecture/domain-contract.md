@@ -37,7 +37,7 @@ A clip name holds a wall-clock time without an offset. It is read in the time zo
 - **A time that was skipped** when the clocks went forward is kept. Such a name shows that the camera did not follow the zone. Every name in the scan is then read with one fixed offset, the one in force just before the earliest skipped time found, so all times are shown exactly as in the names. The clip sets with such a name are counted (`skipped_time_count`) and the app and the command line say so.
 - **A time that came twice** when the clocks went back can mean two instants. A file last changed between the first instant and the second was written in the first pass, and one changed within the same length of time after the second instant in the second pass. A file whose date proves neither, for example after a copy, joins the pass that the other files with its timestamp prove; if they prove none or both, it counts as the second. The first pass is placed before the second, and the same timestamp in both passes makes two clip sets, not a duplicate. File dates can be wrong, so every clip set from such an hour is counted (`repeated_time_count`) and shown with the warning that its time can be an hour off.
 
-Command line only, because the app selects on its timeline: a range covers all footage recorded while the clock showed those times, and nothing else. Where one of its times lies in a repeated hour, the range is cut at the clock change into two stretches, the first pass before the second. A time in a skipped hour counts as the clock change itself. Without `--start` or `--end` the range runs from the first recording or to the last one in real time. A window around an event (`--event`) is measured in real time from the trigger; a trigger in a repeated hour gives one window for each of its two instants.
+Command line only, because the app selects on its timeline: a range covers all footage recorded while the clock showed those times, and nothing else. Where one of its times lies in a repeated hour, the range is cut at the clock change into two stretches, the first pass before the second. A time in a skipped hour counts as the clock change itself. Without `--start` or `--end` the range runs from the first recording or to the last one in real time. A window around an event (`--event`) is measured in real time from the trigger; a trigger in a repeated hour gives one window for each of its two instants. The app opens such an event at the one instant nearest to the event's own recordings (see **Events**), so with footage from one pass both show the same moments.
 
 ## Duplicate policy
 
@@ -45,11 +45,11 @@ A duplicate file is a file with the same timestamp and normalized camera as anot
 
 The app always merges by time. The command line offers all three policies.
 
-`merge-by-time` produces one clip set per timestamp. Of the copies of a timestamp-camera pair it keeps a readable one before one that cannot be read, then the longest, then the earliest path. Copies within 0.25 s of the longest count as equally long.
+`merge-by-time` produces one clip set per timestamp. Of the copies of a timestamp-camera pair it keeps a readable one before one that cannot be read, then the longest, then the larger file, then the earliest path. Copies within 0.25 s of the longest count as equally long. The larger file comes into it because a copy that was cut off can still declare its full length. A size that cannot be read counts as 0.
 
 `prefer-newest` produces one clip set per timestamp. It also keeps a readable copy before one that cannot be read, then the one with the greatest modification time, then the earliest path.
 
-A copy is readable when it has a video track and a length. The app reads every clip during the scan; the command line asks FFprobe only about clips that exist more than once. The command line goes one step further: when copies differ in size, it also counts the pictures, and a copy that holds fewer than it declares counts as unreadable as long as another copy is complete. The files left out because another copy can be read are counted (`damaged_copy_count`).
+A copy is readable when it has a video track and a length of at most 10 minutes. The app reads every clip during the scan; the command line asks FFprobe only about clips that exist more than once. The command line goes one step further: when copies differ in size, it also counts the pictures, and a copy that holds fewer than it declares counts as unreadable as long as another copy is complete. The files left out because another copy can be read are counted (`damaged_copy_count`).
 
 `keep-all` keeps the first timestamp set as the primary set. If a later file has a camera that is missing from the primary set, it is added to the primary set. If a later file duplicates an existing timestamp-camera pair, it creates an additional one-camera clip set for that duplicate file.
 
@@ -59,7 +59,7 @@ Duplicate timestamp count is the number of timestamps with at least one duplicat
 
 Clip sets are sorted by start time, then timestamp string, then deterministic file paths. A clip set duration is the maximum duration among its readable cameras: a clip whose length cannot be read does not lengthen the set. The command line takes the length of the video track, and that of the file only when the track has none; the app takes the length of the file, which sound can make longer. When no camera has a length, both the app and the CLI assume 60 s. The CLI names such sets in its plan and marks them with `duration_assumed` in the dry-run manifest.
 
-Clips are about one minute long. The CLI treats a declared length of more than 10 minutes (`MAX_CLIP_SECONDS`) as unreadable and says so, because one damaged clip would otherwise decide the length of the movie. It therefore reads no lengths of clip sets that start 10 minutes or more before the requested range.
+Clips are about one minute long. Both treat a declared length of more than 10 minutes (600 s; `MAX_CLIP_SECONDS`, `ClipLengthRule.maxClipSeconds`) as unreadable, because one damaged clip would otherwise decide the length of the timeline or the movie; exactly 10 minutes is still readable. The declared length of such a clip is never used, also when no camera of its set is readable: the app counts it with 60 s. The command line says so, and reads no lengths of clip sets that start 10 minutes or more before the requested range.
 
 The app reads every length during the scan. The command line reads them while it plans, also for `--dry-run` and `--dry-run-json`; there is no plan without FFprobe. A clip that FFprobe gives no answer for, as opposed to one it rejects, stops the run when its clip set is in the requested range.
 
@@ -75,7 +75,7 @@ Intentional adapter difference: the app selects on its timeline, where clip sets
 
 An event is a folder below the source that holds an `event.json`, found with the rules for hidden folders and links from **Clip file discovery**. `RecentClips` holds rolling footage and is not an event. The app also lists a folder directly inside `SentryClips` or `SavedClips` that holds recordings but no `event.json`. Intentional adapter difference: the app opens an event in its footage, so it lists only folders with at least one recording; the command line lists the others too. An `event.json` that is a link, is not a regular file, is larger than 64 KB or cannot be parsed gives no trigger time.
 
-- `timestamp` is the trigger time, as `YYYY-MM-DDTHH:MM:SS`, `YYYY-MM-DD_HH-MM-SS` or `YYYY-MM-DDTHH:MM`, on the same clock as the clip names. `reason`, `city` and `street` are text; `est_lat` and `est_lon` are numbers or text that holds a number.
+- `timestamp` is the trigger time, as `YYYY-MM-DDTHH:MM:SS`, `YYYY-MM-DD_HH-MM-SS` or `YYYY-MM-DDTHH:MM`, on the same clock as the clip names. A time that came twice means, in the app, the instant nearest to the clip sets of the event (zero inside one, else the time to its nearest edge), and the second when both are equally near, as for clips; the command line takes a window around both instants (**Recording time**), which with footage from one pass gives the same moments. `reason`, `city` and `street` are text; `est_lat` and `est_lon` are numbers or text that holds a number.
 - An event without a trigger time stays in the list. The app opens it at the start of its first clip; the command line refuses to centre a range on it (`--event`).
 - Events with a trigger time are sorted by it. The command line puts the others last.
 
@@ -97,7 +97,7 @@ Layout plans expose a requested profile, expected cameras, render order, hidden 
 
 Cell sizes come from the largest width and height of each camera over all selected clips. A clip that cannot be read has no size; without any size a camera takes the largest known one, and 1280 x 960 applies only when no clip gives a size.
 
-Hardware encoders take at most 8192 pixels per side. A canvas with a longer side is scaled down as a whole: every column width and row height becomes `size * 8192 / longest side` in whole numbers, rounded down to an even one. The export plan of both implementations names the size before scaling. The H.264 encoder of a device can take less than that. The app asks it, scales the canvas down to the first size it accepts, in steps of 512 pixels from 7680 to 2048, and says so in the plan. Pinned by `fixtures/domain/canvas_limit.json`.
+Hardware encoders take at most 8192 pixels per side. A canvas with a longer side is scaled down as a whole: every column width and row height becomes `size * 8192 / longest side` in whole numbers, rounded down to an even one. The export plan of both implementations names the size before scaling. The H.264 and H.265 encoders of a device can take less than that. The app asks the encoder of the chosen codec, scales the canvas down to the first size it accepts, in steps of 512 pixels from 7680 to 2048, and says so in the plan; where the encoder does not take even 1280 x 720, its answer says nothing and the canvas stays. Pinned by `fixtures/domain/canvas_limit.json`.
 
 The app exports Evidence HEVC (shown as H.265, the default) or Evidence H.264, both as `.mp4`; people choose the codec. The portable CLI exposes `evidence-hevc` as the app-style default plus its existing ffmpeg adapters (`lossless`, `quality`, `review`, `share`) unless a fixture explicitly expands the shared contract.
 
@@ -217,7 +217,7 @@ Authoring a new fixture only requires a minimal skeleton:
 
 The files hold no media. A file is taken as a readable clip of 60 s unless it
 says otherwise with `"duration": 20.0` or `"readable": false`; `mtime` sets its
-modification time. `"time_zone": "Europe/London"` on the case sets the zone of
+modification time and `"size"` its size in bytes. `"time_zone": "Europe/London"` on the case sets the zone of
 the names, and `event_files` lists each `event.json` with its content.
 
 Drop it under `fixtures/domain/cases/` and run:

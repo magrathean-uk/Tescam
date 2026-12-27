@@ -33,7 +33,8 @@ nonisolated enum TelemetryProcessor {
       let clips = indices.sorted()
       guard let first = clips.first, isEventFolder(folder) || hasEventFile(in: folder) else { continue }
       events.append(loadEventSummary(
-        folder: folder, fallbackDate: sets[first].date, clipIndex: first, clipIndices: clips, timestamps: timestamps
+        folder: folder, fallbackDate: sets[first].date, clipIndex: first, clipIndices: clips, timestamps: timestamps,
+        recorded: clips.map { sets[$0].date...max(sets[$0].date, sets[$0].endDate) }
       ))
     }
     return events.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
@@ -109,17 +110,19 @@ nonisolated enum TelemetryProcessor {
   }
 
   /// Reads a single `event.json` payload alongside the clip folder, falling back
-  /// to the clip's own timestamp and skipping a missing thumbnail.
+  /// to the clip's own timestamp and skipping a missing thumbnail. `recorded` holds
+  /// the stretches of the event's clips, which place a trigger in a repeated hour.
   static func loadEventSummary(
     folder: URL,
     fallbackDate: Date,
     clipIndex: Int,
     clipIndices: [Int] = [],
-    timestamps: EventTimestampParser = EventTimestampParser(timeZone: .current)
+    timestamps: EventTimestampParser = EventTimestampParser(timeZone: .current),
+    recorded: [ClosedRange<Date>] = []
   ) -> TescamEventSummary {
     let thumbnailURL = folder.appendingPathComponent("thumb.png")
     let payload = readEventFile(at: folder.appendingPathComponent("event.json")).flatMap(EventJSON.init(data:))
-    let trigger = payload?.timestamp.flatMap { timestamps.date(from: $0) }
+    let trigger = payload?.timestamp.flatMap { timestamps.date(from: $0, near: recorded) }
     var coordinate: TelemetryCoordinate?
     if let latitude = payload?.latitude, let longitude = payload?.longitude {
       coordinate = TelemetryCoordinate(latitude: latitude, longitude: longitude)
@@ -194,22 +197,39 @@ nonisolated private struct EventJSON: Decodable {
 /// Reads an event's trigger time in the zone the recordings were indexed in. The
 /// accepted forms are those of the command line.
 nonisolated struct EventTimestampParser {
+  private let clock: ClipClock
   private let formatters: [DateFormatter]
 
   init(timeZone: TimeZone) {
+    clock = ClipClock(timeZone: timeZone)
+    // The text is a wall time, read as if it were UTC. `clock` turns it into an instant.
     formatters = ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd_HH-mm-ss", "yyyy-MM-dd'T'HH:mm"].map { format in
       let formatter = DateFormatter()
       formatter.locale = Locale(identifier: "en_US_POSIX")
-      formatter.timeZone = timeZone
+      formatter.timeZone = TimeZone(secondsFromGMT: 0)
       formatter.dateFormat = format
       return formatter
     }
   }
 
-  func date(from text: String) -> Date? {
+  /// A time in a repeated hour means the instant nearest to the `recorded` stretches.
+  /// When both are equally near, also without any stretch, it is the second, as for clips.
+  func date(from text: String, near recorded: [ClosedRange<Date>] = []) -> Date? {
     for formatter in formatters {
-      if let date = formatter.date(from: text) { return date }
+      guard let wall = formatter.date(from: text) else { continue }
+      switch clock.reading(of: wall) {
+      case .once(let date), .skipped(let date):
+        return date
+      case .repeated(let first, let second):
+        return distance(from: first, to: recorded) < distance(from: second, to: recorded) ? first : second
+      }
     }
     return nil
+  }
+
+  private func distance(from instant: Date, to recorded: [ClosedRange<Date>]) -> TimeInterval {
+    recorded.map { stretch in
+      max(0, stretch.lowerBound.timeIntervalSince(instant), instant.timeIntervalSince(stretch.upperBound))
+    }.min() ?? .infinity
   }
 }

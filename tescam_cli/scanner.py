@@ -407,7 +407,8 @@ def _preferred_copy(
     if readable:
         longest = max(readable.values())
         candidates = [path for path in candidates if readable[path] >= longest - COPY_LENGTH_TOLERANCE_SECONDS]
-    return candidates[0]
+    # A copy that was cut off can still declare the full length, but it is smaller.
+    return max(candidates, key=_safe_size)  # the first of equals
 
 
 def _safe_mtime(path: Path) -> float:

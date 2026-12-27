@@ -98,7 +98,7 @@ struct ExportRunTests {
     defer { try? fixture.root.remove() }
     let request = h264Request(fixture)
     let canvas = try ExportPlan(request: request).canvasSize
-    guard VideoEncoderCheck.takesH264(canvas) else { return }
+    guard VideoEncoderCheck.takes(.maxQualityH264, canvas) else { return }
     let controller = NativeExportController.forTests()
     controller.export(request: request)
     #expect(await waitForTerminalExport(controller))
@@ -140,6 +140,47 @@ struct ExportRunTests {
     #expect(limited.canvasSize.width == 4096)
     #expect(limited.fullCanvasSize == full.canvasSize)
     #expect(limited.scaledDownText(codecLabel: "H.264")?.contains("Choose H.265") == true)
+  }
+
+  @Test func anH265SizeThatTheEncoderRefusesIsScaledDownWithoutAdvisingH265() throws {
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let cameras: [Camera] = [.front, .back, .left_repeater, .right_repeater]
+    let size = CGSize(width: 2896, height: 1876)
+    let set = ClipSet(
+      timestamp: "a", date: start, duration: 10,
+      files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\($0.rawValue).mp4")) }),
+      naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
+    )
+    let request = ExportRequest(
+      sets: [set], outputURL: URL(fileURLWithPath: "/tmp/out.mp4"), preset: .maxQualityHEVC,
+      enabledCameras: Set(cameras), trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: start,
+      trimEndDate: start.addingTimeInterval(10), selectedRangeText: "range", partialClipCount: 0
+    )
+    let encoder = VideoEncoderAnswers { _, width, _ in width <= 4096 }
+
+    let limited = try ExportPlan(request: request, encoderAccepts: { encoder.accepts($0, $1) })
+    #expect(limited.canvasSize.width == 4096)
+    #expect(limited.fullCanvasSize == CGSize(width: 5792, height: 3752))
+    let text = try #require(limited.scaledDownText(codecLabel: "H.265"))
+    #expect(text.contains("the H.265 encoder of this device takes no larger picture."))
+    #expect(!text.contains("Choose H.265"))
+  }
+
+  @Test func theEncoderIsAskedOncePerCodecAndSize() {
+    let asked = LockedBox<[String]>([])
+    let encoder = VideoEncoderAnswers { preset, width, height in
+      asked.update { $0.append("\(preset.rawValue) \(width)x\(height)") }
+      return preset == .maxQualityH264
+    }
+    let large = CGSize(width: 8190, height: 3536)
+    for _ in 0..<2 {
+      #expect(encoder.accepts(.maxQualityH264, large))
+      // Not even the small picture is taken, so the refusal says nothing.
+      #expect(encoder.accepts(.maxQualityHEVC, large))
+    }
+    #expect(asked.value == [
+      "maxQualityH264 8190x3536", "maxQualityHEVC 8190x3536", "maxQualityHEVC 1280x720"
+    ])
   }
 
   // MARK: Source files

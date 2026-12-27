@@ -76,6 +76,31 @@ nonisolated struct ClipClock {
   }
 }
 
+// MARK: - Clip length
+
+/// What a clip's own metadata makes of it. The command line has the same limit.
+nonisolated enum ClipLengthRule {
+  /// The car starts a new clip about every minute. A clip that declares more than this
+  /// is damaged or prepared, and its length would become the length of the timeline.
+  static let maxClipSeconds = 600.0
+
+  /// `declaredSeconds` is not finite when the file declares no length; `naturalSize`
+  /// is nil when it has no video track.
+  static func probe(declaredSeconds: Double, naturalSize: CGSize?, frameRate: Double?) -> ClipAssetProbe {
+    let hasLength = declaredSeconds.isFinite && declaredSeconds > 0
+    let isTooLong = declaredSeconds > maxClipSeconds
+    return ClipAssetProbe(
+      // Never the declared length of a clip that is too long: a set without a
+      // readable camera takes the lengths of the unreadable ones.
+      duration: hasLength && !isTooLong ? max(0.1, declaredSeconds) : 60,
+      naturalSize: naturalSize ?? CGSize(width: 1280, height: 960),
+      // Only readable clips have a say in the export frame rate.
+      frameRate: isTooLong ? nil : frameRate,
+      isReadable: hasLength && !isTooLong && naturalSize != nil
+    )
+  }
+}
+
 // MARK: - Copies of one clip
 
 /// Which copy of a clip is used when the sources hold more than one.
@@ -88,14 +113,29 @@ nonisolated enum ClipCopyRule {
     lhs.path.utf8.lexicographicallyPrecedes(rhs.path.utf8)
   }
 
+  /// A size that cannot be read counts as 0.
+  static func fileSize(of url: URL) -> Int {
+    (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+  }
+
   /// Index of the copy to use: a readable one before a damaged one, then the longest,
-  /// then the earliest path.
-  static func preferredIndex(of copies: [(url: URL, probe: ClipAssetProbe)]) -> Int {
+  /// then the larger file, then the earliest path. A copy that was cut off can still
+  /// declare the full length, but it is smaller. `size` is asked only when length
+  /// leaves more than one copy.
+  static func preferredIndex(
+    of copies: [(url: URL, probe: ClipAssetProbe)],
+    size: (URL) -> Int = { ClipCopyRule.fileSize(of: $0) }
+  ) -> Int {
     let readable = copies.indices.filter { copies[$0].probe.isReadable }
     var candidates = readable.isEmpty ? Array(copies.indices) : readable
     if !readable.isEmpty {
       let longest = candidates.map { copies[$0].probe.duration }.max() ?? 0
       candidates = candidates.filter { copies[$0].probe.duration >= longest - lengthTolerance }
+    }
+    if candidates.count > 1 {
+      let sizes = Dictionary(uniqueKeysWithValues: candidates.map { ($0, size(copies[$0].url)) })
+      let largest = sizes.values.max() ?? 0
+      candidates = candidates.filter { sizes[$0] == largest }
     }
     return candidates.min { precedes(copies[$0].url, copies[$1].url) } ?? 0
   }

@@ -27,8 +27,8 @@ Authoring a new fixture: drop a JSON file under
       "files": [{"path": "..."}, ...]
     }
 
-A file can add ``duration`` (seconds, 60 by default), ``"readable": false`` and
-``mtime``. A case can add ``time_zone`` (an IANA name) and ``event_files``
+A file can add ``duration`` (seconds, 60 by default), ``"readable": false``,
+``mtime`` and ``size`` (bytes). A case can add ``time_zone`` (an IANA name) and ``event_files``
 (``[{"path": ".../event.json", "content": {...}}]``). Then run::
 
     PYTHONPATH=. python3 script/regen_fixtures.py --write
@@ -94,7 +94,7 @@ def materialize_case(case: Dict[str, Any], source: Path) -> None:
     for entry in case["files"]:
         path = source / entry["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fixture")
+        path.write_bytes(b"x" * entry["size"] if "size" in entry else b"fixture")
         if "mtime" in entry:
             os.utime(path, (entry["mtime"], entry["mtime"]))
     for entry in case.get("event_files", []):

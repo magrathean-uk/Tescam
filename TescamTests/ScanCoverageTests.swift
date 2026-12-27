@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Testing
@@ -69,6 +70,116 @@ struct ScanCoverageTests {
     #expect(abs(ClipIndexer.overlapSeconds(in: [clip(0, 60), clip(40, 60), clip(100, 60)]) - 20) < 0.001)
     // A short clip inside a long one, then one that starts when the long one ends.
     #expect(abs(ClipIndexer.overlapSeconds(in: [clip(0, 100), clip(10, 10), clip(100, 10)]) - 10) < 0.001)
+  }
+
+  @Test func aDeclaredLengthAboveTenMinutesMakesAClipUnreadable() {
+    let size = CGSize(width: 1920, height: 1080)
+    func probe(_ seconds: Double, size: CGSize?) -> ClipAssetProbe {
+      ClipLengthRule.probe(declaredSeconds: seconds, naturalSize: size, frameRate: 30)
+    }
+    #expect(ClipLengthRule.maxClipSeconds == 600)
+    let longest = probe(600, size: size)
+    #expect(longest.isReadable)
+    #expect(longest.duration == 600)
+    #expect(longest.frameRate == 30)
+    for seconds in [600.001, 10_800] {
+      let tooLong = probe(seconds, size: size)
+      #expect(!tooLong.isReadable)
+      #expect(tooLong.duration == 60)
+      #expect(tooLong.naturalSize == size)
+      #expect(tooLong.frameRate == nil)
+      // Also without a video track the declared length is not taken over.
+      #expect(probe(seconds, size: nil).duration == 60)
+    }
+    #expect(probe(.nan, size: size).duration == 60)
+    #expect(!probe(.nan, size: size).isReadable)
+    #expect(probe(20, size: nil).duration == 20)
+    #expect(!probe(20, size: nil).isReadable)
+  }
+
+  /// A real movie of two pictures that declares three hours, alone in its set, so
+  /// that no readable camera can hide its length.
+  @Test func aClipThatDeclaresThreeHoursDoesNotStretchTheTimeline() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clip = root.url.appendingPathComponent("2026-05-01_12-00-00-front.mov")
+    try writeMovie(at: clip, lastingSeconds: 10_800)
+
+    let index = try await Task.detached { [source = root.url] in
+      try ClipIndexer.index(inputURLs: [source])
+    }.value
+    let set = try #require(index.sets.first)
+    #expect(set.unreadableCameras == [.front])
+    #expect(set.duration == 60)
+    #expect(index.totalDuration == 60)
+  }
+
+  /// A small movie whose last picture stays until `lastingSeconds`.
+  private func writeMovie(at url: URL, lastingSeconds: Int64) throws {
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+      AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120
+    ])
+    input.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+    writer.add(input)
+    try #require(writer.startWriting())
+    writer.startSession(atSourceTime: .zero)
+    for second in 0..<2 {
+      while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
+      var created: CVPixelBuffer?
+      CVPixelBufferCreate(kCFAllocatorDefault, 160, 120, kCVPixelFormatType_32BGRA, nil, &created)
+      let buffer = try #require(created)
+      CVPixelBufferLockBaseAddress(buffer, [])
+      memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(second), timescale: 1)))
+    }
+    input.markAsFinished()
+    writer.endSession(atSourceTime: CMTime(value: lastingSeconds, timescale: 1))
+    let group = DispatchGroup()
+    group.enter()
+    writer.finishWriting { group.leave() }
+    group.wait()
+    try #require(writer.status == .completed)
+  }
+
+  @Test func theLargerOfTwoEquallyLongCopiesIsUsed() {
+    func copy(_ path: String, _ duration: Double, readable: Bool = true) -> (url: URL, probe: ClipAssetProbe) {
+      let probe = ClipAssetProbe(
+        duration: duration, naturalSize: CGSize(width: 1280, height: 960), frameRate: 36.027, isReadable: readable
+      )
+      return (URL(fileURLWithPath: path), probe)
+    }
+    var asked: [String] = []
+    func chosen(_ copies: [(url: URL, probe: ClipAssetProbe)], sizes: [String: Int]) -> Int {
+      asked = []
+      return ClipCopyRule.preferredIndex(of: copies) { url in
+        asked.append(url.path)
+        return sizes[url.path] ?? 0
+      }
+    }
+    #expect(chosen([copy("/a", 60), copy("/b", 59.98)], sizes: ["/a": 100, "/b": 200]) == 1)
+    #expect(chosen([copy("/b", 60), copy("/a", 60)], sizes: ["/a": 100, "/b": 100]) == 1)
+    // A size that cannot be read counts as 0.
+    #expect(chosen([copy("/a", 60), copy("/b", 60)], sizes: ["/b": 1]) == 1)
+    #expect(chosen([copy("/a", 60, readable: false), copy("/b", 60, readable: false)], sizes: ["/b": 1]) == 1)
+    // Readability and length come first, and one candidate needs no size.
+    #expect(chosen([copy("/a", 60, readable: false), copy("/b", 60)], sizes: ["/a": 200]) == 1)
+    #expect(asked.isEmpty)
+    #expect(chosen([copy("/a", 20), copy("/b", 60)], sizes: ["/a": 200]) == 1)
+    #expect(asked.isEmpty)
+  }
+
+  @Test func theSizeOfACopyIsReadFromItsFile() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let name = "2026-05-01_12-00-00-front.mp4"
+    try write([name], in: root.url.appendingPathComponent("a"))
+    try write([name], in: root.url.appendingPathComponent("b"))
+    try Data("a longer copy".utf8).write(to: root.url.appendingPathComponent("b/\(name)"))
+    let index = try ClipIndexer.index(inputURLs: [root.url], probe: Self.probe())
+    #expect(index.sets.first?.files[.front]?.deletingLastPathComponent().lastPathComponent == "b")
   }
 
   @Test func damagedAndShortCamerasCountAsIncomplete() async throws {

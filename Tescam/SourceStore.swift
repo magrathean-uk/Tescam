@@ -527,7 +527,8 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
     var entries: [String: ClipAssetProbe]
   }
 
-  static let version = 1
+  /// 2: a clip that declares more than ten minutes counts as unreadable.
+  static let version = 2
 
   private let fileURL: URL?
   private let entryLimit: Int
