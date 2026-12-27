@@ -90,6 +90,63 @@ struct ExportCoverageTests {
     #expect(message(.ended(at: nil)).contains("had already ended before 30.0s of 60.0s"))
   }
 
+  // MARK: Black stretches found while rendering
+
+  private func lost(
+    frame: Int, camera: Camera = .front, _ loss: ExportSourceLoss = .hole
+  ) -> ExportSourceLossRecord {
+    ExportSourceLossRecord(
+      camera: camera, setTimestamp: "a", loss: loss, expectedEnd: 60, clipSeconds: Double(frame) / 25,
+      start: Double(frame) / 25, end: Double(frame + 1) / 25
+    )
+  }
+
+  /// One lost picture in every second: the ones between them are fine and must never
+  /// be called missing, however many there are.
+  @Test(arguments: [19, 20, 21, 200])
+  func separateLossesStaySeparate(count: Int) {
+    var losses: [ExportSourceLossRecord] = []
+    for second in 0..<count { losses.note(lost(frame: second * 25)) }
+    #expect(losses == (0..<count).map { lost(frame: $0 * 25) })
+    #expect((losses.unloggedMessage == nil) == (count <= 20))
+  }
+
+  @Test func theLogSumsUpWhatItDoesNotList() {
+    var losses: [ExportSourceLossRecord] = []
+    for second in 0..<45 { losses.note(lost(frame: second * 25)) }
+    #expect(losses.unloggedMessage
+      == "Front camera in clip a has no picture in 25 more places, 1.0s in all, between 0:20.0 and 0:44.0 in the video.")
+  }
+
+  @Test func framesInARowAreOneStretchForEachCause() {
+    var losses: [ExportSourceLossRecord] = []
+    for frame in 0..<3 { losses.note(lost(frame: frame, .notConverted)) }
+    // `at` moves with the reader; the cause is still the same.
+    for frame in 3..<6 { losses.note(lost(frame: frame, .failed(at: Double(frame)))) }
+    losses.note(lost(frame: 6, .hole))
+    losses.note(lost(frame: 8, .hole))
+    #expect(losses.map(\.loss.reason) == ["not_converted", "failed", "hole", "hole"])
+    #expect(losses.map(\.start) == [0, 0.12, 0.24, 0.32])
+    #expect(losses.map(\.end) == [0.12, 0.24, 0.28, 0.36])
+  }
+
+  @Test func aFrameDrawnTwiceCountsOnce() {
+    var losses: [ExportSourceLossRecord] = []
+    losses.note(lost(frame: 0))
+    losses.note(lost(frame: 0, .notConverted))
+    #expect(losses == [lost(frame: 0)])
+  }
+
+  @Test func camerasThatShareAFileKeepTheirOwnStretches() {
+    var losses: [ExportSourceLossRecord] = []
+    for frame in 0..<3 {
+      losses.note(lost(frame: frame))
+      losses.note(lost(frame: frame, camera: .back))
+    }
+    #expect(losses.map(\.camera) == [.front, .back])
+    #expect(losses.map(\.end) == [0.12, 0.12])
+  }
+
   // MARK: Planned gaps
 
   private func set(

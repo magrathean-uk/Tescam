@@ -1760,9 +1760,13 @@ final class NativeExportController: ObservableObject {
     appendLog(stats.summary)
     var losses: [ExportSourceLossRecord] = []
     for (url, records) in stats.sourceLosses.sorted(by: { $0.key.path < $1.key.path }) {
-      for var record in records where record.start < movieSeconds - 0.001 {
+      let inMovie = records.filter { $0.start < movieSeconds - 0.001 }.map { record in
+        var record = record
         record.end = min(record.end, movieSeconds)
-        losses.append(record)
+        return record
+      }
+      losses += inMovie
+      for record in inMovie.prefix([ExportSourceLossRecord].maximumLogged) {
         appendLog("Warning: \(record.message) (\(url.lastPathComponent))\n")
         var fields = [
           "camera": record.camera.rawValue, "clip": record.setTimestamp, "file": url.lastPathComponent,
@@ -1770,6 +1774,9 @@ final class NativeExportController: ObservableObject {
         ]
         if let detail = record.detail { fields["error"] = detail }
         appendStructuredLogEvent("source_lost", fields: fields)
+      }
+      if let message = inMovie.unloggedMessage {
+        appendLog("Warning: \(message) (\(url.lastPathComponent))\n")
       }
     }
     for url in stats.unreadableSources.sorted(by: { $0.path < $1.path }) where stats.sourceLosses[url] == nil {
@@ -3682,6 +3689,42 @@ nonisolated struct ExportSourceLossRecord: Equatable {
   }
 }
 
+nonisolated extension [ExportSourceLossRecord] {
+  /// Most black stretches of one clip that the log gives a line each.
+  static var maximumLogged: Int { 20 }
+
+  /// Adds one black frame of a clip. It extends the stretch before it only when it
+  /// follows at once and has the same cause, so a stretch never covers a picture the
+  /// movie shows. All stretches are kept, because the evidence manifest lists them.
+  /// The length of the clip bounds them: two stretches have a shown frame or another
+  /// cause between them.
+  mutating func note(_ loss: ExportSourceLossRecord) {
+    guard let index = lastIndex(where: { $0.camera == loss.camera }) else {
+      append(loss)
+      return
+    }
+    let last = self[index]
+    let tolerance = (loss.end - loss.start) / 2
+    // A frame that is drawn a second time is already in the list.
+    if loss.start < last.end - tolerance { return }
+    if loss.start <= last.end + tolerance, loss.loss.reason == last.loss.reason {
+      self[index].end = loss.end
+    } else {
+      append(loss)
+    }
+  }
+
+  /// One line for the log about the stretches after the first `maximumLogged`.
+  var unloggedMessage: String? {
+    let rest = dropFirst(Self.maximumLogged)
+    guard let first = rest.first, let last = rest.last else { return nil }
+    let seconds = rest.reduce(0) { $0 + $1.end - $1.start }
+    return "\(first.camera.displayName) camera in clip \(first.setTimestamp) has no picture in \(rest.count) more places, "
+      + String(format: "%.1fs in all, ", seconds)
+      + "between \(ExportCoverageGap.clock(first.start)) and \(ExportCoverageGap.clock(last.end)) in the video."
+  }
+}
+
 /// Counters for one export, used for the log and for tests.
 nonisolated struct ExportRenderStats: Equatable, Sendable {
   var metalFrames = 0
@@ -3959,9 +4002,6 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime, complete: {})
   }
 
-  /// Most black stretches kept apart for one clip; later ones extend the last.
-  private static let maximumLossesPerClip = 20
-
   /// Notes a camera clip that has no valid picture for the current frame. Clips
   /// that merely finish within a normal tolerance of their indexed length, and
   /// clips the plan already names as unreadable, are not reported.
@@ -3984,24 +4024,16 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     if case .ended(let at) = loss, (at ?? request.seconds) + ExportSampleHold.normalEndGrace >= expectedEnd - 0.001 {
       return
     }
-    var records = stats.sourceLosses[request.url] ?? []
-    let end = movieSeconds + frameDuration
-    if let last = records.last,
-       movieSeconds <= last.end + frameDuration / 2 || records.count >= Self.maximumLossesPerClip {
-      records[records.count - 1].end = max(last.end, end)
-    } else {
-      records.append(ExportSourceLossRecord(
-        camera: request.camera,
-        setTimestamp: set?.timestamp ?? "?",
-        loss: loss,
-        expectedEnd: expectedEnd,
-        clipSeconds: request.seconds,
-        detail: detail,
-        start: movieSeconds,
-        end: end
-      ))
-    }
-    stats.sourceLosses[request.url] = records
+    stats.sourceLosses[request.url, default: []].note(ExportSourceLossRecord(
+      camera: request.camera,
+      setTimestamp: set?.timestamp ?? "?",
+      loss: loss,
+      expectedEnd: expectedEnd,
+      clipSeconds: request.seconds,
+      detail: detail,
+      start: movieSeconds,
+      end: movieSeconds + frameDuration
+    ))
   }
 
   private func releaseCPUDecodersAfterFallback() {

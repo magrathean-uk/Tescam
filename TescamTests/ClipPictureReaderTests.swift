@@ -174,6 +174,49 @@ struct ClipPictureReaderTests {
     try await assertHoleIsReported(forceCPU: true)
   }
 
+  /// Twenty-two holes of a quarter second, one in each second. The movie shows the
+  /// pictures between them, so neither the result nor the manifest may call them missing.
+  @Test func picturesBetweenManyHolesAreNotReportedAsMissing() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let front = root.url.appendingPathComponent("front.mov")
+    let output = root.url.appendingPathComponent("out.mp4")
+    let holes = 22
+    try await makeClip(at: front, seconds: Double(holes) + 1) {
+      $0 > Double(holes) - 0.05 || $0 - ($0 + 0.05).rounded(.down) < 0.45
+    }
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    let length = Double(holes) + 1
+    let clip = ClipSet(
+      timestamp: "holes", date: base, duration: length, files: [.front: front],
+      cameraDurations: [.front: length], naturalSizes: [.front: size]
+    )
+    let controller = NativeExportController.forTests()
+    controller.exportFaults.forceCPUComposite = true
+    controller.export(request: ExportRequest(
+      sets: [clip], outputURL: output, preset: .maxQualityH264, enabledCameras: [.front],
+      trimStartSeconds: 0, trimEndSeconds: length, trimStartDate: base, trimEndDate: base.addingTimeInterval(length),
+      selectedRangeText: "synthetic", partialClipCount: 0, evidenceFiles: true, evidenceSourceRoots: [root.url]
+    ))
+    _ = await waitForTerminalExport(controller)
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .completed)
+    #expect(job.missingFootage.count == holes)
+    #expect(controller.log.components(separatedBy: "has a gap and no picture").count - 1 == 20)
+    #expect(controller.log.contains("has no picture in 2 more places"))
+
+    let data = try Data(contentsOf: output.appendingPathExtension("manifest.json"))
+    let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let missing = try #require(json["missing_footage"] as? [[String: Any]])
+    #expect(missing.count == holes)
+    for (second, span) in missing.enumerated() {
+      let start = try #require(span["start_seconds"] as? Double)
+      let end = try #require(span["end_seconds"] as? Double)
+      #expect(span["reason"] as? String == "hole")
+      #expect(start > Double(second) + 0.5 && end < Double(second) + 1.1, "\(start) to \(end)")
+    }
+  }
+
   // MARK: Preview
 
   private func makeDecoder() throws -> SequentialCameraDecoder {
