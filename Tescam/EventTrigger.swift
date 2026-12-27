@@ -169,15 +169,21 @@ nonisolated enum EventTimeLabels {
     let years = Set(events.map { calendar.component(.year, from: $0.timestamp) })
     let date = formatter(years.count > 1 ? "d MMM yyyy" : "d MMM")
 
-    let days = Set(events.map { dayKey.string(from: $0.timestamp) })
+    var days = Set<String>()
     var perMinute: [String: Int] = [:]
+    var times: [(key: String, minute: String)] = []
+    times.reserveCapacity(events.count)
     for event in events {
-      perMinute["\(dayKey.string(from: event.timestamp)) \(minute.string(from: event.timestamp))", default: 0] += 1
+      let day = dayKey.string(from: event.timestamp)
+      days.insert(day)
+      let text = minute.string(from: event.timestamp)
+      let key = "\(day) \(text)"
+      perMinute[key, default: 0] += 1
+      times.append((key, text))
     }
     var result: [String: String] = [:]
-    for event in events {
-      let key = "\(dayKey.string(from: event.timestamp)) \(minute.string(from: event.timestamp))"
-      let time = (perMinute[key] ?? 0) > 1 ? second.string(from: event.timestamp) : minute.string(from: event.timestamp)
+    for (event, stamp) in zip(events, times) {
+      let time = (perMinute[stamp.key] ?? 0) > 1 ? second.string(from: event.timestamp) : stamp.minute
       result[event.id] = days.count > 1 ? "\(date.string(from: event.timestamp)), \(time)" : time
     }
     return result
