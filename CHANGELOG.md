@@ -20,6 +20,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 - The command line package needs Python 3.11 or newer; 3.9 and 3.10 no longer get security fixes.
 - Queued usage counts stop being sent as soon as the remote switch closes or the queue is deleted (magrathean-stats 0.5.2).
+- The command line asks its questions on standard error when `--dry-run-json` writes to standard output, so that output is always valid JSON.
 
 ## 2027.1.1 (build 15)
 

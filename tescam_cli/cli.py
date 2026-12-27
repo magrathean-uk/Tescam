@@ -8,6 +8,7 @@ import shlex
 import shutil
 import sys
 import time
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -675,14 +676,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         output_conflict = OutputConflictPolicy(args.output_conflict)
 
         if interactive:
-            options = prompt_run_options(
-                ffmpeg=ffmpeg,
-                ffprobe=ffprobe,
-                duplicate_policy=duplicate_policy,
-                output_conflict=output_conflict,
-                media_probe=media_probe,
-                given=args,
-            )
+            # Standard output holds the manifest alone, so the questions go to standard error.
+            with redirect_stdout(sys.stderr) if args.dry_run_json == "-" else nullcontext():
+                options = prompt_run_options(
+                    ffmpeg=ffmpeg,
+                    ffprobe=ffprobe,
+                    duplicate_policy=duplicate_policy,
+                    output_conflict=output_conflict,
+                    media_probe=media_probe,
+                    given=args,
+                )
         else:
             options = RunOptions(
                 source_dir=Path(args.source).expanduser().resolve(),

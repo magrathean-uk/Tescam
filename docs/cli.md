@@ -58,7 +58,7 @@ tescam-cli /path/to/Tescam --event 1 --pre 30 --post 30 -o event.mp4
 
 `--version` prints the version of the CLI. Options that contradict each other, such as `--event` with `--start`, are refused, and an option without an effect is named in a note on standard error.
 
-Without a source folder, or with `--interactive`, the CLI asks for the source and the main settings; options given on the command line are the suggested answers. A folder can be dragged into the terminal window. When there is no terminal to ask, the source folder must be given.
+Without a source folder, or with `--interactive`, the CLI asks for the source and the main settings; options given on the command line are the suggested answers. When `--dry-run-json` writes to standard output, the questions and their notes go to standard error, so standard output holds only the manifest. A folder can be dragged into the terminal window. When there is no terminal to ask, the source folder must be given.
 
 Use a separate output directory for exports. With `--output-conflict`, `unique` takes the next available numbered name at publication and `error` leaves an occupied name in place. `overwrite` replaces an unrelated destination after a successful encode. The CLI refuses destinations that point to source recordings, and `overwrite` never replaces a file or link that has the name of a recording. Without `-o` the movie goes to the `output` folder inside the source; the folder is created when needed. If it is a symbolic link, or if `overwrite` finds a symbolic link at the default file name, the run stops and asks for `-o`.
 

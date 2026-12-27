@@ -236,6 +236,53 @@ class PromptTests(unittest.TestCase):
         self.assertIn(f"Not a folder: {Path(root) / 'none'}", out)
 
 
+class InteractiveManifestTests(unittest.TestCase):
+    """The questions beside ``--dry-run-json``. They are really asked, so the text of ``input`` counts too."""
+
+    def ask(self, argv, answers):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        with patch("sys.stdin", Terminal("".join(f"{answer}\n" for answer in answers))):
+            return run_cli(argv)
+
+    def test_standard_output_holds_only_the_manifest(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            (Path(root) / "locked").mkdir()
+            wrong_first = [f"{root}/none", root, "no such profile", "", "no such time"]
+            for argv, answers in (
+                ([root, "--interactive", "--dry-run-json", "-"], [""] * 9),
+                (["--dry-run-json"], [root] + [""] * 8),  # no source, so the questions come by themselves
+                (["--dry-run-json"], wrong_first + [""] * 7),
+            ):
+                with self.subTest(argv=argv[-2:], answers=answers), deny_listing(Path(root) / "locked"):
+                    code, out, err = self.ask(argv, answers)
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)["schema_version"], 1)
+                    for text in ("Tescam source folder", "Found 1 clip sets", "x265 preset", "could not be read"):
+                        self.assertIn(text, err)
+        for text in ("Not a folder", "Allowed: ", "Could not parse datetime"):
+            self.assertIn(text, err)
+
+    def test_a_manifest_in_a_file_leaves_the_questions_on_standard_output(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            target = Path(root) / "plan.json"
+            code, out, err = self.ask([root, "--interactive", "--dry-run-json", str(target)], [""] * 9)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("Tescam source folder", out)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["schema_version"], 1)
+
+    def test_input_that_ends_early_writes_no_manifest(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            code, out, err = self.ask([root, "--interactive", "--dry-run-json"], ["", ""])
+        self.assertEqual((code, out), (130, ""))
+        self.assertIn("Cancelled", err)
+
+
 class EventListTests(unittest.TestCase):
     def test_listing_needs_no_ffmpeg_and_names_unreadable_files(self):
         with TemporaryDirectory() as root:
