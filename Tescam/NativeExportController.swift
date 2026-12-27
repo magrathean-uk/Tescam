@@ -1129,7 +1129,10 @@ final class NativeExportController: ObservableObject {
   nonisolated private let leftScreen = AtomicFlag()
   /// The log file is written from the main and the export thread, one line at a time.
   nonisolated private static let logFileQueue = DispatchQueue(label: "com.magrathean.Tescam.export-log")
-  nonisolated private static let logFileURL: URL = {
+  nonisolated private let logFileURL: URL
+  /// A line did not reach the file, so only the log in memory tells of this export.
+  nonisolated private let logFileFailed = AtomicFlag()
+  nonisolated static let defaultLogFileURL: URL = {
     let fm = FileManager.default
     let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
       ?? URL(fileURLWithPath: NSTemporaryDirectory())
@@ -1171,8 +1174,10 @@ final class NativeExportController: ObservableObject {
   /// started; exactly those are given to `endSourceAccess` later.
   init(
     beginSourceAccess: @escaping ([URL]) -> [URL] = { $0.filter { $0.startAccessingSecurityScopedResource() } },
-    endSourceAccess: @escaping ([URL]) -> Void = { $0.forEach { $0.stopAccessingSecurityScopedResource() } }
+    endSourceAccess: @escaping ([URL]) -> Void = { $0.forEach { $0.stopAccessingSecurityScopedResource() } },
+    logFileURL: URL = NativeExportController.defaultLogFileURL
   ) {
+    self.logFileURL = logFileURL
     self.beginSourceAccess = beginSourceAccess
     self.endSourceAccess = endSourceAccess
   }
@@ -1230,7 +1235,7 @@ final class NativeExportController: ObservableObject {
       startedAt: Date(),
       finishedAt: nil,
       outputURL: request.outputURL,
-      logFileURL: Self.logFileURL,
+      logFileURL: logFileURL,
       failureReason: nil,
       completedParts: 0,
       totalParts: request.totalParts,
@@ -1243,8 +1248,7 @@ final class NativeExportController: ObservableObject {
     activeSession = session
     cancelRequested = false
     leftScreen.value = false
-    log = ""
-    resetLogFile()
+    startLog()
     // The log can be shared, so it names files but never the folders they are in.
     appendLog("Export start: \(Date())\n")
     appendLog("Output: \(request.outputURL.lastPathComponent)\n")
@@ -1292,6 +1296,7 @@ final class NativeExportController: ObservableObject {
   }
 
   private func publishBlockedPreflight(request: ExportRequest, preflight: ExportPreflightSummary) {
+    startLog()
     let message = preflight.blockingIssues.map(\.message).joined(separator: "\n")
     let now = Date()
     let session = MutableExportSession(
@@ -1303,7 +1308,7 @@ final class NativeExportController: ObservableObject {
       startedAt: now,
       finishedAt: now,
       outputURL: request.outputURL,
-      logFileURL: Self.logFileURL,
+      logFileURL: logFileURL,
       failureReason: message,
       completedParts: 0,
       totalParts: request.totalParts,
@@ -1318,6 +1323,7 @@ final class NativeExportController: ObservableObject {
     currentJob = session.snapshot(fileManager: fm)
     isStatusPresented = true
     appendLog("Export blocked: \(message)\n")
+    appendLog("Output: \(request.outputURL.lastPathComponent)\n")
     appendStructuredLogEvent("export_blocked", fields: ["message": message])
     debug("blocked \(request.outputURL.lastPathComponent): \(message)", category: "export")
   }
@@ -1468,13 +1474,15 @@ final class NativeExportController: ObservableObject {
 
   func revealLog() {
     #if os(macOS)
-    NSWorkspace.shared.activateFileViewerSelecting([Self.logFileURL])
+    NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
     #endif
   }
 
-  /// The log of the last export, from the file: it is complete and survives a relaunch.
+  /// The log of the last attempt, also of one that was blocked. It comes from the file,
+  /// which is complete and survives a relaunch, unless that could not be written.
   var savedLogText: String {
-    let text = Self.logFileQueue.sync { try? String(contentsOf: Self.logFileURL, encoding: .utf8) }
+    guard !logFileFailed.value else { return log }
+    let text = Self.logFileQueue.sync { try? String(contentsOf: logFileURL, encoding: .utf8) }
     return text ?? log
   }
 
@@ -2362,25 +2370,30 @@ final class NativeExportController: ObservableObject {
     }
   }
 
-  private func resetLogFile() {
-    Self.logFileQueue.sync {
-      if fm.fileExists(atPath: Self.logFileURL.path) {
-        try? fm.removeItem(at: Self.logFileURL)
-      }
-      fm.createFile(atPath: Self.logFileURL.path, contents: nil)
+  /// Every attempt that is not refused outright has a log of its own.
+  private func startLog() {
+    log = ""
+    let started = Self.logFileQueue.sync {
+      // Should the new file fail as well, the old one must not pass for this attempt.
+      try? fm.removeItem(at: logFileURL)
+      // The system may have emptied the folder for caches since the last attempt.
+      try? fm.createDirectory(at: logFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+      return fm.createFile(atPath: logFileURL.path, contents: nil)
     }
+    logFileFailed.value = !started
   }
 
   nonisolated private func appendLogToFile(_ text: String) {
-    guard let data = text.data(using: .utf8) else { return }
+    guard let data = text.data(using: .utf8), !logFileFailed.value else { return }
     // Waits for the write, so every line is on disk before the job can settle.
     Self.logFileQueue.sync {
-      if let handle = try? FileHandle(forWritingTo: Self.logFileURL) {
+      do {
+        let handle = try FileHandle(forWritingTo: logFileURL)
         defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: data)
-      } else {
-        FileManager.default.createFile(atPath: Self.logFileURL.path, contents: data)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: data)
+      } catch {
+        logFileFailed.value = true
       }
     }
   }

@@ -14,6 +14,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - Exports of six-camera recordings from newer cars use less than half the memory for their frames, and an H.265 video is made smaller when the device cannot encode the full size.
 - An H.264 export of such a recording stopped at once on an iPad, which accepts the full size and then refuses the first picture. Tescam now tries one picture first and makes the video as large as the device encodes.
 - A damaged clip that claims to be longer than ten minutes no longer stretches the timeline; its pictures are still shown. The command line already ignored such a length.
+- An export that is blocked before it starts has a log of its own. Its lines used to be added to the log of the export before it.
 - Tescam could freeze when the answer of the remote switch for statistics was stored at the wrong moment (magrathean-stats 0.5.3).
 
 ### Changed
