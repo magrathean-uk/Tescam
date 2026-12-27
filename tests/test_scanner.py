@@ -205,6 +205,23 @@ class CopyChoiceTests(unittest.TestCase):
             chosen = result.clip_sets[0].files[Camera.FRONT].parent.relative_to(root).as_posix()
         return chosen, result.damaged_copy_count
 
+    def test_single_camera_files_need_no_size_or_date_to_choose_a_copy(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            front = root / self.NAME
+            front.write_bytes(b"front")
+            back = root / self.NAME.replace("front", "back")
+            back.write_bytes(b"back")
+            for policy in DuplicatePolicy:
+                with self.subTest(policy=policy), patch("tescam_cli.scanner._safe_size") as size, patch(
+                    "tescam_cli.scanner._safe_mtime"
+                ) as changed:
+                    result = scan_source(root, policy, zone=timezone.utc)
+                    self.assertEqual(result.clip_sets[0].files, {Camera.FRONT: front, Camera.BACK: back})
+                    self.assertEqual(result.damaged_copy_count, 0)
+                    size.assert_not_called()
+                    changed.assert_not_called()
+
     def test_merge_by_time_keeps_the_first_path_of_equal_copies(self):
         self.assertEqual(self.choose({"b": (60.0, 1), "a": (60.0, 1), "c": (60.0, 9)}), ("a", 0))
         self.assertEqual(self.choose({"Cam2": (60.0, 1), "Cam": (60.0, 1)}), ("Cam", 0))
