@@ -1809,7 +1809,8 @@ final class NativeExportController: ObservableObject {
       if writer.isWriting {
         try writer.finishWriting()
       } else if Self.movieDuration(at: staging.movieURL) == nil {
-        // After a writer failure the file normally cannot be played.
+        // After a writer failure the file plays up to its last whole piece. One that
+        // failed before the first piece was written cannot be played.
         throw writer.failure ?? error
       }
       try seams.hook?("beforePublish")
@@ -4180,12 +4181,21 @@ nonisolated private final class NativeMovieWriter {
   private let input: AVAssetWriterInput
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
 
+  /// The movie is written in pieces of this length, so that a file that is cut off,
+  /// because the drive is full or the system stopped the encoder, still plays up to
+  /// its last whole piece. Finishing joins them into an ordinary movie. Shorter
+  /// pieces slow down an external drive.
+  static let pieceSeconds = 10.0
+  static let firstPieceSeconds = 2.0
+
   init(
     outputURL: URL, size: CGSize, preset: ExportPreset, frameRate: Double = 30.0,
     allowSoftwareEncoder: Bool = false, metadata: [AVMetadataItem] = []
   ) throws {
     writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
     writer.metadata = metadata
+    writer.movieFragmentInterval = CMTime(seconds: Self.pieceSeconds, preferredTimescale: 600)
+    writer.initialMovieFragmentInterval = CMTime(seconds: Self.firstPieceSeconds, preferredTimescale: 600)
 
     let codec: AVVideoCodecType
     switch preset {
@@ -4284,9 +4294,21 @@ nonisolated private final class NativeMovieWriter {
   var testDriveFullAtFinish = false
   private var appendedFrames = 0
 
-  /// Leaves the writer as a full drive does: it takes nothing more and its file cannot be played.
+  /// Leaves the writer as a full drive does: it takes nothing more, and its file ends
+  /// where the writing stopped. Cancelling deletes the file, so it is put back.
   private func failForFullDrive() -> Error {
+    let manager = FileManager.default
+    func size() -> Int? { try? manager.attributesOfItem(atPath: writer.outputURL.path)[.size] as? Int }
+    // What was appended reaches the file a moment later.
+    var before: Int?
+    repeat {
+      before = size()
+      Thread.sleep(forTimeInterval: 0.3)
+    } while size() != before
+    let cutOff = writer.outputURL.appendingPathExtension("cut")
+    try? manager.copyItem(at: writer.outputURL, to: cutOff)
     writer.cancelWriting()
+    try? manager.moveItem(at: cutOff, to: writer.outputURL)
     return NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
   }
 
