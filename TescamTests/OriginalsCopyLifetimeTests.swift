@@ -220,6 +220,63 @@ struct OriginalsCopyLifetimeTests {
     #expect(drive.folders.isEmpty)
   }
 
+  /// Every file is copied and checked, and then the folder cannot get its final name.
+  @Test func checkedCopiesAreNamedWhenTheFolderCannotBeRenamed() async throws {
+    let drive = try drive()
+    let destination = drive.destination
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: destination.path)
+      try? drive.root.remove()
+    }
+    drive.state.originalsCopySeam = { done, _ in
+      guard done == 3 else { return }
+      try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: destination.path)
+    }
+    drive.state.copyOriginalClips { $0(destination) }
+    try await until { !drive.state.isCopyingOriginals }
+
+    let folder = try #require(drive.folders.first)
+    #expect(drive.folders.count == 1 && folder.hasSuffix(OriginalClips.incompleteMark))
+    let shown = try #require(message(drive))
+    #expect(!shown.isComplete)
+    #expect(shown.text.contains("All 3 files were copied and checked"))
+    #expect(shown.text.contains("“\(folder)”"))
+    #expect(!shown.text.contains("Nothing was copied"))
+    let copies = destination.appendingPathComponent(folder).appendingPathComponent("drive")
+    for (clip, camera) in zip(drive.clips, ["front", "back", "left_repeater"]) {
+      #expect(try Data(contentsOf: copies.appendingPathComponent(clip.lastPathComponent)) == Data("recording of \(camera)".utf8))
+    }
+    try expectUntouched(drive)
+  }
+
+  @Test func copiesThatWentAwayWithTheirDriveAreNotPromised() async throws {
+    let drive = try drive()
+    defer { try? drive.root.remove() }
+    let destination = drive.destination
+    drive.state.originalsCopySeam = { done, _ in
+      if done == 3 { try? FileManager.default.removeItem(at: destination) }
+    }
+    drive.state.copyOriginalClips { $0(destination) }
+    try await until { !drive.state.isCopyingOriginals }
+    let shown = try #require(message(drive))
+    #expect(!shown.isComplete)
+    #expect(shown.text.contains("can no longer be reached"))
+    #expect(!shown.text.contains("Look in"))
+    try expectUntouched(drive)
+  }
+
+  @Test func aFolderThatCannotBeMadeMeansThatNothingWasCopied() async throws {
+    let drive = try drive()
+    defer { try? drive.root.remove() }
+    let destination = drive.destination
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: destination.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: destination.path) }
+    drive.state.copyOriginalClips { $0(destination) }
+    try await until { !drive.state.isCopyingOriginals }
+    #expect(message(drive)?.text.hasPrefix("Nothing was copied.") == true)
+    #expect(drive.folders.isEmpty)
+  }
+
   @Test func aFolderThatCannotBeRemovedIsNamedWithTheReason() async throws {
     let drive = try drive()
     let destination = drive.destination
