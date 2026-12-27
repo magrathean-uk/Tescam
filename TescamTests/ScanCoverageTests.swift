@@ -72,7 +72,7 @@ struct ScanCoverageTests {
     #expect(abs(ClipIndexer.overlapSeconds(in: [clip(0, 100), clip(10, 10), clip(100, 10)]) - 10) < 0.001)
   }
 
-  @Test func aDeclaredLengthAboveTenMinutesMakesAClipUnreadable() {
+  @Test func aDeclaredLengthAboveTenMinutesIsNotBelieved() {
     let size = CGSize(width: 1920, height: 1080)
     func probe(_ seconds: Double, size: CGSize?) -> ClipAssetProbe {
       ClipLengthRule.probe(declaredSeconds: seconds, naturalSize: size, frameRate: 30)
@@ -82,18 +82,19 @@ struct ScanCoverageTests {
     func withSound(_ pictures: Double) -> ClipAssetProbe {
       ClipLengthRule.probe(declaredSeconds: 700, videoSeconds: pictures, naturalSize: size, frameRate: 30)
     }
-    #expect(withSound(60).isReadable && withSound(60).duration == 60)
-    #expect(!withSound(700).isReadable && withSound(700).duration == 60)
+    #expect(withSound(60).hasUsableLength && withSound(60).duration == 60)
+    #expect(!withSound(700).hasUsableLength && withSound(700).duration == 60)
     let longest = probe(600, size: size)
-    #expect(longest.isReadable)
+    #expect(longest.hasUsableLength)
     #expect(longest.duration == 600)
     #expect(longest.frameRate == 30)
     for seconds in [600.001, 10_800] {
       let tooLong = probe(seconds, size: size)
-      #expect(!tooLong.isReadable)
+      // Only the length: the pictures are shown, and their size and rate count.
+      #expect(tooLong.isReadable && !tooLong.isLengthKnown && !tooLong.hasUsableLength)
       #expect(tooLong.duration == 60)
       #expect(tooLong.naturalSize == size)
-      #expect(tooLong.frameRate == nil)
+      #expect(tooLong.frameRate == 30)
       // Also without a video track the declared length is not taken over.
       #expect(probe(seconds, size: nil).duration == 60)
     }
@@ -115,8 +116,9 @@ struct ScanCoverageTests {
       try ClipIndexer.index(inputURLs: [source])
     }.value
     let set = try #require(index.sets.first)
-    #expect(set.unreadableCameras == [.front])
-    #expect(set.duration == 60)
+    #expect(set.unreadableCameras.isEmpty, "its pictures are still shown")
+    #expect(set.naturalSizes[.front] == CGSize(width: 160, height: 120))
+    #expect(set.duration == 60 && set.cameraDurations[.front] == 60)
     #expect(index.totalDuration == 60)
   }
 

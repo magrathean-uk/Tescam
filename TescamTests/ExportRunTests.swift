@@ -193,19 +193,26 @@ struct ExportRunTests {
   }
 
   /// A blocked encoder never answers. The plan goes on without it, and asks once.
-  @Test func anEncoderThatDoesNotAnswerHoldsNothingUp() {
+  @Test func anEncoderThatDoesNotAnswerHoldsNothingUp() async throws {
     let asked = LockedBox(0)
     let release = DispatchSemaphore(value: 0)
     let encoder = VideoEncoderAnswers(patience: 0.05) { _, _, _ in
       asked.update { $0 += 1 }
       release.wait()
+      release.signal()
       return false
     }
     let size = CGSize(width: 8190, height: 3536)
     #expect(encoder.accepts(.maxQualityHEVC, size))
     #expect(encoder.accepts(.maxQualityHEVC, size))
-    release.signal()
     #expect(asked.value <= 1)
+
+    // Its late no counts for the next plan.
+    release.signal()
+    let deadline = Date().addingTimeInterval(20)
+    while encoder.takes(.maxQualityHEVC, size), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(!encoder.takes(.maxQualityHEVC, size))
+    #expect(asked.value == 1)
   }
 
   // MARK: Source files

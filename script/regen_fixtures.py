@@ -59,6 +59,7 @@ from tescam_cli.domain_contract import (
     selected_sets_manifest,
 )
 from tescam_cli.events import scan_events
+from tescam_cli.ffmpeg_tools import MAX_CLIP_SECONDS
 from tescam_cli.layouts import build_camera_layout_plan
 from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy, ScanResult
 from tescam_cli.scanner import format_clip_timestamp, scan_source
@@ -83,7 +84,8 @@ class CaseMediaProbe:
     def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:  # noqa: ARG002
         if not self.has_video_stream(ffprobe, media_path):
             return None
-        return self._entry(media_path).get("duration", STUB_DURATION_SECONDS)
+        declared = self._entry(media_path).get("duration", STUB_DURATION_SECONDS)
+        return declared if declared <= MAX_CLIP_SECONDS else None  # as the real probe does
 
     def has_video_stream(self, ffprobe: Path, media_path: Path) -> bool:  # noqa: ARG002
         return self._entry(media_path).get("readable", True)

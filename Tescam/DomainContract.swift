@@ -82,6 +82,7 @@ nonisolated struct ClipClock {
 nonisolated enum ClipLengthRule {
   /// The car starts a new clip about every minute. A clip that declares more than this
   /// is damaged or prepared, and its length would become the length of the timeline.
+  /// Only the length is not believed: its pictures can be good footage.
   static let maxClipSeconds = 600.0
 
   /// `declaredSeconds` is the length of the file, not finite when it declares none;
@@ -98,13 +99,13 @@ nonisolated enum ClipLengthRule {
     let hasLength = declaredSeconds.isFinite && declaredSeconds > 0
     let isTooLong = declaredSeconds > maxClipSeconds
     return ClipAssetProbe(
-      // Never the declared length of a clip that is too long: a set without a
-      // readable camera takes the lengths of the unreadable ones.
+      // Never the declared length of a clip that is too long: a set without any
+      // other length takes this one.
       duration: hasLength && !isTooLong ? max(0.1, declaredSeconds) : 60,
       naturalSize: naturalSize ?? CGSize(width: 1280, height: 960),
-      // Only readable clips have a say in the export frame rate.
-      frameRate: isTooLong ? nil : frameRate,
-      isReadable: hasLength && !isTooLong && naturalSize != nil
+      frameRate: frameRate,
+      isReadable: hasLength && naturalSize != nil,
+      isLengthKnown: !isTooLong
     )
   }
 }
@@ -134,7 +135,7 @@ nonisolated enum ClipCopyRule {
     of copies: [(url: URL, probe: ClipAssetProbe)],
     size: (URL) -> Int = { ClipCopyRule.fileSize(of: $0) }
   ) -> Int {
-    let readable = copies.indices.filter { copies[$0].probe.isReadable }
+    let readable = copies.indices.filter { copies[$0].probe.hasUsableLength }
     var candidates = readable.isEmpty ? Array(copies.indices) : readable
     if !readable.isEmpty {
       let longest = candidates.map { copies[$0].probe.duration }.max() ?? 0

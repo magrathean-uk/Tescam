@@ -195,7 +195,13 @@ nonisolated final class VideoEncoderAnswers: Sendable {
   static let unquestionedSide: CGFloat = 4096
   static let unquestionedArea: CGFloat = 4096 * 2304
 
-  private let answers = Mutex<[String: Bool]>([:])
+  nonisolated private struct State {
+    var answers: [String: Bool] = [:]
+    /// Asked already; the answer may still come.
+    var asked: Set<String> = []
+  }
+
+  private let state = Mutex(State())
   private let ask: @Sendable (ExportPreset, Int32, Int32) -> Bool
   private let patience: TimeInterval
 
@@ -216,20 +222,21 @@ nonisolated final class VideoEncoderAnswers: Sendable {
     let width = Int32(clamping: Int(size.width.rounded(.up)))
     let height = Int32(clamping: Int(size.height.rounded(.up)))
     let key = "\(preset.rawValue) \(width)x\(height)"
-    if let known = answers.withLock({ $0[key] }) { return known }
+    let (known, isNew) = state.withLock { ($0.answers[key], $0.asked.insert(key).inserted) }
+    if let known { return known }
     // An encoder whose driver is blocked never answers. The plan must not wait for it
-    // for ever, and no answer says nothing about the size.
-    let reply = LockedBox<Bool?>(nil)
-    let answered = DispatchSemaphore(value: 0)
-    DispatchQueue.global(qos: .userInitiated).async { [ask] in
-      let answer = ask(preset, width, height)
-      reply.update { $0 = answer }
-      answered.signal()
+    // for ever, and no answer says nothing about the size. A late answer counts for
+    // the next plan, and nobody waits for the same one twice.
+    if isNew {
+      let answered = DispatchSemaphore(value: 0)
+      DispatchQueue.global(qos: .userInitiated).async {
+        let answer = self.ask(preset, width, height)
+        self.state.withLock { $0.answers[key] = answer }
+        answered.signal()
+      }
+      _ = answered.wait(timeout: .now() + patience)
     }
-    _ = answered.wait(timeout: .now() + patience)
-    let answer = reply.value ?? true
-    answers.withLock { $0[key] = answer }
-    return answer
+    return state.withLock { $0.answers[key] } ?? true
   }
 }
 

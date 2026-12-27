@@ -198,12 +198,11 @@ struct DomainFixtureParityTests {
   private func scan(_ item: Case, at root: URL) throws -> ClipIndex {
     var probes: [String: ClipAssetProbe] = [:]
     for file in item.files {
-      probes[root.appendingPathComponent(file.path).standardizedFileURL.path] = ClipAssetProbe(
-        duration: file.duration ?? 60,
-        naturalSize: CGSize(width: 1280, height: 960),
-        frameRate: 36.027,
-        isReadable: file.readable ?? true
+      var probe = ClipLengthRule.probe(
+        declaredSeconds: file.duration ?? 60, naturalSize: CGSize(width: 1280, height: 960), frameRate: 36.027
       )
+      probe.isReadable = file.readable ?? true
+      probes[root.appendingPathComponent(file.path).standardizedFileURL.path] = probe
     }
     let answers = probes
     return try ClipIndexer.index(

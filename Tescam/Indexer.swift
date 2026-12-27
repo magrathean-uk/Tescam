@@ -319,7 +319,7 @@ final class ClipIndexer {
     for (camera, members) in Dictionary(grouping: clips, by: \.camera) {
       let copies = members.map { (url: $0.url, probe: probes[$0.url.path] ?? .unreadable) }
       let chosen = copies[ClipCopyRule.preferredIndex(of: copies)]
-      if chosen.probe.isReadable { notes.damagedCopyCount += copies.filter { !$0.probe.isReadable }.count }
+      if chosen.probe.hasUsableLength { notes.damagedCopyCount += copies.filter { !$0.probe.hasUsableLength }.count }
       main.insert(camera: camera, url: chosen.url, metadata: chosen.probe)
     }
     return main.makeClipSet()
@@ -606,11 +606,17 @@ nonisolated struct ClipAssetProbe: Codable {
   let duration: Double
   let naturalSize: CGSize
   let frameRate: Double?
-  /// `false` when the asset failed to load a valid duration / video track, or
-  /// declares more than a clip can last, i.e. a damaged clip. Such clips still
-  /// get a fallback duration so the timeline stays intact, but they are flagged
-  /// rather than silently presented as a healthy 60-second set.
+  /// `false` when the asset failed to load a valid duration / video track —
+  /// i.e. a corrupt or truncated clip. Such clips still get a fallback
+  /// duration so the timeline stays intact, but they are flagged rather than
+  /// silently presented as a healthy 60-second set.
   var isReadable: Bool = true
+  /// `false` when the clip declares more than a clip can last (`ClipLengthRule`).
+  /// Its pictures are shown, but it does not decide how long its set is.
+  var isLengthKnown: Bool = true
+
+  /// What a copy needs to be preferred to another one of the same clip.
+  var hasUsableLength: Bool { isReadable && isLengthKnown }
 
   static let unreadable = ClipAssetProbe(
     duration: 60, naturalSize: CGSize(width: 1280, height: 960), frameRate: nil, isReadable: false
@@ -626,6 +632,7 @@ nonisolated private struct IndexedClipSetBuilder {
   var naturalSizes: [Camera: CGSize] = [:]
   var frameRates: [Camera: Double] = [:]
   var unreadableCameras: Set<Camera> = []
+  var camerasOfUnknownLength: Set<Camera> = []
 
   mutating func insert(camera: Camera, url: URL, metadata: ClipAssetProbe) {
     files[camera] = url
@@ -641,16 +648,26 @@ nonisolated private struct IndexedClipSetBuilder {
     } else {
       unreadableCameras.insert(camera)
     }
+    if metadata.isLengthKnown {
+      camerasOfUnknownLength.remove(camera)
+    } else {
+      camerasOfUnknownLength.insert(camera)
+    }
   }
 
   func makeClipSet() -> ClipSet {
-    ClipSet(
+    let duration = ClipIndexer.setDuration(durations, unreadable: unreadableCameras.union(camerasOfUnknownLength))
+    // Such a clip is asked for pictures until the set ends; where they really end is
+    // seen while they are read.
+    var lengths = durations
+    for camera in camerasOfUnknownLength { lengths[camera] = duration }
+    return ClipSet(
       id: id,
       timestamp: timestamp,
       date: date,
-      duration: ClipIndexer.setDuration(durations, unreadable: unreadableCameras),
+      duration: duration,
       files: files,
-      cameraDurations: durations,
+      cameraDurations: lengths,
       naturalSizes: naturalSizes,
       cameraFrameRates: frameRates,
       unreadableCameras: unreadableCameras
