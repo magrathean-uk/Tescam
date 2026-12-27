@@ -68,13 +68,12 @@ def _clock(selected_sets: Sequence[SelectedSet]) -> ClipClock:
 
 def _spans(selected_sets: Iterable[SelectedSet]) -> List[Tuple[datetime, datetime]]:
     """The selected stretch of each clip set in real time, first to last."""
-    return sorted(
-        (
-            item.clip_set.instant + timedelta(seconds=item.trim_start),
-            item.clip_set.instant + timedelta(seconds=item.trim_end),
-        )
-        for item in selected_sets
-    )
+    spans = []
+    for item in selected_sets:
+        instant = item.clip_set.instant
+        spans.append((instant + timedelta(seconds=item.trim_start), instant + timedelta(seconds=item.trim_end)))
+    spans.sort()
+    return spans
 
 
 def clock_gaps(
@@ -88,9 +87,16 @@ def clock_gaps(
     ``windows`` is the range that was asked for; time between two of them is no gap.
     """
     selected_sets = list(selected_sets)
-    clock = _clock(selected_sets)
+    return _gaps_in_spans(_spans(selected_sets), _clock(selected_sets), windows, tolerance)
+
+
+def _gaps_in_spans(
+    spans: Sequence[Stretch],
+    clock: ClipClock,
+    windows: Optional[Sequence[Stretch]],
+    tolerance: float,
+) -> List[ClockGap]:
     gaps: List[ClockGap] = []
-    spans = _spans(selected_sets)
     if not spans:
         return gaps
     first, last = spans[0][0], max(end for _, end in spans)
@@ -224,8 +230,8 @@ def plan_lines(
     recorded = recorded_seconds(selected_sets)
     clip_clock = _clock(selected_sets)
     clock = sum((end - start).total_seconds() for start, end in windows)
-    gaps = clock_gaps(selected_sets, windows=windows)
     spans = _spans(selected_sets)
+    gaps = _gaps_in_spans(spans, clip_clock, windows, GAP_TOLERANCE_SECONDS)
     first, last = spans[0][0], max(end for _, end in spans)
     before = sum(max(0.0, (min(end, first) - start).total_seconds()) for start, end in windows)
     after = sum(max(0.0, (end - max(start, last)).total_seconds()) for start, end in windows)
