@@ -40,24 +40,25 @@ struct ExportMemoryTests {
   @Test func thePoolCapGrowsByOneForEachSecondOfWaitingUpToTwelve() {
     var cap = FramePoolCap(buffers: 10)
     var wait = FrameBufferWait()
+    func grows() -> Bool { cap.grow(after: wait) }
     cap.startWait()
     wait.record(0.6)
-    #expect(!cap.grow(after: wait))
+    #expect(grows() == false)
     wait.record(0.6)
-    #expect(cap.grow(after: wait))
+    #expect(grows() == true)
     #expect(cap.buffers == 11)
     // The same wait has to last another second for the next step.
-    #expect(!cap.grow(after: wait))
+    #expect(grows() == false)
 
     // A new buffer is waited for from the start, and the cap stays.
     cap.startWait()
     wait = FrameBufferWait()
     wait.record(0.6)
-    #expect(!cap.grow(after: wait))
+    #expect(grows() == false)
     wait.record(0.6)
-    #expect(cap.grow(after: wait))
+    #expect(grows() == true)
     wait.record(1)
-    #expect(!cap.grow(after: wait))
+    #expect(grows() == false)
     #expect(cap.buffers == 12 && cap.growth == 2)
   }
 

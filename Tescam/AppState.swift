@@ -1220,6 +1220,13 @@ final class AppState: ObservableObject {
   /// cancelled or fails does not undo it.
   @Published private(set) var confirmedExportCopies: [UUID: ExportTransferOutcome] = [:]
 
+  /// A new copy may have replaced the one confirmed before, so until its size is
+  /// known nothing counts as confirmed and closing the result deletes nothing.
+  func exportCopyIsBeingChecked(for jobID: UUID) {
+    exportTransfers[jobID] = nil
+    confirmedExportCopies[jobID] = nil
+  }
+
   func recordExportTransfer(_ outcome: ExportTransferOutcome, for jobID: UUID) {
     exportTransfers[jobID] = outcome
     switch outcome {
@@ -1353,6 +1360,8 @@ final class AppState: ObservableObject {
   /// Keep the device awake and the app running while files are copied; replaced in tests.
   var screenAwake = ScreenAwake.shared
   var copyBackgroundWatch = BackgroundTimeWatch()
+  /// How long the system's last call waits for the unfinished folder to go, in seconds.
+  var copySettleLimit: TimeInterval = 2
   /// Runs on the thread of the copy after each file; tests hold the copy there.
   var originalsCopySeam: (@Sendable (_ done: Int, _ cancel: AtomicFlag) -> Void)?
 
@@ -1429,13 +1438,14 @@ final class AppState: ObservableObject {
   private func stopCopyingOriginalsForBackground() {
     guard isWritingOriginals, let cancel = originalsCopyCancel,
           let writing = originalsWriting, let leftScreen = originalsLeftScreen else { return }
+    let settleLimit = copySettleLimit
     copyBackgroundWatch.leftScreen(stop: {
       // A copy that the user cancelled needs no explanation.
       guard !cancel.value else { return }
       leftScreen.value = true
       cancel.value = true
     }, settle: {
-      _ = writing.wait(timeout: .now() + 2)
+      _ = writing.wait(timeout: .now() + settleLimit)
     })
   }
 

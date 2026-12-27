@@ -78,6 +78,12 @@ struct ScanCoverageTests {
       ClipLengthRule.probe(declaredSeconds: seconds, naturalSize: size, frameRate: 30)
     }
     #expect(ClipLengthRule.maxClipSeconds == 600)
+    // Sound that goes on after the pictures does not make a clip damaged.
+    func withSound(_ pictures: Double) -> ClipAssetProbe {
+      ClipLengthRule.probe(declaredSeconds: 700, videoSeconds: pictures, naturalSize: size, frameRate: 30)
+    }
+    #expect(withSound(60).isReadable && withSound(60).duration == 60)
+    #expect(!withSound(700).isReadable && withSound(700).duration == 60)
     let longest = probe(600, size: size)
     #expect(longest.isReadable)
     #expect(longest.duration == 600)

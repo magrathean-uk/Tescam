@@ -50,7 +50,9 @@ struct ExportSavedCopyTests {
 
   /// Saves a movie from temporary storage, with a copy that holds `saved`, and
   /// closes the result. Reads the real files.
-  private func saveAndClose(copyHolding saved: String, confirmedBefore: Bool = false) throws -> (kept: Bool, confirmed: Bool) {
+  private func saveAndClose(
+    copyHolding saved: String, confirmedBefore: Bool = false, closesBeforeTheAnswer: Bool = false
+  ) throws -> (kept: Bool, confirmed: Bool) {
     let temporary = NativeExportController.temporaryResultsFolder
     try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
     let movie = temporary.appendingPathComponent("tescam-saved-\(UUID().uuidString).mp4")
@@ -66,7 +68,10 @@ struct ExportSavedCopyTests {
     state.exporter.exportHistory = [result]
     state.reopenExportResult(result)
     if confirmedBefore { state.recordExportTransfer(.savedToFiles(count: 1, folder: "Incident"), for: result.id) }
-    state.recordExportTransfer(PlatformFileAccess.savedOutcome(originals: [movie], copies: [copy]), for: result.id)
+    state.exportCopyIsBeingChecked(for: result.id)
+    if !closesBeforeTheAnswer {
+      state.recordExportTransfer(PlatformFileAccess.savedOutcome(originals: [movie], copies: [copy]), for: result.id)
+    }
     let confirmed = state.confirmedExportCopies[result.id] != nil
     state.dismissExportStatus()
     return (FileManager.default.fileExists(atPath: movie.path), confirmed)
@@ -82,6 +87,11 @@ struct ExportSavedCopyTests {
   @Test func aLaterShortCopyWithdrawsTheEarlierConfirmation() throws {
     // It may have been written over the whole one.
     let result = try saveAndClose(copyHolding: "mov", confirmedBefore: true)
+    #expect(result.kept && !result.confirmed)
+  }
+
+  @Test func closingWhileANewCopyIsCheckedKeepsTheMovie() throws {
+    let result = try saveAndClose(copyHolding: "mov", confirmedBefore: true, closesBeforeTheAnswer: true)
     #expect(result.kept && !result.confirmed)
   }
 

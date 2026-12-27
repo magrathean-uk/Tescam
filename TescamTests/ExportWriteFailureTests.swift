@@ -77,6 +77,28 @@ struct ExportWriteFailureTests {
     #expect(abs(Double(pictures) - saved * 36.027) <= 2, "\(pictures) pictures in \(saved) s")
   }
 
+  /// A stop closes the file. When even that fails, the whole pieces are still kept.
+  @Test func aStopWhoseFileCannotBeClosedKeepsWhatWasWritten() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 6)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController.forTests()
+    controller.exportFaults.writerNotReadyAfterFrames = 180
+    controller.exportFaults.driveFullAtFinish = true
+    controller.exportTestHook = { stage in
+      // Not at an earlier wait for a busy encoder, when no piece is written yet.
+      if stage == "writerHeld" { DispatchQueue.main.sync { controller.cancelExport() } }
+    }
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .cancelled)
+    #expect(job.presentation.title == "Partial Video Saved")
+    let partial = try #require(job.savedOutputURLs.first)
+    #expect(partial.lastPathComponent.hasPrefix("out_partial_"))
+    #expect(try await decodedPictures(in: partial) > 60)
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+  }
+
   /// Players and editors get an ordinary movie, not one in pieces.
   @Test func aFinishedMovieIsInOnePiece() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 3)

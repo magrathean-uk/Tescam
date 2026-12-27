@@ -84,9 +84,17 @@ nonisolated enum ClipLengthRule {
   /// is damaged or prepared, and its length would become the length of the timeline.
   static let maxClipSeconds = 600.0
 
-  /// `declaredSeconds` is not finite when the file declares no length; `naturalSize`
-  /// is nil when it has no video track.
-  static func probe(declaredSeconds: Double, naturalSize: CGSize?, frameRate: Double?) -> ClipAssetProbe {
+  /// `declaredSeconds` is the length of the file, not finite when it declares none;
+  /// `videoSeconds` is the end of its pictures and `naturalSize` nil without a video track.
+  static func probe(
+    declaredSeconds fileSeconds: Double, videoSeconds: Double? = nil, naturalSize: CGSize?, frameRate: Double?
+  ) -> ClipAssetProbe {
+    // Sound can go on after the pictures. The command line goes by the pictures, so a
+    // file that is too long only because of its sound is not damaged.
+    var declaredSeconds = fileSeconds
+    if fileSeconds > maxClipSeconds, let videoSeconds, videoSeconds.isFinite, videoSeconds > 0 {
+      declaredSeconds = videoSeconds
+    }
     let hasLength = declaredSeconds.isFinite && declaredSeconds > 0
     let isTooLong = declaredSeconds > maxClipSeconds
     return ClipAssetProbe(

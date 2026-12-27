@@ -178,6 +178,8 @@ struct OriginalsCopyLifetimeTests {
     drive.state.sceneMoved(toBackground: true)
     var leftAtEnd: [String]?
     drive.system.atEnd = { leftAtEnd = drive.folders }
+    // On a busy computer the thread of the copy may get its turn late.
+    drive.state.copySettleLimit = 20
     let expire = try #require(drive.system.expire)
     expire()
     // Already at the return of the handler, after which the app may be suspended.

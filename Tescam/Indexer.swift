@@ -416,6 +416,7 @@ final class ClipIndexer {
     let loaded = loadAssetMetadata(for: asset, isCancelled: isCancelled)
     return ClipLengthRule.probe(
       declaredSeconds: CMTimeGetSeconds(loaded.duration),
+      videoSeconds: loaded.videoEnd.map(CMTimeGetSeconds),
       naturalSize: loaded.naturalSize,
       frameRate: loaded.frameRate
     )
@@ -527,9 +528,10 @@ final class ClipIndexer {
         if let track = try await tracks.first {
           // Pictures kept in another file are not read, so there is nothing to show.
           guard try await track.load(.isSelfContained) else { return }
-          let (naturalSize, preferredTransform, frameRate) = try await track.load(
-            .naturalSize, .preferredTransform, .nominalFrameRate
+          let (naturalSize, preferredTransform, frameRate, timeRange) = try await track.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange
           )
+          loaded.videoEnd = timeRange.end
           let transformed = naturalSize.applying(preferredTransform)
           loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
@@ -592,6 +594,7 @@ nonisolated private struct ClipSetKey: Hashable {
 
 nonisolated private struct LoadedAssetMetadata {
   var duration = CMTime.invalid
+  var videoEnd: CMTime?
   var naturalSize: CGSize?
   var frameRate: Double?
 }

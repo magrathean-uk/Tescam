@@ -2769,7 +2769,9 @@ private struct ExportStatusSheet: View {
         if job.isTerminal, !files.isEmpty {
           Section {
             Button {
-              PlatformFileAccess.saveToFiles(files, from: presenter.viewController) {
+              PlatformFileAccess.saveToFiles(
+                files, from: presenter.viewController, checking: { state.exportCopyIsBeingChecked(for: job.id) }
+              ) {
                 state.recordExportTransfer($0, for: job.id)
               }
             } label: {

@@ -1569,6 +1569,7 @@ final class NativeExportController: ObservableObject {
       writer.testDriveFullAfterAppends = seams.faults.driveFullAfterFrames
       writer.testDriveFullAtFinish = seams.faults.driveFullAtFinish
       writer.onWait = { try? seams.hook?("writerWaiting") }
+      writer.onHold = { try? seams.hook?("writerHeld") }
       try writer.start()
       do {
         try seams.hook?("afterWriter")
@@ -1806,12 +1807,20 @@ final class NativeExportController: ObservableObject {
       throw failure.map(ExportError.encoding) ?? ExportError.cancelled
     }
     do {
-      if writer.isWriting {
-        try writer.finishWriting()
-      } else if Self.movieDuration(at: staging.movieURL) == nil {
-        // After a writer failure the file plays up to its last whole piece. One that
-        // failed before the first piece was written cannot be played.
-        throw writer.failure ?? error
+      let wasOpen = writer.isWriting
+      var closingError: Error?
+      if wasOpen {
+        do {
+          try writer.finishWriting()
+        } catch {
+          closingError = error
+          appendLog("The partial movie could not be closed: \(error.localizedDescription)\n")
+        }
+      }
+      // After a failure, also one while closing, the file plays up to its last whole
+      // piece. Without a first piece it cannot be played.
+      if !wasOpen || closingError != nil, Self.movieDuration(at: staging.movieURL) == nil {
+        throw closingError ?? writer.failure ?? error
       }
       try seams.hook?("beforePublish")
     } catch {
@@ -2189,7 +2198,7 @@ final class NativeExportController: ObservableObject {
   }
 
   /// Duration of the movie file as written, in seconds.
-  nonisolated private static func movieDuration(at url: URL) -> Double? {
+  nonisolated fileprivate static func movieDuration(at url: URL) -> Double? {
     let asset = AVURLAsset(url: url)
     return BlockingLoad.value {
       guard let duration = try? await asset.load(.duration), duration.isNumeric, duration.seconds > 0 else { return nil }
@@ -4180,6 +4189,7 @@ nonisolated private final class NativeMovieWriter {
   private let writer: AVAssetWriter
   private let input: AVAssetWriterInput
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+  private let frameRate: Double
 
   /// The movie is written in pieces of this length, so that a file that is cut off,
   /// because the drive is full or the system stopped the encoder, still plays up to
@@ -4192,6 +4202,7 @@ nonisolated private final class NativeMovieWriter {
     outputURL: URL, size: CGSize, preset: ExportPreset, frameRate: Double = 30.0,
     allowSoftwareEncoder: Bool = false, metadata: [AVMetadataItem] = []
   ) throws {
+    self.frameRate = frameRate
     writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
     writer.metadata = metadata
     writer.movieFragmentInterval = CMTime(seconds: Self.pieceSeconds, preferredTimescale: 600)
@@ -4286,9 +4297,10 @@ nonisolated private final class NativeMovieWriter {
   var failure: Error? { writer.error }
 
   /// Test seams: report not-ready after this many appends, and say when the
-  /// first wait begins.
+  /// first wait begins and when the hold does.
   var testHoldAfterAppends: Int?
   var onWait: (() -> Void)?
+  var onHold: (() -> Void)?
   /// Test seams: the drive is full after this many appends, or when the file is closed.
   var testDriveFullAfterAppends: Int?
   var testDriveFullAtFinish = false
@@ -4298,13 +4310,13 @@ nonisolated private final class NativeMovieWriter {
   /// where the writing stopped. Cancelling deletes the file, so it is put back.
   private func failForFullDrive() -> Error {
     let manager = FileManager.default
-    func size() -> Int? { try? manager.attributesOfItem(atPath: writer.outputURL.path)[.size] as? Int }
-    // What was appended reaches the file a moment later.
-    var before: Int?
-    repeat {
-      before = size()
-      Thread.sleep(forTimeInterval: 0.3)
-    } while size() != before
+    if Double(appendedFrames) > (Self.firstPieceSeconds + 1) * frameRate {
+      // The first piece is due. What was appended reaches the file a moment later.
+      let deadline = Date().addingTimeInterval(20)
+      while NativeExportController.movieDuration(at: writer.outputURL) == nil, Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+    }
     let cutOff = writer.outputURL.appendingPathExtension("cut")
     try? manager.copyItem(at: writer.outputURL, to: cutOff)
     writer.cancelWriting()
@@ -4332,7 +4344,10 @@ nonisolated private final class NativeMovieWriter {
         throw NSError(domain: "Tescam", code: 7, userInfo: [NSLocalizedDescriptionKey: writer.error?.localizedDescription ?? "Writer stopped before accepting the next frame."])
       }
       if shouldCancel() { throw Cancelled() }
-      if !waited { onWait?() }
+      if !waited {
+        onWait?()
+        if let hold = testHoldAfterAppends, appendedFrames >= hold { onHold?() }
+      }
       waited = true
       Thread.sleep(forTimeInterval: interval)
       interval = min(interval * 2, 0.008)

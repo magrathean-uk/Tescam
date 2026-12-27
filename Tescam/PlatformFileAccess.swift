@@ -165,10 +165,11 @@ enum PlatformFileAccess {
 
   /// Offers a copy of `urls` to a folder chosen in Files. The picker returns the
   /// copies it made, and their sizes are checked before they count as saved;
-  /// dismissing it changes nothing.
+  /// dismissing it changes nothing. `checking` runs as soon as there are copies.
   static func saveToFiles(
     _ urls: [URL],
     from viewController: UIViewController? = nil,
+    checking: @escaping () -> Void = {},
     completion: @escaping (ExportTransferOutcome) -> Void
   ) {
     guard !urls.isEmpty else {
@@ -181,6 +182,7 @@ enum PlatformFileAccess {
     }
     present(UIDocumentPickerViewController(forExporting: urls, asCopy: true), from: presenter) { copies in
       guard let copies else { return completion(.cancelled) }
+      checking()
       // A copy can be large or with a file provider, so it is read off the main thread.
       Task {
         completion(await Task.detached(priority: .userInitiated) { savedOutcome(originals: urls, copies: copies) }.value)
