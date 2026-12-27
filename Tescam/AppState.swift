@@ -2046,7 +2046,7 @@ final class AppState: ObservableObject {
       if exact, telemetryURL != TelemetrySource.choose(for: clipSets[clipIndex])?.url {
         loadTelemetry(for: clipSets[clipIndex])
       }
-      playback.seek(to: local, exact: exact)
+      playback.seek(to: local)
     }
 
     currentSeconds = clamped
