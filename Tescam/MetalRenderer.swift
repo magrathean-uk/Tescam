@@ -1030,7 +1030,7 @@ actor PreviewImageGeneratorBox {
   nonisolated(unsafe) private let generator: AVAssetImageGenerator
   private let asset: AVAsset
   private var native: CGSize??
-  private var known: (firstPictureStart: Double, usualInterval: Double)?
+  private var known: (firstPictureStart: Double, usualInterval: Double, trackEnd: Double)?
 
   /// Size of the images this asset yields (after the track transform).
   private func nativeSize() async -> CGSize? {
@@ -1054,11 +1054,17 @@ actor PreviewImageGeneratorBox {
     generator.requestedTimeToleranceAfter = .zero
   }
 
-  /// When the clip's first picture comes, and how long its pictures usually last.
-  private func timing() async -> (firstPictureStart: Double, usualInterval: Double) {
+  /// When the clip's first picture comes, how long its pictures usually last, and where
+  /// they end; sound can make the file longer than that.
+  private func timing() async -> (firstPictureStart: Double, usualInterval: Double, trackEnd: Double) {
     if let known { return known }
     let found = await ExportVideoTrack.find(in: asset)
-    let timing = (found?.firstPictureStart ?? 0, found?.usualInterval ?? 0)
+    var trackEnd = Double.infinity
+    if let track = try? await asset.loadTracks(withMediaType: .video).first,
+       let range = try? await track.load(.timeRange), range.end.isNumeric {
+      trackEnd = range.end.seconds
+    }
+    let timing = (found?.firstPictureStart ?? 0, found?.usualInterval ?? 0, trackEnd)
     known = timing
     return timing
   }
@@ -1067,10 +1073,13 @@ actor PreviewImageGeneratorBox {
   /// first one a little early, or a gap where the last one has run out. Nil when it
   /// cannot be decoded.
   func image(at seconds: Double, interval: Double, maximumSize: CGSize) async -> PreviewImageAnswer? {
-    let (start, usualInterval) = await timing()
+    let (start, usualInterval, trackEnd) = await timing()
     let startsLater = seconds < start
     if startsLater, start > ExportSampleHold.normalEndGrace { return .gap }
-    let time = CMTime(seconds: startsLater ? start + interval / 2 : seconds, preferredTimescale: 6000)
+    // Within the grace after the end the last picture is held, as in an export.
+    let isHeldPastTheEnd = seconds >= trackEnd && seconds < trackEnd + ExportSampleHold.normalEndGrace
+    let covered = isHeldPastTheEnd ? max(start, trackEnd - interval / 2) : seconds
+    let time = CMTime(seconds: startsLater ? start + interval / 2 : covered, preferredTimescale: 6000)
     let bound = maximumSize == .zero
       ? CGSize.zero
       : PreviewDecodeSize.effective(bound: maximumSize, native: await nativeSize())

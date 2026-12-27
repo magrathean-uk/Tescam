@@ -221,6 +221,8 @@ struct ClipPictureReaderTests {
     let url = root.url.appendingPathComponent("short.mov")
     try await makeClip(at: url, seconds: 2)
     try await assertSavedPictures(of: url, duration: 2, [(1.95, 1.9), (2.1, 1.9)])
+    // Sound that goes on makes the file longer than its pictures.
+    try await assertSavedPictures(of: url, duration: 2.2, [(2.05, 1.9), (2.15, 1.9)])
   }
 
   private func makeDecoder() throws -> SequentialCameraDecoder {
