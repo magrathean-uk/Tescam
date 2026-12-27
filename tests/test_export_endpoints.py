@@ -261,6 +261,27 @@ class CoverageGapTests(unittest.TestCase):
             gaps = coverage_gaps([selected], [Camera.FRONT, Camera.BACK], readable, {front: 9.9, back: 6.0})
             self.assertEqual(gaps, [CoverageGap(Camera.BACK, "a", 2.25, 5.0, "ended")])
 
+    def test_late_first_pictures_are_clipped_separately_for_each_passage(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            front.touch()
+            back.touch()
+            files = {Camera.FRONT: front, Camera.BACK: back}
+            selection = [
+                self.selected(root, files, trim_end=0.5),
+                self.selected(root, files, trim_start=0.5, trim_end=2.0),
+                self.selected(root, files, trim_start=2.0),
+            ]
+            gaps = coverage_gaps(
+                iter(selection), list(files), {front: True, back: True}, {},
+                first_pictures={front: 1.0, back: 0.25},
+            )
+            self.assertEqual(gaps, [
+                CoverageGap(Camera.FRONT, "a", 0.0, 0.5, "late"),
+                CoverageGap(Camera.FRONT, "a", 0.5, 1.0, "late"),
+            ])
+
     def test_shared_end_grace_fixture(self):
         fixture = json.loads((Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "end_grace.json").read_text())
         self.assertEqual(fixture["grace_seconds"], NORMAL_END_GRACE_SECONDS)

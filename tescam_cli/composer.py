@@ -171,12 +171,12 @@ def coverage_gaps(
     """
     gaps: List[CoverageGap] = []
     offset = 0.0
+    late = {
+        path: [PictureHole(-1.0, 0.0, start)]
+        for path, start in (first_pictures or {}).items() if start > tolerance + 0.001
+    }
     for selected in selected_sets:
         part = selected.trim_end - selected.trim_start
-        late = {
-            path: [PictureHole(-1.0, 0.0, start)]
-            for path, start in (first_pictures or {}).items() if start > tolerance + 0.001
-        }
         gaps.extend(hole_gaps(selected, cameras, late, offset))
         for camera in cameras:
             clip_path = selected.clip_set.files.get(camera)
