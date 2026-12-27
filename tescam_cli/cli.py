@@ -16,6 +16,7 @@ from typing import Dict, Optional, Sequence, Union
 from . import __version__
 from .clip_clock import Stretch
 from .composer import (
+    SHORTEST_PASSAGE_SECONDS,
     CoverageGap,
     RenderConcatStarted,
     RenderCoverageGaps,
@@ -843,11 +844,15 @@ def resolve_event_window(
         raise RuntimeError(
             f"Event {index} ({event.folder.name}) has no parseable trigger timestamp; cannot centre a window on it."
         )
-    pre = max(0.0, pre_seconds)
-    post = max(0.0, post_seconds)
-    if pre + post <= 0.0:
-        raise RuntimeError("--pre and --post cannot both be zero.")
-    return EventWindow(event.timestamp, timedelta(seconds=pre), timedelta(seconds=post))
+    # Checked after the rounding to whole microseconds, which can leave nothing of a tiny margin.
+    before = timedelta(seconds=max(0.0, pre_seconds))
+    after = timedelta(seconds=max(0.0, post_seconds))
+    if (before + after).total_seconds() <= SHORTEST_PASSAGE_SECONDS:
+        raise RuntimeError(
+            f"--pre and --post must add up to more than {SHORTEST_PASSAGE_SECONDS} seconds: "
+            "a shorter passage is never exported."
+        )
+    return EventWindow(event.timestamp, before, after)
 
 
 

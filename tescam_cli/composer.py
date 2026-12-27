@@ -146,6 +146,9 @@ COVERAGE_TOLERANCE_SECONDS = 0.25
 # hole in the recording and stays at its own time.
 TRIM_START_SNAP_SECONDS = 1.0 / MIN_EXPORT_FPS
 
+# A passage of a clip set that is not longer than this is left out of the selection.
+SHORTEST_PASSAGE_SECONDS = 0.001
+
 
 def _clock(seconds: float) -> str:
     tenths = int(math.floor(max(0.0, seconds) * 10 + 0.5))
@@ -435,7 +438,7 @@ def select_in_windows(
             duration = durations[index] or DEFAULT_DURATION_SECONDS
             trim_start = max(0.0, (window_start - clip_set.instant).total_seconds())
             trim_end = min(duration, (window_end - clip_set.instant).total_seconds())
-            if trim_end - trim_start <= 0.001:
+            if trim_end - trim_start <= SHORTEST_PASSAGE_SECONDS:
                 continue
             if unanswered[index]:
                 raise unanswered[index][0]

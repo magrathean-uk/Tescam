@@ -150,6 +150,37 @@ class ClockChangeRangeTests(unittest.TestCase):
                 self.assertIn(f"Length: {length} of footage will play (clock range {length})", out)
                 self.assertNotIn("Gaps:", out)
 
+    def test_an_event_window_that_is_too_short_is_refused(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            write_event(Path(root) / "SavedClips" / "e", timestamp="2026-01-01T12:00:30")
+            before = sorted(Path(root).rglob("*"))
+            for pre, post in (
+                ("0", "0"),
+                ("0.0000001", "0"),  # rounds to no time at all
+                ("0.0000004", "0.0000004"),
+                ("0.0005", "0.0005"),  # the selection leaves out a passage of 0.001 s
+            ):
+                with self.subTest(pre=pre, post=post):
+                    code, out, err = run_cli([root, "--event", "1", "--pre", pre, "--post", post])
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn("ERROR: --pre and --post must add up to more than 0.001 seconds", err)
+            self.assertEqual(sorted(Path(root).rglob("*")), before)
+            for pre, post, length in (("0.0011", "0", 0.0011), ("0.25", "0.5", 0.75)):
+                with self.subTest(pre=pre, post=post):
+                    code, out, err = run_cli([root, "--event", "1", "--pre", pre, "--post", post, "--dry-run-json"])
+                    self.assertEqual(code, 0, err)
+                    self.assertAlmostEqual(json.loads(out)["selection"]["rendered_duration"], length, places=6)
+
+    def test_a_short_event_window_in_a_repeated_hour(self):
+        first = datetime(2026, 10, 24, 23, 50)
+        for pre, code in (("0.0000001", 1), ("0.5", 0)):
+            with self.subTest(pre):
+                result, out, err = self.plan(first, 140, "--pre", pre, "--post", "0", trigger="2026-10-25T01:30:30")
+                self.assertEqual(result, code, err)
+        self.assertIn("Sets: 2\n", out)  # one passage for each time the clock showed the trigger
+        self.assertIn("Length: 0:01.0 of footage will play", out)
+
     def test_a_range_without_limits_ends_with_the_recordings(self):
         _, out, _ = self.plan(datetime(2026, 10, 24, 23, 50), 20)
         self.assertIn("Range:  2026-10-25 00:50:00 -> 2026-10-25 01:10:00", out)

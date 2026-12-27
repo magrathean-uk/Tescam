@@ -84,7 +84,7 @@ Clip names hold a local time without an offset. The plan reads them in this comp
 
 Control characters and text direction controls in event texts, folder names and file names are printed as visible escapes such as `\x1b`. Characters that the output encoding lacks are escaped as well. The JSON manifest is not changed.
 
-`--list-events` and `--event` look for `event.json` in every folder below the source, so the source can be the whole drive, `SentryClips` or a single event folder. Like the clip scan, they skip hidden folders and links. An event file that cannot be read is named in a warning on standard error, and the other events are still listed. `--pre` and `--post` take 0 to 86400 seconds.
+`--list-events` and `--event` look for `event.json` in every folder below the source, so the source can be the whole drive, `SentryClips` or a single event folder. Like the clip scan, they skip hidden folders and links. An event file that cannot be read is named in a warning on standard error, and the other events are still listed. `--pre` and `--post` take 0 to 86400 seconds and must add up to more than 0.001 seconds, because the selection leaves out shorter passages.
 
 `--list-events` shortens long reasons and marks them with `…`; add `--full-reasons` to see them in full. `--event N` prints the chosen event in full before the plan.
 
