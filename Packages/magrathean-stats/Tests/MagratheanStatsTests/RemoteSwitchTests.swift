@@ -150,4 +150,36 @@ struct RemoteSwitchTests {
         func add(_ request: URLRequest) { lock.withLock { stored.append(request) } }
         var all: [URLRequest] { lock.withLock { stored } }
     }
+
+    /// SwiftUI observes the defaults and may wait for the main thread inside that notification. The main thread asks
+    /// for the state meanwhile, so an answer that waits for the end of the write never comes.
+    @Test func theStateCanBeReadWhileAWriteIsAnnounced() async {
+        let store = defaults()
+        let remote = RemoteSwitch(app: "nodex", defaults: store) { _ in
+            (Data(#"{"schema":1,"crash":true,"usage":true,"apps":{"nodex":{"crash":true,"usage":true}}}"#.utf8),
+             HTTPURLResponse(url: RemoteSwitch.defaultURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let reads = Reads()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: store, queue: nil
+        ) { _ in
+            let done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                _ = remote.cachedState()
+                done.signal()
+            }
+            reads.add(done.wait(timeout: .now() + 5) == .success)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        await remote.refresh()
+        remote.clearCache()
+        #expect(reads.all == [true, true])
+    }
+
+    private final class Reads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [Bool] = []
+        func add(_ answered: Bool) { lock.withLock { stored.append(answered) } }
+        var all: [Bool] { lock.withLock { stored } }
+    }
 }

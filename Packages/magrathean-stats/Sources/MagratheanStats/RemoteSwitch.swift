@@ -38,9 +38,11 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
     public let minInterval: TimeInterval
     /// The fixed `User-Agent`, the same as on usage events: `<App>/<marketing version>`.
     public let userAgent: String
+    /// Safe to use from every thread, and never used under a lock of ours: a write posts a notification before it
+    /// returns, SwiftUI answers it by waiting for its own lock, and the main thread may be needed to release that one.
+    /// If the main thread waited here for the write, the app would hang.
     private let defaults: UserDefaults
     private let fetch: Fetch
-    private let lock = NSLock()
 
     public init(
         app: String,
@@ -68,15 +70,11 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
     }
 
     private func loadCached() -> Cached? {
-        lock.withLock {
-            defaults.data(forKey: cacheKey).flatMap { try? JSONDecoder().decode(Cached.self, from: $0) }
-        }
+        defaults.data(forKey: cacheKey).flatMap { try? JSONDecoder().decode(Cached.self, from: $0) }
     }
 
     private func store(_ answer: Cached) {
-        lock.withLock {
-            if let encoded = try? JSONEncoder().encode(answer) { defaults.set(encoded, forKey: cacheKey) }
-        }
+        if let encoded = try? JSONEncoder().encode(answer) { defaults.set(encoded, forKey: cacheKey) }
     }
 
     /// The answer of the last valid document if it was read within `maxAge`, else nil. Nil means that the switch
@@ -121,7 +119,7 @@ public nonisolated final class RemoteSwitch: @unchecked Sendable {
     }
 
     public func clearCache() {
-        lock.withLock { defaults.removeObject(forKey: cacheKey) }
+        defaults.removeObject(forKey: cacheKey)
     }
 
     /// The state for `app`, or nil when the document is not schema 1.
