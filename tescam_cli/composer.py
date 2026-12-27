@@ -29,6 +29,7 @@ from .ffmpeg_tools import (
     MediaProbe,
     PictureHole,
     render_log_args,
+    with_graph_in_file,
 )
 from .frame_rate import MIN_EXPORT_FPS, ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
@@ -765,7 +766,7 @@ def compose(
 # Written into the folder of a run once all its parts are complete, and removed when
 # the movie is published. So it marks parts that only have to be joined.
 FINISHED_RECORD = "finished.json"
-FINISHED_RECORD_VERSION = 1
+FINISHED_RECORD_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -870,6 +871,7 @@ def _render_parts(
                 plan, selected, part_path, clip_readability,
                 frame_count=frame_counts[index - 1], untagged=untagged, file_starts=file_starts, clip_holes=holes,
             )
+            command = with_graph_in_file(command, part_path.with_suffix(".filter"))
             meter.start_part(index)
             try:
                 return runner.run(command)
@@ -1095,6 +1097,21 @@ def warn_logged_errors(step: str, lines: Sequence[str]) -> None:
 
 
 
+def _within_any(intervals: Sequence[Tuple[float, float]]) -> str:
+    """FFmpeg expression: whether ``t`` lies in one of the intervals, which are in order.
+
+    It halves the list at every step. FFmpeg refuses a plain sum of about a hundred terms.
+    """
+    if not intervals:
+        return ""
+    if len(intervals) == 1:
+        return "gte(t,{})*lt(t,{})".format(*map(_fmt_float, intervals[0]))
+    middle = len(intervals) // 2
+    return "if(lt(t,{}),{},{})".format(
+        _fmt_float(intervals[middle][0]), _within_any(intervals[:middle]), _within_any(intervals[middle:])
+    )
+
+
 def build_part_command(
     plan: ComposePlan,
     selected: SelectedSet,
@@ -1164,12 +1181,10 @@ def build_part_command(
             # a hole, the black source shows through. The first picture after it can
             # land half a frame early.
             length = selected.trim_end - selected.trim_start
-            holes = "+".join(
-                "gte(t,{})*lt(t,{})".format(
-                    _fmt_float(start), _fmt_float(end if end >= length else end - 0.5 / plan.fps)
-                )
+            holes = _within_any([
+                (start, end if end >= length else end - 0.5 / plan.fps)
                 for start, end, _ in hole_intervals(selected, (clip_holes or {}).get(clip_path, ()))
-            )
+            ])
             # Short-stream tail policy (see the top of this file). The clip is
             # laid over a black source of exactly the part duration and is
             # dropped (not repeated) when it ends. ``fps`` first, so every
