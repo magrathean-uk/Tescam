@@ -3083,7 +3083,7 @@ private struct TimelineTrack: View {
       selectedStartSeconds: state.trimStartSeconds,
       selectedEndSeconds: state.trimEndSeconds,
       jumps: state.clockCoverage.jumps,
-      events: state.eventTriggers.entries.map(\.seconds),
+      events: state.eventTriggers.triggerSeconds,
       days: days,
       window: window,
       totalDuration: total,

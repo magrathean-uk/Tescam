@@ -73,6 +73,8 @@ nonisolated struct EventTriggerTable {
 
   /// Ascending by trigger seconds; equal triggers keep the events' own order.
   let entries: [Entry]
+  /// Shared by playback lookup and the timeline marks for the lifetime of this table.
+  let triggerSeconds: [Double]
   private let entriesByID: [String: Entry]
 
   init(entries: [Entry]) {
@@ -80,6 +82,7 @@ nonisolated struct EventTriggerTable {
       .enumerated()
       .sorted { $0.element.seconds == $1.element.seconds ? $0.offset < $1.offset : $0.element.seconds < $1.element.seconds }
       .map(\.element)
+    triggerSeconds = self.entries.map(\.seconds)
     // Duplicate ids keep the first entry.
     entriesByID = Dictionary(entries.map { ($0.event.id, $0) }, uniquingKeysWith: { first, _ in first })
   }
@@ -105,11 +108,19 @@ nonisolated struct EventTriggerTable {
 
   /// The last event whose trigger the playhead has reached (within half a second).
   func event(at seconds: Double) -> TescamEventSummary? {
-    var result: TescamEventSummary?
-    for entry in entries {
-      if entry.seconds <= seconds + 0.5 { result = entry.event } else { break }
+    // Find the first later trigger so the last of any equal times still wins.
+    let cutoff = seconds + 0.5
+    var low = 0
+    var high = triggerSeconds.count
+    while low < high {
+      let mid = low + (high - low) / 2
+      if triggerSeconds[mid] <= cutoff {
+        low = mid + 1
+      } else {
+        high = mid
+      }
     }
-    return result
+    return low == 0 ? nil : entries[low - 1].event
   }
 }
 

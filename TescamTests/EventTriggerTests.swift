@@ -118,6 +118,24 @@ struct EventTriggerTests {
     #expect(table.event(at: 170)?.id == "c")
   }
 
+  @Test func timelineMarksAndHighlightFollowTheSameSortedTriggers() {
+    let times = [60.0, 20, 60, 120, 20]
+    let entries = times.enumerated().map { index, seconds in
+      EventTriggerTable.Entry(event: event("e\(index)", clip: index, at: day1), seconds: seconds, usedFallback: false)
+    }
+    for count in 0...entries.count {
+      let table = EventTriggerTable(entries: Array(entries.prefix(count)))
+      #expect(table.triggerSeconds == times.prefix(count).sorted())
+      for position in [0.0, 19.499, 19.5, 60, 119.5, 200, 59.5, 59.499, 0] {
+        let expected = table.entries.last { $0.seconds <= position + 0.5 }
+        #expect(table.event(at: position)?.id == expected?.event.id)
+      }
+    }
+    let tied = EventTriggerTable(entries: entries)
+    #expect(tied.event(at: 19.5)?.id == "e4")
+    #expect(tied.event(at: 59.5)?.id == "e2")
+  }
+
   // MARK: navigation
 
   @Test func movementFollowsTheDisplayedOrderNotTheTimeline() {
