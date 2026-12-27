@@ -208,6 +208,42 @@ struct ExportLeftoverTests {
 
   // MARK: Movies in temporary storage
 
+  /// The warnings of an export end with the launch. The result must say so and not look clean.
+  @Test func aMovieOfAnEarlierLaunchSaysWhatIsNoLongerKnown() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let results = try folder("results", in: root)
+    for name in [
+      "plain.mp4", "cut.mp4", "cut.mp4.telemetry.csv", "whole.mp4", "whole.mp4.telemetry.csv", "whole.mp4.manifest.json",
+      "stopped_partial.mp4"
+    ] { try movie.write(to: results.appendingPathComponent(name)) }
+    let controller = NativeExportController.forTests()
+    controller.restoreTemporaryResults(in: results)
+
+    func detail(_ name: String, confirmed: ExportTransferOutcome? = nil) throws -> String {
+      let job = try #require(controller.exportHistory.first { $0.outputURL.lastPathComponent == name })
+      return job.presentation(placement: .temporaryStorage, transfer: confirmed, confirmedCopy: confirmed).detail
+    }
+    let unknown = "its warnings were not kept. Footage may be missing from it."
+    let shorter = "It may also be shorter than the selection."
+    let plain = try detail("plain.mp4")
+    #expect(plain.contains(unknown) && plain.contains(shorter))
+    #expect(plain.contains("If you asked for evidence files, they were not finished."))
+    let cut = try detail("cut.mp4")
+    #expect(cut.contains(unknown) && cut.contains("Its evidence files were not finished: the manifest is missing."))
+    let whole = try detail("whole.mp4")
+    #expect(whole.contains("Its manifest lists where footage is missing"))
+    #expect(!whole.contains("not finished") && !whole.contains(shorter))
+    let stopped = try detail("stopped_partial.mp4")
+    #expect(stopped.contains("A partial video was kept") && stopped.contains(unknown) && !stopped.contains(shorter))
+    // A confirmed copy does not make the video any better known.
+    #expect(try detail("plain.mp4", confirmed: .savedToFiles(count: 1, folder: "Films")).contains(unknown))
+
+    // A manifest that has gone since then settles nothing.
+    try FileManager.default.removeItem(at: results.appendingPathComponent("whole.mp4.manifest.json"))
+    #expect(try detail("whole.mp4").contains(unknown))
+  }
+
   @Test func moviesOfAnEarlierLaunchAreOfferedAgainAndCanBeDeleted() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
