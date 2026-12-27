@@ -785,7 +785,7 @@ private struct IOSWorkspace: View {
 
   private var exportSection: some View {
     Section {
-      Picker("Codec", selection: exportPresetBinding) {
+      Picker("Codec", selection: $state.exportPreset) {
         Text("H.265").tag(ExportPreset.maxQualityHEVC)
         Text("H.264").tag(ExportPreset.maxQualityH264)
       }
@@ -916,13 +916,6 @@ private struct IOSWorkspace: View {
 
   private var exportButtonTitle: String {
     state.exporter.isExporting ? "Exporting…" : "Export video"
-  }
-
-  private var exportPresetBinding: Binding<ExportPreset> {
-    Binding(
-      get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.exportPreset = $0 }
-    )
   }
 }
 
@@ -1938,7 +1931,7 @@ private struct TimelineExportCard: View {
       Spacer(minLength: 0)
 
       if layout == .narrow {
-        Picker("Codec", selection: exportPresetBinding) {
+        Picker("Codec", selection: $state.exportPreset) {
           Text("H.265").tag(ExportPreset.maxQualityHEVC)
           Text("H.264").tag(ExportPreset.maxQualityH264)
         }
@@ -2028,7 +2021,7 @@ private struct TimelineExportCard: View {
       Text("Codec")
         .foregroundStyle(.secondary)
 
-      Picker("", selection: exportPresetBinding) {
+      Picker("", selection: $state.exportPreset) {
         Text("H.265").tag(ExportPreset.maxQualityHEVC)
         Text("H.264").tag(ExportPreset.maxQualityH264)
       }
@@ -2036,13 +2029,6 @@ private struct TimelineExportCard: View {
       .pickerStyle(.segmented)
       .frame(width: 132)
     }
-  }
-
-  private var exportPresetBinding: Binding<ExportPreset> {
-    Binding(
-      get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.exportPreset = $0 }
-    )
   }
 
   private var exportButtonTitle: String {
