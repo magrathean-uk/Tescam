@@ -302,7 +302,6 @@ def _front_and_back_plan(root: Path, clips, seconds: float, **overrides) -> Comp
             mode="test", args=["-c:v", "libx264", "-pix_fmt", "yuv420p"], output_extension="mp4", label="x264 test",
         ),
         selected_sets=selected,
-        dimensions_by_camera={Camera.FRONT: Dimensions(64, 48), Camera.BACK: Dimensions(64, 48)},
         workdir=root / "work", keep_workdir=False, loglevel="error",
     )
     values.update(overrides)

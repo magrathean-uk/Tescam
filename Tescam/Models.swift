@@ -1815,8 +1815,10 @@ nonisolated enum ExportResultPlacement: Equatable {
 /// out of the app. Only `savedToFiles` and `shared` are confirmations, and
 /// neither says the temporary copy is gone: it stays available.
 nonisolated enum ExportTransferOutcome: Equatable {
-  /// The document picker returned copies at the chosen place.
+  /// The document picker returned copies at the chosen place, as large as the originals.
   case savedToFiles(count: Int, folder: String?)
+  /// The picker returned copies that are missing, of another size or unreadable.
+  case copyNotConfirmed(folder: String?)
   /// A share activity ran to completion. The destination is the activity's, unknown here.
   case shared(activity: String?)
   /// The picker or share sheet was dismissed with nothing done.
@@ -2108,6 +2110,9 @@ extension ExportJobSnapshot {
     case .savedToFiles(let count, let folder)?:
       let place = folder.map { "the folder \"\($0)\"" } ?? "the place you chose"
       return "Files confirmed \(count) \(count == 1 ? "copy" : "copies") in \(place). The temporary copy is deleted when you close this."
+    case .copyNotConfirmed(let folder)?:
+      let place = folder.map { "the folder \"\($0)\"" } ?? "the place you chose"
+      return "Files reported a copy in \(place), but Tescam could not confirm that it is whole. Tescam keeps its own copy. Open the saved video before you delete this one."
     case .shared(let activity)?:
       return "Shared\(activity.map { " with \($0)" } ?? ""). Sharing does not say where it was kept; use Save to Files to keep a copy you can find."
     case .cancelled?:

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import unittest
@@ -139,7 +138,7 @@ class RealTimestampTests(unittest.TestCase):
         plan = ComposePlan(
             source_dir=root, output_file=output, ffmpeg=Path(shutil.which("ffmpeg")),
             ffprobe=Path(shutil.which("ffprobe")), layout=layout, fps=resolved.fps, encoder=ENCODER,
-            selected_sets=selected, dimensions_by_camera=dims, workdir=root / "work", keep_workdir=False,
+            selected_sets=selected, workdir=root / "work", keep_workdir=False,
             loglevel="error", media_probe=probe,
         )
         compose(plan)

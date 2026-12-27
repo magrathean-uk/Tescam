@@ -4,6 +4,18 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ## Unreleased
 
+### Fixed
+
+- A long export is no longer lost when the drive fills up or the device stops the encoder. What was written up to about ten seconds before is kept as a partial video; an export that fails in its first seconds still leaves nothing.
+- An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late.
+- iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.
+- When a drive holds the same clip twice, Tescam and the command line use the larger of two equally long copies, so a copy that was cut off no longer wins over the whole one.
+- After Save to Files, Tescam compares the size of the saved video with its own copy before it deletes that one, and keeps it when they differ.
+- Exports of six-camera recordings from newer cars use less than half the memory for their frames, and an H.265 video is made smaller when the device cannot encode the full size.
+- An H.264 export of such a recording stopped at once on an iPad, which accepts the full size and then refuses the first picture. Tescam now tries one picture first and makes the video as large as the device encodes.
+- A damaged clip that claims to be longer than ten minutes no longer stretches the timeline; its pictures are still shown. The command line already ignored such a length.
+- Tescam could freeze when the answer of the remote switch for statistics was stored at the wrong moment (magrathean-stats 0.5.3).
+
 ### Changed
 
 - The command line package needs Python 3.11 or newer; 3.9 and 3.10 no longer get security fixes.

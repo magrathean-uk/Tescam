@@ -98,7 +98,7 @@ struct ExportRunTests {
     defer { try? fixture.root.remove() }
     let request = h264Request(fixture)
     let canvas = try ExportPlan(request: request).canvasSize
-    guard VideoEncoderCheck.takesH264(canvas) else { return }
+    guard VideoEncoderCheck.takes(.maxQualityH264, canvas) else { return }
     let controller = NativeExportController.forTests()
     controller.export(request: request)
     #expect(await waitForTerminalExport(controller))
@@ -140,6 +140,79 @@ struct ExportRunTests {
     #expect(limited.canvasSize.width == 4096)
     #expect(limited.fullCanvasSize == full.canvasSize)
     #expect(limited.scaledDownText(codecLabel: "H.264")?.contains("Choose H.265") == true)
+  }
+
+  @Test func anH265SizeThatTheEncoderRefusesIsScaledDownWithoutAdvisingH265() throws {
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let cameras: [Camera] = [.front, .back, .left_repeater, .right_repeater]
+    let size = CGSize(width: 2896, height: 1876)
+    let set = ClipSet(
+      timestamp: "a", date: start, duration: 10,
+      files: Dictionary(uniqueKeysWithValues: cameras.map { ($0, URL(fileURLWithPath: "/tmp/\($0.rawValue).mp4")) }),
+      naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
+    )
+    let request = ExportRequest(
+      sets: [set], outputURL: URL(fileURLWithPath: "/tmp/out.mp4"), preset: .maxQualityHEVC,
+      enabledCameras: Set(cameras), trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: start,
+      trimEndDate: start.addingTimeInterval(10), selectedRangeText: "range", partialClipCount: 0
+    )
+    let encoder = VideoEncoderAnswers { _, width, _ in width <= 4096 }
+
+    let limited = try ExportPlan(request: request, encoderAccepts: { encoder.accepts($0, $1) })
+    #expect(limited.canvasSize.width == 4096)
+    #expect(limited.fullCanvasSize == CGSize(width: 5792, height: 3752))
+    let text = try #require(limited.scaledDownText(codecLabel: "H.265"))
+    #expect(text.contains("the H.265 encoder of this device takes no larger picture."))
+    #expect(!text.contains("Choose H.265"))
+  }
+
+  @Test func theEncoderIsAskedOncePerCodecAndSize() {
+    let asked = LockedBox<[String]>([])
+    let encoder = VideoEncoderAnswers { preset, width, height in
+      asked.update { $0.append("\(preset.rawValue) \(width)x\(height)") }
+      return preset == .maxQualityH264
+    }
+    let large = CGSize(width: 8190, height: 3536)
+    for _ in 0..<2 {
+      #expect(encoder.accepts(.maxQualityH264, large))
+      // Not even the small picture is taken, so the refusal says nothing.
+      #expect(encoder.accepts(.maxQualityHEVC, large))
+    }
+    #expect(asked.value == [
+      "maxQualityH264 8190x3536", "maxQualityHEVC 8190x3536", "maxQualityHEVC 1280x720"
+    ])
+  }
+
+  @Test func aSizeThatEveryDeviceEncodesIsNotAskedAbout() {
+    let encoder = VideoEncoderAnswers { _, _, _ in false }
+    #expect(encoder.accepts(.maxQualityHEVC, CGSize(width: 2560, height: 1920)))
+    #expect(encoder.accepts(.maxQualityH264, CGSize(width: 4096, height: 2304)))
+    let picky = VideoEncoderAnswers { _, width, _ in width <= 4096 }
+    #expect(!picky.accepts(.maxQualityH264, CGSize(width: 8190, height: 3536)))
+    #expect(picky.accepts(.maxQualityH264, CGSize(width: 4096, height: 4096)))
+  }
+
+  /// A blocked encoder never answers. The plan goes on without it, and asks once.
+  @Test func anEncoderThatDoesNotAnswerHoldsNothingUp() async throws {
+    let asked = LockedBox(0)
+    let release = DispatchSemaphore(value: 0)
+    let encoder = VideoEncoderAnswers(patience: 0.05) { _, _, _ in
+      asked.update { $0 += 1 }
+      release.wait()
+      release.signal()
+      return false
+    }
+    let size = CGSize(width: 8190, height: 3536)
+    #expect(encoder.accepts(.maxQualityHEVC, size))
+    #expect(encoder.accepts(.maxQualityHEVC, size))
+    #expect(asked.value <= 1)
+
+    // Its late no counts for the next plan.
+    release.signal()
+    let deadline = Date().addingTimeInterval(20)
+    while encoder.takes(.maxQualityHEVC, size), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(!encoder.takes(.maxQualityHEVC, size))
+    #expect(asked.value == 1)
   }
 
   // MARK: Source files

@@ -319,7 +319,7 @@ final class ClipIndexer {
     for (camera, members) in Dictionary(grouping: clips, by: \.camera) {
       let copies = members.map { (url: $0.url, probe: probes[$0.url.path] ?? .unreadable) }
       let chosen = copies[ClipCopyRule.preferredIndex(of: copies)]
-      if chosen.probe.isReadable { notes.damagedCopyCount += copies.filter { !$0.probe.isReadable }.count }
+      if chosen.probe.hasUsableLength { notes.damagedCopyCount += copies.filter { !$0.probe.hasUsableLength }.count }
       main.insert(camera: camera, url: chosen.url, metadata: chosen.probe)
     }
     return main.makeClipSet()
@@ -409,20 +409,16 @@ final class ClipIndexer {
     return Camera(rawValue: token)
   }
 
-  /// Loads one clip's duration + natural size. Marks the clip unreadable when
-  /// the asset has no valid duration or no video track (corrupt/truncated).
+  /// Loads one clip's duration + natural size. `ClipLengthRule` says whether the
+  /// clip is readable and which length it counts with.
   private static nonisolated func computeMetadata(for fileURL: URL, isCancelled: @Sendable () -> Bool) -> ClipAssetProbe {
     let asset = SourceAsset.open(fileURL, preciseTiming: true)
     let loaded = loadAssetMetadata(for: asset, isCancelled: isCancelled)
-    let seconds = CMTimeGetSeconds(loaded.duration)
-    let durationValid = loaded.duration.isValid && seconds.isFinite && seconds > 0
-    let isReadable = durationValid && loaded.naturalSize != nil
-    let durationSeconds = max(0.1, normalizedDuration(loaded.duration))
-    return ClipAssetProbe(
-      duration: durationSeconds,
-      naturalSize: loaded.naturalSize ?? CGSize(width: 1280, height: 960),
-      frameRate: loaded.frameRate,
-      isReadable: isReadable
+    return ClipLengthRule.probe(
+      declaredSeconds: CMTimeGetSeconds(loaded.duration),
+      videoSeconds: loaded.videoEnd.map(CMTimeGetSeconds),
+      naturalSize: loaded.naturalSize,
+      frameRate: loaded.frameRate
     )
   }
 
@@ -513,12 +509,6 @@ final class ClipIndexer {
     return computeMetadata(for: fileURL, isCancelled: isCancelled)
   }
 
-  private static nonisolated func normalizedDuration(_ time: CMTime) -> Double {
-    let seconds = CMTimeGetSeconds(time)
-    guard seconds.isFinite, seconds > 0 else { return 60.0 }
-    return seconds
-  }
-
   /// How long one clip may take to answer. After that it counts as unreadable, so
   /// a drive that stops answering cannot hold a scan for ever.
   private static nonisolated let probeTimeLimit: DispatchTimeInterval = .seconds(60)
@@ -538,9 +528,10 @@ final class ClipIndexer {
         if let track = try await tracks.first {
           // Pictures kept in another file are not read, so there is nothing to show.
           guard try await track.load(.isSelfContained) else { return }
-          let (naturalSize, preferredTransform, frameRate) = try await track.load(
-            .naturalSize, .preferredTransform, .nominalFrameRate
+          let (naturalSize, preferredTransform, frameRate, timeRange) = try await track.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange
           )
+          loaded.videoEnd = timeRange.end
           let transformed = naturalSize.applying(preferredTransform)
           loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
@@ -603,6 +594,7 @@ nonisolated private struct ClipSetKey: Hashable {
 
 nonisolated private struct LoadedAssetMetadata {
   var duration = CMTime.invalid
+  var videoEnd: CMTime?
   var naturalSize: CGSize?
   var frameRate: Double?
 }
@@ -619,6 +611,12 @@ nonisolated struct ClipAssetProbe: Codable {
   /// duration so the timeline stays intact, but they are flagged rather than
   /// silently presented as a healthy 60-second set.
   var isReadable: Bool = true
+  /// `false` when the clip declares more than a clip can last (`ClipLengthRule`).
+  /// Its pictures are shown, but it does not decide how long its set is.
+  var isLengthKnown: Bool = true
+
+  /// What a copy needs to be preferred to another one of the same clip.
+  var hasUsableLength: Bool { isReadable && isLengthKnown }
 
   static let unreadable = ClipAssetProbe(
     duration: 60, naturalSize: CGSize(width: 1280, height: 960), frameRate: nil, isReadable: false
@@ -634,6 +632,7 @@ nonisolated private struct IndexedClipSetBuilder {
   var naturalSizes: [Camera: CGSize] = [:]
   var frameRates: [Camera: Double] = [:]
   var unreadableCameras: Set<Camera> = []
+  var camerasOfUnknownLength: Set<Camera> = []
 
   mutating func insert(camera: Camera, url: URL, metadata: ClipAssetProbe) {
     files[camera] = url
@@ -649,16 +648,26 @@ nonisolated private struct IndexedClipSetBuilder {
     } else {
       unreadableCameras.insert(camera)
     }
+    if metadata.isLengthKnown {
+      camerasOfUnknownLength.remove(camera)
+    } else {
+      camerasOfUnknownLength.insert(camera)
+    }
   }
 
   func makeClipSet() -> ClipSet {
-    ClipSet(
+    let duration = ClipIndexer.setDuration(durations, unreadable: unreadableCameras.union(camerasOfUnknownLength))
+    // Such a clip is asked for pictures until the set ends; where they really end is
+    // seen while they are read.
+    var lengths = durations
+    for camera in camerasOfUnknownLength { lengths[camera] = duration }
+    return ClipSet(
       id: id,
       timestamp: timestamp,
       date: date,
-      duration: ClipIndexer.setDuration(durations, unreadable: unreadableCameras),
+      duration: duration,
       files: files,
-      cameraDurations: durations,
+      cameraDurations: lengths,
       naturalSizes: naturalSizes,
       cameraFrameRates: frameRates,
       unreadableCameras: unreadableCameras

@@ -5,6 +5,10 @@ import Foundation
 import SwiftUI
 #endif
 
+#if os(iOS)
+import UIKit
+#endif
+
 enum TescamFormatters {
   private static func makeFormatter(_ format: String) -> DateFormatter {
     let formatter = DateFormatter()
@@ -55,6 +59,141 @@ nonisolated func parseHMS(_ text: String) -> Double? {
   var total = 0.0
   for value in values { total = total * 60 + value }
   return total
+}
+
+// MARK: - Staying awake and on in the background
+
+/// iPhone and iPad lock after their idle time, which suspends the app and the work
+/// in it. Everyone who needs the screen on takes a hold of their own, so that one
+/// does not switch off the protection of another. Does nothing on the Mac.
+final class ScreenAwake {
+  static let shared = ScreenAwake()
+
+  final class Hold {
+    private weak var owner: ScreenAwake?
+    fileprivate init(_ owner: ScreenAwake) { self.owner = owner }
+
+    /// Releasing again does nothing.
+    func release() {
+      owner?.releaseOne()
+      owner = nil
+    }
+  }
+
+  private let isDisabled: () -> Bool
+  private let setDisabled: (Bool) -> Void
+  private var holders = 0
+  private var disabledBefore = false
+
+  init(isDisabled: @escaping () -> Bool, setDisabled: @escaping (Bool) -> Void) {
+    self.isDisabled = isDisabled
+    self.setDisabled = setDisabled
+  }
+
+  convenience init() {
+    #if os(iOS)
+    self.init(
+      isDisabled: { UIApplication.shared.isIdleTimerDisabled },
+      setDisabled: { UIApplication.shared.isIdleTimerDisabled = $0 }
+    )
+    #else
+    self.init(isDisabled: { false }, setDisabled: { _ in })
+    #endif
+  }
+
+  func hold() -> Hold {
+    if holders == 0 {
+      disabledBefore = isDisabled()
+      setDisabled(true)
+    }
+    holders += 1
+    return Hold(self)
+  }
+
+  private func releaseOne() {
+    holders -= 1
+    if holders == 0 { setDisabled(disabledBefore) }
+  }
+}
+
+/// The time that iPhone and iPad give work that goes on after the app has left the
+/// screen, watched so that the work can stop by itself before the time is up.
+final class BackgroundTimeWatch {
+  /// With less than this left, in seconds, the work has to stop now.
+  static let leastRemaining: TimeInterval = 8
+
+  private let begin: (_ expired: @escaping @MainActor @Sendable () -> Void) -> Bool
+  private let end: () -> Void
+  private let remaining: () -> TimeInterval
+  private let interval: Duration
+  private var isHolding = false
+  private var check: Task<Void, Never>?
+
+  /// `begin` asks for the time and says whether any was given; `expired` is what
+  /// the system calls when it takes the time back.
+  init(
+    begin: @escaping (_ expired: @escaping @MainActor @Sendable () -> Void) -> Bool,
+    end: @escaping () -> Void,
+    remaining: @escaping () -> TimeInterval,
+    interval: Duration = .seconds(1)
+  ) {
+    self.begin = begin
+    self.end = end
+    self.remaining = remaining
+    self.interval = interval
+  }
+
+  /// On the Mac work goes on whether or not the app is on screen.
+  convenience init() {
+    #if os(iOS)
+    var task = UIBackgroundTaskIdentifier.invalid
+    self.init(
+      begin: { expired in
+        task = UIApplication.shared.beginBackgroundTask(withName: "Finish copy") { expired() }
+        return task != .invalid
+      },
+      end: {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
+      },
+      remaining: { UIApplication.shared.backgroundTimeRemaining }
+    )
+    #else
+    self.init(begin: { _ in true }, end: {}, remaining: { .infinity })
+    #endif
+  }
+
+  /// The app has left the screen. `stop` tells the work to stop. `settle` waits a
+  /// short while for it to have done so, and only when the system has called.
+  func leftScreen(stop: @escaping @MainActor () -> Void, settle: @escaping @MainActor () -> Void) {
+    guard !isHolding else { return }
+    let isGiven = begin { [weak self] in
+      stop()
+      // The system ends an app that returns from this call and still holds the
+      // time, and may suspend it right after the time is given back. So the work
+      // gets its moment here, before that.
+      settle()
+      self?.finish()
+    }
+    guard isGiven else { return stop() }
+    isHolding = true
+    check = Task { [weak self] in
+      while !Task.isCancelled, let self {
+        if self.remaining() < Self.leastRemaining { return stop() }
+        try? await Task.sleep(for: self.interval)
+      }
+    }
+  }
+
+  /// The app is back on screen, or the work has ended.
+  func finish() {
+    check?.cancel()
+    check = nil
+    guard isHolding else { return }
+    isHolding = false
+    end()
+  }
 }
 
 // MARK: - Typed times

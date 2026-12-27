@@ -41,8 +41,6 @@ private final class RecordingCache: PreviewFrameCaching {
   func releaseMemory(keepingShown: Bool, keepingReaders: Bool) {
     releases.append(Release(keepingShown: keepingShown, keepingReaders: keepingReaders))
   }
-  func invalidate(camera: Camera) {}
-  func invalidateAll() {}
 }
 
 @MainActor

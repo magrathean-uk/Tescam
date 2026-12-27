@@ -27,8 +27,8 @@ Authoring a new fixture: drop a JSON file under
       "files": [{"path": "..."}, ...]
     }
 
-A file can add ``duration`` (seconds, 60 by default), ``"readable": false`` and
-``mtime``. A case can add ``time_zone`` (an IANA name) and ``event_files``
+A file can add ``duration`` (seconds, 60 by default), ``"readable": false``,
+``mtime`` and ``size`` (bytes). A case can add ``time_zone`` (an IANA name) and ``event_files``
 (``[{"path": ".../event.json", "content": {...}}]``). Then run::
 
     PYTHONPATH=. python3 script/regen_fixtures.py --write
@@ -59,6 +59,7 @@ from tescam_cli.domain_contract import (
     selected_sets_manifest,
 )
 from tescam_cli.events import scan_events
+from tescam_cli.ffmpeg_tools import MAX_CLIP_SECONDS
 from tescam_cli.layouts import build_camera_layout_plan
 from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy, ScanResult
 from tescam_cli.scanner import format_clip_timestamp, scan_source
@@ -83,7 +84,8 @@ class CaseMediaProbe:
     def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:  # noqa: ARG002
         if not self.has_video_stream(ffprobe, media_path):
             return None
-        return self._entry(media_path).get("duration", STUB_DURATION_SECONDS)
+        declared = self._entry(media_path).get("duration", STUB_DURATION_SECONDS)
+        return declared if declared <= MAX_CLIP_SECONDS else None  # as the real probe does
 
     def has_video_stream(self, ffprobe: Path, media_path: Path) -> bool:  # noqa: ARG002
         return self._entry(media_path).get("readable", True)
@@ -94,7 +96,7 @@ def materialize_case(case: Dict[str, Any], source: Path) -> None:
     for entry in case["files"]:
         path = source / entry["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fixture")
+        path.write_bytes(b"x" * entry["size"] if "size" in entry else b"fixture")
         if "mtime" in entry:
             os.utime(path, (entry["mtime"], entry["mtime"]))
     for entry in case.get("event_files", []):

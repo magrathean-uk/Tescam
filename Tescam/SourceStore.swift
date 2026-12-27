@@ -527,7 +527,8 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
     var entries: [String: ClipAssetProbe]
   }
 
-  static let version = 1
+  /// 2: says whether the length of a clip can be believed.
+  static let version = 2
 
   private let fileURL: URL?
   private let entryLimit: Int

@@ -1244,9 +1244,9 @@ struct TescamTests {
       "2026-07-01_00-02-00",
     ])
 
-    // Every clip set falls back to the 60.0s default. The indexer's
-    // normalizedDuration helper returns 60.0 on invalid CMTime; the
-    // builder's max() across cameras propagates that into ClipSet.
+    // Every clip set falls back to the 60.0s default. `ClipLengthRule` gives
+    // 60.0 for a length that cannot be read; the builder's max() across
+    // cameras propagates that into ClipSet.
     for clipSet in index.sets {
       #expect(clipSet.duration == 60.0, "expected 60s fallback for unreadable clip \(clipSet.timestamp), got \(clipSet.duration)")
     }

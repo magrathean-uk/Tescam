@@ -164,10 +164,12 @@ enum PlatformFileAccess {
   }
 
   /// Offers a copy of `urls` to a folder chosen in Files. The picker returns the
-  /// copies it made, which is the confirmation; dismissing it changes nothing.
+  /// copies it made, and their sizes are checked before they count as saved;
+  /// dismissing it changes nothing. `checking` runs as soon as there are copies.
   static func saveToFiles(
     _ urls: [URL],
     from viewController: UIViewController? = nil,
+    checking: @escaping () -> Void = {},
     completion: @escaping (ExportTransferOutcome) -> Void
   ) {
     guard !urls.isEmpty else {
@@ -180,7 +182,11 @@ enum PlatformFileAccess {
     }
     present(UIDocumentPickerViewController(forExporting: urls, asCopy: true), from: presenter) { copies in
       guard let copies else { return completion(.cancelled) }
-      completion(.savedToFiles(count: copies.count, folder: copies.first?.deletingLastPathComponent().lastPathComponent))
+      checking()
+      // A copy can be large or with a file provider, so it is read off the main thread.
+      Task {
+        completion(await Task.detached(priority: .userInitiated) { savedOutcome(originals: urls, copies: copies) }.value)
+      }
     }
   }
 
@@ -237,6 +243,32 @@ enum PlatformFileAccess {
       ?? scenes.first
   }
   #endif
+
+  // MARK: Check saved copies
+
+  /// Whether the copies the picker returned are as large as the files given to it.
+  /// Files may rename or reorder them, so the sizes are compared as a whole.
+  nonisolated static func savedOutcome(
+    originals: [URL], copies: [URL], size: (URL) -> Int64? = PlatformFileAccess.fileSize(of:)
+  ) -> ExportTransferOutcome {
+    let folder = copies.first?.deletingLastPathComponent().lastPathComponent
+    let wanted = originals.compactMap(size)
+    let found = copies.compactMap(size)
+    guard !originals.isEmpty, wanted.count == originals.count, found.count == copies.count,
+          wanted.sorted() == found.sorted() else {
+      return .copyNotConfirmed(folder: folder)
+    }
+    return .savedToFiles(count: copies.count, folder: folder)
+  }
+
+  /// The size of a file, also of one outside the app's own folders; nil when it cannot be read.
+  nonisolated static func fileSize(of url: URL) -> Int64? {
+    let isScoped = url.startAccessingSecurityScopedResource()
+    defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
+    var fresh = url
+    fresh.removeAllCachedResourceValues()
+    return (try? fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+  }
 
   // MARK: Activate app
 

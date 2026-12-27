@@ -2453,9 +2453,13 @@ private struct FinishedVideoRow: View {
       Button("Delete", role: .destructive) { state.deleteExportResult(job) }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text(isSaved
-        ? "The copy you saved to Files stays."
-        : "It has not been saved to Files. To get it back you would have to export it again.")
+      if isSaved {
+        Text("The copy you saved to Files stays.")
+      } else if case .copyNotConfirmed? = state.exportTransfers[job.id] {
+        Text("Tescam could not confirm that the copy in Files is whole. Open it before you delete this one.")
+      } else {
+        Text("It has not been saved to Files. To get it back you would have to export it again.")
+      }
     }
   }
 }
@@ -2765,7 +2769,9 @@ private struct ExportStatusSheet: View {
         if job.isTerminal, !files.isEmpty {
           Section {
             Button {
-              PlatformFileAccess.saveToFiles(files, from: presenter.viewController) {
+              PlatformFileAccess.saveToFiles(
+                files, from: presenter.viewController, checking: { state.exportCopyIsBeingChecked(for: job.id) }
+              ) {
                 state.recordExportTransfer($0, for: job.id)
               }
             } label: {

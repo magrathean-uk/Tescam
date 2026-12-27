@@ -24,10 +24,42 @@ struct ExportMemoryTests {
 
   @Test func memoryPolicyKeepsPoolSmallAndBounded() {
     #expect(ExportMemoryPolicy.poolMinimumBuffers >= 2)
-    #expect(ExportMemoryPolicy.poolMinimumBuffers <= ExportMemoryPolicy.poolAllocationThreshold)
-    // 5760x2160 BGRA is ~47.5 MiB per buffer: the cap must stay under 1 GiB.
-    let bytes = 5760 * 2160 * 4 * ExportMemoryPolicy.poolAllocationThreshold
-    #expect(bytes < 1 << 30)
+    #expect(ExportMemoryPolicy.poolMinimumBuffers <= ExportMemoryPolicy.poolMaximumBuffers)
+    // Even a canvas that fills both sides keeps the buffers the pool holds on to.
+    #expect(ExportMemoryPolicy.poolAllocationThreshold(width: 8192, height: 8192) == ExportMemoryPolicy.poolMinimumBuffers)
+  }
+
+  @Test func thePoolCapFollowsTheBytesOfTheCanvas() {
+    for (width, height, expected) in [(8190, 3536, 5), (5760, 2160, 12), (4344, 1876, 12), (2560, 1920, 12)] {
+      let cap = FramePoolCap(width: width, height: height)
+      #expect(cap.buffers == expected, "\(width)x\(height)")
+      #expect(cap.buffers * width * height * 4 <= 600 * 1024 * 1024, "\(width)x\(height)")
+    }
+  }
+
+  @Test func thePoolCapGrowsByOneForEachSecondOfWaitingUpToTwelve() {
+    var cap = FramePoolCap(buffers: 10)
+    var wait = FrameBufferWait()
+    func grows() -> Bool { cap.grow(after: wait) }
+    cap.startWait()
+    wait.record(0.6)
+    #expect(grows() == false)
+    wait.record(0.6)
+    #expect(grows() == true)
+    #expect(cap.buffers == 11)
+    // The same wait has to last another second for the next step.
+    #expect(grows() == false)
+
+    // A new buffer is waited for from the start, and the cap stays.
+    cap.startWait()
+    wait = FrameBufferWait()
+    wait.record(0.6)
+    #expect(grows() == false)
+    wait.record(0.6)
+    #expect(grows() == true)
+    wait.record(1)
+    #expect(grows() == false)
+    #expect(cap.buffers == 12 && cap.growth == 2)
   }
 
   @Test func pixelBufferPoolRefusesToGrowPastThreshold() throws {
@@ -90,6 +122,37 @@ struct ExportMemoryTests {
     #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path)
     #expect(!leftovers.contains { $0.hasPrefix(".tescam-export-") })
+  }
+
+  /// With one buffer the second frame cannot be had while the first is pending, so
+  /// that render only finishes because the cap grows. With two it depends on how
+  /// many frames the encoder holds.
+  @Test(arguments: [1, 2])
+  func aPoolThatStartsTooSmallGrowsAndTheMovieHasEveryFrame(start: Int) async throws {
+    let fixture = try await Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController.forTests()
+    controller.exportFaults.initialPoolCap = start
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+    #expect(controller.currentJob?.phase == .completed)
+    let stats = try await stats(of: controller)
+    #expect(stats.poolCap == start + stats.poolGrowth)
+    #expect(stats.poolCap <= ExportMemoryPolicy.poolMaximumBuffers)
+    if start == 1 { #expect(stats.poolGrowth > 0) }
+    #expect(stats.summary.contains("pool_growth=\(stats.poolGrowth) pool_cap=\(stats.poolCap)"))
+    let logged = controller.log.components(separatedBy: "Frame buffers: none came back").count - 1
+    #expect(logged == stats.poolGrowth)
+
+    let asset = AVURLAsset(url: fixture.outputURL)
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    reader.add(output)
+    #expect(reader.startReading())
+    var frames = 0
+    while let sample = output.copyNextSampleBuffer() { frames += CMSampleBufferGetNumSamples(sample) }
+    #expect(frames > 1 && frames == stats.metalFrames + stats.cpuFrames)
   }
 
   @Test func cancelDuringRenderDrainsPendingGPUWorkAndCleansUp() async throws {

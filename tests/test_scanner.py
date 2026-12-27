@@ -188,7 +188,7 @@ class ScannerTests(unittest.TestCase):
 class CopyChoiceTests(unittest.TestCase):
     NAME = "2026-01-01_00-00-00-front.mp4"
 
-    def choose(self, copies, policy=DuplicatePolicy.MERGE_BY_TIME):
+    def choose(self, copies, policy=DuplicatePolicy.MERGE_BY_TIME, sizes=None):
         """``copies``: folder to (length or None, modification time). Gives the folder that is used."""
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir).resolve()
@@ -196,7 +196,7 @@ class CopyChoiceTests(unittest.TestCase):
             for folder, (length, changed) in copies.items():
                 path = root / folder / self.NAME
                 path.parent.mkdir(parents=True)
-                path.write_bytes(b"x")
+                path.write_bytes(b"x" * (sizes or {}).get(folder, 1))
                 os.utime(path, (changed, changed))
                 lengths[path] = length
             result = scan_source(
@@ -214,6 +214,20 @@ class CopyChoiceTests(unittest.TestCase):
         self.assertEqual(self.choose({"a": (20.0, 9), "b": (60.0, 1)}), ("b", 0))
         self.assertEqual(self.choose({"a": (59.98, 1), "b": (60.03, 1)}), ("a", 0))
         self.assertEqual(self.choose({"a": (None, 1), "b": (None, 9)}), ("a", 0))
+
+    def test_merge_by_time_takes_the_larger_of_equally_long_copies(self):
+        def choose(lengths, sizes, **options):
+            copies = {folder: (length, 1) for folder, length in lengths.items()}
+            return self.choose(copies, sizes=sizes, **options)[0]
+
+        self.assertEqual(choose({"a": 60.0, "b": 59.98}, {"a": 100, "b": 200}), "b")
+        self.assertEqual(choose({"a": None, "b": None}, {"a": 100, "b": 200}), "b")
+        # Readability and length come first.
+        self.assertEqual(choose({"a": None, "b": 60.0}, {"a": 200, "b": 100}), "b")
+        self.assertEqual(choose({"a": 20.0, "b": 60.0}, {"a": 200, "b": 100}), "b")
+        # The other policies do not look at the size.
+        newest = DuplicatePolicy.PREFER_NEWEST
+        self.assertEqual(choose({"a": 60.0, "b": 60.0}, {"a": 100, "b": 200}, policy=newest), "a")
 
     def test_prefer_newest_takes_the_newest_readable_copy(self):
         newest = DuplicatePolicy.PREFER_NEWEST

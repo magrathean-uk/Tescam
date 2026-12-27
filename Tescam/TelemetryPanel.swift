@@ -33,7 +33,6 @@ nonisolated struct TelemetryPanelGeometry: Equatable {
   let titleSize: CGFloat
   let padding: CGFloat
   let margin: CGFloat
-  let rowStep: CGFloat
   let panel: CGRect
   /// Width available to text inside the panel.
   let textWidth: CGFloat
@@ -92,7 +91,7 @@ nonisolated struct TelemetryPanelGeometry: Equatable {
       let top = panel.maxY - padding
       let baselines = rows.indices.map { index in top - title * 0.82 - CGFloat(index) * step }
       let geometry = TelemetryPanelGeometry(
-        bodySize: size, titleSize: title, padding: padding, margin: margin, rowStep: step,
+        bodySize: size, titleSize: title, padding: padding, margin: margin,
         panel: panel, textWidth: width - padding * 2, baselines: baselines
       )
       return (geometry, desiredWidth <= maxWidth + 0.5, height <= maxHeight + 0.5)
