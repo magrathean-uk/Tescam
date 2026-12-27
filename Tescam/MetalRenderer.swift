@@ -124,10 +124,12 @@ nonisolated extension PreviewFrameCaching {
   }
 }
 
-/// What the exact path finds for one sample.
-nonisolated private enum PreviewImageAnswer {
-  /// `reduced` is true when the image was asked for in less than the native size.
-  case picture(CGImage, time: Double, reduced: Bool)
+/// What the exact path finds for one moment of a clip, shared by the paused preview and Save Picture.
+nonisolated enum PreviewImageAnswer {
+  /// `time` is the moment it is shown for and `recordedAt` where its sample starts: the
+  /// first picture of a clip is also shown a little early. `reduced` is true when the
+  /// image was asked for in less than the native size.
+  case picture(CGImage, time: Double, recordedAt: Double, reduced: Bool)
   /// The clip has no picture for this time.
   case gap
 }
@@ -853,7 +855,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     let key = request.key
     let answer = copyPreviewImage(camera: camera, url: request.url, sampleIndex: key.sampleIndex, interval: request.interval, maxSize: request.maxSize)
     var decoded: (image: CGImage, actualTime: Double, reduced: Bool)?
-    if case .picture(let image, let time, let reduced)? = answer { decoded = (image, time, reduced) }
+    if case .picture(let image, let time, _, let reduced)? = answer { decoded = (image, time, reduced) }
     let imageBytes = decoded.map { $0.image.width * $0.image.height * 4 } ?? 0
 
     cacheLock.lock()
@@ -1019,10 +1021,12 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   }
 }
 
-private actor PreviewImageGeneratorBox {
-  /// Unsafe, because its `image(at:)` leaves the actor. Guarded by the one caller:
-  /// `drainDecodes` runs one request of a camera at a time and waits for its picture,
-  /// and a clip belongs to one camera, so the generator never serves two calls.
+/// Decides which picture a clip shows at one moment, if any.
+actor PreviewImageGeneratorBox {
+  /// Unsafe, because its `image(at:)` leaves the actor. Guarded by the callers: a saved
+  /// picture has a generator of its own. `drainDecodes` runs one request of a camera at a
+  /// time and waits for its picture, and a clip belongs to one camera. So a generator
+  /// never serves two calls.
   nonisolated(unsafe) private let generator: AVAssetImageGenerator
   private let asset: AVAsset
   private var native: CGSize??
@@ -1078,7 +1082,7 @@ private actor PreviewImageGeneratorBox {
       let lasts = max(interval, usualInterval, ExportSampleHold.fallbackInterval) + ExportSampleHold.normalEndGrace
       if time.seconds >= actual + lasts { return .gap }
     }
-    return .picture(result.image, time: startsLater ? seconds : actual, reduced: bound != .zero)
+    return .picture(result.image, time: startsLater ? seconds : actual, recordedAt: actual, reduced: bound != .zero)
   }
 
   /// Whether the sample that starts at `start` is still the current one at `time`,
