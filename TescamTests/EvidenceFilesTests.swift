@@ -1003,6 +1003,30 @@ struct EvidenceFilesTests {
     #expect(passages.map { $0["out_seconds"] as? Double } == [5, 2, 2])
   }
 
+  @Test func theManifestCountsACameraWithAnotherReadableClip() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let later = start.addingTimeInterval(5)
+    let output = root.url.appendingPathComponent("movie.mp4")
+    let first = root.url.appendingPathComponent("first.mp4")
+    let second = root.url.appendingPathComponent("second.mp4")
+    let back = root.url.appendingPathComponent("back.mp4")
+    for url in [output, first, second, back] { try Data(url.lastPathComponent.utf8).write(to: url) }
+    let sets = [
+      ClipSet(timestamp: "a", date: start, duration: 5, files: [.front: first, .back: back],
+              unreadableCameras: [.front, .back]),
+      ClipSet(timestamp: "b", date: later, duration: 5, files: [.front: second])
+    ]
+    let input = evidenceInput(
+      output: output, sets: sets, cameras: [.front, .back], root: root.url, start: start, seconds: 10,
+      telemetryFiles: false
+    )
+    let files = try writeEvidence(input, used: [(first, .front, start), (back, .back, start), (second, .front, later)])
+    let manifest = try json(try #require(files.last))
+    #expect(manifest["cameras_in_movie"] as? [String] == ["front"])
+  }
+
   @Test func onlyCamerasInTheMovieAreHashedAndTheOthersAreNamed() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
