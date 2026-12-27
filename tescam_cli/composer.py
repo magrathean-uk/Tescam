@@ -755,9 +755,11 @@ def compose(
         if logged_errors:
             warn_logged_errors("joining the parts", logged_errors)
         # FFmpeg leaves out a part that it cannot read and still ends normally.
-        _require_complete_join(
-            media_probe.frame_count(plan.ffprobe, temp_output_file), sum(frame_counts), bool(logged_errors)
-        )
+        joined = media_probe.frame_count(plan.ffprobe, temp_output_file)
+        if _is_short(joined, sum(frame_counts)) and None in finished.frames:
+            # The short part may be the one that could not be counted: a new run must not reuse it.
+            (finished.folder / FINISHED_RECORD).unlink(missing_ok=True)
+        _require_complete_join(joined, sum(frame_counts), bool(logged_errors))
     (finished.folder / FINISHED_RECORD).unlink(missing_ok=True)
     return published[0]
 
@@ -1158,7 +1160,7 @@ def build_part_command(
                     "-f",
                     "lavfi",
                     "-t",
-                    _fmt_float(selected.duration),
+                    _fmt_float(selected.trim_end - selected.trim_start),
                     "-r",
                     fps_text,
                     "-i",
@@ -1218,11 +1220,9 @@ def build_part_command(
                 )
             )
         else:
-            filter_parts.append(
-                "[{}:v]trim=start={}:end={},setpts=PTS-STARTPTS,{}[{}]".format(
-                    input_index, trim_start, trim_end, fit, label
-                )
-            )
+            # As long as the part, counted from its start: cut out of the clip set's time,
+            # it could lack a frame, which nothing makes up for when every cell is black.
+            filter_parts.append("[{}:v]setpts=PTS-STARTPTS,{}[{}]".format(input_index, fit, label))
 
     layout_tokens = []
     for camera in plan.layout.cameras:

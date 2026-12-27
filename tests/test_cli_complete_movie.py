@@ -1,5 +1,6 @@
 """What a damaged clip or a lost part does to the finished movie."""
 from contextlib import redirect_stderr
+from dataclasses import replace
 from datetime import datetime, timedelta
 from io import StringIO
 import os
@@ -94,6 +95,18 @@ class RealMovieTests(unittest.TestCase):
             self.render([(self.good, self.good)] * 3, LosesAPart(), output_conflict=OutputConflictPolicy.OVERWRITE)
         self.assertEqual(previous.read_bytes(), b"the previous movie")
         self.assertEqual(list(self.root.glob(".*")), [])
+
+    def test_a_part_with_only_black_cells_has_every_planned_frame(self):
+        # 1.5 s to 4 s at 25 fps begin on half a frame: 63 frames are planned for the first part.
+        missing = self.root / "missing.mp4"
+        plan = _front_and_back_plan(
+            self.root, [(missing, missing), (self.good, self.good)], 4.0,
+            ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
+        )
+        plan.selected_sets[0] = replace(plan.selected_sets[0], trim_start=1.5)
+        with redirect_stderr(StringIO()):
+            compose(plan)
+        self.assertEqual(MediaProbe().frame_count(Path(FFPROBE), self.root / "out.mp4"), 163)
 
     def test_a_part_one_frame_short_stops_the_run_and_keeps_the_previous_movie(self):
         class LosesAFrame(FfmpegRunner):

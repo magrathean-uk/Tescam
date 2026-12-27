@@ -226,6 +226,12 @@ class LastStepTests(unittest.TestCase):
                 self.assertEqual(result[:2], (code, parts), result[2])
                 self.assertIn(text, result[2])
 
+    def test_a_short_movie_with_an_uncounted_part_is_rendered_again(self):
+        folder = self.root / "work"
+        extra = ("--workdir", str(folder))
+        self.assertEqual(self.count_frames(None, 4499, extra=extra)[:2], (1, 3))
+        self.assertEqual(self.count_frames(1500, 4500, extra=extra)[:2], (0, 3))
+
     def test_a_short_part_of_an_earlier_run_is_not_reused(self):
         self.assertEqual(self.count_frames(1500, 4400)[0], 1)
         workdir, = self.temporary.iterdir()
