@@ -137,12 +137,20 @@ nonisolated enum EventNavigation {
     }
     // The selection is hidden by the search or filter (or there is none): move
     // from the playhead through the visible events in time order.
-    let timed = visible.compactMap { event in triggers.seconds(for: event).map { (event, $0) } }
-      .sorted { $0.1 < $1.1 }
-    if step > 0 {
-      return timed.first { $0.1 > playhead + 0.5 }?.0
+    // Equal times follow display order: first going forwards, last going back.
+    var nearest: (event: TescamEventSummary, seconds: Double)?
+    for event in visible {
+      guard let seconds = triggers.seconds(for: event) else { continue }
+      if step > 0 {
+        guard seconds > playhead + 0.5 else { continue }
+        if let nearest, seconds >= nearest.seconds { continue }
+      } else {
+        guard seconds < playhead - 0.5 else { continue }
+        if let nearest, seconds < nearest.seconds { continue }
+      }
+      nearest = (event, seconds)
     }
-    return timed.last { $0.1 < playhead - 0.5 }?.0
+    return nearest?.event
   }
 }
 

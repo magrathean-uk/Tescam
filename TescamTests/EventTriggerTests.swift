@@ -120,6 +120,24 @@ struct EventTriggerTests {
 
   // MARK: navigation
 
+  @Test func navigationFromThePlayheadBreaksTiesInDisplayOrder() {
+    let first = event("a", clip: 0, at: day1)
+    let last = event("b", clip: 0, at: day1)
+    let missing = event("c", clip: 1, at: day2)
+    let table = EventTriggerTable(entries: [last, first].map {
+      .init(event: $0, seconds: 10, usedFallback: false)
+    })
+    func target(_ playhead: Double, _ direction: Int) -> String? {
+      EventNavigation.target(
+        visible: [first, missing, last], triggers: table, current: nil, playhead: playhead, direction: direction
+      )?.id
+    }
+    #expect(target(9, 1) == "a")
+    #expect(target(11, -1) == "b")
+    #expect(target(9.5, 1) == nil)
+    #expect(target(10.5, -1) == nil)
+  }
+
   @Test func movementFollowsTheDisplayedOrderNotTheTimeline() {
     let (table, events) = table()
     let byID = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
