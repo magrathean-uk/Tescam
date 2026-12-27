@@ -2219,29 +2219,6 @@ nonisolated struct ClipSet: Identifiable, Hashable {
     self.unreadableCameras = unreadableCameras
   }
 
-  init(
-    timestamp: String,
-    date: Date,
-    duration: Double,
-    files: [Camera: URL],
-    cameraDurations: [Camera: Double] = [:],
-    naturalSizes: [Camera: CGSize] = [:],
-    cameraFrameRates: [Camera: Double] = [:],
-    unreadableCameras: Set<Camera> = []
-  ) {
-    self.init(
-      id: nil,
-      timestamp: timestamp,
-      date: date,
-      duration: duration,
-      files: files,
-      cameraDurations: cameraDurations,
-      naturalSizes: naturalSizes,
-      cameraFrameRates: cameraFrameRates,
-      unreadableCameras: unreadableCameras
-    )
-  }
-
   func file(for camera: Camera) -> URL? {
     files[camera]
   }
