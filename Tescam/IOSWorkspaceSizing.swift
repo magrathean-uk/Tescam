@@ -36,8 +36,6 @@ nonisolated enum IOSWorkspaceSizing {
     let sideCanvas: CGSize
     /// The event list may stand beside the picture without making it too small.
     let fitsEventSidebar: Bool
-
-    var canvas: CGSize { arrangement == .stacked ? stackedCanvas : sideCanvas }
   }
 
   // Controls that stay next to the picture. Native controls set their own size;
