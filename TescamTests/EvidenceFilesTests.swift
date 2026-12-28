@@ -277,6 +277,38 @@ struct EvidenceFilesTests {
       == "2026-03-29 00:59:59  ->  2026-03-29 02:00:00")
   }
 
+  /// The clocks in London went from 01:00 to 02:00 on 29 March 2026 and back on 25 October.
+  @Test func theTimeZoneNoteTellsAFixedOffsetFromTheZoneOfTheDevice() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    func note(_ names: [String]) throws -> (first: String, last: String, zone: TimeZone) {
+      let urls = names.map { root.url.appendingPathComponent("\($0)-front.mp4") }
+      for url in urls { try Data("synthetic".utf8).write(to: url) }
+      let index = try ClipIndexer.index(inputURLs: urls, timeZone: london)
+      let isFixed = index.notes.skippedTimeCount > 0
+      let dates = [try #require(index.sets.first).date, try #require(index.sets.last).date]
+      let notes = dates.map { EvidenceFormat.assumedZoneNote(index.timeZone, at: $0, isFixedOffset: isFixed) }
+      return (notes[0], notes[1], index.timeZone)
+    }
+
+    // 01:30 did not exist there, so the camera stayed on winter time.
+    let skipped = try note(["2026-03-29_00-30-00", "2026-03-29_01-30-00", "2026-03-29_03-00-00"])
+    #expect(skipped.zone != london)
+    #expect(skipped.first.hasPrefix("Times assume UTC+00:00 throughout, without clock changes."))
+    #expect(skipped.last == skipped.first, "also after the change, when London was at +01:00")
+    #expect(!skipped.first.contains("when the footage was opened"))
+
+    let ordinary = "this device's time zone when the footage was opened."
+    let change = try note(["2026-03-29_00-59-59", "2026-03-29_02-00-00"])
+    #expect(change.first == "Times assume Europe/London (UTC+00:00), \(ordinary)")
+    #expect(change.last == "Times assume Europe/London (UTC+01:00), \(ordinary)")
+    let summer = try note(["2026-07-01_12-00-00"])
+    #expect(summer.first == "Times assume Europe/London (UTC+01:00), \(ordinary)")
+    // An hour that came twice does follow the zone.
+    let repeated = try note(["2026-10-25_01-30-00"])
+    #expect(repeated.first.hasPrefix("Times assume Europe/London (UTC+") && repeated.first.hasSuffix(ordinary))
+  }
+
   @Test func csvAndGpxFromSamples() throws {
     let rows = [
       sample(at: 1_775_650_200.5, speedMps: 10, autopilot: .autosteer, accelerator: 12.5, brake: true,
