@@ -3744,6 +3744,8 @@ nonisolated struct ExportFaultInjection: Sendable {
   var onPoolWait: (@Sendable () -> Void)?
   /// Called before the telemetry of a clip is read for the engraved panel.
   var onTelemetryRead: (@Sendable (URL) -> Void)?
+  /// Called when such a read ended early because the export was stopped.
+  var onTelemetryReadStopped: (@Sendable (URL) -> Void)?
 }
 
 nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
@@ -4143,6 +4145,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       stats.peakCachedTelemetrySources = max(stats.peakCachedTelemetrySources, telemetryCache.count)
       return timeline
     } catch TelemetryParserError.stopped {
+      faults.onTelemetryReadStopped?(url)
       throw NativeMovieWriter.Cancelled()
     } catch {
       telemetryFailures[url] = TelemetryProblem.Reason(error)

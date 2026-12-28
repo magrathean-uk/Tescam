@@ -248,6 +248,17 @@ struct EngravedTelemetryTests {
 
   // MARK: Stopping while the telemetry is read
 
+  /// `forceCPU` for each path that this computer has.
+  nonisolated private static let paths = TestHardware.hasMetal ? [false, true] : [true]
+
+  /// The clips whose read was stopped; the export thread writes, the test reads after it.
+  nonisolated private final class StoppedReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var found: [String] = []
+    func add(_ url: URL) { lock.withLock { found.append(url.lastPathComponent) } }
+    var names: [String] { lock.withLock { found } }
+  }
+
   /// Three clips of one second. The export is stopped just before the telemetry of clip
   /// `number` is read, which on a slow drive can take long.
   private func stoppedExport(in root: URL, beforeReading number: Int, forceCPU: Bool) async throws -> TestExport {
@@ -271,15 +282,18 @@ struct EngravedTelemetryTests {
       guard url.lastPathComponent == clip else { return }
       DispatchQueue.main.sync { controller.cancelExport() }
     }
+    let stopped = StoppedReads()
+    controller.exportFaults.onTelemetryReadStopped = { stopped.add($0) }
     #expect(try await export.run().phase == .cancelled)
+    // The read itself ended; the export did not only stop after the whole of it.
+    #expect(stopped.names == [clip])
     #expect(!FileManager.default.fileExists(atPath: export.request.outputURL.path))
     #expect(!controller.log.contains("telemetry_incomplete"), "a stopped read says nothing about the clip")
     return export
   }
 
-  @Test(arguments: [true, false])
+  @Test(arguments: paths)
   func stoppingInTheFirstReadLeavesNoVideoAndTheExportCanBeRepeated(forceCPU: Bool) async throws {
-    guard forceCPU || TestHardware.hasMetal else { return }
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let export = try await stoppedExport(in: root.url, beforeReading: 0, forceCPU: forceCPU)
@@ -291,9 +305,8 @@ struct EngravedTelemetryTests {
     #expect(try await export.run().phase == .completed)
   }
 
-  @Test(arguments: [true, false])
+  @Test(arguments: paths)
   func stoppingInALaterReadKeepsTheFramesBeforeIt(forceCPU: Bool) async throws {
-    guard forceCPU || TestHardware.hasMetal else { return }
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let export = try await stoppedExport(in: root.url, beforeReading: 1, forceCPU: forceCPU)
