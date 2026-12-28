@@ -1760,11 +1760,7 @@ final class NativeExportController: ObservableObject {
     appendLog(stats.summary)
     var losses: [ExportSourceLossRecord] = []
     for (url, records) in stats.sourceLosses.sorted(by: { $0.key.path < $1.key.path }) {
-      let inMovie = records.filter { $0.start < movieSeconds - 0.001 }.map { record in
-        var record = record
-        record.end = min(record.end, movieSeconds)
-        return record
-      }
+      let inMovie = records.within(movieSeconds: movieSeconds)
       losses += inMovie
       for record in inMovie.prefix([ExportSourceLossRecord].maximumLogged) {
         appendLog("Warning: \(record.message) (\(url.lastPathComponent))\n")
@@ -3711,6 +3707,15 @@ nonisolated extension [ExportSourceLossRecord] {
       self[index].end = loss.end
     } else {
       append(loss)
+    }
+  }
+
+  /// The stretches of a movie that ends at `movieSeconds`, for example because it was stopped.
+  func within(movieSeconds: Double) -> [ExportSourceLossRecord] {
+    filter { $0.start < movieSeconds - 0.001 }.map { record in
+      var record = record
+      record.end = Swift.min(record.end, movieSeconds)
+      return record
     }
   }
 

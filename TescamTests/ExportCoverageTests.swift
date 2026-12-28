@@ -118,6 +118,18 @@ struct ExportCoverageTests {
       == "Front camera in clip a has no picture in 25 more places, 1.0s in all, between 0:20.0 and 0:44.0 in the video.")
   }
 
+  /// A movie that was stopped lists only what is in it.
+  @Test func aMovieCutShortKeepsTheStretchesBeforeItsEnd() {
+    var losses: [ExportSourceLossRecord] = []
+    for second in 0..<45 { losses.note(lost(frame: second * 25)) }
+    let kept = losses.within(movieSeconds: 22.02)
+    #expect(kept.map(\.start) == (0...22).map { Double($0) })
+    #expect(kept.last?.end == 22.02)
+    #expect(kept.dropLast() == losses.prefix(22))
+    #expect(kept.unloggedMessage?.contains("in 3 more places") == true)
+    #expect(losses.within(movieSeconds: 22).count == 22)
+  }
+
   @Test func framesInARowAreOneStretchForEachCause() {
     var losses: [ExportSourceLossRecord] = []
     for frame in 0..<3 { losses.note(lost(frame: frame, .notConverted)) }
