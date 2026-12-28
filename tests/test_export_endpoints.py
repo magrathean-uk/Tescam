@@ -250,6 +250,39 @@ class CoverageGapTests(unittest.TestCase):
                 ],
             )
 
+    def test_a_gap_joins_only_the_latest_one_of_its_camera_and_reason(self):
+        both = [Camera.FRONT, Camera.BACK]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            readable, durations, sets = {}, {}, []
+
+            def part(stamp, *, back, back_ends=10.0, back_reads=True, front_reads=True):
+                files = {Camera.FRONT: root / f"{stamp}-front.mp4"}
+                if back:
+                    files[Camera.BACK] = root / f"{stamp}-back.mp4"
+                for camera, path in files.items():
+                    path.write_bytes(b"x")
+                    readable[path] = front_reads if camera == Camera.FRONT else back_reads
+                    durations[path] = 10.0 if camera == Camera.FRONT else back_ends
+                sets.append(self.selected(root, files, stamp=stamp, minute=len(sets)))
+
+            part("a", back=False)
+            part("b", back=False, front_reads=False)  # another camera in between
+            part("c", back=True, back_ends=6.0)
+            part("d", back=False)
+            part("e", back=True, back_reads=False)
+            part("f", back=True)
+            part("g", back=False)
+            gaps = coverage_gaps(sets, both, readable, durations)
+        self.assertEqual(gaps, [
+            CoverageGap(Camera.BACK, "a", 0.0, 20.0, "absent"),
+            CoverageGap(Camera.FRONT, "b", 10.0, 20.0, "unreadable"),
+            CoverageGap(Camera.BACK, "c", 26.25, 30.0, "ended"),
+            CoverageGap(Camera.BACK, "d", 30.0, 40.0, "absent"),
+            CoverageGap(Camera.BACK, "e", 40.0, 50.0, "unreadable"),
+            CoverageGap(Camera.BACK, "g", 60.0, 70.0, "absent"),
+        ])
+
     def test_trim_window_clips_the_gap_and_container_rounding_is_ignored(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
