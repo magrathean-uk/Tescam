@@ -623,6 +623,8 @@ struct MainApp {
 private struct ApplicationLogView: View {
   @ObservedObject var logSink: DebugLogSink
   @ObservedObject var exporter: NativeExportController
+  /// The export log of an earlier launch, read once; an export replaces it.
+  @State private var earlierLog = ""
 
   var body: some View {
     // The window title names the view; the log reads as one selectable text area.
@@ -646,6 +648,7 @@ private struct ApplicationLogView: View {
     }
     .padding(TescamTheme.Spacing.l)
     .frame(minWidth: 720, minHeight: 520)
+    .onAppear { earlierLog = exporter.shownLogText }
   }
 
   private var logText: String {
@@ -654,7 +657,8 @@ private struct ApplicationLogView: View {
       "\(TescamFormatters.fullDateTime.string(from: event.timestamp)) [\(event.category)] \(event.message)"
     }
     sections.append(appEvents.isEmpty ? "Application log\nNo events yet." : "Application log\n" + appEvents.joined(separator: "\n"))
-    sections.append(exporter.log.isEmpty ? "Export log\nNo export log yet." : "Export log\n" + exporter.log)
+    let exportLog = exporter.log.isEmpty ? earlierLog : exporter.log
+    sections.append(exportLog.isEmpty ? "Export log\nNo export log yet." : "Export log\n" + exportLog)
     return sections.joined(separator: "\n\n")
   }
 }

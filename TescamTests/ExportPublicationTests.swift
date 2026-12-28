@@ -63,6 +63,7 @@ struct ExportPublicationTests {
     // The next launch reads the same file.
     let relaunched = NativeExportController(logFileURL: logFile)
     #expect(relaunched.savedLogText == controller.log)
+    #expect(relaunched.log.isEmpty && relaunched.shownLogText == controller.log)
   }
 
   @Test func aRefusedSecondExportLeavesTheLogOfTheRunningOne() async throws {

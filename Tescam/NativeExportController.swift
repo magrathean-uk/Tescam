@@ -1492,6 +1492,10 @@ final class NativeExportController: ObservableObject {
     return text ?? log
   }
 
+  /// The log that the Mac shows in its window. Until the first attempt of this launch
+  /// that is the one which an earlier launch left in the file.
+  var shownLogText: String { log.isEmpty ? String(savedLogText.suffix(Self.shownLogLength)) : log }
+
   /// Shows the requested job's files, or if they are gone the newest export
   /// whose files still exist.
   func revealOutput(for snapshot: ExportJobSnapshot? = nil) {
@@ -2369,12 +2373,14 @@ final class NativeExportController: ObservableObject {
   }
 
   private func appendLogInMemory(_ text: String) {
-    let maxLen = 60000
     log.append(text)
-    if log.count > maxLen {
-      log = String(log.suffix(maxLen))
+    if log.count > Self.shownLogLength {
+      log = String(log.suffix(Self.shownLogLength))
     }
   }
+
+  /// Most characters of a log that are kept in memory and shown on the Mac.
+  private static let shownLogLength = 60000
 
   /// Every attempt that is not refused outright has a log of its own.
   private func startLog() {
