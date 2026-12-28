@@ -44,9 +44,6 @@ CLIP_INPUT_ARGS = ("-f", "mov", "-protocol_whitelist", "file")
 # it the cell is black and the interval is reported. Truncated streams follow
 # the same rule from where decoding stopped, and so does a hole inside a clip.
 NORMAL_END_GRACE_SECONDS = 0.25
-# How long a picture lasts when nothing shows it: the slowest accepted export rate,
-# as ``ExportSampleHold.fallbackInterval`` in the app.
-FALLBACK_PICTURE_SECONDS = 1.0 / 12.0
 # Holes of one clip that are kept apart. Every one lengthens FFmpeg's command.
 MAX_HOLES_PER_CLIP = 100
 
@@ -566,6 +563,11 @@ def probe_frame_count(
 ) -> Optional[int]:
     """Pictures the index of a movie declares; ``None`` when it cannot be told. Not cached."""
     return _declared_pictures(_read_file(ffprobe, media_path, "stream=nb_frames", timeout_seconds)[0])
+
+
+# How long a picture lasts when nothing shows it: the slowest accepted export rate,
+# as ``ExportSampleHold.fallbackInterval`` in the app.
+FALLBACK_PICTURE_SECONDS = 1.0 / 12.0
 
 
 def _usual_picture_length(steps: Sequence[float]) -> float:
