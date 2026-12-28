@@ -853,12 +853,15 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
 
   private func process(camera: Camera, request: DecodeRequest, generation: Int) {
     let key = request.key
-    let answer = copyPreviewImage(camera: camera, url: request.url, sampleIndex: key.sampleIndex, interval: request.interval, maxSize: request.maxSize)
+    let (answer, videoEnd) = copyPreviewImage(camera: camera, url: request.url, sampleIndex: key.sampleIndex, interval: request.interval, maxSize: request.maxSize)
     var decoded: (image: CGImage, actualTime: Double, reduced: Bool)?
     if case .picture(let image, let time, _, let reduced)? = answer { decoded = (image, time, reduced) }
     let imageBytes = decoded.map { $0.image.width * $0.image.height * 4 } ?? 0
 
     cacheLock.lock()
+    // Sound can make a file longer than its video. The sample asked for is one inside
+    // the file, so the time itself has to be held against where the pictures end.
+    if let videoEnd, key.loadEpoch == activeEpoch, streamEnds[key.path] == nil { streamEnds[key.path] = videoEnd }
     if decoded != nil {
       statsValue.decodes += 1
       statsValue.largestDecodedWidth = max(statsValue.largestDecodedWidth, decoded?.image.width ?? 0)
@@ -922,8 +925,11 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   /// sample's interval. The image is accepted only if the generator reports a
   /// time within one interval of the request, or if the file has no later sample
   /// before the request and that one still lasts (recordings with a dropped or long
-  /// frame). `maxSize` bounds the image (`.zero` = native size).
-  private func copyPreviewImage(camera: Camera, url: URL, sampleIndex: Int, interval: Double, maxSize: CGSize) -> PreviewImageAnswer? {
+  /// frame). `maxSize` bounds the image (`.zero` = native size). `videoEnd` is where the
+  /// file says its pictures end.
+  private func copyPreviewImage(
+    camera: Camera, url: URL, sampleIndex: Int, interval: Double, maxSize: CGSize
+  ) -> (answer: PreviewImageAnswer?, videoEnd: Double?) {
     generatorLock.lock()
     let generator: PreviewImageGeneratorBox
     if let existing = fallbackGenerators[url] {
@@ -943,14 +949,17 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     generatorLock.unlock()
 
     let requested = PreviewFrameTiming.requestTime(forSample: sampleIndex, interval: interval)
-    return BlockingLoad.value(started: { task in
+    let found: (answer: PreviewImageAnswer?, videoEnd: Double?)? = BlockingLoad.value(started: { task in
       // Registered so a newer request for this camera can cancel the decode.
       cacheLock.lock()
       runningTasks[camera] = task
       cacheLock.unlock()
     }) {
-      await generator.image(at: requested, interval: interval, maximumSize: maxSize)
+      let answer = await generator.image(at: requested, interval: interval, maximumSize: maxSize)
+      let videoEnd = await generator.videoEnd()
+      return (answer: answer, videoEnd: videoEnd)
     }
+    return found ?? (answer: nil, videoEnd: nil)
   }
 
   private func cachedFrame(for key: PreviewFrameKey) -> PreviewFrame? {
@@ -1067,6 +1076,12 @@ actor PreviewImageGeneratorBox {
     let timing = (found?.firstPictureStart ?? 0, found?.usualInterval ?? 0, trackEnd)
     known = timing
     return timing
+  }
+
+  /// Where the pictures end, as far as the file says.
+  func videoEnd() async -> Double? {
+    let end = await timing().trackEnd
+    return end.isFinite && end > 0 ? end : nil
   }
 
   /// The picture that an export shows at `seconds`: the sample covering that time, the

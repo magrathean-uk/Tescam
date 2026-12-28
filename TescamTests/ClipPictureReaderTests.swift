@@ -222,7 +222,9 @@ struct ClipPictureReaderTests {
     try await makeClip(at: url, seconds: 2)
     try await assertSavedPictures(of: url, duration: 2, [(1.95, 1.9), (2.1, 1.9)])
     // Sound that goes on makes the file longer than its pictures.
-    try await assertSavedPictures(of: url, duration: 2.2, [(2.05, 1.9), (2.15, 1.9)])
+    // The hold ends 0.25 s after the pictures, not after the sound.
+    try await assertSavedPictures(of: url, duration: 2.2, [(2.05, 1.9), (2.15, 1.9), (2.24, 1.9), (2.26, nil), (2.4, nil)])
+    try await assertSavedPictures(of: url, duration: 2.5, [(2.15, 1.9), (2.4, nil), (2.7, nil)])
   }
 
   private func makeDecoder() throws -> SequentialCameraDecoder {
@@ -279,13 +281,31 @@ struct ClipPictureReaderTests {
     defer { try? root.remove() }
     let url = root.url.appendingPathComponent("hole.mov")
     try await makeClipWithHole(at: url)
+    try await assertPausedStates(of: url, duration: 3, [(0.95, .live), (1.6, .gap), (2.15, .live)])
+  }
+
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func aPausedViewEndsWithThePicturesNotWithTheSound() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let url = root.url.appendingPathComponent("short.mov")
+    try await makeClip(at: url, seconds: 2)
+    // The pictures stop at 2 s; the file, with its sound, at 2.2 s. A new cache each
+    // time, so that nothing is known of the clip before the first look.
+    try await assertPausedStates(of: url, duration: 2.2, [(2.15, .live)])
+    try await assertPausedStates(of: url, duration: 2.2, [(2.4, .ended)])
+  }
+
+  /// What a view paused at each moment settles on: a picture while it is live, else black.
+  private func assertPausedStates(
+    of url: URL, duration: Double, _ moments: [(seconds: Double, state: CameraPreviewState)]
+  ) async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device))
-    let moments: [(seconds: Double, state: CameraPreviewState)] = [(0.95, .live), (1.6, .gap), (2.15, .live)]
     for (generation, moment) in moments.enumerated() {
       let snapshot = PlaybackSnapshot(
         loadEpoch: 1, seekGeneration: generation + 1, itemSeconds: moment.seconds, isPlaying: false,
-        files: [.front: url], cameraDurations: [.front: 3], cameraFrameRates: [.front: 10]
+        files: [.front: url], cameraDurations: [.front: duration], cameraFrameRates: [.front: 10]
       )
       var frame: PreviewFrame?
       var state = CameraPreviewState.live
