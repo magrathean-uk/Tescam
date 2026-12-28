@@ -840,6 +840,9 @@ def _render_parts(
     finished = _FinishedParts(run_dir, [], [], [], [])
     seconds = [item.trim_end - item.trim_start for item in plan.selected_sets]
     decoded_ends: Dict[Path, float] = {}
+    # A finished part does not change, so its size is read once here. All of them are
+    # read again before the join.
+    sizes: List[int] = []
 
     def report_gaps(gaps: List[CoverageGap]) -> None:
         if gaps:
@@ -916,8 +919,8 @@ def _render_parts(
             _require_clips(clips_in_use)
         finished.frames.append(media_probe.frame_count(plan.ffprobe, part_path))
         finished.paths.append(part_path)
+        sizes.append(_size_of(part_path))
         if index < len(seconds):
-            sizes = [_size_of(path) for path in finished.paths]
             _require_space(plan.workdir, output_folder, sizes, done=sum(seconds[:index]), left=sum(seconds[index:]))
 
     if decoded_ends:

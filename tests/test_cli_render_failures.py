@@ -214,6 +214,26 @@ class LastStepTests(unittest.TestCase):
                 self.assertEqual(code, 0 if parts == 3 else 1)
                 self.assertEqual("not enough free space" in err, parts == 1)
 
+    def test_the_space_check_reads_the_size_of_every_finished_part_once(self):
+        runner = PartWritingRunner()
+        read, checked = [], []
+
+        def size_of(path):
+            read.append((runner.parts, path.name[:6]))
+            return path.stat().st_size
+
+        def require_space(_workdir, _output, sizes, done, left):
+            checked.append((list(sizes), done, left))
+
+        with patch("tescam_cli.composer._size_of", size_of), patch("tescam_cli.composer._require_space", require_space):
+            code, _out, err = self.run_with(runner)
+        self.assertEqual(code, 0, err)
+        # The numbers of the earlier parts are kept, and the free space is checked after each one.
+        self.assertEqual(checked, [([100], 60, 120), ([100, 100], 120, 60), ([100, 100, 100], 1.0, 0.0)])
+        self.assertEqual(read[:3], [(1, "000001"), (2, "000002"), (3, "000003")])
+        # Before the parts are joined, all of them are looked at again.
+        self.assertEqual(read[-3:], [(3, "000001"), (3, "000002"), (3, "000003")])
+
     def test_a_destination_that_cannot_take_a_file_stops_the_run_before_the_first_part(self):
         runner = PartWritingRunner()
         refused = OSError(errno.EROFS, "Read-only file system")
