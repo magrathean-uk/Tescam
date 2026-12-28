@@ -1159,12 +1159,13 @@ def build_part_command(
                 [
                     "-f",
                     "lavfi",
-                    "-t",
-                    _fmt_float(selected.trim_end - selected.trim_start),
                     "-r",
                     fps_text,
                     "-i",
-                    f"color=size={cell.width}x{cell.height}:rate={fps_text}:color=black",
+                    # ``-t`` would round to the nearest frame. The source itself makes every
+                    # frame that begins before the end, like the one behind a real clip.
+                    f"color=size={cell.width}x{cell.height}:rate={fps_text}:color=black"
+                    f":duration={_fmt_float(selected.trim_end - selected.trim_start)}",
                 ]
             )
         label = f"v{input_index}"
