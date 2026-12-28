@@ -1,5 +1,6 @@
 import unittest
 import json
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -93,19 +94,48 @@ class LayoutTests(unittest.TestCase):
                     self.assertLessEqual(cell.x + cell.width, layout.canvas_width)
                     self.assertLessEqual(cell.y + cell.height, layout.canvas_height)
 
-    def test_the_largest_clip_of_a_camera_sets_its_size(self):
+    def test_odd_displayed_sizes_get_even_cells_that_touch(self):
+        sizes = {
+            Camera.FRONT: Dimensions(85, 47),
+            Camera.BACK: Dimensions(63, 45),
+            Camera.LEFT_REPEATER: Dimensions(64, 49),
+        }
+        layout = build_camera_layout_plan("auto", sizes, sizes)
+        cells = [(cell.x, cell.y, cell.width, cell.height) for cell in layout.cell_by_camera.values()]
+        # Right Repeater has no size of its own and takes the largest known one, 85 x 49.
+        self.assertEqual(cells, [(0, 0, 86, 48), (86, 0, 86, 48), (0, 48, 86, 50), (86, 48, 86, 50)])
+        self.assertEqual((layout.canvas_width, layout.canvas_height), (172, 98))
+        self.assertIsNone(layout.full_canvas)
+        # The displayed sizes themselves stay as they were measured.
+        self.assertEqual(sizes[Camera.FRONT], Dimensions(85, 47))
+
+    def _largest_sizes(self, clip_sizes):
+        """The sizes for one front clip per entry, in that order; None is a clip that gives no size."""
         class Probe:
             def dimensions(self, _ffprobe, path):
-                return Dimensions(1280, 960) if path.name == "0.mp4" else Dimensions(2896, 1876)
+                return clip_sizes[int(path.stem)]
 
         with TemporaryDirectory() as root:
             selected = []
-            for index in range(2):
+            for index in range(len(clip_sizes)):
                 clip = Path(root) / f"{index}.mp4"
                 clip.write_bytes(b"x")
                 selected.append(SelectedSet(ClipSet(str(index), None, {Camera.FRONT: clip}), 60.0, 0.0, 60.0))
-            sizes = probe_dimensions_for_selection(Path("ffprobe"), selected, media_probe=Probe())
+            return probe_dimensions_for_selection(Path("ffprobe"), selected, media_probe=Probe())
+
+    def test_the_largest_clip_of_a_camera_sets_its_size(self):
+        sizes = self._largest_sizes([Dimensions(1280, 960), Dimensions(2896, 1876)])
         self.assertEqual(sizes, {Camera.FRONT: Dimensions(2896, 1876)})
+
+    def test_the_largest_width_and_height_of_a_camera_can_come_from_different_clips(self):
+        wide, tall = Dimensions(1920, 1080), Dimensions(1280, 1440)
+        for order in permutations([wide, tall, None]):
+            with self.subTest(order=order):
+                self.assertEqual(self._largest_sizes(order), {Camera.FRONT: Dimensions(1920, 1440)})
+
+    def test_without_a_readable_clip_there_is_no_size(self):
+        self.assertEqual(self._largest_sizes([]), {})
+        self.assertEqual(self._largest_sizes([None, None]), {})
 
     def test_the_selected_clips_choose_the_grid_and_not_the_whole_folder(self):
         with TemporaryDirectory() as root:

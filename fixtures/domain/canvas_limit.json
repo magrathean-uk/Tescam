@@ -1,5 +1,5 @@
 {
-  "description": "Canvas of the grid when one side would pass the encoder limit. The columns and rows are multiplied by max_side / longest side and rounded down to even sizes; a canvas within the limit stays as it is. sizes are the displayed sizes of the recorded cameras, canvas is the result and full_canvas the size before scaling (null when nothing was scaled). Hand-authored; verified by tests.test_layouts and ExportPlanSummaryTests.",
+  "description": "Canvas of the grid with odd displayed sizes and when one side would pass the encoder limit. An odd column width or row height becomes the next even number. When a side of that canvas is still too long, the columns and rows are multiplied by max_side / longest side and rounded down to even sizes; otherwise it stays as it is. sizes are the displayed sizes of the recorded cameras, canvas is the result and full_canvas the size before scaling (null when nothing was scaled). Hand-authored; verified by tests.test_layouts and ExportPlanSummaryTests.",
   "schema_version": 1,
   "max_side": 8192,
   "cases": [
@@ -32,6 +32,24 @@
       "sizes": {"front": [4096, 2160], "back": [4096, 2160], "left_repeater": [4096, 2160], "right_repeater": [4096, 2160]},
       "canvas": [8192, 4320],
       "full_canvas": null
+    },
+    {
+      "name": "six_odd_cells_become_even",
+      "sizes": {"front": [85, 47], "back": [64, 48], "left_repeater": [64, 48], "right_repeater": [64, 48], "left_pillar": [64, 48], "right_pillar": [64, 49]},
+      "canvas": [258, 100],
+      "full_canvas": null
+    },
+    {
+      "name": "four_odd_columns_and_rows_with_a_missing_camera",
+      "sizes": {"front": [85, 47], "back": [64, 47], "left_repeater": [64, 85]},
+      "canvas": [172, 134],
+      "full_canvas": null
+    },
+    {
+      "name": "even_cells_pass_the_limit_that_odd_ones_met",
+      "sizes": {"front": [4095, 2160], "back": [4097, 2160], "left_repeater": [4095, 2160], "right_repeater": [4097, 2160]},
+      "canvas": [8190, 4316],
+      "full_canvas": [8194, 4320]
     }
   ]
 }

@@ -219,6 +219,16 @@ struct ExportPlanSummaryTests {
     }
   }
 
+  @Test func aFractionalDisplayedSizeGetsTheCellOfTheCommandLine() throws {
+    // 64 pixels at 4:3 show as 85.33, which the command line plans as 85. A half goes to the even number.
+    for (shown, cell) in [(85.33, 86.0), (84.33, 84.0), (84.5, 84.0), (85.5, 86.0)] {
+      let sizes = Dictionary(uniqueKeysWithValues: four.map { ($0, CGSize(width: shown, height: 48)) })
+      let plan = try build(sets: [clipSet(four, sizes: sizes)]).plan
+      #expect(plan.canvasSize == CGSize(width: cell * 2, height: 96), "\(shown)")
+      #expect(plan.fullCanvasSize == nil)
+    }
+  }
+
   @Test func sixCamerasWithALargerFrontCameraExportAndThePlanSaysItIsScaled() throws {
     let sizes = Dictionary(uniqueKeysWithValues: six.map {
       ($0, $0 == .front ? CGSize(width: 2896, height: 1876) : CGSize(width: 1448, height: 938))
