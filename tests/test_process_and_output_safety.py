@@ -7,7 +7,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event, Thread
 from unittest.mock import patch
 from tempfile import TemporaryDirectory as _TemporaryDirectory
 import sys
@@ -16,9 +16,10 @@ import unittest
 from tests.test_cli import FakeMediaProbe, FakeRunner
 from tescam_cli.cli import RunOptions, RunPlanBuilder, prompt_run_options
 from tescam_cli.cli import main
+from tescam_cli.composer import _concurrent_probe
 from tescam_cli.concat_safety import UnsafeConcatPath, ffconcat_path, validate_ffconcat_path
 from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy
-from tescam_cli.process_tools import LimitedProcessTimeout, run_limited_process
+from tescam_cli.process_tools import LimitedProcessTimeout, ProcessCancelled, run_limited_process
 from tescam_cli.safe_output import atomic_output_target, check_destination, find_leftovers
 
 
@@ -32,6 +33,127 @@ class TemporaryDirectory(_TemporaryDirectory):
 
     def __enter__(self):
         return str(Path(super().__enter__()).resolve())
+
+
+class CancelledProbeTests(unittest.TestCase):
+    """One check of a pool is interrupted while another one is about to run a program."""
+
+    SLEEPER = "import time; time.sleep(60)"
+
+    def setUp(self):
+        self.children = children = []
+        self.waiting = waiting = Event()
+
+        class NotedPopen(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                children.append(self)
+
+            def wait(self, timeout=None):
+                waiting.set()
+                return super().wait(timeout=timeout)
+
+        self.popen = NotedPopen
+        patcher = patch("tescam_cli.process_tools.subprocess.Popen", NotedPopen)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.ended = Event()
+        self.outcomes = []
+
+    def sleep(self, script=SLEEPER):
+        """A check that runs a long program, and notes how it ended."""
+        try:
+            self.outcomes.append(run_limited_process([sys.executable, "-c", script], timeout_seconds=50))
+        except BaseException as exc:
+            self.outcomes.append(type(exc))
+            raise
+        finally:
+            self.ended.set()
+
+    def interrupt_after(self, ready, other):
+        """Interrupts the first of two running checks once ``ready`` is set."""
+        def first():
+            self.assertTrue(ready.wait(20))
+            raise KeyboardInterrupt
+
+        started = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            _concurrent_probe([("first", first), ("other", other)], max_workers=2)
+        return started
+
+    def assert_ended(self, started, children):
+        self.assertTrue(self.ended.wait(20))
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(self.outcomes, [ProcessCancelled])
+        self.assertEqual(len(self.children), children)
+        for child in self.children:
+            self.assertIsNotNone(child.returncode)  # waited for, so no zombie stays
+
+    def test_a_check_that_has_not_started_its_program_does_not_start_it(self):
+        begun, cancelled = Event(), Event()
+
+        def late():
+            begun.set()
+            self.assertTrue(cancelled.wait(20))
+            self.sleep()
+
+        started = self.interrupt_after(begun, late)
+        cancelled.set()
+        self.assert_ended(started, children=0)
+
+    def test_a_program_that_starts_during_the_interrupt_is_ended(self):
+        begun, cancelled = Event(), Event()
+        noted = self.popen
+
+        class SlowPopen(noted):
+            def __init__(popen, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                begun.set()
+                cancelled.wait(20)
+
+        with patch("tescam_cli.process_tools.subprocess.Popen", SlowPopen):
+            started = self.interrupt_after(begun, self.sleep)
+            cancelled.set()
+            self.assert_ended(started, children=1)
+
+    def test_a_running_program_is_ended_and_the_next_run_is_not_affected(self):
+        self.assert_ended(self.interrupt_after(self.waiting, self.sleep), children=1)
+        script = [sys.executable, "-c", "print('fine')"]
+        jobs = [(number, lambda: run_limited_process(script, timeout_seconds=20).stdout.strip()) for number in range(3)]
+        self.assertEqual(_concurrent_probe(jobs, max_workers=2), {0: "fine", 1: "fine", 2: "fine"})
+
+    @unittest.skipIf(os.name == "nt", "Windows has no signal that a program can ignore")
+    def test_a_program_that_does_not_end_when_asked_is_killed(self):
+        with TemporaryDirectory() as temp_dir:
+            note = Path(temp_dir) / "ready"
+            script = (
+                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                f"open({str(note)!r}, 'w').close(); time.sleep(60)"
+            )
+            ready = Event()
+
+            def watch():
+                deadline = time.monotonic() + 20
+                while not note.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                ready.set()
+
+            Thread(target=watch, daemon=True).start()
+            with patch("tescam_cli.process_tools.TERMINATE_WAIT_SECONDS", 0.3):
+                self.assert_ended(self.interrupt_after(ready, lambda: self.sleep(script)), children=1)
+            self.assertEqual(self.children[0].returncode, -signal.SIGKILL)
+
+    def test_a_program_of_other_work_goes_on(self):
+        results = []
+        other = Thread(target=lambda: results.append(
+            run_limited_process([sys.executable, "-c", "import time; time.sleep(1.5); print('done')"], timeout_seconds=30)
+        ))
+        other.start()
+        self.assertTrue(self.waiting.wait(20))
+        self.waiting.clear()
+        self.interrupt_after(self.waiting, self.sleep)
+        other.join(30)
+        self.assertEqual([(item.returncode, item.stdout.strip()) for item in results], [(0, "done")])
 
 
 class ProcessAndOutputSafetyTests(unittest.TestCase):

@@ -32,7 +32,7 @@ from .ffmpeg_tools import (
 )
 from .frame_rate import MIN_EXPORT_FPS, ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
-from .process_tools import end_running_processes
+from .process_tools import ProcessGroup
 from .safe_output import WORKDIR_PREFIX, atomic_output_target, check_destination
 
 
@@ -310,16 +310,22 @@ def _concurrent_probe(
     if workers == 1:
         return {key: fn() for key, fn in jobs}
     results: Dict[_K, _V] = {}
+    group = ProcessGroup()
+
+    def run(fn: Callable[[], _V]) -> _V:
+        with group.member():
+            return fn()
+
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tescam-probe")
     try:
-        futures = {pool.submit(fn): key for key, fn in jobs}
+        futures = {pool.submit(run, fn): key for key, fn in jobs}
         for future in futures:
             key = futures[future]
             results[key] = future.result()
     except BaseException:
         # Ctrl-C or a failed probe: do not work through the queue first.
         pool.shutdown(wait=False, cancel_futures=True)
-        end_running_processes()
+        group.cancel()
         raise
     pool.shutdown()
     return results
