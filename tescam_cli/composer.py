@@ -1064,6 +1064,8 @@ def part_frame_counts(durations: Sequence[float], fps: float) -> List[int]:
     the selected total, and no part is longer than its own duration plus one
     frame. Rule: round half up, every part at least one frame.
     """
+    # A part shorter than a frame can so take one frame more than its share. Later
+    # parts give it back; after the last long part it stays (part_frames.json).
     counts: List[int] = []
     cumulative = 0.0
     emitted = 0
@@ -1118,7 +1120,10 @@ def build_part_command(
     labels: List[str] = []
     fps_text = _fmt_float(plan.fps)
     trim_start = _fmt_float(selected.trim_start)
-    trim_end = _fmt_float(selected.trim_end)
+    # Every part has at least one frame, so a shorter one is cut one frame long; else no
+    # picture falls into it. ``-frames:v`` keeps it to that frame.
+    length = max(selected.trim_end - selected.trim_start, 1.0 / plan.fps)
+    trim_end = _fmt_float(selected.trim_start + length)
 
     for input_index, camera in enumerate(plan.layout.cameras):
         clip_path = selected.clip_set.files.get(camera)
@@ -1139,7 +1144,7 @@ def build_part_command(
                     "-f",
                     "lavfi",
                     "-t",
-                    _fmt_float(selected.duration),
+                    _fmt_float(max(selected.duration, selected.trim_start + length)),
                     "-r",
                     fps_text,
                     "-i",
@@ -1163,7 +1168,6 @@ def build_part_command(
             # ``fps`` repeats the last picture until the next one comes. Where that is
             # a hole, the black source shows through. The first picture after it can
             # land half a frame early.
-            length = selected.trim_end - selected.trim_start
             holes = "+".join(
                 "gte(t,{})*lt(t,{})".format(
                     _fmt_float(start), _fmt_float(end if end >= length else end - 0.5 / plan.fps)
@@ -1186,7 +1190,7 @@ def build_part_command(
                     w=cell.width,
                     h=cell.height,
                     fps=fps_text,
-                    dur=_fmt_float(selected.trim_end - selected.trim_start),
+                    dur=_fmt_float(length),
                     i=input_index,
                     ts=trim_start,
                     te=trim_end,
