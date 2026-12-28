@@ -59,7 +59,6 @@
 		50C6855E2F3526330073314B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 50C6855D2F3526330073314B /* Assets.xcassets */; };
 		50F4EAD1A7AC5FC49F71BF31 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6853D2F3526330073314B /* AppState.swift */; };
 		5471D882A47D8B38EC261269 /* SourceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFC3905691B5A214C7F12DC6 /* SourceStore.swift */; };
-		5E18ECCAC9BDFE1995BB9F3C /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F6752ADD69F7C76B881977D4 /* Foundation.framework */; };
 		7651D245D03D9627B0901116 /* NativeExportController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C6855C2F3526330073314B /* NativeExportController.swift */; };
 		8878B92A5590887F535BD892 /* IPadMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53FEA6CD4150968355138666 /* IPadMain.swift */; };
 		9D396087622135F7A72945A3 /* PlaybackController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C685462F3526330073314B /* PlaybackController.swift */; };
@@ -154,7 +153,6 @@
 		A7D7A1002F52000100000001 /* MacWorkspaceView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MacWorkspaceView.swift; sourceTree = "<group>"; };
 		BFC3905691B5A214C7F12DC6 /* SourceStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SourceStore.swift; sourceTree = "<group>"; };
 		E7761E775BC37CD7C35A556C /* MetalPlayerView_iPad.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MetalPlayerView_iPad.swift; sourceTree = "<group>"; };
-		F6752ADD69F7C76B881977D4 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		0767B4F75457501A4A284FD1 /* IOSWorkspaceSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSWorkspaceSizing.swift; sourceTree = "<group>"; };
 		C60A3E2B0663E2AFA50D9DBD /* MacWorkspaceSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspaceSizing.swift; sourceTree = "<group>"; };
 		EA3C950D221AA4705D3AE134 /* CaptionText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionText.swift; sourceTree = "<group>"; };
@@ -213,7 +211,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				ACBBF3DE7BB8D04E0772F114 /* MagratheanTelemetry in Frameworks */,
-				5E18ECCAC9BDFE1995BB9F3C /* Foundation.framework in Frameworks */,
 				7A1C00012F8A00000000A002 /* TescamTelemetry in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -221,14 +218,6 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		0E0B13DFC4DE7972437FCA54 /* Frameworks */ = {
-			isa = PBXGroup;
-			children = (
-				EBE5C67B2D234D602A1398B1 /* iOS */,
-			);
-			name = Frameworks;
-			sourceTree = "<group>";
-		};
 		508F327D2F35259D005B7A80 = {
 			isa = PBXGroup;
 			children = (
@@ -236,7 +225,6 @@
 				508F32982F35259E005B7A80 /* TescamTests */,
 				508F32A22F35259E005B7A80 /* TescamUITests */,
 				508F32872F35259D005B7A80 /* Products */,
-				0E0B13DFC4DE7972437FCA54 /* Frameworks */,
 			);
 			sourceTree = "<group>";
 		};
@@ -309,14 +297,6 @@
 				8CE32C56909B9153D7E4AD3E /* DomainContract.swift */,
 			);
 			path = Tescam;
-			sourceTree = "<group>";
-		};
-		EBE5C67B2D234D602A1398B1 /* iOS */ = {
-			isa = PBXGroup;
-			children = (
-				F6752ADD69F7C76B881977D4 /* Foundation.framework */,
-			);
-			name = iOS;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */

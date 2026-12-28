@@ -228,6 +228,14 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         self.assertTrue(plist.get("UISupportsDocumentBrowser"))
         self.assertTrue(plist.get("LSSupportsOpeningDocumentsInPlace"))
 
+    def test_project_never_names_one_sdk_version(self):
+        # Justification: a path inside one numbered SDK goes stale with the next
+        # Xcode. SDKROOT chooses the SDK and Swift links the system frameworks it
+        # imports; one that must be named belongs under SDKROOT, not DEVELOPER_DIR.
+        pattern = re.compile(r"sourceTree = DEVELOPER_DIR;|[A-Za-z][0-9.]*[0-9]\.sdk/")
+        hits = _grep_lines(pattern, [XCODE_PROJECT_FILE])
+        self.assertEqual(hits, [], f"the project must not point into one SDK version:\n{_format_hits(hits)}")
+
     def test_native_writer_uses_supported_encoder_specification_key(self):
         # Justification: AVAssetWriter rejects the raw
         # "AVVideoEncoderSpecification" key at runtime; use the SDK key where
