@@ -1623,6 +1623,8 @@ final class NativeExportController: ObservableObject {
         self.appendLog("Frame buffers: none came back for a second, so up to \(cap) may be in use now.\n")
       }
       composer.frameDuration = 1 / fps
+      let shouldCancel = { self.cancelRequested }
+      composer.shouldCancel = shouldCancel
       defer {
         let finalStats = composer.stats
         runOnMain { self.lastRenderStats = finalStats }
@@ -1635,7 +1637,6 @@ final class NativeExportController: ObservableObject {
       // done with the pending frame's textures before they are released.
       defer { pendingFrame?.drain() }
       var renderMetrics = ExportRenderMetrics()
-      let shouldCancel = { self.cancelRequested }
       // Ends the render before its last frame and keeps what there is.
       func stopEarly(after error: Error) throws {
         try self.stopRender(
@@ -1678,8 +1679,7 @@ final class NativeExportController: ObservableObject {
             let nextFrame = try composer.makePendingFrameBuffer(
               at: context.localSeconds,
               set: context.set,
-              presentationTime: CMTime(seconds: renderSeconds, preferredTimescale: 600),
-              shouldCancel: shouldCancel
+              presentationTime: CMTime(seconds: renderSeconds, preferredTimescale: 600)
             )
             renderMetrics.recordPrepare(prepareStarted.duration(to: .now))
             if let pendingFrame {
@@ -3742,6 +3742,8 @@ nonisolated struct ExportFaultInjection: Sendable {
   var initialPoolCap: Int?
   /// Called each time the render starts waiting on the pool (once per buffer).
   var onPoolWait: (@Sendable () -> Void)?
+  /// Called before the telemetry of a clip is read for the engraved panel.
+  var onTelemetryRead: (@Sendable (URL) -> Void)?
 }
 
 nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
@@ -3768,6 +3770,9 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   var onPoolGrowth: ((Int) -> Void)?
   /// How long one frame of the movie is shown.
   var frameDuration = 0.0
+  /// Asked during every wait and during the read of a clip's telemetry. Once it is
+  /// true, the frame ends with `NativeMovieWriter.Cancelled`.
+  var shouldCancel: () -> Bool = { false }
   /// Clips that failed and were looked up on disk, and the first one that is gone.
   private var checkedSources = Set<URL>()
   private var missingSource: URL?
@@ -3833,8 +3838,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   func makePendingFrameBuffer(
     at localSeconds: Double,
     set: ClipSet?,
-    presentationTime: CMTime,
-    shouldCancel: () -> Bool = { false }
+    presentationTime: CMTime
   ) throws -> PendingFrameBuffer {
     let width = Int(layout.canvasSize.width.rounded(.up))
     let height = Int(layout.canvasSize.height.rounded(.up))
@@ -3941,7 +3945,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
             self.releaseCPUDecodersAfterFallback()
             if set != nil, self.overlayOptions.telemetryHUD {
               try self.withCGContext(for: buffer, width: width, height: height) { context in
-                self.drawOverlay(in: context, set: set, localSeconds: localSeconds)
+                try self.drawOverlay(in: context, set: set, localSeconds: localSeconds)
               }
             }
           },
@@ -4060,7 +4064,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       let fitted = AVMakeRect(aspectRatio: CGSize(width: image.width, height: image.height), insideRect: request.rect)
       context.draw(image, in: fitted)
     }
-    drawOverlay(in: context, set: set, localSeconds: localSeconds)
+    try drawOverlay(in: context, set: set, localSeconds: localSeconds)
   }
 
   /// The per-camera frame requests for `set` at `localSeconds`. Cameras whose clip
@@ -4080,12 +4084,12 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     return requests
   }
 
-  private func drawOverlay(in context: CGContext, set: ClipSet?, localSeconds: Double) {
+  private func drawOverlay(in context: CGContext, set: ClipSet?, localSeconds: Double) throws {
     guard let set, overlayOptions.telemetryHUD else { return }
     // The same source choice as the preview and the evidence files.
     let choice = TelemetrySource.choose(for: set)
     _ = usage?.recordOverlaySource(for: set)
-    let timeline = choice.flatMap { telemetryTimeline(for: $0.url) }
+    let timeline = try choice.flatMap { try telemetryTimeline(for: $0.url) }
     let reading = TelemetryReading.resolve(timeline: timeline, source: choice, localSeconds: localSeconds)
     if let choice {
       let reason = telemetryFailures[choice.url] ?? (timeline?.stopped(before: localSeconds) == true ? .endedEarly : nil)
@@ -4105,7 +4109,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   /// Runs `body` with a CoreGraphics context bound to `buffer` (locked for the
   /// duration), for drawing the overlay on top of the GPU-composited frame.
   /// Throws when there is none: a frame without its overlay must not pass as complete.
-  private func withCGContext(for buffer: CVPixelBuffer, width: Int, height: Int, _ body: (CGContext) -> Void) throws {
+  private func withCGContext(for buffer: CVPixelBuffer, width: Int, height: Int, _ body: (CGContext) throws -> Void) throws {
     CVPixelBufferLockBaseAddress(buffer, [])
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
     guard let baseAddress = CVPixelBufferGetBaseAddress(buffer),
@@ -4117,24 +4121,29 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
           ) else {
       throw NSError(domain: "Tescam", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to create drawing context."])
     }
-    body(context)
+    try body(context)
   }
 
-  private func telemetryTimeline(for url: URL) -> TelemetryTimeline? {
+  /// Nil when the clip's telemetry cannot be read. A read that the user stopped throws:
+  /// it says nothing about the clip, so nothing of it is kept.
+  private func telemetryTimeline(for url: URL) throws -> TelemetryTimeline? {
     if let cached = telemetryCache[url] {
       return cached
     }
     if telemetryFailures[url] != nil {
       return nil
     }
+    faults.onTelemetryRead?(url)
     do {
-      let timeline = try TelemetryParser.parseTimeline(url: url)
+      let timeline = try TelemetryParser.parseTimeline(url: url, shouldStop: shouldCancel)
       // Export time only moves forward through clips, so earlier timelines are
       // dead weight; keep just the source being drawn.
       telemetryCache = [url: timeline]
       if stats.unknownTelemetryVersion == nil { stats.unknownTelemetryVersion = timeline.unknownVersion }
       stats.peakCachedTelemetrySources = max(stats.peakCachedTelemetrySources, telemetryCache.count)
       return timeline
+    } catch TelemetryParserError.stopped {
+      throw NativeMovieWriter.Cancelled()
     } catch {
       telemetryFailures[url] = TelemetryProblem.Reason(error)
       return nil

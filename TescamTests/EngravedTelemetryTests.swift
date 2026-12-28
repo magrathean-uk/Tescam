@@ -245,4 +245,61 @@ struct EngravedTelemetryTests {
   @Test func theMovieCarriesThePanelOfEachMomentOnTheCPU() async throws {
     try await assertPanel(forceCPU: true)
   }
+
+  // MARK: Stopping while the telemetry is read
+
+  /// Three clips of one second. The export is stopped just before the telemetry of clip
+  /// `number` is read, which on a slow drive can take long.
+  private func stoppedExport(in root: URL, beforeReading number: Int, forceCPU: Bool) async throws -> TestExport {
+    var sets: [ClipSet] = []
+    for index in 0..<3 {
+      let url = root.appendingPathComponent("front-\(index).mov")
+      try await makeVideo(at: url, duration: 1, size: size, fill: 90)
+      sets.append(ClipSet(
+        timestamp: "\(index)", date: start.addingTimeInterval(Double(index)), duration: 1, files: [.front: url],
+        cameraDurations: [.front: 1], naturalSizes: [.front: size]
+      ))
+    }
+    let export = try TestExport(
+      sets: sets, cameras: [.front], from: 0, to: 3, output: root.appendingPathComponent("out.mp4"),
+      overlay: ExportOverlayOptions(telemetryHUD: true)
+    )
+    let controller = export.controller
+    controller.exportFaults.forceCPUComposite = forceCPU
+    let clip = "front-\(number).mov"
+    controller.exportFaults.onTelemetryRead = { url in
+      guard url.lastPathComponent == clip else { return }
+      DispatchQueue.main.sync { controller.cancelExport() }
+    }
+    #expect(try await export.run().phase == .cancelled)
+    #expect(!FileManager.default.fileExists(atPath: export.request.outputURL.path))
+    #expect(!controller.log.contains("telemetry_incomplete"), "a stopped read says nothing about the clip")
+    return export
+  }
+
+  @Test(arguments: [true, false])
+  func stoppingInTheFirstReadLeavesNoVideoAndTheExportCanBeRepeated(forceCPU: Bool) async throws {
+    guard forceCPU || TestHardware.hasMetal else { return }
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let export = try await stoppedExport(in: root.url, beforeReading: 0, forceCPU: forceCPU)
+    // The frame whose telemetry was being read is not in a partial video.
+    #expect(export.controller.currentJob?.savedOutputURLs.isEmpty == true)
+    #expect(export.controller.currentJob?.savedDuration == nil)
+
+    export.controller.exportFaults.onTelemetryRead = nil
+    #expect(try await export.run().phase == .completed)
+  }
+
+  @Test(arguments: [true, false])
+  func stoppingInALaterReadKeepsTheFramesBeforeIt(forceCPU: Bool) async throws {
+    guard forceCPU || TestHardware.hasMetal else { return }
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let export = try await stoppedExport(in: root.url, beforeReading: 1, forceCPU: forceCPU)
+    let job = try #require(export.controller.currentJob)
+    let partial = try #require(job.savedOutputURLs.first)
+    let length = try await AVURLAsset(url: partial).load(.duration).seconds
+    #expect(abs(length - 1) < 0.06, "the first clip and nothing of the second: \(length)")
+  }
 }
