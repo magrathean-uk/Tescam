@@ -50,9 +50,9 @@ class PresentationDimensionsTests(unittest.TestCase):
             self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "480x270", rotation)
 
     def test_only_an_angle_that_ffmpeg_takes_for_a_quarter_turn_swaps_the_sides(self):
-        for rotation in (89.5, 90.5, -89.5, 270.5):
+        for rotation in (89.5, 90, 90.4, -89.5, -90, 269.6, 270, -270):
             self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "270x480", rotation)
-        for rotation in (45, 50, 80, 91.5, 130, -130, 225, 0.5, 179.5, float("nan"), float("inf")):
+        for rotation in (45, 50, 80, 89.4, 90.6, -90.6, 130, -130, 225, 0.5, 179.5, float("nan"), float("inf")):
             self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "480x270", rotation)
 
     @unittest.skipUnless(HAVE_TOOLS, "ffmpeg/ffprobe required")
@@ -63,7 +63,9 @@ class PresentationDimensionsTests(unittest.TestCase):
                 ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=0.3",
                  "-c:v", "libx264", "-pix_fmt", "yuv420p", str(plain)], check=True,
             )
-            for angle in ("0", "50", "90", "135", "270"):
+            for angle in (
+                "0", "50", "89.2", "89.6", "89.9", "-89.9", "90", "90.4", "90.8", "135", "180.4", "269.8", "270", "270.1",
+            ):
                 with self.subTest(angle):
                     turned = Path(temp) / f"turned-{angle}.mp4"
                     subprocess.run(

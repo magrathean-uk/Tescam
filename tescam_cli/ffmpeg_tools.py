@@ -255,7 +255,7 @@ def _probe_json(ffprobe: Path, media_path: Path, timeout_seconds: Optional[float
         media_path,
         "format=start_time,duration"
         ":stream=start_time,duration,codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,color_space"
-        ":stream_side_data=rotation",
+        ":stream_side_data=rotation,displaymatrix",
     )
 
     def query():
@@ -413,9 +413,9 @@ def presentation_dimensions(
 ) -> Dimensions:
     """Size of the picture as it is shown: square pixels, rotation applied once.
 
-    ``rotation`` is the display-matrix angle ffprobe reports (degrees; only whole
-    quarter turns matter, which ffmpeg takes within a degree. At any other angle it
-    turns the picture inside its own frame. Mirroring never changes the size). A sample aspect ratio
+    ``rotation`` is the display-matrix angle in degrees. Only quarter turns matter.
+    ffmpeg rounds the angle to a whole degree first; at any other angle it turns the
+    picture inside its own frame. Mirroring never changes the size. A sample aspect ratio
     wider than 1:1 widens the picture, a narrower one makes it taller, so the
     result is never smaller than the stored size. This is the size ffmpeg's own
     autorotate and the fit filter in ``composer`` produce, so layout planning and
@@ -428,7 +428,7 @@ def presentation_dimensions(
             shown_w = max(1, int(round(width * ratio)))
         else:
             shown_h = max(1, int(round(height / ratio)))
-    if rotation is not None and math.isfinite(rotation) and abs(rotation % 180.0 - 90.0) < 1.0:
+    if rotation is not None and math.isfinite(rotation) and math.floor(abs(rotation) + 0.5) % 180 == 90:
         shown_w, shown_h = shown_h, shown_w
     return Dimensions(width=shown_w, height=shown_h)
 
@@ -455,6 +455,23 @@ def probe_dimensions(
     return _dimensions_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
 
 
+def _matrix_angle(text: object) -> Optional[float]:
+    """The angle of a display matrix as ffprobe prints it, in degrees.
+
+    ffprobe's own ``rotation`` lacks the fraction, so 89.5 and 89.1 look the same there.
+    """
+    if not isinstance(text, str):
+        return None
+    rows = [re.findall(r"-?\d+", line.partition(":")[2]) for line in text.splitlines() if ":" in line]
+    if [len(row) for row in rows] != [3, 3, 3]:
+        return None
+    (a, b, _u), (c, d, _v) = ([int(value) for value in row] for row in rows[:2])
+    across, down = math.hypot(a, c), math.hypot(b, d)
+    if across == 0.0 or down == 0.0:
+        return None
+    return -math.degrees(math.atan2(b / down, a / across))
+
+
 def _dimensions_of(payload: Dict[str, Any]) -> Optional[Dimensions]:
     stream = _video_stream(payload)
     width = stream.get("width")
@@ -468,6 +485,10 @@ def _dimensions_of(payload: Dict[str, Any]) -> Optional[Dimensions]:
     if isinstance(side_data, list):
         for entry in side_data:
             value = entry.get("rotation") if isinstance(entry, dict) else None
+            angle = _matrix_angle(entry.get("displaymatrix")) if isinstance(entry, dict) else None
+            if angle is not None:
+                rotation = angle
+                break
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 rotation = float(value)
                 break

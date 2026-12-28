@@ -527,8 +527,9 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
     var entries: [String: ClipAssetProbe]
   }
 
-  /// 2: says whether the length of a clip can be believed.
-  static let version = 2
+  /// 2: says whether the length of a clip can be believed. 3: the size is that of the
+  /// whole turned picture, in whole pixels.
+  static let version = 3
 
   private let fileURL: URL?
   private let entryLimit: Int
