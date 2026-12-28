@@ -15,6 +15,7 @@ from tescam_cli.cli import main
 from tescam_cli.composer import _concurrent_probe, probe_dimensions_for_selection
 from tescam_cli.ffmpeg_tools import (
     FfmpegRuntimeError,
+    PictureHole,
     ToolResolutionError,
     probe_has_video_stream,
     resolve_tools,
@@ -120,6 +121,93 @@ class LostFootageTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("None of the selected clips can be read", err)
             self.assertEqual(runner.commands, [])
+
+
+class RepeatedRenderTests(unittest.TestCase):
+    """A part that showed a still picture for a while is rendered again, and that render counts."""
+
+    ERROR = "[error] Error while decoding: invalid data"
+
+    def render(self, answers, lost, broken=()):
+        """Renders three parts. ``answers`` holds what each FFmpeg call for a part logs or raises.
+
+        ``lost`` are clips that ffprobe finds incomplete, ``broken`` clips whose hole shows
+        only when their pictures are decoded; a lost clip has such a hole as well.
+        """
+        examined = []
+
+        class Probe(FakeMediaProbe):
+            def lost_pictures(self, _ffprobe, path):
+                return path.name in lost
+
+            def decoded_end(self, _ffprobe, path):
+                examined.append(path.name)
+                return 60.0
+
+            def decoded_holes(self, _ffprobe, path):
+                return (PictureHole(9.0, 9.25, 20.0),) if path.name in (*lost, *broken) else ()
+
+        class Runner(PartRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                if "concat" in args:
+                    return []
+                answer = answers[self.parts - 1] if self.parts <= len(answers) else []
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source, clips = make_source(root)
+            before = [clip.read_bytes() for clip in clips]
+            runner = Runner()
+            code, out, err = run_main([str(source), "-o", str(root / "out.mp4")], runner, Probe())
+            self.assertEqual([clip.read_bytes() for clip in clips], before)
+            self.assertEqual((root / "out.mp4").exists(), code == 0)
+        # No clip is decoded twice for one part, so the renders cannot go on for ever.
+        self.assertEqual(len(examined), len(set(examined)))
+        return code, out, err, runner
+
+    FRONT, BACK = "2026-01-01_00-00-00-front.mp4", "2026-01-01_00-00-00-back.mp4"
+    AGAIN = "part 1/3 (clip 2026-01-01_00-00-00), rendered again without the lost pictures"
+
+    def test_errors_of_the_second_render_are_reported(self):
+        code, out, err, runner = self.render([[], [self.ERROR]], lost=[self.FRONT])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(runner.parts, 4)
+        self.assertEqual(err.count(self.ERROR), 1)
+        self.assertIn(f"Warning: FFmpeg finished {self.AGAIN} but logged errors", err)
+
+    def test_a_clean_second_render_adds_no_warning(self):
+        code, _out, err, runner = self.render([[], []], lost=[self.FRONT])
+        self.assertEqual((code, runner.parts), (0, 4), err)
+        self.assertNotIn("logged errors", err)
+        # Errors of the first render are still reported, once.
+        code, _out, err, runner = self.render([[self.ERROR], []], lost=[self.FRONT])
+        self.assertEqual((code, runner.parts), (0, 4), err)
+        self.assertEqual(err.count("logged errors"), 1)
+        self.assertNotIn("rendered again", err)
+
+    def test_a_loss_that_only_the_second_render_shows_is_rendered_black_as_well(self):
+        code, out, err, runner = self.render(
+            [[], [self.ERROR], [self.ERROR]], lost=[self.FRONT], broken=[self.BACK]
+        )
+        self.assertEqual((code, runner.parts), (0, 5), err)
+        self.assertEqual(err.count(self.AGAIN), 2)
+        for camera in ("front", "back"):
+            self.assertEqual(out.count(f"  - {camera} camera has no pictures for a while"), 1, out)
+        first, second, third = ([str(item) for item in command] for command, _cwd in runner.commands[:3])
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(second, third)
+
+    def test_a_second_render_that_fails_stops_the_run(self):
+        code, out, err, runner = self.render(
+            [[], FfmpegRuntimeError("ffmpeg/ffprobe exited with code 1", exit_code=1)], lost=[self.FRONT]
+        )
+        self.assertEqual((code, runner.parts), (1, 2))
+        self.assertIn("exited with code 1", err)
+        self.assertNotIn("Done", out)
 
 
 class WorkDirectoryTests(unittest.TestCase):
