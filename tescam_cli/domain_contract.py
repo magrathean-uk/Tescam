@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import tempfile
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional, Union
 
 from .frame_rate import ResolvedFrameRate
 from .safe_output import _publish_without_replacing
@@ -38,16 +39,36 @@ def camera_values(cameras: Iterable[Camera]) -> list[str]:
     return [camera.value for camera in sorted(cameras, key=lambda item: (_CAMERA_SORT.get(item, 999), item.value))]
 
 
-def path_for_manifest(path: Path, root: Optional[Path] = None) -> str:
+class ManifestRoot:
+    """The source folder of one manifest, whose real location is looked up once.
+
+    Make a new one for each manifest: a folder can move between two of them.
+    A lookup that fails is not kept, so every file still gets its own fallback.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    @cached_property
+    def resolved(self) -> Path:
+        return self.path.resolve()
+
+    @staticmethod
+    def of(root: Union[Path, "ManifestRoot"]) -> "ManifestRoot":
+        return root if isinstance(root, ManifestRoot) else ManifestRoot(root)
+
+
+def path_for_manifest(path: Path, root: Union[Path, ManifestRoot, None] = None) -> str:
     resolved = path
     if root is not None:
+        root = ManifestRoot.of(root)
         try:
-            resolved = path.resolve().relative_to(root.resolve())
+            resolved = path.resolve().relative_to(root.resolved)
         except ValueError:
             resolved = path.resolve()
         except FileNotFoundError:
             try:
-                resolved = path.relative_to(root)
+                resolved = path.relative_to(root.path)
             except ValueError:
                 resolved = path
     return resolved.as_posix()
@@ -58,12 +79,13 @@ def datetime_for_manifest(value: datetime) -> str:
     return value.isoformat(timespec="milliseconds" if value.microsecond else "seconds")
 
 
-def scan_manifest(scan_result: ScanResult, source_dir: Path) -> Dict[str, Any]:
+def scan_manifest(scan_result: ScanResult, source_dir: Union[Path, ManifestRoot]) -> Dict[str, Any]:
+    root = ManifestRoot.of(source_dir)
     clip_sets: list[Dict[str, Any]] = []
     for clip_set in scan_result.clip_sets:
         ordered_cameras = sorted(clip_set.files, key=lambda item: (_CAMERA_SORT.get(item, 999), item.value))
         files = {
-            camera.value: path_for_manifest(clip_set.files[camera], source_dir)
+            camera.value: path_for_manifest(clip_set.files[camera], root)
             for camera in ordered_cameras
         }
         clip_sets.append(
@@ -92,7 +114,8 @@ def scan_manifest(scan_result: ScanResult, source_dir: Path) -> Dict[str, Any]:
     }
 
 
-def selected_sets_manifest(selected_sets: Iterable[SelectedSet], source_dir: Path) -> Dict[str, Any]:
+def selected_sets_manifest(selected_sets: Iterable[SelectedSet], source_dir: Union[Path, ManifestRoot]) -> Dict[str, Any]:
+    root = ManifestRoot.of(source_dir)
     items: list[Dict[str, Any]] = []
     total_rendered_duration = 0.0
     for selected in selected_sets:
@@ -109,7 +132,7 @@ def selected_sets_manifest(selected_sets: Iterable[SelectedSet], source_dir: Pat
                 "rendered_duration": round(selected.rendered_duration, 6),
                 "cameras": [camera.value for camera in ordered_cameras],
                 "files": {
-                    camera.value: path_for_manifest(clip_set.files[camera], source_dir)
+                    camera.value: path_for_manifest(clip_set.files[camera], root)
                     for camera in ordered_cameras
                 },
                 **({"duration_assumed": True} if selected.duration_assumed else {}),
@@ -168,7 +191,10 @@ def dry_run_manifest(
     fps: float,
     encoder_label: str,
     frame_rate: Optional[ResolvedFrameRate] = None,
+    root: Optional[ManifestRoot] = None,
 ) -> Dict[str, Any]:
+    """``root``: ``source_dir`` as a root the caller goes on to use for the same manifest."""
+    root = root or ManifestRoot(source_dir)
     selected_sets_list = list(selected_sets)
     manifest = {
         "schema_version": SCHEMA_VERSION,
@@ -192,8 +218,8 @@ def dry_run_manifest(
             "speed_units": ["km/h", "mph"],
             "hud_modes": ["minimal", "detailed"],
         },
-        "scan": scan_manifest(scan_result, source_dir),
-        "selection": selected_sets_manifest(selected_sets_list, source_dir),
+        "scan": scan_manifest(scan_result, root),
+        "selection": selected_sets_manifest(selected_sets_list, root),
         "layout": layout_manifest(layout),
         "dimensions": dimensions_manifest(dimensions),
     }
