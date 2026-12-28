@@ -16,6 +16,7 @@ from tests.test_export_endpoints import tile_brightness
 from tescam_cli.cli import RunPlanBuilder, dataset_range, prompt_run_options
 from tescam_cli.composer import (
     RenderCoverageGaps,
+    RenderPartsReused,
     RenderProgress,
     RenderProgressEnded,
     RenderUnreadableClips,
@@ -60,11 +61,11 @@ class RealMovieTests(unittest.TestCase):
         self.data = write_clip(self.good)
         self.starts = packet_starts(self.good)
 
-    def render(self, clips, runner=None, **options):
+    def render(self, clips, runner=None, workdir=None, **options):
         collector, stderr = _EventCollector(), StringIO()
         plan = _front_and_back_plan(
             self.root, clips, 4.0, ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
-            render_reporter=collector, ffmpeg_runner=runner,
+            render_reporter=collector, ffmpeg_runner=runner, workdir=workdir or self.root / "work",
         )
         try:
             with redirect_stderr(stderr):
@@ -94,6 +95,25 @@ class RealMovieTests(unittest.TestCase):
             self.render([(self.good, self.good)] * 3, LosesAPart(), output_conflict=OutputConflictPolicy.OVERWRITE)
         self.assertEqual(previous.read_bytes(), b"the previous movie")
         self.assertEqual(list(self.root.glob(".*")), [])
+
+    def test_parts_in_a_folder_with_special_characters_are_joined_and_reused(self):
+        class NoJoin(FfmpegRunner):
+            def run(self, args, cwd=None):
+                if "concat" in args:
+                    raise RuntimeError("the join failed")
+                return super().run(args, cwd)
+
+        clips = [(self.good, self.good), (self.good, self.good)]
+        # A name cannot hold a backslash on Windows.
+        name = "it's my work" if os.name == "nt" else "it's my\\work \\'folder"
+        workdir = self.root / name
+        self.assertEqual(self.render(clips, workdir=workdir), 200)
+
+        with self.assertRaisesRegex(RuntimeError, "the join failed"):
+            self.render(clips, NoJoin(), workdir=workdir, output_conflict=OutputConflictPolicy.OVERWRITE)
+        frames = self.render(clips, workdir=workdir, output_conflict=OutputConflictPolicy.OVERWRITE)
+        self.assertEqual(frames, 200)
+        self.assertTrue(any(isinstance(event, RenderPartsReused) for event in self.events))
 
     def test_a_clip_cut_between_two_pictures_is_reported(self):
         back = self.root / "back.mp4"

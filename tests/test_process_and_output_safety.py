@@ -6,7 +6,7 @@ import os
 import signal
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import Barrier
 from unittest.mock import patch
 from tempfile import TemporaryDirectory as _TemporaryDirectory
@@ -14,6 +14,7 @@ import sys
 import unittest
 
 from tests.test_cli import FakeMediaProbe, FakeRunner
+from tescam_cli import ffmpeg_tools
 from tescam_cli.cli import RunOptions, RunPlanBuilder, prompt_run_options
 from tescam_cli.cli import main
 from tescam_cli.concat_safety import UnsafeConcatPath, ffconcat_path, validate_ffconcat_path
@@ -465,6 +466,24 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
             bad = Path(temp_dir) / "bad\nname.mp4"
             with self.assertRaises(UnsafeConcatPath):
                 validate_ffconcat_path(bad)
+
+    @unittest.skipIf(os.name == "nt", "a name cannot hold a backslash on Windows")
+    def test_ffconcat_path_keeps_a_backslash_in_a_name(self):
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "it's one\\two" / "part.mp4"
+            for convert in (ffconcat_path, ffmpeg_tools.ffconcat_path):
+                self.assertEqual(convert(path), f"{temp_dir}/it'\\''s one\\two/part.mp4")
+
+    def test_ffconcat_path_writes_windows_separators_as_slashes(self):
+        class WindowsPath(PureWindowsPath):
+            def resolve(self):
+                return self
+
+        for convert in (ffconcat_path, ffmpeg_tools.ffconcat_path):
+            self.assertEqual(
+                convert(WindowsPath(r"C:\Users\O'Brien\my clips\part.mp4")), r"C:/Users/O'\''Brien/my clips/part.mp4"
+            )
+            self.assertEqual(convert(WindowsPath(r"\\server\share\part.mp4")), "//server/share/part.mp4")
 
 
 if __name__ == "__main__":
