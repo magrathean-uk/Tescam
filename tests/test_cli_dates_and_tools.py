@@ -83,6 +83,44 @@ class TypedDateTests(unittest.TestCase):
         selected = json.loads(out)["selection"]["clip_sets"]
         self.assertEqual([item["timestamp"] for item in selected], ["2026-04-03_12-00-00"])
 
+    def test_an_empty_time_is_refused_and_does_not_widen_the_range(self):
+        start, end = "2026-01-01 12:00:10", "2026-01-01 12:00:40"
+        for times in (
+            ["--start", "", "--end", end],
+            ["--start", start, "--end", ""],
+            ["--start", " \t", "--end", end],
+            ["--start", start, "--end", " \t"],
+            ["--start", start, "--start", ""],  # the last one counts
+            ["--end="],
+        ):
+            for extra in ([], ["--dry-run"], ["--dry-run-json"], ["--interactive"]):
+                # A question, a render or a new folder would mean that the run went on.
+                with self.subTest(times=times, extra=extra), TemporaryDirectory() as root, \
+                     patch("builtins.input", side_effect=AssertionError("asked a question")), \
+                     patch("tescam_cli.cli.compose", side_effect=AssertionError("rendered")):
+                    source = Path(root) / "clips"
+                    source.mkdir()
+                    for stamp in ("2026-01-01_12-00-00", "2026-01-01_12-01-00"):
+                        make_clip(source, stamp, "front")
+                    code, out, err = run_cli([
+                        str(source), "-o", f"{root}/export.mp4", "--workdir", f"{root}/work", *times, *extra,
+                    ])
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn("ERROR: Could not parse datetime", err)
+                    self.assertEqual([path.name for path in Path(root).iterdir()], ["clips"])
+
+    def test_times_left_out_and_empty_answers_take_the_whole_recording(self):
+        for extra in ([], ["--interactive"]):
+            with self.subTest(extra), TemporaryDirectory() as root, patch("builtins.input", side_effect=[""] * 9):
+                source, manifest = Path(root) / "clips", Path(root) / "plan.json"
+                source.mkdir()
+                for stamp in ("2026-01-01_12-00-00", "2026-01-01_12-01-00"):
+                    make_clip(source, stamp, "front")
+                code, _, err = run_cli([str(source), "--dry-run-json", str(manifest), *extra])
+                self.assertEqual(code, 0, err)
+                planned = json.loads(manifest.read_text(encoding="utf-8"))["range"]
+                self.assertEqual(planned, {"start": "2026-01-01T12:00:00", "end": "2026-01-01T12:02:00"})
+
 
 @unittest.skipIf(os.name == "nt", "the stand-in tools are shell scripts")
 class ToolTests(unittest.TestCase):

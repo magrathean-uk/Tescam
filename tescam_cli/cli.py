@@ -306,8 +306,8 @@ class RunPlanBuilder:
             event = options.event
             windows = clock.windows_around(event.trigger, event.before, event.after)
             return clock.wall(windows[0][0]), clock.wall(windows[-1][1]), windows
-        start = resolve_time_arg(options.start_arg) if options.start_arg else None
-        end = resolve_time_arg(options.end_arg) if options.end_arg else None
+        start = resolve_time_arg(options.start_arg) if options.start_arg is not None else None
+        end = resolve_time_arg(options.end_arg) if options.end_arg is not None else None
         first = clip_sets[0].instant
         # The end of the recordings needs every clip's length, so ask only when no end was given.
         last = datetime.max if end else recorded_stretch(clip_sets, options.ffprobe, self.media_probe)[1]
@@ -1125,8 +1125,8 @@ def prompt_run_options(
     """Ask for the run options. Those ``given`` on the command line are the defaults."""
     if given is None:
         given = build_parser().parse_args([])
-    given_start = resolve_time_arg(given.start) if given.start else None
-    given_end = resolve_time_arg(given.end) if given.end else None
+    given_start = resolve_time_arg(given.start) if given.start is not None else None
+    given_end = resolve_time_arg(given.end) if given.end is not None else None
 
     source_hint = f" [{printable(given.source)}]" if given.source else ""
     while True:
