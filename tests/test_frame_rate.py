@@ -224,6 +224,25 @@ class RealTimestampTests(unittest.TestCase):
                     for index, part in enumerate(wanted):
                         self.assertAlmostEqual(cell[index], grey(part, camera), delta=5, msg=f"{camera} frame {index}")
 
+    def test_a_part_shorter_than_a_frame_inside_a_hole_is_black(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            clip = root / "f.mp4"
+            # No pictures from 0.5 s to 1.52 s; the part ends just before they go on.
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                 "-i", "color=c=white:size=64x48:rate=25:duration=2", "-vf", "select='lt(t,0.5)+gte(t,1.519)'",
+                 "-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", str(clip)],
+                check=True,
+            )
+            self.render(root, [{Camera.FRONT: clip}], [0.004], [1.5])
+            pictures = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(root / "out.mp4"),
+                 "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "pipe:1"], check=True, capture_output=True,
+            ).stdout
+            self.assertEqual(len(pictures), 1)
+            self.assertLess(pictures[0], 5)
+
     def test_mixed_rates_use_the_highest_and_keep_duration(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

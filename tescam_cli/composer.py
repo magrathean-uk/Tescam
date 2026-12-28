@@ -1168,9 +1168,10 @@ def build_part_command(
             # ``fps`` repeats the last picture until the next one comes. Where that is
             # a hole, the black source shows through. The first picture after it can
             # land half a frame early.
+            part_end = selected.trim_end - selected.trim_start
             holes = "+".join(
                 "gte(t,{})*lt(t,{})".format(
-                    _fmt_float(start), _fmt_float(end if end >= length else end - 0.5 / plan.fps)
+                    _fmt_float(start), _fmt_float(end if end >= part_end else end - 0.5 / plan.fps)
                 )
                 for start, end, _ in hole_intervals(selected, (clip_holes or {}).get(clip_path, ()))
             )
