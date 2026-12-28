@@ -129,9 +129,9 @@ def run_limited_process(
     """
     argv = tuple(str(item) for item in args)
     group: Optional[ProcessGroup] = getattr(_member_of, "group", None)
-    if group is not None:
-        group.check()
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        if group is not None:
+            group.check()
         process = subprocess.Popen(
             argv,
             cwd=str(cwd) if cwd else None,

@@ -5,6 +5,7 @@ import errno
 import os
 import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from threading import Barrier, Event, Thread
@@ -101,6 +102,20 @@ class CancelledProbeTests(unittest.TestCase):
         cancelled.set()
         self.assert_ended(started, children=0)
 
+    def test_an_interrupt_while_the_output_files_are_made_starts_nothing(self):
+        begun, cancelled = Event(), Event()
+        make = tempfile.TemporaryFile
+
+        def slow_file(*args, **kwargs):
+            begun.set()
+            cancelled.wait(20)
+            return make(*args, **kwargs)
+
+        with patch("tescam_cli.process_tools.tempfile.TemporaryFile", slow_file):
+            started = self.interrupt_after(begun, self.sleep)
+            cancelled.set()
+            self.assert_ended(started, children=0)
+
     def test_a_program_that_starts_during_the_interrupt_is_ended(self):
         begun, cancelled = Event(), Event()
         noted = self.popen
@@ -118,7 +133,7 @@ class CancelledProbeTests(unittest.TestCase):
 
     def test_a_running_program_is_ended_and_the_next_run_is_not_affected(self):
         self.assert_ended(self.interrupt_after(self.waiting, self.sleep), children=1)
-        script = [sys.executable, "-c", "print('fine')"]
+        script = [sys.executable, "-c", "print('fine', end='')"]
         jobs = [(number, lambda: run_limited_process(script, timeout_seconds=20).stdout.strip()) for number in range(3)]
         self.assertEqual(_concurrent_probe(jobs, max_workers=2), {0: "fine", 1: "fine", 2: "fine"})
 
@@ -146,7 +161,7 @@ class CancelledProbeTests(unittest.TestCase):
     def test_a_program_of_other_work_goes_on(self):
         results = []
         other = Thread(target=lambda: results.append(
-            run_limited_process([sys.executable, "-c", "import time; time.sleep(1.5); print('done')"], timeout_seconds=30)
+            run_limited_process([sys.executable, "-c", "import time; time.sleep(1.5); print('done', end='')"], timeout_seconds=30)
         ))
         other.start()
         self.assertTrue(self.waiting.wait(20))
