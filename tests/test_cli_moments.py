@@ -1,5 +1,5 @@
 """Every picture at its own moment: clock changes, late starts, early ends and the copy that is used."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 import json
@@ -43,6 +43,58 @@ def zone(name: str) -> ZoneInfo:
         raise unittest.SkipTest("no time zone data")
 
 
+@contextmanager
+def process_time_zone(name: str):
+    """The process tells the time in ``name``. Afterwards it follows its own rules again."""
+    if not hasattr(time, "tzset"):
+        raise unittest.SkipTest("the time zone of the process cannot be set")
+    try:
+        with patch.dict(os.environ, {"TZ": name}):
+            time.tzset()
+            yield
+    finally:
+        # Only now is the environment as it was, and tzset reads the zone from it.
+        time.tzset()
+
+
+class ProcessTimeZoneTests(unittest.TestCase):
+    # Written out as rules, so that no time zone data is needed.
+    HOME, AWAY = "HOM5HOS,M3.2.0,M11.1.0", "AWY-9:30"
+
+    @staticmethod
+    def rules():
+        """What the process has for its zone, and what it makes of a winter and a summer moment."""
+        local = [time.localtime(moment) for moment in (1_767_225_600, 1_782_864_000)]
+        return (
+            os.environ.get("TZ"), time.tzname, time.timezone, time.altzone,
+            [(tuple(moment), moment.tm_zone, moment.tm_gmtoff) for moment in local],
+        )
+
+    def test_the_process_gets_its_own_rules_back(self):
+        if not hasattr(time, "tzset"):
+            self.skipTest("the time zone of the process cannot be set")
+        self.addCleanup(time.tzset)
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for home in (self.HOME, None):
+            os.environ.pop("TZ", None)
+            if home is not None:
+                os.environ["TZ"] = home
+            time.tzset()
+            before = self.rules()
+            for fails in (False, True):
+                with self.subTest(home=home, fails=fails):
+                    try:
+                        with process_time_zone(self.AWAY):
+                            self.assertEqual((time.tzname[0], time.timezone), ("AWY", -34_200))
+                            if fails:
+                                raise InterruptedError
+                    except InterruptedError:
+                        pass
+                    self.assertEqual(self.rules(), before)
+
+
 class ClockChangeRangeTests(unittest.TestCase):
     def test_a_range_covers_exactly_what_the_clock_showed(self):
         for name, days in {
@@ -66,67 +118,46 @@ class ClockChangeRangeTests(unittest.TestCase):
                         self.assertEqual(wrong, [], (name, start, end, windows))
 
     def test_the_zone_of_the_computer_reads_like_a_named_one(self):
-        if not hasattr(time, "tzset"):
-            self.skipTest("the time zone of the process cannot be set")
         london = ClipClock(zone=zone("Europe/London"))
         times = [datetime(2026, month, day, hour, 30) for month, day in ((3, 29), (10, 25)) for hour in range(4)]
-        with patch.dict(os.environ, {"TZ": "Europe/London"}):
-            time.tzset()
-            try:
-                local = [ClipClock().readings(wall) for wall in times]
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
+        with process_time_zone("Europe/London"):
+            local = [ClipClock().readings(wall) for wall in times]
         self.assertEqual(local, [london.readings(wall) for wall in times])
 
     def plan(self, first, minutes, *options, trigger=None):
         """The plan for a clip per minute from the instant ``first``, recorded in London."""
-        if not hasattr(time, "tzset"):
-            self.skipTest("the time zone of the process cannot be set")
         london = zone("Europe/London")
-        with patch.dict(os.environ, {"TZ": "Europe/London"}), TemporaryDirectory() as temp_dir:
-            time.tzset()
-            try:
-                root = Path(temp_dir)
-                for minute in range(minutes):
-                    start = first.replace(tzinfo=timezone.utc) + timedelta(minutes=minute)
-                    folder = root / f"{start:%H}"
-                    folder.mkdir(exist_ok=True)
-                    stamp = f"{start.astimezone(london):%Y-%m-%d_%H-%M-%S}"
-                    make_clip(folder, stamp, "front")
-                    written = start.timestamp() + 60
-                    os.utime(folder / f"{stamp}-front.mp4", (written, written))
-                if trigger is not None:
-                    write_event(root / "SentryClips" / "e", timestamp=trigger)
-                    options = ("--event", "1", *options)
-                code, out, err = run_cli([temp_dir, "--dry-run", *options])
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
+        with process_time_zone("Europe/London"), TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for minute in range(minutes):
+                start = first.replace(tzinfo=timezone.utc) + timedelta(minutes=minute)
+                folder = root / f"{start:%H}"
+                folder.mkdir(exist_ok=True)
+                stamp = f"{start.astimezone(london):%Y-%m-%d_%H-%M-%S}"
+                make_clip(folder, stamp, "front")
+                written = start.timestamp() + 60
+                os.utime(folder / f"{stamp}-front.mp4", (written, written))
+            if trigger is not None:
+                write_event(root / "SentryClips" / "e", timestamp=trigger)
+                options = ("--event", "1", *options)
+            code, out, err = run_cli([temp_dir, "--dry-run", *options])
         return code, out, err
 
     def test_an_event_in_a_repeated_hour_opens_the_footage_that_was_recorded(self):
         """The shared case on which the app chooses the first of the two instants."""
-        if not hasattr(time, "tzset"):
-            self.skipTest("the time zone of the process cannot be set")
         zone("Europe/London")
         path = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases" / "event_repeated_hour.json"
         case = json.loads(path.read_text(encoding="utf-8"))
-        with patch.dict(os.environ, {"TZ": "Europe/London"}), TemporaryDirectory() as temp_dir:
-            time.tzset()
-            try:
-                root = Path(temp_dir)
-                for entry in case["files"]:
-                    clip = root / entry["path"]
-                    clip.parent.mkdir(parents=True, exist_ok=True)
-                    clip.write_bytes(b"x")
-                    os.utime(clip, (entry["mtime"], entry["mtime"]))
-                for entry in case["event_files"]:
-                    (root / entry["path"]).write_text(json.dumps(entry["content"]), encoding="utf-8")
-                code, out, err = run_cli([temp_dir, "--event", "1", "--dry-run-json"])
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
+        with process_time_zone("Europe/London"), TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for entry in case["files"]:
+                clip = root / entry["path"]
+                clip.parent.mkdir(parents=True, exist_ok=True)
+                clip.write_bytes(b"x")
+                os.utime(clip, (entry["mtime"], entry["mtime"]))
+            for entry in case["event_files"]:
+                (root / entry["path"]).write_text(json.dumps(entry["content"]), encoding="utf-8")
+            code, out, err = run_cli([temp_dir, "--event", "1", "--dry-run-json"])
         self.assertEqual(code, 0, err)
         selected = json.loads(out)["selection"]["clip_sets"]
         self.assertEqual([item["files"]["front"] for item in selected], ["SentryClips/a/2026-10-25_01-30-00-front.mp4"])

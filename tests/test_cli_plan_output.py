@@ -1,4 +1,5 @@
 """Human-readable plan and run-outcome output (#38)."""
+from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from io import StringIO
@@ -145,8 +146,11 @@ class UnreadableAndShortClipTests(unittest.TestCase):
             for camera in ["front", "back", "left_repeater"]:
                 make_clip(Path(root), "2026-01-01_00-00-00", camera)
             code, out, err = run_cli([root, "--dry-run", "--profile", "legacy4"], probe=self.Probe())
-            _, manifest, _ = run_cli([root, "--dry-run-json", "--profile", "legacy4"], probe=self.Probe())
+            json_code, manifest, json_err = run_cli(
+                [root, "--dry-run-json", "--profile", "legacy4"], probe=self.Probe()
+            )
         self.assertEqual(code, 0, err)
+        self.assertEqual(json_code, 0, json_err)
         self.assertIn("Cameras: included front, left_repeater\n", out)
         self.assertIn("missing right_repeater (their cells render black)", out)
         self.assertIn("unreadable back (1 clip(s)) (their cells render black)", out)
@@ -155,14 +159,12 @@ class UnreadableAndShortClipTests(unittest.TestCase):
         self.assertIn("black from 0:20.3 to 1:00.0.", out)
         coverage = json.loads(manifest)["coverage"]
         self.assertEqual(coverage["unreadable_clips"], ["2026-01-01_00-00-00-back.mp4"])
-        self.assertEqual(
-            {(item["camera"], item["reason"], item["start"], item["end"]) for item in coverage["black_intervals"]},
-            {
-                ("back", "unreadable", 0.0, 60.0),
-                ("right_repeater", "absent", 0.0, 60.0),
-                ("left_repeater", "ended", 20.25, 60.0),
-            },
-        )
+        clip = "2026-01-01_00-00-00"
+        self.assertEqual(coverage["black_intervals"], [
+            {"camera": "back", "reason": "unreadable", "start": 0.0, "end": 60.0, "clip": clip},
+            {"camera": "right_repeater", "reason": "absent", "start": 0.0, "end": 60.0, "clip": clip},
+            {"camera": "left_repeater", "reason": "ended", "start": 20.25, "end": 60.0, "clip": clip},
+        ])
 
 
 class EventReasonTests(unittest.TestCase):
@@ -214,6 +216,63 @@ class EventReasonTests(unittest.TestCase):
         self.assertNotIn("--full-reasons", out.getvalue())
 
 
+class CountedArguments(Sequence):
+    """Command arguments that count how often they are read from start to end."""
+
+    def __init__(self, *values):
+        self.values = values
+        self.reads = 0
+
+    def __getitem__(self, index):
+        return self.values[index]
+
+    def __len__(self):
+        return len(self.values)
+
+    def __iter__(self):
+        self.reads += 1
+        return iter(self.values)
+
+
+class FakeRunnerTests(unittest.TestCase):
+    """The runner that stands in for FFmpeg in these tests."""
+
+    def test_each_command_is_read_once(self):
+        with TemporaryDirectory() as root:
+            movie = Path(root) / "movie.mp4"
+            part = CountedArguments("ffmpeg", "-i", "front.mp4", "part.mp4")
+            concat = CountedArguments("ffmpeg", "-f", "concat", str(movie))
+            seen = []
+
+            def note(kind):
+                return lambda command: seen.append((kind, command, len(runner.commands), movie.exists()))
+
+            runner = RunOutcomeTests.runner(on_concat=note("concat"), on_part=note("part"))()
+            runner.run(part, cwd=Path(root))
+            runner.run(concat)
+
+            self.assertEqual((part.reads, concat.reads), (1, 1))
+            self.assertEqual(runner.commands, [(list(part.values), Path(root)), (list(concat.values), None)])
+            # The callback comes before the command is noted and before the movie is there.
+            self.assertEqual(seen, [("part", list(part.values), 0, False), ("concat", list(concat.values), 1, False)])
+            self.assertEqual(movie.read_bytes(), b"fake")
+            self.assertEqual([path.name for path in Path(root).iterdir()], ["movie.mp4"])
+
+    def test_a_failing_callback_stops_the_command(self):
+        def boom(_command):
+            raise RuntimeError("ffmpeg exploded")
+
+        with TemporaryDirectory() as root:
+            for kind, arguments in (("on_part", ("part.mp4",)), ("on_concat", ("-f", "concat", f"{root}/movie.mp4"))):
+                with self.subTest(kind):
+                    runner = RunOutcomeTests.runner(**{kind: boom})()
+                    command = CountedArguments("ffmpeg", *arguments)
+                    with self.assertRaisesRegex(RuntimeError, "ffmpeg exploded"):
+                        runner.run(command)
+                    self.assertEqual((command.reads, runner.commands), (1, []))
+                    self.assertEqual(list(Path(root).iterdir()), [])
+
+
 class RunOutcomeTests(unittest.TestCase):
     def setup_source(self, root: Path) -> Path:
         source = root / "clips"
@@ -225,14 +284,10 @@ class RunOutcomeTests(unittest.TestCase):
     @staticmethod
     def runner(on_concat=None, on_part=None):
         class Runner(FakeRunner):
-            def run(self, args, cwd=None):
-                command = list(args)
-                is_concat = "-f" in command and "concat" in command
-                if is_concat and on_concat is not None:
-                    on_concat(command)
-                if not is_concat and on_part is not None:
-                    on_part(command)
-                super().run(args, cwd)
+            def before_run(self, command, is_concat):
+                callback = on_concat if is_concat else on_part
+                if callback is not None:
+                    callback(command)
 
         return lambda *a, **k: Runner()
 

@@ -231,12 +231,23 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
     def test_native_writer_uses_supported_encoder_specification_key(self):
         # Justification: AVAssetWriter rejects the raw
         # "AVVideoEncoderSpecification" key at runtime; use the SDK key where
-        # the SDK exposes it and never ship the crashing raw key.
+        # the SDK exposes it and never ship the crashing raw key. What the key
+        # asks for is tested on the settings, in ExportCodecTests.swift.
+        hits = _grep_lines(re.compile(r'"AVVideoEncoderSpecification"'), _shipping_swift_files())
+        self.assertEqual(hits, [], f"use AVVideoEncoderSpecificationKey:\n{_format_hits(hits)}")
         source = (SWIFT_SHIPPING_ROOT / "NativeExportController.swift").read_text(encoding="utf-8")
-        self.assertIn("private static func hardwareEncoderSpecification()", source)
         self.assertIn("settings[AVVideoEncoderSpecificationKey]", source)
-        self.assertNotIn('"AVVideoEncoderSpecification"', source)
-        self.assertIn("#if !targetEnvironment(simulator)", source)
+
+    def test_encoder_settings_know_the_platform_they_are_built_for(self):
+        # Justification: the native tests run on a Mac only, so they cannot see
+        # what an iPhone, an iPad or the simulator takes itself for. Taken for a
+        # Mac, they would be asked for an encoder in a way they do not know.
+        source = (SWIFT_SHIPPING_ROOT / "NativeExportController.swift").read_text(encoding="utf-8")
+        self.assertRegex(
+            source,
+            r"static var current: Platform \{\s*#if os\(macOS\)\s*return \.mac\s*"
+            r"#elseif targetEnvironment\(simulator\)\s*return \.simulator\s*#else\s*return \.mobile\s*#endif",
+        )
 
     def test_buttons_use_system_styles(self):
         # Justification: system button styles own their shape, sizing, press

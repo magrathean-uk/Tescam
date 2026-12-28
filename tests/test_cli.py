@@ -76,10 +76,15 @@ class FakeRunner:
         self.commands = []
 
     def run(self, args, cwd=None):
-        self.commands.append((list(args), cwd))
         command = list(args)
-        if "-f" in command and "concat" in command:
+        is_concat = "-f" in command and "concat" in command
+        self.before_run(command, is_concat)
+        self.commands.append((command, cwd))
+        if is_concat:
             Path(command[-1]).write_bytes(b"fake")
+
+    def before_run(self, command, is_concat):
+        """For subclasses. An exception from here leaves the command out of ``commands``."""
 
 
 class FakeReporter:
@@ -246,23 +251,21 @@ class CliPathTests(unittest.TestCase):
             source.mkdir()
             for camera in ["front", "rear", "left_repeater", "right_repeater"]:
                 (source / f"2026-01-01_00-00-00-{camera}.mp4").write_bytes(b"x")
+            clips = sorted(source.iterdir())
             workdir = root / "work"
 
-            with patch("tescam_cli.cli.resolve_tools", return_value=(Path("/fake/ffmpeg"), Path("/fake/ffprobe"))):
-                with patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()):
-                    result = main(
-                        [
-                            str(source),
-                            "--dry-run",
-                            "--workdir",
-                            str(workdir),
-                            "--profile",
-                            "legacy4",
-                        ]
-                    )
+            for option in ("--dry-run", "--dry-run-json"):
+                with self.subTest(option=option):
+                    with patch("tescam_cli.cli.resolve_tools", return_value=(Path("/fake/ffmpeg"), Path("/fake/ffprobe"))):
+                        with patch("tescam_cli.cli.MediaProbe", return_value=FakeMediaProbe()):
+                            with redirect_stdout(StringIO()):
+                                result = main([str(source), option, "--workdir", str(workdir), "--profile", "legacy4"])
 
-        self.assertEqual(result, 0)
-        self.assertFalse(workdir.exists())
+                    self.assertEqual(result, 0)
+                    # Checked before the temporary folder is removed with everything in it.
+                    self.assertFalse(workdir.exists())
+                    self.assertEqual(list(root.iterdir()), [source])
+                    self.assertEqual(sorted(source.iterdir()), clips)
 
     def test_manifest_refuses_existing_files_and_preserves_bytes(self):
         with TemporaryDirectory() as temp_dir:

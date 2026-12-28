@@ -28,7 +28,7 @@ from tescam_cli.domain_contract import (
     manifest_json,
 )
 from tescam_cli.ffmpeg_tools import MediaProbe, render_log_args, run_command
-from tescam_cli.layouts import build_camera_layout_plan, build_layout, fill_missing_dimensions
+from tescam_cli.layouts import build_camera_layout_plan, fill_missing_dimensions
 from tescam_cli.models import (
     Camera,
     CellSpec,
@@ -165,8 +165,8 @@ class DomainFixtureParityTests(unittest.TestCase):
             "tescam_lossless_2026-01-01_00-00-00_to_2026-01-01_00-05-30.mp4",
         )
         self.assertEqual(
-            default_output_filename("fast", start, end),
-            "tescam_fast_2026-01-01_00-00-00_to_2026-01-01_00-05-30.mp4",
+            default_output_filename("share", start, end),
+            "tescam_share_2026-01-01_00-00-00_to_2026-01-01_00-05-30.mp4",
         )
 
     def test_unique_output_path_appends_dash_counter(self):
@@ -194,19 +194,17 @@ class DomainFixtureParityTests(unittest.TestCase):
                     trim_end=30.0,
                 )
             ]
-            dimensions = fill_missing_dimensions(
-                LayoutKind.FOUR_UP,
-                {
-                    Camera.FRONT: Dimensions(width=1280, height=960),
-                    Camera.BACK: Dimensions(width=1280, height=960),
-                },
-            )
-            layout = build_layout(LayoutKind.FOUR_UP, dimensions)
+            probed = {
+                Camera.FRONT: Dimensions(width=1280, height=960),
+                Camera.BACK: Dimensions(width=1280, height=960),
+            }
+            dimensions = fill_missing_dimensions(LayoutKind.FOUR_UP, probed)
+            layout = build_camera_layout_plan("legacy4", result.cameras, probed)
             manifest = dry_run_manifest(
                 source_dir=source,
                 output_file=source / "output.mp4",
-                start_time=result.clip_sets[0].start_time,
-                end_time=result.clip_sets[0].start_time,
+                start_time=datetime(2026, 1, 1, 0, 0, 5),
+                end_time=datetime(2026, 1, 1, 0, 0, 30),
                 profile="legacy4",
                 mode="lossless",
                 duplicate_policy=DuplicatePolicy.MERGE_BY_TIME,
@@ -222,6 +220,9 @@ class DomainFixtureParityTests(unittest.TestCase):
         payload = json.loads(manifest_json(manifest))
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["type"], "tescam.dry-run")
+        self.assertEqual(payload["range"], {"start": "2026-01-01T00:00:05", "end": "2026-01-01T00:00:30"})
+        self.assertEqual(payload["profile"], "legacy4")
+        self.assertEqual(payload["mode"], "lossless")
         self.assertEqual(payload["duplicate_policy"], "merge-by-time")
         self.assertEqual(payload["output_conflict"], "unique")
         self.assertEqual(payload["telemetry"]["sei_inspection"], "not_performed")
@@ -230,6 +231,15 @@ class DomainFixtureParityTests(unittest.TestCase):
         self.assertEqual(payload["telemetry"]["speed_units"], ["km/h", "mph"])
         self.assertEqual(payload["scan"]["clip_set_count"], 1)
         self.assertEqual(payload["selection"]["rendered_duration"], 25.0)
+        [clip_set] = payload["selection"]["clip_sets"]
+        self.assertEqual(
+            {key: clip_set[key] for key in ("start_time", "duration", "trim_start", "trim_end", "rendered_duration")},
+            {
+                "start_time": "2026-01-01T00:00:00", "duration": 60.0,
+                "trim_start": 5.0, "trim_end": 30.0, "rendered_duration": 25.0,
+            },
+        )
+        self.assertEqual(payload["layout"]["profile"], "legacy4")
         self.assertEqual(payload["layout"]["kind"], "4up")
 
 
