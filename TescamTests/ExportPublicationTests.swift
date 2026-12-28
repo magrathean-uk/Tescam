@@ -66,6 +66,29 @@ struct ExportPublicationTests {
     #expect(relaunched.log.isEmpty && relaunched.shownLogText == controller.log)
   }
 
+  /// A line of the export thread waits for the main thread, which may write one meanwhile.
+  @Test func theShownLogHasTheOrderOfTheFile() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let controller = NativeExportController(logFileURL: root.url.appendingPathComponent("export.log"))
+    func appendFromAnotherThread(_ text: String) {
+      let written = DispatchGroup()
+      DispatchQueue.global().async(group: written) { controller.appendLog(text) }
+      written.wait()
+    }
+    controller.export(request: try blockedRequest("first.mov", in: root.url))
+    appendFromAnotherThread("export thread\n")
+    controller.appendLog("main thread\n")
+    #expect(controller.log.hasSuffix("export thread\nmain thread\n"))
+    #expect(controller.savedLogText == controller.log)
+
+    // A line that still waits does not move into the log of the next attempt.
+    appendFromAnotherThread("too late\n")
+    controller.export(request: try blockedRequest("second.mov", in: root.url))
+    #expect(!controller.log.contains("too late"))
+    #expect(controller.savedLogText == controller.log)
+  }
+
   @Test func aRefusedSecondExportLeavesTheLogOfTheRunningOne() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }

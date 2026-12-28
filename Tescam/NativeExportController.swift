@@ -1132,6 +1132,8 @@ final class NativeExportController: ObservableObject {
   nonisolated private let logFileURL: URL
   /// A line did not reach the file, so only the log in memory tells of this export.
   nonisolated private let logFileFailed = AtomicFlag()
+  /// Lines that are not in `log` yet, in the order of the file. Only for `logFileQueue`.
+  nonisolated(unsafe) private var waitingLog = ""
   nonisolated static let defaultLogFileURL: URL = {
     let fm = FileManager.default
     let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -2367,12 +2369,20 @@ final class NativeExportController: ObservableObject {
     }
   }
 
-  nonisolated private func appendLog(_ text: String) {
+  /// The main and the export thread both write here, so a line takes its place in the
+  /// file and in the log that is shown at the same moment. Internal for the tests.
+  nonisolated func appendLog(_ text: String) {
     appendLogToFile(text)
-    runOnMain { self.appendLogInMemory(text) }
+    runOnMain { self.showWaitingLog() }
   }
 
-  private func appendLogInMemory(_ text: String) {
+  private func showWaitingLog() {
+    let text = Self.logFileQueue.sync {
+      defer { waitingLog = "" }
+      return waitingLog
+    }
+    // An earlier call may have shown this line already.
+    guard !text.isEmpty else { return }
     log.append(text)
     if log.count > Self.shownLogLength {
       log = String(log.suffix(Self.shownLogLength))
@@ -2386,6 +2396,7 @@ final class NativeExportController: ObservableObject {
   private func startLog() {
     log = ""
     let started = Self.logFileQueue.sync {
+      waitingLog = ""
       // Should the new file fail as well, the old one must not pass for this attempt.
       try? fm.removeItem(at: logFileURL)
       // The system may have emptied the folder for caches since the last attempt.
@@ -2396,14 +2407,15 @@ final class NativeExportController: ObservableObject {
   }
 
   nonisolated private func appendLogToFile(_ text: String) {
-    guard let data = text.data(using: .utf8), !logFileFailed.value else { return }
     // Waits for the write, so every line is on disk before the job can settle.
     Self.logFileQueue.sync {
+      waitingLog.append(text)
+      guard !logFileFailed.value else { return }
       do {
         let handle = try FileHandle(forWritingTo: logFileURL)
         defer { try? handle.close() }
         try handle.seekToEnd()
-        try handle.write(contentsOf: data)
+        try handle.write(contentsOf: Data(text.utf8))
       } catch {
         logFileFailed.value = true
       }
