@@ -2314,12 +2314,8 @@ final class AppState: ObservableObject {
     submitExport(request)
   }
 
+  /// The exporter checks the request itself, once it has access to the files.
   private func submitExport(_ request: ExportRequest) {
-    let preflight = exporter.preflightSummary(request: request)
-    if !preflight.canExport {
-      exporter.export(request: request)
-      return
-    }
     debug("export request: preset=\(request.preset.rawValue) cameras=\(request.enabledCameras.map { $0.rawValue }.sorted().joined(separator: ",")) duration=\(String(format: "%.2f", request.totalDuration))", category: "export")
     exporter.export(request: request)
   }

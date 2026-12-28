@@ -1177,24 +1177,22 @@ final class NativeExportController: ObservableObject {
     self.endSourceAccess = endSourceAccess
   }
 
-  func preflightSummary(request: ExportRequest) -> ExportPreflightSummary {
+  /// The checks before an export, and the length of the movie of the plan they were
+  /// made for. The render makes its own plan: a late answer of the encoder may change it.
+  private func checkBeforeExport(_ request: ExportRequest) -> (summary: ExportPreflightSummary, renderDuration: Double) {
     do {
       let plan = try ExportPlan(request: request)
       if let conflict = ExportDestinationCheck.recordingConflict(for: request) {
-        return ExportPreflightSummary(
-          blockingIssues: [ExportIssue(message: conflict, isBlocking: true)],
-          warnings: []
-        )
+        return (Self.blocked(conflict), plan.renderDuration)
       }
-      return ExportPreflight().summary(for: plan)
+      return (ExportPreflight().summary(for: plan), plan.renderDuration)
     } catch {
-      return ExportPreflightSummary(
-        blockingIssues: [
-          ExportIssue(message: error.localizedDescription, isBlocking: true)
-        ],
-        warnings: []
-      )
+      return (Self.blocked(error.localizedDescription), request.totalDuration)
     }
+  }
+
+  private static func blocked(_ message: String) -> ExportPreflightSummary {
+    ExportPreflightSummary(blockingIssues: [ExportIssue(message: message, isBlocking: true)], warnings: [])
   }
 
   func export(request: ExportRequest) {
@@ -1211,7 +1209,7 @@ final class NativeExportController: ObservableObject {
     beginOutputScope(for: request.outputURL)
     debug("start \(request.outputURL.lastPathComponent) preset=\(request.preset.rawValue)", category: "export")
 
-    let preflight = preflightSummary(request: request)
+    let (preflight, renderDuration) = checkBeforeExport(request)
     guard preflight.canExport else {
       publishBlockedPreflight(request: request, preflight: preflight)
       removeUnusedFolder(of: request)
@@ -1220,7 +1218,6 @@ final class NativeExportController: ObservableObject {
       return
     }
 
-    let renderDuration = (try? ExportPlan(request: request).renderDuration) ?? request.totalDuration
     let session = MutableExportSession(
       id: UUID(),
       request: request,
