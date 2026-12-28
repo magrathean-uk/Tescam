@@ -44,6 +44,9 @@ CLIP_INPUT_ARGS = ("-f", "mov", "-protocol_whitelist", "file")
 # it the cell is black and the interval is reported. Truncated streams follow
 # the same rule from where decoding stopped, and so does a hole inside a clip.
 NORMAL_END_GRACE_SECONDS = 0.25
+# How long a picture lasts when nothing shows it: the slowest accepted export rate,
+# as ``ExportSampleHold.fallbackInterval`` in the app.
+FALLBACK_PICTURE_SECONDS = 1.0 / 12.0
 # Holes of one clip that are kept apart. Every one lengthens FFmpeg's command.
 MAX_HOLES_PER_CLIP = 100
 
@@ -565,6 +568,23 @@ def probe_frame_count(
     return _declared_pictures(_read_file(ffprobe, media_path, "stream=nb_frames", timeout_seconds)[0])
 
 
+def _usual_picture_length(steps: Sequence[float]) -> float:
+    """How long a picture of a clip normally lasts, from the times between its pictures.
+
+    Holes are among ``steps`` and can be most of them when a clip holds few pictures,
+    so only steps up to twice a short one count. The short one has a tenth of the steps
+    below it, so that one early picture does not turn a slow clip into holes.
+    """
+    if not steps:
+        return 0.0
+    if len(steps) == 1:
+        # Nothing tells a hole between two pictures from a slow clip.
+        return min(steps[0], FALLBACK_PICTURE_SECONDS)
+    ordered = sorted(steps)
+    short = max(ordered[len(ordered) // 10], FALLBACK_PICTURE_SECONDS)
+    return statistics.median(step for step in ordered if step <= 2.0 * short)
+
+
 def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, ...]:
     """Where a clip has no picture for longer than the grace.
 
@@ -577,7 +597,7 @@ def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, .
         return ()
     steps = [later - earlier for earlier, later in zip(times, times[1:])]
     # The declared length of the picture in front of a hole often covers the hole.
-    held = (statistics.median(steps) if steps else 0.0) + NORMAL_END_GRACE_SECONDS
+    held = _usual_picture_length(steps) + NORMAL_END_GRACE_SECONDS
     holes: List[PictureHole] = []
     if times[0] > NORMAL_END_GRACE_SECONDS + 0.001:
         holes.append(PictureHole(-1.0, 0.0, times[0]))

@@ -6,7 +6,9 @@ playing, and the output keeps the full part duration.
 """
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -23,7 +25,7 @@ from tescam_cli.composer import (
     coverage_gaps,
     compose,
 )
-from tescam_cli.ffmpeg_tools import MediaProbe
+from tescam_cli.ffmpeg_tools import FALLBACK_PICTURE_SECONDS, MediaProbe, find_holes
 from tescam_cli.layouts import build_camera_layout_plan
 from tescam_cli.models import (
     Camera,
@@ -210,6 +212,47 @@ class ShortStreamTailTests(unittest.TestCase):
                         tile_brightness(output, at, cells[camera]), 36 + 4 * frame, delta=1.5, msg=f"{camera} at {at}"
                     )
 
+    def test_sparse_pictures_do_not_hold_a_stale_one(self):
+        # (pictures kept of 50 at 10 fps, seconds that show frame n, black seconds)
+        cases = {
+            "two": ("eq(n,0)+eq(n,40)", {0.0: 0, 0.2: 0, 4.0: 40, 4.2: 40}, (0.5, 2.0, 3.8, 4.6)),
+            "three": ("lt(n,2)+eq(n,40)", {0.0: 0, 0.1: 1, 0.4: 1, 4.0: 40, 4.3: 40}, (0.6, 2.0, 3.8, 4.6)),
+            "four": ("lt(n,2)+eq(n,20)+eq(n,40)", {0.1: 1, 2.0: 20, 2.3: 20, 4.0: 40}, (0.6, 1.8, 2.6, 3.8, 4.6)),
+            "hole first": ("eq(n,0)+eq(n,30)+eq(n,31)", {0.0: 0, 0.3: 0, 3.0: 30, 3.4: 31}, (0.6, 2.0, 2.8, 3.7)),
+        }
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            make_numbered_clip(front)
+            for name, (kept, shown, black) in cases.items():
+                make_numbered_clip(back, kept)
+                output, layout, collector = self.render(
+                    root, {Camera.FRONT: front, Camera.BACK: back},
+                    fps=10.0, trim_start=0.0, trim_end=5.0, set_duration=5.0,
+                )
+                stream, cells = probe_stream(output), layout.cell_by_camera
+                self.assertEqual((stream["frames"], round(stream["duration"], 1)), (50, 5.0), name)
+
+                def brightness(camera, second):
+                    return tile_brightness(output, max(0.0, second - 0.05), cells[camera])
+
+                for second, frame in shown.items():
+                    with self.subTest(name, shown=second):
+                        self.assertAlmostEqual(brightness(Camera.BACK, second), 36 + 4 * frame, delta=1.5)
+                for second in black:
+                    with self.subTest(name, black=second):
+                        self.assertLess(brightness(Camera.BACK, second), 25)
+                        self.assertAlmostEqual(
+                            brightness(Camera.FRONT, second), 36 + 4 * round(second * 10), delta=1.5
+                        )
+                reported = [
+                    gap for event in collector.events if isinstance(event, RenderCoverageGaps)
+                    for gap in event.gaps if gap.camera == Camera.BACK
+                ]
+                for second in black:
+                    self.assertTrue(any(gap.start < second < gap.end for gap in reported), f"{name}: {second}")
+                output.unlink()
+
     def test_trim_between_two_frames_does_not_start_black(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -224,6 +267,38 @@ class ShortStreamTailTests(unittest.TestCase):
             self.assertAlmostEqual(tile_brightness(output, 0.0, cell), 36 + 4 * 21, delta=1.5)
             # 1.02 s into the movie is 3.05 s in the clip: frame 30.
             self.assertAlmostEqual(tile_brightness(output, 1.02, cell), 36 + 4 * 30, delta=1.5)
+
+
+class FindHolesTests(unittest.TestCase):
+    def holes(self, *shown: float, end: float = 0.0):
+        return [
+            (hole.last_picture, round(hole.black_from, 3), hole.resumes) for hole in find_holes(shown, end)
+        ]
+
+    def test_few_pictures_between_long_holes(self):
+        alone = round(FALLBACK_PICTURE_SECONDS + NORMAL_END_GRACE_SECONDS, 3)
+        self.assertEqual(self.holes(0, 3.96), [(0, alone, 3.96)])
+        self.assertEqual(self.holes(0, 0.04, 3.96), [(0.04, 0.33, 3.96)])
+        self.assertEqual(self.holes(0, 3.92, 3.96), [(0, 0.29, 3.92)])
+        self.assertEqual(self.holes(0, 0.04, 2, 3.96), [(0.04, 0.33, 2), (2, 2.29, 3.96)])
+        self.assertEqual(self.holes(0, 2, 2.04, 3.96), [(0, 0.29, 2), (2.04, 2.33, 3.96)])
+        self.assertEqual(self.holes(0, 0.04, 3.96, end=8), [(0.04, 0.33, 3.96), (3.96, 4.25, math.inf)])
+
+    def test_continuous_and_uneven_pictures_leave_no_hole(self):
+        for name, steps in {
+            "two pictures": [0.04],
+            "25 fps": [0.04] * 50,
+            "uneven": [0.03, 0.05, 0.04, 0.1, 0.02, 0.2, 0.04],
+            "same time twice": [0.0, 0.04, 0.04],
+            "slow": [1.0] * 3,
+            "slow and uneven": [1.0, 0.8, 1.0, 1.1],
+            "slow with one early picture": [1.0] * 6 + [0.04] + [1.0] * 6,
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.holes(*itertools.accumulate(steps, initial=0.0)), [])
+
+    def test_a_hole_in_a_slow_clip_is_found(self):
+        self.assertEqual(self.holes(0, 1, 2, 3, 6, 7), [(3, 4.25, 6)])
 
 
 class CoverageGapTests(unittest.TestCase):
