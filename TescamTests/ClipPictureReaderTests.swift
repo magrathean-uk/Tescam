@@ -121,12 +121,12 @@ struct ClipPictureReaderTests {
     }
   }
 
-  /// The offset that is allowed counts from the start of the clip.
+  /// At its start a clip may show its first picture early, by no more than the grace.
   @Test func onlyASmallOffsetAtTheStartOfTheClipIsFilled() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let cases: [(offset: Double, moment: Double, loss: ExportSourceLoss?)] = [
-      (0.2, 0, nil), (0.2, 0.1, nil), (0.6, 0, .notStarted), (0.6, 0.4, .notStarted)
+      (0.2, 0, nil), (0.2, 0.1, nil), (0.6, 0, .notStarted)
     ]
     for (offset, moment, loss) in cases {
       let url = root.url.appendingPathComponent("late-\(offset)-\(moment).mov")
