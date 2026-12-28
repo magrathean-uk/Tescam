@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.test_cli import FakeMediaProbe, FakeRunner
+from tescam_cli import composer
 from tescam_cli.cli import main
 from tescam_cli.composer import _concurrent_probe, probe_dimensions_for_selection
 from tescam_cli.ffmpeg_tools import (
@@ -214,25 +215,62 @@ class LastStepTests(unittest.TestCase):
                 self.assertEqual(code, 0 if parts == 3 else 1)
                 self.assertEqual("not enough free space" in err, parts == 1)
 
-    def test_the_space_check_reads_the_size_of_every_finished_part_once(self):
-        runner = PartWritingRunner()
+    def space_checks(self, runner, free=10_000_000, size_of=None):
+        """Runs an export and notes each size that is read and each check of the space."""
         read, checked = [], []
+        usage = namedtuple("usage", "total used free")
 
-        def size_of(path):
-            read.append((runner.parts, path.name[:6]))
-            return path.stat().st_size
+        def noted_size(path):
+            read.append((runner.parts, int(path.name[:6])))
+            return size_of(path, len(read)) if size_of else (path.stat().st_size if path.exists() else 0)
 
-        def require_space(_workdir, _output, sizes, done, left):
+        check = composer._lacks_space
+
+        def noted_check(workdir, output, sizes, done, left):
             checked.append((list(sizes), done, left))
+            return check(workdir, output, sizes, done, left)
 
-        with patch("tescam_cli.composer._size_of", size_of), patch("tescam_cli.composer._require_space", require_space):
+        with patch("tescam_cli.composer._size_of", noted_size), \
+             patch("tescam_cli.composer._lacks_space", noted_check), \
+             patch("tescam_cli.composer.shutil.disk_usage", return_value=usage(free, 0, free)):
             code, _out, err = self.run_with(runner)
+        return code, err, read, checked
+
+    def test_the_space_check_reads_the_size_of_every_finished_part_once(self):
+        class Growing(PartWritingRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                if "concat" not in args:
+                    Path(args[-1]).write_bytes(b"p" * 100 * self.parts)
+
+        code, err, read, checked = self.space_checks(Growing())
         self.assertEqual(code, 0, err)
         # The numbers of the earlier parts are kept, and the free space is checked after each one.
-        self.assertEqual(checked, [([100], 60, 120), ([100, 100], 120, 60), ([100, 100, 100], 1.0, 0.0)])
-        self.assertEqual(read[:3], [(1, "000001"), (2, "000002"), (3, "000003")])
-        # Before the parts are joined, all of them are looked at again.
-        self.assertEqual(read[-3:], [(3, "000001"), (3, "000002"), (3, "000003")])
+        self.assertEqual(checked, [([100], 60, 120), ([100, 200], 120, 60), ([100, 200, 300], 1.0, 0.0)])
+        # Once while rendering, then all of them for the record and for the check before the join.
+        self.assertEqual(read, [(1, 1), (2, 2), (3, 3), *[(3, part) for part in (1, 2, 3)] * 2])
+
+    def test_a_size_that_could_not_be_read_is_read_again(self):
+        code, err, read, checked = self.space_checks(
+            PartWritingRunner(), size_of=lambda path, reads: 0 if reads == 1 else 100
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual([sizes for sizes, _done, _left in checked], [[100], [100, 100], [100, 100, 100]])
+
+    def test_a_part_that_vanished_is_not_reported_as_a_lack_of_space(self):
+        class Vanishing(PartWritingRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                if "concat" not in args:
+                    Path(args[-1]).write_bytes(b"p" * {1: 100, 2: 200, 3: 50}[self.parts])
+                if self.parts == 2 and "concat" not in args:
+                    for part in Path(args[-1]).parent.glob("000001*"):
+                        part.unlink()
+
+        # Room for the rest and the movie without the lost part, but not with it.
+        code, err, read, checked = self.space_checks(Vanishing(), free=450)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([sizes for sizes, _done, _left in checked[:3]], [[100], [100, 200], [0, 200]])
 
     def test_a_destination_that_cannot_take_a_file_stops_the_run_before_the_first_part(self):
         runner = PartWritingRunner()

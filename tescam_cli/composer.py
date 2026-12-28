@@ -531,19 +531,28 @@ def space_lines(
 
 
 def _require_space(workdir: Path, output_folder: Path, sizes: Sequence[int], done: float, left: float) -> None:
-    """Stop when the parts so far show that the rest or the joined movie cannot fit.
+    """Stop when the parts so far show that the rest or the joined movie cannot fit."""
+    problem = _lacks_space(workdir, output_folder, sizes, done, left)
+    if problem is not None:
+        raise RuntimeError(problem)
+
+
+def _lacks_space(
+    workdir: Path, output_folder: Path, sizes: Sequence[int], done: float, left: float
+) -> Optional[str]:
+    """What to say when the rest or the joined movie cannot fit, else ``None``.
 
     ``done`` and ``left`` are seconds of the movie. The rest counts only four fifths
     of the average, because a later scene can be simpler.
     """
     space = disk_space(workdir, output_folder)
     if space is None or done <= 0:
-        return
+        return None
     rendered = sum(sizes)
     rest = 0.8 * rendered * left / done
     if space.is_enough(rest, rendered + rest):
-        return
-    raise RuntimeError(
+        return None
+    return (
         f"There is not enough free space to finish: the movie will take about {_size_text(rendered + rest)} and "
         f"needs that once more for its parts. {_size_text(space.work_free)} is free in {workdir} and "
         f"{_size_text(space.output_free)} in {output_folder}. Free some space, or choose other places with "
@@ -840,8 +849,9 @@ def _render_parts(
     finished = _FinishedParts(run_dir, [], [], [], [])
     seconds = [item.trim_end - item.trim_start for item in plan.selected_sets]
     decoded_ends: Dict[Path, float] = {}
-    # A finished part does not change, so its size is read once here. All of them are
-    # read again before the join.
+    # A finished part does not change, so its size is read once, or again while that
+    # fails. All of them are read again before the run stops for lack of space, and
+    # before the join.
     sizes: List[int] = []
 
     def report_gaps(gaps: List[CoverageGap]) -> None:
@@ -921,7 +931,11 @@ def _render_parts(
         finished.paths.append(part_path)
         sizes.append(_size_of(part_path))
         if index < len(seconds):
-            _require_space(plan.workdir, output_folder, sizes, done=sum(seconds[:index]), left=sum(seconds[index:]))
+            sizes = [size or _size_of(path) for size, path in zip(sizes, finished.paths)]
+            done, left = sum(seconds[:index]), sum(seconds[index:])
+            if _lacks_space(plan.workdir, output_folder, sizes, done, left) is not None:
+                sizes = [_size_of(path) for path in finished.paths]
+                _require_space(plan.workdir, output_folder, sizes, done, left)
 
     if decoded_ends:
         # The first list of gaps trusted each clip's index. Report what changes with
