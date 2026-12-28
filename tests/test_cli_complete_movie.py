@@ -136,6 +136,36 @@ class RealMovieTests(unittest.TestCase):
                     levels = [tile_brightness(self.root / "out.mp4", at, cell) > 40 for cell in cells]
                     self.assertEqual(levels, [True, shown], at)
 
+    def test_a_loss_found_by_the_second_render_is_black_in_the_movie(self):
+        """FFmpeg logs nothing in the first render, and only the front clip looks incomplete."""
+        front, back = self.root / "front.mp4", self.root / "back.mp4"
+        for path, first, last in ((front, 25, 50), (back, 50, 75)):
+            path.write_bytes(self.data[: self.starts[first]] + bytes(self.starts[last] - self.starts[first])
+                             + self.data[self.starts[last]:])
+        before = front.read_bytes(), back.read_bytes()
+        logged = []
+
+        class QuietAtFirst(FfmpegRunner):
+            def run(self, args, cwd=None):
+                errors = super().run(args, cwd)
+                if "concat" in args:
+                    return errors
+                logged.append(errors)
+                return errors if len(logged) > 1 else []
+
+        with patch.object(MediaProbe, "lost_pictures", lambda _self, _ffprobe, path: path == front):
+            self.assertEqual(self.render([(front, back)], QuietAtFirst()), 100)
+        self.assertEqual(len(logged), 3)
+        self.assertTrue(logged[1])
+        self.assertEqual(self.gaps, [(Camera.FRONT, "hole", 1.25, 2.0), (Camera.BACK, "hole", 2.25, 3.0)])
+        cells = CellSpec(64, 48, 0, 0), CellSpec(64, 48, 64, 0)
+        for at, shown in (
+            (0.5, [True, True]), (1.1, [True, True]), (1.6, [False, True]), (2.1, [True, True]),
+            (2.6, [True, False]), (3.1, [True, True]), (3.8, [True, True]),
+        ):
+            self.assertEqual([tile_brightness(self.root / "out.mp4", at, cell) > 40 for cell in cells], shown, at)
+        self.assertEqual((front.read_bytes(), back.read_bytes()), before)
+
     def test_a_list_of_files_under_a_clip_name_is_not_followed(self):
         back = self.root / "back.mp4"
         back.write_text("ffconcat version 1.0\nfile good.mp4\n")
