@@ -72,15 +72,11 @@ class PartFrameCountTests(unittest.TestCase):
                 self.assertEqual(counts, case["cli_parts"])
                 self.assertEqual(sum(counts), case["cli_frames"])
                 # What the contract promises: never more than half a frame short, and
-                # longer only by the short parts that no longer part follows.
+                # longer by at most a frame for each part shorter than one.
                 excess = sum(counts) - sum(case["seconds"]) * case["fps"]
-                trailing = 0
-                for seconds in reversed(case["seconds"]):
-                    if seconds * case["fps"] >= 1:
-                        break
-                    trailing += 1
+                short = sum(seconds * case["fps"] < 1 for seconds in case["seconds"])
                 self.assertGreaterEqual(excess, -0.5)
-                self.assertLessEqual(excess, 0.5 + trailing)
+                self.assertLessEqual(excess, 0.5 + short)
 
 
 class FakeProbe:
@@ -223,6 +219,32 @@ class RealTimestampTests(unittest.TestCase):
                     self.assertEqual(len(cell), len(wanted))
                     for index, part in enumerate(wanted):
                         self.assertAlmostEqual(cell[index], grey(part, camera), delta=5, msg=f"{camera} frame {index}")
+
+    def test_a_part_shorter_than_a_frame_shows_the_picture_on_screen_at_its_start(self):
+        """Also of a camera slower than the movie, and during the last picture of a clip."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fast = root / "fast.mp4"
+            self.make(fast, "36", 2.0)
+            for rate, start in ((12, 0.51), (24, 0.529), (25, 0.529), (24, 1.98), (12, 1.95), (12, 0.0)):
+                with self.subTest(rate=rate, start=start):
+                    slow = root / f"slow-{rate}.mp4"
+                    # The brightness is 40 + 3 x picture number.
+                    subprocess.run(
+                        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                         "-i", f"color=size=64x48:rate={rate}:duration=2", "-vf",
+                         "format=yuv420p,geq=lum='40+3*N':cb=128:cr=128", "-c:v", "libx264", "-qp", "1", str(slow)],
+                        check=True,
+                    )
+                    (root / "out.mp4").unlink(missing_ok=True)
+                    self.render(root, [{Camera.FRONT: fast, Camera.BACK: slow}], [0.004], [start])
+                    planes = subprocess.run(
+                        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(root / "out.mp4"),
+                         "-vf", "crop=64:48:64:0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"],
+                        check=True, capture_output=True,
+                    ).stdout
+                    self.assertEqual(len(planes), 64 * 48 * 3 // 2)
+                    self.assertAlmostEqual(planes[64 * 24 + 32], 40 + 3 * int(start * rate + 1e-6), delta=1)
 
     def test_a_part_shorter_than_a_frame_inside_a_hole_is_black(self):
         with TemporaryDirectory() as temp:

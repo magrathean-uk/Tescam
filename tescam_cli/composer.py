@@ -1061,11 +1061,11 @@ def part_frame_counts(durations: Sequence[float], fps: float) -> List[int]:
     later against the footage (about 0.5 s over twenty 2-second parts at
     36.027 fps). Each part instead gets the difference of the rounded
     cumulative frame positions: the join of N parts is within half a frame of
-    the selected total, and no part is longer than its own duration plus one
+    the selected total, unless a part is shorter than a frame, and no part is longer than its own duration plus one
     frame. Rule: round half up, every part at least one frame.
     """
-    # A part shorter than a frame can so take one frame more than its share. Later
-    # parts give it back; after the last long part it stays (part_frames.json).
+    # Such a part can take a frame more than its share. Later parts give it back as
+    # far as they are long enough; what is left makes the movie longer (part_frames.json).
     counts: List[int] = []
     cumulative = 0.0
     emitted = 0
@@ -1121,9 +1121,12 @@ def build_part_command(
     fps_text = _fmt_float(plan.fps)
     trim_start = _fmt_float(selected.trim_start)
     # Every part has at least one frame, so a shorter one is cut one frame long; else no
-    # picture falls into it. ``-frames:v`` keeps it to that frame.
+    # picture falls into it. ``-frames:v`` keeps it to that frame. It shows the picture
+    # that is on screen when the part starts, which began before it.
     length = max(selected.trim_end - selected.trim_start, 1.0 / plan.fps)
+    is_short = length > selected.trim_end - selected.trim_start
     trim_end = _fmt_float(selected.trim_start + length)
+    cut_from = _fmt_float(max(0.0, selected.trim_start - NORMAL_END_GRACE_SECONDS)) if is_short else trim_start
 
     for input_index, camera in enumerate(plan.layout.cameras):
         clip_path = selected.clip_set.files.get(camera)
@@ -1184,8 +1187,8 @@ def build_part_command(
             # fills the time before it, which is black where that is a hole.
             filter_parts.append(
                 "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p,{colour}[bg{i}];"
-                "[{i}:v]trim=start={ts}:end={te},"
-                "setpts='if(eq(N,0)*lt(T-{ts},{snap}),0,PTS-{ts}/TB)',fps={fps}:start_time=0,"
+                "[{i}:v]trim=start={cut}:end={te},"
+                "setpts='if(eq(N,0)*{after}lt(T-{ts},{snap}),0,PTS-{ts}/TB)',fps={fps}:start_time=0{round},"
                 "tpad=stop_mode=clone:stop_duration={grace},{fit}[raw{i}];"
                 "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0{shown},setsar=1[{label}]".format(
                     w=cell.width,
@@ -1195,6 +1198,9 @@ def build_part_command(
                     i=input_index,
                     ts=trim_start,
                     te=trim_end,
+                    cut=cut_from,
+                    after=f"gte(T,{trim_start})*" if is_short else "",
+                    round=":round=up" if is_short else "",
                     snap=_fmt_float(TRIM_START_SNAP_SECONDS),
                     fit=fit,
                     colour=OUTPUT_COLOUR_LABEL,
