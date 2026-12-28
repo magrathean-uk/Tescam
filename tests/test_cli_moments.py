@@ -338,6 +338,21 @@ class SafeDestinationTests(unittest.TestCase):
                     code, _, err = run_cli([temp_dir, "--dry-run", "-o", str(target), "--output-conflict", "overwrite"])
                     self.assertEqual(code, 1)
                     self.assertIn("has the name of a recording", err)
+            # Made while the lengths are read, so the scan has not seen it. Its place says what it is.
+            locked = root / "EncryptedClips" / "odd name.mp4"
+
+            class SlowProbe(FakeMediaProbe):
+                def duration(self, *args):
+                    locked.parent.mkdir(exist_ok=True)
+                    locked.write_bytes(b"encrypted")
+                    return super().duration(*args)
+
+            code, _, err = run_cli(
+                [temp_dir, "-o", str(locked), "--output-conflict", "overwrite"], probe=SlowProbe(),
+                runner_factory=lambda on_frame: PartRunner(),
+            )
+            self.assertEqual((code, locked.read_bytes()), (1, b"encrypted"), err)
+            self.assertIn("has the name of a recording", err)
             # A free name of that form and an unrelated file stay possible.
             for target in (root / "2026-01-01_00-00-00-new.mp4", other):
                 self.assertEqual(
