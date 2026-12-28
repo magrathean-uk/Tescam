@@ -191,6 +191,7 @@ class ScanResult:
     repeated_time_count: int = 0  # clip sets from an hour that the clock showed twice
     skipped_time_count: int = 0  # clip sets named with a time that the clock skipped
     encrypted_files: Tuple[Path, ...] = ()  # left out because the car encrypted them
+    clip_files: Tuple[Path, ...] = ()  # every clip found, also the copies that no clip set uses
 
     @property
     def encrypted_clip_count(self) -> int:

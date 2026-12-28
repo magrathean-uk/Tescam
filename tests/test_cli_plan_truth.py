@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tescam_cli import __version__
 from tescam_cli.cli import (
-    CliPresenter, RunPlanBuilder, build_parser, dataset_range, main, prompt_run_options, typed_path,
+    CliPresenter, RunOptions, RunPlanBuilder, build_parser, dataset_range, main, prompt_run_options, typed_path,
 )
 from tescam_cli.composer import CoverageGap, RenderCoverageGaps
 from tescam_cli.ffmpeg_tools import ToolResolutionError
@@ -51,6 +51,46 @@ def deny_listing(*denied):
         return real(path)
 
     return patch("tescam_cli.scanner.os.scandir", scandir)
+
+
+class ProtectedRecordingsTests(unittest.TestCase):
+    def test_one_walk_finds_every_recording_to_protect(self):
+        """Copies that the policy leaves out and encrypted clips count as well."""
+        def clip(folder: str, name: str, content: bytes = b"x") -> Path:
+            path = source / folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            return path
+
+        with TemporaryDirectory() as root:
+            source = Path(root) / "clips"
+            recordings = [
+                clip("SavedClips/a", "2026-01-01_12-00-00-front.mp4"),
+                clip("SavedClips/a", "2026-01-01_12-01-00-front.mp4"),
+                clip("RecentClips", "2026-01-01_12-00-00-front.mp4", b"another copy"),
+                clip("EncryptedClips", "2026-01-01_12-02-00-front.mp4", bytes(range(16))),
+            ]
+            clip("RecentClips", "2026-13-01_12-00-00-front.mp4")  # no such month, so no clip
+            folders = [item for item in source.rglob("*") if item.is_dir()]
+            for policy in DuplicatePolicy:
+                with self.subTest(policy.value):
+                    visited = []
+                    real = os.scandir
+
+                    def scandir(path="."):
+                        visited.append(Path(path))
+                        return real(path)
+
+                    with patch("tescam_cli.scanner.os.scandir", scandir), redirect_stderr(io.StringIO()):
+                        plan = RunPlanBuilder(media_probe=FakeMediaProbe()).build(RunOptions(
+                            source_dir=source, output_arg=None, start_arg=None, end_arg=None, profile="auto",
+                            mode="lossless", ffmpeg=Path("/fake/ffmpeg"), ffprobe=Path("/fake/ffprobe"),
+                            workdir_arg=None, keep_workdir=False, x265_preset="medium", loglevel="error",
+                            duplicate_policy=policy, output_conflict=OutputConflictPolicy.UNIQUE,
+                        ))
+                    # The source itself is also opened once to see that it can be read.
+                    self.assertEqual(sorted(path for path in visited if path != source), sorted(folders))
+                    self.assertEqual(sorted(plan.protected_sources), sorted(recordings))
 
 
 class DefaultEndTests(unittest.TestCase):
