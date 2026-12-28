@@ -287,7 +287,7 @@ struct ExportCoverageTests {
   }
 
   /// Brightness at the centre of each camera's tile, per exported frame.
-  private func tileBrightness(of movie: URL, plan: ExportPlan) throws -> [(time: Double, tiles: [Camera: Int])] {
+  func tileBrightness(of movie: URL, plan: ExportPlan) throws -> [(time: Double, tiles: [Camera: Int])] {
     let asset = AVURLAsset(url: movie)
     let track = try #require(BlockingLoad.value { try? await asset.loadTracks(withMediaType: .video).first })
     let reader = try AVAssetReader(asset: asset)
