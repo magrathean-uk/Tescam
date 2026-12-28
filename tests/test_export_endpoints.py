@@ -234,16 +234,30 @@ class ShortStreamTailTests(unittest.TestCase):
             self.assertAlmostEqual(tile_brightness(output, 1.02, cell), 36 + 4 * 30, delta=1.5)
 
 
-def make_white_clip(path: Path, seconds: int, frames_kept: str = "1") -> None:
-    """White at 10 fps; frames can be left out."""
+def make_white_clip(path: Path, seconds: int, frames_kept: str = "1", group: int = 250) -> None:
+    """White at 10 fps; frames can be left out. A new group of ``group`` frames decodes by itself."""
     subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
             "-i", f"color=white:size=64x48:rate=10:duration={seconds}", "-vf", f"select='{frames_kept}'",
-            "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-pix_fmt", "yuv420p", str(path),
+            "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", str(group),
+            "-pix_fmt", "yuv420p", str(path),
         ],
         check=True,
     )
+
+
+def damage_frames(path: Path, first: int, count: int) -> None:
+    """Make stored frames undecodable; the file still lists them with their times."""
+    listed = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "packet=pos,size", "-of", "csv=p=0", str(path)],
+        check=True, capture_output=True, text=True,
+    ).stdout.split()
+    data = bytearray(path.read_bytes())
+    for line in listed[first:first + count]:
+        size, position = (int(value) for value in line.strip(",").split(","))
+        data[position + 4:position + size] = b"\xff" * (size - 4)
+    path.write_bytes(data)
 
 
 def frame_brightness(movie: Path, cell) -> List[float]:
@@ -315,6 +329,30 @@ class ManyHolesTests(unittest.TestCase):
                         self.assertEqual(len(reported), gaps + 1 if trim_start == 0 else 3)
                         self.assertLess(max(gap.end - gap.start for gap in reported), 0.75)
                         output.unlink()
+
+    def test_pictures_that_do_not_decode_leave_the_others_between_the_holes(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            make_white_clip(front, 102)
+            make_white_clip(back, 102, BURSTS, group=3)
+            damage_frames(back, first=100 * 3, count=3)  # the pictures of second 100
+            runner = RecordingRunner()
+            with patch("tescam_cli.composer.FfmpegRunner", return_value=runner):
+                output, layout, collector = self.render(
+                    root, {Camera.FRONT: front, Camera.BACK: back}, fps=10.0,
+                    trim_start=0, trim_end=102, set_duration=102.0,
+                )
+            self.assertEqual(sum("concat" not in command for command in runner.commands), 2)  # rendered once more
+            shown = frame_brightness(output, layout.cell_by_camera[Camera.BACK])
+            self.assertEqual(len(shown), 1020)
+            self.assert_bursts(shown[:1000], 0)
+            self.assertLess(max(shown[1000:1009]), 25)
+            self.assert_bursts(shown[1010:], 101)
+            last = [event for event in collector.events if isinstance(event, RenderCoverageGaps)][-1]
+            self.assertEqual(
+                [(gap.camera, round(gap.start, 2), round(gap.end, 2)) for gap in last.gaps], [(Camera.BACK, 99.55, 101.0)]
+            )
 
     def test_a_graph_too_long_for_a_command_line_goes_into_a_file(self):
         with TemporaryDirectory() as temp:
