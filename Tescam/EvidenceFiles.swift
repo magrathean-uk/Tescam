@@ -204,15 +204,14 @@ nonisolated enum EvidenceFormat {
   }
 
   /// Where the times of the footage come from. With `isFixedOffset` a clip is named with
-  /// an hour that this device's zone skipped, so all names were read with one offset
+  /// an hour that the device's zone at that time skipped, so all names were read with one offset
   /// instead of the zone (`ClipClock.thatNamed`).
   static func assumedZoneNote(_ timeZone: TimeZone, at date: Date, isFixedOffset: Bool) -> String {
     guard isFixedOffset else {
       return "Times assume \(zoneText(timeZone, at: date)), this device's time zone when the footage was opened."
     }
-    return "Times assume UTC\(offsetText(for: timeZone, at: date)) throughout, without clock changes. "
-      + "A clip is named with an hour that this device's time zone skipped when the clocks went forward, "
-      + "so the camera did not follow that zone."
+    return "Times assume UTC\(offsetText(for: timeZone, at: date)) throughout: a clip is named with an hour that "
+      + "the clock change skipped in this device's time zone when the footage was opened."
   }
 }
 
