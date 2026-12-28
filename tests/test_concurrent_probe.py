@@ -58,9 +58,11 @@ class _RoundsProbe:
         self.numbers = {path: index for index, path in enumerate(answers)}
         self.rounds = _Rounds(len(answers), workers)
         self.asked: list[Path] = []
+        self.threads: list[int] = []
 
     def _answer(self, _ffprobe, media_path):
         self.asked.append(media_path)
+        self.threads.append(threading.get_ident())
         self.rounds.wait(self.numbers[media_path])
         return self.answers[media_path]
 
@@ -127,6 +129,10 @@ class CallersProbeInParallelTests(unittest.TestCase):
                 probe = _RoundsProbe(answers, workers)
                 self.assertEqual(call(probe), expected)
                 self.assertCountEqual(probe.asked, answers)
+                if workers == 1:
+                    self.assertEqual(set(probe.threads), {threading.get_ident()})
+                else:
+                    self.assertEqual(len(set(probe.threads)), workers)
 
     def test_readability_of_each_clip(self):
         sets = [_clip_set(self.root, minute, (Camera.FRONT, Camera.BACK)) for minute in range(4)]
