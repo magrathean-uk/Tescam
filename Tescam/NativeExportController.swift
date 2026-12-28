@@ -2746,8 +2746,7 @@ nonisolated private enum AssetVideoTrackLoader {
     BlockingLoad.value {
       guard let track = try? await asset.loadTracks(withMediaType: .video).first,
             let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) else { return nil }
-      let transformed = natural.applying(transform)
-      return CGSize(width: abs(transformed.width), height: abs(transformed.height))
+      return PreviewOrientation.displayedSize(natural: natural, transform: transform)
     }
   }
 }

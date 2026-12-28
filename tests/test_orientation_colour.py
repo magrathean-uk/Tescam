@@ -49,6 +49,35 @@ class PresentationDimensionsTests(unittest.TestCase):
         for rotation in (0, 180, -180, None):
             self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "480x270", rotation)
 
+    def test_only_an_angle_that_ffmpeg_takes_for_a_quarter_turn_swaps_the_sides(self):
+        for rotation in (89.5, 90.5, -89.5, 270.5):
+            self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "270x480", rotation)
+        for rotation in (45, 50, 80, 91.5, 130, -130, 225, 0.5, 179.5, float("nan"), float("inf")):
+            self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "480x270", rotation)
+
+    @unittest.skipUnless(HAVE_TOOLS, "ffmpeg/ffprobe required")
+    def test_the_probed_size_is_the_size_ffmpeg_decodes_at_any_angle(self):
+        with TemporaryDirectory() as temp:
+            plain = Path(temp) / "plain.mp4"
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=0.3",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", str(plain)], check=True,
+            )
+            for angle in ("0", "50", "90", "135", "270"):
+                with self.subTest(angle):
+                    turned = Path(temp) / f"turned-{angle}.mp4"
+                    subprocess.run(
+                        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-display_rotation:v:0", angle, "-i", str(plain),
+                         "-c", "copy", str(turned)], check=True,
+                    )
+                    picture = subprocess.run(
+                        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(turned), "-frames:v", "1",
+                         "-f", "image2pipe", "-c:v", "png", "pipe:1"], check=True, capture_output=True,
+                    ).stdout
+                    width, height = (int.from_bytes(picture[start:start + 4], "big") for start in (16, 20))
+                    shown = probe_dimensions(Path(shutil.which("ffprobe")), turned)
+                    self.assertEqual((shown.width, shown.height), (width, height))
+
     def test_sample_aspect_ratio_makes_pixels_square_before_rotation(self):
         self.assertEqual(presentation_dimensions(240, 270, None, "2:1").to_size(), "480x270")
         self.assertEqual(presentation_dimensions(480, 135, None, "1:2").to_size(), "480x270")

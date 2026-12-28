@@ -26,6 +26,19 @@ nonisolated enum PreviewOrientation {
     return CGSize(width: max(1, abs(rect.width).rounded()), height: max(1, abs(rect.height).rounded()))
   }
 
+  /// The same size for planning, in whole pixels: the index, the export plan and the
+  /// decoders must agree on it. `.zero` when the file states no usable size, so that a
+  /// made-up one is not taken for the size of a camera.
+  ///
+  /// Cameras write whole quarter turns, with or without mirroring. Any other transform
+  /// gives the upright rectangle that holds the whole turned picture.
+  static func displayedSize(natural: CGSize, transform: CGAffineTransform) -> CGSize {
+    let rect = CGRect(origin: .zero, size: natural).applying(transform)
+    let sides = [natural.width, natural.height, rect.width, rect.height]
+    guard sides.allSatisfy({ $0.isFinite && $0 > 0 }) else { return .zero }
+    return presentationSize(natural: natural, transform: transform)
+  }
+
   /// The track transform moved so the upright image's top-left is the origin
   /// (a rotation alone leaves it at negative coordinates).
   static func normalizedTransform(natural: CGSize, transform: CGAffineTransform) -> CGAffineTransform {

@@ -532,8 +532,7 @@ final class ClipIndexer {
             .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange
           )
           loaded.videoEnd = timeRange.end
-          let transformed = naturalSize.applying(preferredTransform)
-          loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+          loaded.naturalSize = PreviewOrientation.displayedSize(natural: naturalSize, transform: preferredTransform)
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
         }
         result.update { $0 = loaded }

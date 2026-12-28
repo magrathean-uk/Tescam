@@ -28,6 +28,35 @@ struct PreviewOrientationTests {
     #expect(PreviewOrientation.presentationSize(natural: natural, transform: rotate180) == CGSize(width: 320, height: 180))
   }
 
+  /// The index and the export plan use `displayedSize`, the decoders `presentationSize`.
+  @Test func plansAndDecodersTakeTheSameWholePixels() {
+    // Sample aspect ratios can leave a fraction in the natural size.
+    let sizes = [natural, CGSize(width: 479.6, height: 270.4), CGSize(width: 639.5, height: 360), CGSize(width: 0.3, height: 180)]
+    let transforms = [
+      CGAffineTransform.identity, rotate90, rotate90Mirrored, rotate180, CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 320, ty: 0),
+      CGAffineTransform(rotationAngle: .pi / 4), CGAffineTransform(rotationAngle: 0.1).scaledBy(x: -1, y: 1)
+    ]
+    for size in sizes {
+      for transform in transforms {
+        let shown = PreviewOrientation.displayedSize(natural: size, transform: transform)
+        #expect(shown == PreviewOrientation.presentationSize(natural: size, transform: transform), "\(size) \(transform)")
+        #expect(shown.width == shown.width.rounded() && shown.height == shown.height.rounded())
+      }
+    }
+    #expect(PreviewOrientation.displayedSize(natural: sizes[1], transform: rotate90) == CGSize(width: 270, height: 480))
+    // The whole turned picture, not the 99 x 354 that its transformed corner alone gives.
+    let turned = PreviewOrientation.displayedSize(natural: natural, transform: CGAffineTransform(rotationAngle: .pi / 4))
+    #expect(turned == CGSize(width: 354, height: 354))
+  }
+
+  @Test func aFileWithoutAUsableSizeHasNone() {
+    let flat = CGAffineTransform(a: 1, b: 0, c: 0, d: 0, tx: 0, ty: 0)
+    #expect(PreviewOrientation.displayedSize(natural: .zero, transform: .identity) == .zero)
+    #expect(PreviewOrientation.displayedSize(natural: natural, transform: flat) == .zero)
+    #expect(PreviewOrientation.displayedSize(natural: CGSize(width: CGFloat.nan, height: 180), transform: .identity) == .zero)
+    #expect(PreviewOrientation.displayedSize(natural: CGSize(width: CGFloat.infinity, height: 180), transform: .identity) == .zero)
+  }
+
   @Test func storedCornersLandWhereTheSeekImageShowsThem() {
     // Stored top-left carries the red mark in the synthetic clip. Measured seek images:
     // rot90 -> red bottom-left, rot90+mirror -> red bottom-right, rot180 -> red bottom-right.

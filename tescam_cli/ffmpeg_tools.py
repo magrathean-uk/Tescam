@@ -414,7 +414,8 @@ def presentation_dimensions(
     """Size of the picture as it is shown: square pixels, rotation applied once.
 
     ``rotation`` is the display-matrix angle ffprobe reports (degrees; only whole
-    quarter turns matter, mirroring never changes the size). A sample aspect ratio
+    quarter turns matter, which ffmpeg takes within a degree. At any other angle it
+    turns the picture inside its own frame. Mirroring never changes the size). A sample aspect ratio
     wider than 1:1 widens the picture, a narrower one makes it taller, so the
     result is never smaller than the stored size. This is the size ffmpeg's own
     autorotate and the fit filter in ``composer`` produce, so layout planning and
@@ -427,7 +428,7 @@ def presentation_dimensions(
             shown_w = max(1, int(round(width * ratio)))
         else:
             shown_h = max(1, int(round(height / ratio)))
-    if rotation is not None and rotation == rotation and int(round(rotation / 90.0)) % 2 != 0:
+    if rotation is not None and math.isfinite(rotation) and abs(rotation % 180.0 - 90.0) < 1.0:
         shown_w, shown_h = shown_h, shown_w
     return Dimensions(width=shown_w, height=shown_h)
 

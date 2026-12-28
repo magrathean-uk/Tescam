@@ -122,12 +122,28 @@ struct ScanCoverageTests {
     #expect(index.totalDuration == 60)
   }
 
+  /// No camera writes such an angle; the index must still give the size that the decoders deliver.
+  @Test func aTurnedClipIsIndexedWithTheSizeOfItsWholePicture() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clip = root.url.appendingPathComponent("2026-05-01_12-00-00-front.mov")
+    try writeMovie(at: clip, lastingSeconds: 2, transform: CGAffineTransform(rotationAngle: .pi / 4))
+
+    let index = try await Task.detached { [source = root.url] in
+      try ClipIndexer.index(inputURLs: [source])
+    }.value
+    let set = try #require(index.sets.first)
+    // (160 + 120) / sqrt(2)
+    #expect(set.naturalSizes[.front] == CGSize(width: 198, height: 198))
+  }
+
   /// A small movie whose last picture stays until `lastingSeconds`.
-  private func writeMovie(at url: URL, lastingSeconds: Int64) throws {
+  private func writeMovie(at url: URL, lastingSeconds: Int64, transform: CGAffineTransform = .identity) throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120
     ])
+    input.transform = transform
     input.expectsMediaDataInRealTime = false
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
