@@ -217,6 +217,7 @@ class ShortStreamTailTests(unittest.TestCase):
         cases = {
             "two": ("eq(n,0)+eq(n,40)", {0.0: 0, 0.2: 0, 4.0: 40, 4.2: 40}, (0.5, 2.0, 3.8, 4.6)),
             "three": ("lt(n,2)+eq(n,40)", {0.0: 0, 0.1: 1, 0.4: 1, 4.0: 40, 4.3: 40}, (0.6, 2.0, 3.8, 4.6)),
+            "even": ("eq(n,0)+eq(n,20)+eq(n,40)", {0.0: 0, 0.2: 0, 2.0: 20, 4.0: 40}, (0.6, 1.8, 2.6, 3.8, 4.6)),
             "four": ("lt(n,2)+eq(n,20)+eq(n,40)", {0.1: 1, 2.0: 20, 2.3: 20, 4.0: 40}, (0.6, 1.8, 2.6, 3.8, 4.6)),
             "hole first": ("eq(n,0)+eq(n,30)+eq(n,31)", {0.0: 0, 0.3: 0, 3.0: 30, 3.4: 31}, (0.6, 2.0, 2.8, 3.7)),
         }
@@ -282,6 +283,11 @@ class FindHolesTests(unittest.TestCase):
         self.assertEqual(self.holes(0, 3.92, 3.96), [(0, 0.29, 3.92)])
         self.assertEqual(self.holes(0, 0.04, 2, 3.96), [(0.04, 0.33, 2), (2, 2.29, 3.96)])
         self.assertEqual(self.holes(0, 2, 2.04, 3.96), [(0, 0.29, 2), (2.04, 2.33, 3.96)])
+        self.assertEqual(self.holes(0, 2, 4), [(0, alone, 2), (2, round(2 + alone, 3), 4)])
+        self.assertEqual(self.holes(0, 30, 59.9), [(0, alone, 30), (30, round(30 + alone, 3), 59.9)])
+        self.assertEqual(self.holes(0, 0.04, 0.94), [(0.04, 0.33, 0.94)])
+        pair = [0, 0.04] + [6 * count for count in range(1, 10)]
+        self.assertEqual([hole[0] for hole in self.holes(*pair)], pair[1:-1])
         self.assertEqual(self.holes(0, 0.04, 3.96, end=8), [(0.04, 0.33, 3.96), (3.96, 4.25, math.inf)])
 
     def test_continuous_and_uneven_pictures_leave_no_hole(self):
@@ -292,10 +298,13 @@ class FindHolesTests(unittest.TestCase):
             "same time twice": [0.0, 0.04, 0.04],
             "slow": [1.0] * 3,
             "slow and uneven": [1.0, 0.8, 1.0, 1.1],
-            "slow with one early picture": [1.0] * 6 + [0.04] + [1.0] * 6,
+            "slow with one early picture": [1.0] * 3 + [0.04] + [1.0] * 3,
         }.items():
             with self.subTest(name):
                 self.assertEqual(self.holes(*itertools.accumulate(steps, initial=0.0)), [])
+
+    def test_two_pictures_of_a_slow_clip_last_to_its_end(self):
+        self.assertEqual(self.holes(0, 0.5, end=1.0), [])
 
     def test_a_hole_in_a_slow_clip_is_found(self):
         self.assertEqual(self.holes(0, 1, 2, 3, 6, 7), [(3, 4.25, 6)])

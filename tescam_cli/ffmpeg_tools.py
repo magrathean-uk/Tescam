@@ -568,23 +568,21 @@ def probe_frame_count(
 # How long a picture lasts when nothing shows it: the slowest accepted export rate,
 # as ``ExportSampleHold.fallbackInterval`` in the app.
 FALLBACK_PICTURE_SECONDS = 1.0 / 12.0
+# A longer time between two pictures is never the usual one, however often it comes.
+# Up to the same second, the time between two clips is no gap either.
+LONGEST_USUAL_PICTURE_SECONDS = 1.0
 
 
 def _usual_picture_length(steps: Sequence[float]) -> float:
     """How long a picture of a clip normally lasts, from the times between its pictures.
 
-    Holes are among ``steps`` and can be most of them when a clip holds few pictures,
-    so only steps up to twice a short one count. The short one has a tenth of the steps
-    below it, so that one early picture does not turn a slow clip into holes.
+    Holes are among ``steps`` and can be most of them when a clip holds few pictures.
     """
     if not steps:
         return 0.0
-    if len(steps) == 1:
-        # Nothing tells a hole between two pictures from a slow clip.
-        return min(steps[0], FALLBACK_PICTURE_SECONDS)
-    ordered = sorted(steps)
-    short = max(ordered[len(ordered) // 10], FALLBACK_PICTURE_SECONDS)
-    return statistics.median(step for step in ordered if step <= 2.0 * short)
+    usual = [step for step in steps if step <= LONGEST_USUAL_PICTURE_SECONDS + 0.001]
+    # The lower middle one: the mean of a normal step and a hole is neither.
+    return statistics.median_low(usual) if usual else FALLBACK_PICTURE_SECONDS
 
 
 def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, ...]:

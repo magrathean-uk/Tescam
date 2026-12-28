@@ -14,7 +14,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - Exports of six-camera recordings from newer cars use less than half the memory for their frames, and an H.265 video is made smaller when the device cannot encode the full size.
 - An H.264 export of such a recording stopped at once on an iPad, which accepts the full size and then refuses the first picture. Tescam now tries one picture first and makes the video as large as the device encodes.
 - A damaged clip that claims to be longer than ten minutes no longer stretches the timeline; its pictures are still shown. The command line already ignored such a length.
-- The command line no longer holds an old picture for seconds when a clip has only a few pictures between long gaps. The camera turns black after the usual 0.25 s.
+- The command line no longer takes long gaps for the usual time between pictures when a clip has only a few of them. An old picture stays for at most 1.25 s, and in an ordinary clip for about 0.3 s, before the camera turns black.
 - Tescam could freeze when the answer of the remote switch for statistics was stored at the wrong moment (magrathean-stats 0.5.3).
 
 ### Changed
