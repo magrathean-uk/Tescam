@@ -38,7 +38,7 @@ class FinishTests(unittest.TestCase):
         (tools / "sentry-cli").chmod(0o755)
 
         # Neither the settings nor the token of the person who runs the tests may take part.
-        dropped = ("GIT_", "SENTRY_", "SKIP_DSYM_UPLOAD")
+        dropped = ("GIT_", "SENTRY_", "SKIP_DSYM_UPLOAD", "UPLOAD_")
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(dropped)}
         self.env.update(
             PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
