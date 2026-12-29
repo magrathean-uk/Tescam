@@ -20,8 +20,8 @@ Right values come from another place: `seedgen.py` knows what it puts into each 
 Python reference with it, and `differential.py` reports a generated clip with another result as `wrong-value`. Three things
 stay unchecked, because no real recording is in this repository: that the generated clips look like the ones a car
 writes, that the type and length of the SEI payload are right (both parsers find the message by the marker bytes alone), and that
-the pictures are counted rightly: an H.264 picture is taken to be one unit and an H.265 picture to start at the slice that
-says it is the first (the reference uses the sample tables where a clip has them).
+the pictures are counted rightly: a picture is taken to start at the slice that says it is the first, in H.264 the one with
+macroblock zero, so an interlaced H.264 picture counts twice (the reference uses the sample tables where a clip has them).
 
 ## Oracles beyond crashes (`Sources/mp4_telemetry/Harness.swift`)
 - no trap, no hang (libFuzzer `-timeout=10`), no ASan finding;

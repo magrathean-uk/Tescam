@@ -362,7 +362,8 @@ def classify(nal: bytes, is_h265: bool):
         kind = nal[0] & 0x1F
         if kind == 6:
             return "sei", decode_sei(nal)
-        return ("picture" if kind in (5, 1) else "other"), None
+        # The first slice starts at macroblock zero, which is written as a single set bit.
+        return ("picture" if kind in (5, 1) and len(nal) >= 2 and nal[1] & 0x80 else "other"), None
     if len(nal) < 3:
         return "other", None
     kind = (nal[0] >> 1) & 0x3F

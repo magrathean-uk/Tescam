@@ -458,7 +458,11 @@ nonisolated private final class DashcamMP4 {
     guard isH265 else {
       switch header & 0x1F {
       case Self.telemetryUnitType: return .telemetry(try decodeSei(at: offset, length: length, framingStart: 3))
-      case 5, 1: return .picture
+      case 5, 1:
+        // A slice begins with the number of its first macroblock, and zero is a single
+        // set bit. The other slices of a picture have a higher number.
+        guard length >= 2 else { return .other }
+        return try readUInt8(at: offset + 1) & 0x80 != 0 ? .picture : .other
       default: return .other
       }
     }
