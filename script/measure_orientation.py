@@ -54,6 +54,8 @@ def render_cli(clips: Path, mapping: Dict[str, str], dest: Path, profile: str, m
 
 
 def run_harness(harness: Path, clips: Path, mapping: Dict[str, str], dest: Path, composite: str, preset: str) -> Dict[str, Tuple[float, ...]]:
+    # The run changes into the harness's folder, where a relative path would no longer lead to it.
+    harness = harness.absolute()
     args = [str(harness), "export", str(dest), composite, preset, "1"] + [f"{c}={clips / (n + '.mp4')}" for c, n in mapping.items()]
     out = subprocess.run(args, check=True, capture_output=True, text=True, cwd=harness.parent, env={"LLVM_PROFILE_FILE": "/dev/null", "PATH": "/usr/bin:/bin"}).stdout
     # The exporter draws on the CPU by itself when it cannot use Metal, for example
