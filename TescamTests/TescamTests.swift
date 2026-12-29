@@ -2139,17 +2139,18 @@ func makeVideo(
   at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil,
   framesPerSecond: Int = 10, everyFrameIsKey: Bool = false, paint: TestPicturePainter? = nil
 ) async throws {
-  try await Task.detached(priority: .userInitiated) {
-    try makeVideoImpl(
+  let writing = Task.detached(priority: .userInitiated) {
+    try await makeVideoImpl(
       at: url, duration: duration, size: size, fill: fill,
       fps: framesPerSecond, everyFrameIsKey: everyFrameIsKey, paint: paint
     )
-  }.value
+  }
+  try await withTaskCancellationHandler { try await writing.value } onCancel: { writing.cancel() }
 }
 
 private func makeVideoImpl(
   at url: URL, duration: Double, size: CGSize, fill: UInt8?, fps: Int, everyFrameIsKey: Bool, paint: TestPicturePainter?
-) throws {
+) async throws {
   let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
   var settings: [String: Any] = [
     AVVideoCodecKey: AVVideoCodecType.h264,
@@ -2174,15 +2175,10 @@ private func makeVideoImpl(
     throw NSError(domain: "TescamTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot add writer input"])
   }
   writer.add(input)
-  writer.startWriting()
-  writer.startSession(atSourceTime: .zero)
+  try writer.startTestMovie()
 
   let frameCount = max(1, Int(duration * Double(fps)))
   for frameIndex in 0..<frameCount {
-    while !input.isReadyForMoreMediaData {
-      Thread.sleep(forTimeInterval: 0.001)
-    }
-
     var pixelBuffer: CVPixelBuffer?
     CVPixelBufferCreate(
       kCFAllocatorDefault,
@@ -2208,24 +2204,13 @@ private func makeVideoImpl(
     CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
 
     let time = CMTime(value: CMTimeValue(frameIndex), timescale: CMTimeScale(fps))
-    guard adaptor.append(pixelBuffer, withPresentationTime: time) else {
-      throw NSError(domain: "TescamTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Cannot append frame"])
-    }
+    try await writer.appendTestPicture(to: input) { adaptor.append(pixelBuffer, withPresentationTime: time) }
   }
 
   input.markAsFinished()
   // The last picture lasts as long as the others.
   writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frameCount), timescale: CMTimeScale(fps)))
-  let group = DispatchGroup()
-  group.enter()
-  writer.finishWriting {
-    group.leave()
-  }
-  group.wait()
-
-  if let error = writer.error {
-    throw error
-  }
+  try await writer.finishTestMovie()
 }
 
 func makeMp4WithTeslaSei(metadata: SeiMetadata) -> Data {

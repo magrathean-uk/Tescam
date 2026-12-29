@@ -105,10 +105,6 @@ struct EngravedTelemetryTests {
     return try #require(result)
   }
 
-  private func wait(for input: AVAssetWriterInput) {
-    while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-  }
-
   /// Two grey seconds at 10 frames per second. Every picture carries the reading of its second.
   private func makeRecording(at url: URL, in folder: URL) async throws {
     let silent = folder.appendingPathComponent("silent.mov")
@@ -123,19 +119,18 @@ struct EngravedTelemetryTests {
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
     input.expectsMediaDataInRealTime = false
     writer.add(input)
-    #expect(reader.startReading() && writer.startWriting())
-    writer.startSession(atSourceTime: .zero)
+    try #require(reader.startReading(), "\(String(describing: reader.error))")
+    try writer.startTestMovie()
     while let sample = output.copyNextSampleBuffer() {
       guard CMSampleBufferGetNumSamples(sample) == 1, let data = try CMSampleBufferGetDataBuffer(sample)?.dataBytes() else { continue }
       let isFirst = CMSampleBufferGetPresentationTimeStamp(sample).seconds < 0.95
       let unit = telemetryUnit(isFirst ? firstSecond : secondSecond)
-      wait(for: input)
-      #expect(input.append(try sampleBuffer(insert(unit, into: data), like: sample)))
+      let picture = try sampleBuffer(insert(unit, into: data), like: sample)
+      try await writer.appendTestPicture(to: input) { input.append(picture) }
     }
     input.markAsFinished()
     writer.endSession(atSourceTime: CMTime(value: 2, timescale: 1))
-    await writer.finishWriting()
-    #expect(writer.status == .completed)
+    try await writer.finishTestMovie()
 
     let telemetry = try TelemetryParser.parseTimeline(url: url)
     try #require(telemetry.frames.count == 20, "every picture has its reading: \(telemetry.frames.count)")

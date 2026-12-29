@@ -110,7 +110,7 @@ struct ScanCoverageTests {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let clip = root.url.appendingPathComponent("2026-05-01_12-00-00-front.mov")
-    try writeMovie(at: clip, lastingSeconds: 10_800)
+    try await writeMovie(at: clip, lastingSeconds: 10_800)
 
     let index = try await Task.detached { [source = root.url] in
       try ClipIndexer.index(inputURLs: [source])
@@ -123,7 +123,7 @@ struct ScanCoverageTests {
   }
 
   /// A small movie whose last picture stays until `lastingSeconds`.
-  private func writeMovie(at url: URL, lastingSeconds: Int64) throws {
+  private func writeMovie(at url: URL, lastingSeconds: Int64) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120
@@ -131,25 +131,20 @@ struct ScanCoverageTests {
     input.expectsMediaDataInRealTime = false
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
-    try #require(writer.startWriting())
-    writer.startSession(atSourceTime: .zero)
+    try writer.startTestMovie()
     for second in 0..<2 {
-      while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
       var created: CVPixelBuffer?
       CVPixelBufferCreate(kCFAllocatorDefault, 160, 120, kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
       memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
-      try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(second), timescale: 1)))
+      let time = CMTime(value: Int64(second), timescale: 1)
+      try await writer.appendTestPicture(to: input) { adaptor.append(buffer, withPresentationTime: time) }
     }
     input.markAsFinished()
     writer.endSession(atSourceTime: CMTime(value: lastingSeconds, timescale: 1))
-    let group = DispatchGroup()
-    group.enter()
-    writer.finishWriting { group.leave() }
-    group.wait()
-    try #require(writer.status == .completed)
+    try await writer.finishTestMovie()
   }
 
   @Test func theLargerOfTwoEquallyLongCopiesIsUsed() {

@@ -24,23 +24,21 @@ struct ClipPictureReaderTests {
     input.expectsMediaDataInRealTime = false
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
-    #expect(writer.startWriting())
-    writer.startSession(atSourceTime: .zero)
+    try writer.startTestMovie()
     let count = Int((seconds * 10).rounded())
     for index in 0..<count where isThere(Double(index) / 10) {
-      while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
       var created: CVPixelBuffer?
       CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
       memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
-      #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 10)))
+      let time = CMTime(value: CMTimeValue(index), timescale: 10)
+      try await writer.appendTestPicture(to: input) { adaptor.append(buffer, withPresentationTime: time) }
     }
     input.markAsFinished()
     writer.endSession(atSourceTime: CMTime(value: CMTimeValue(count), timescale: 10))
-    await writer.finishWriting()
-    if let error = writer.error { throw error }
+    try await writer.finishTestMovie()
   }
 
   /// Three seconds long, with no pictures from 1 s to 2 s.
