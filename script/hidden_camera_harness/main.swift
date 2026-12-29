@@ -1,6 +1,7 @@
 // Hidden camera harness for #187: plays six cameras in the grid, then one of them alone,
 // and records what the preview cache still holds for the five that are not drawn and how
-// long they take to show their pictures again.
+// long they take to show their pictures again. Then the same with playback paused, where a
+// picture that was kept is shown at once and one that was dropped has to be decoded.
 //
 // usage: hidden_camera_harness <folder with six .mp4 files> [--retire] [focus seconds]
 // build + run: script/measure_hidden_cameras.sh (see that script for what it needs)
@@ -51,6 +52,7 @@ func processMemory() -> (footprint: Int, resident: Int) {
 }
 
 struct Sample {
+  let elapsed: Double
   let stats: PreviewCacheStats
   let footprint: Int
   let resident: Int
@@ -60,9 +62,11 @@ struct Phase {
   let name: String
   let samples: [Sample]
 
-  /// The middle value of the last second, which one busy moment does not move.
+  /// The middle value of the last half second, which one busy moment does not move. Taken
+  /// by time, not by draws: the readers of the next clip open only a second before the end.
   func settled(_ value: (Sample) -> Int) -> Int {
-    let last = samples.suffix(30).map(value).sorted()
+    let end = samples.last?.elapsed ?? 0
+    let last = samples.filter { $0.elapsed >= end - 0.5 }.map(value).sorted()
     return last.isEmpty ? 0 : last[last.count / 2]
   }
 
@@ -73,6 +77,9 @@ var clip = 0
 var generation = 1
 var position = duration - 5.5
 var visible = cameras
+var isPlaying = true
+/// Paused, with nothing left of the playback before: only the chosen sample is right.
+var isAtRest = false
 var phases: [Phase] = []
 var wrongPictures = 0
 /// Until then the picture from before a seek may stay up, as during a drag.
@@ -81,7 +88,7 @@ var holdsUntil = 0.0
 func snapshot(files: [Camera: URL]? = nil) -> PlaybackSnapshot {
   let files = files ?? clips[clip]
   let isNearEnd = clip == 0 && !files.isEmpty && duration - position <= 1.5 // as in the app
-  return PlaybackSnapshot(loadEpoch: 1, seekGeneration: generation, itemSeconds: position, isPlaying: true, files: files,
+  return PlaybackSnapshot(loadEpoch: 1, seekGeneration: generation, itemSeconds: position, isPlaying: isPlaying, files: files,
                           cameraDurations: files.mapValues { _ in duration }, cameraFrameRates: files.mapValues { _ in 30 },
                           upcomingFiles: isNearEnd ? clips[1] : [:])
 }
@@ -96,6 +103,10 @@ func draw() -> Set<Camera> {
     guard let frame = cache.frame(for: camera, snapshot: snap, onReady: {}) else { continue }
     shown.insert(camera)
     if mayHold { continue }
+    if isAtRest {
+      if frame.sampleIndex != PreviewFrameTiming.sampleIndex(at: position, interval: interval) { wrongPictures += 1 }
+      continue
+    }
     // Playback may be a little behind the clock, never ahead of it and never a second late.
     if frame.sampleTime > position + interval * 0.25 || PreviewFrameTiming.isTooFarBehind(frameTime: frame.sampleTime, target: position) {
       wrongPictures += 1
@@ -104,15 +115,18 @@ func draw() -> Set<Camera> {
   return shown
 }
 
-/// Plays with the clock for `seconds`, passing into the next clip where this one ends.
-func play(_ name: String, for seconds: Double, onDraw: (Set<Camera>, Double) -> Void = { _, _ in }) {
+/// Draws for `seconds`. Playback follows the clock and passes into the next clip where this
+/// one ends; a paused position stays. Returns when each camera first showed a picture.
+@discardableResult
+func run(_ name: String, for seconds: Double) -> [Camera: Double] {
+  var firstShown: [Camera: Double] = [:]
   var samples: [Sample] = []
   let begin = ProcessInfo.processInfo.systemUptime
   let from = position
   var passed = 0.0
   var handedOver = false
   while passed < seconds {
-    position = from + passed - (handedOver ? duration : 0)
+    if isPlaying { position = from + passed - (handedOver ? duration : 0) }
     if clip == 0, position >= duration {
       clip = 1
       generation += 1
@@ -120,39 +134,53 @@ func play(_ name: String, for seconds: Double, onDraw: (Set<Camera>, Double) -> 
       position -= duration
     }
     let shown = draw()
-    onDraw(shown, ProcessInfo.processInfo.systemUptime - begin)
+    let elapsed = ProcessInfo.processInfo.systemUptime - begin
+    for camera in shown where firstShown[camera] == nil { firstShown[camera] = elapsed }
     let memory = processMemory()
-    samples.append(Sample(stats: cache.stats(), footprint: memory.footprint, resident: memory.resident))
+    samples.append(Sample(elapsed: elapsed, stats: cache.stats(), footprint: memory.footprint, resident: memory.resident))
     RunLoop.main.run(until: Date(timeIntervalSinceNow: interval))
     passed = ProcessInfo.processInfo.systemUptime - begin
   }
   phases.append(Phase(name: name, samples: samples))
+  return firstShown
 }
 
-// The grid, until the readers of the next clip are open. Then one camera alone.
-play("grid, next clip prepared", for: 5)
 let hidden = cameras.filter { $0 != single }
-visible = [single]
-if retires {
+
+func hideAllButOne() {
+  visible = [single]
+  guard retires else { return }
   // A moment without files closes both readers of a camera and drops its picture.
   for camera in hidden { _ = cache.frame(for: camera, snapshot: snapshot(files: [:]), onReady: {}) }
 }
-play("one camera", for: focusSeconds)
+
+// The grid, until the readers of the next clip are open. Then one camera alone.
+run("grid, next clip prepared", for: 5)
+hideAllButOne()
+run("one camera", for: focusSeconds)
 
 generation += 1
 position = duration / 2
 holdsUntil = ProcessInfo.processInfo.systemUptime + PreviewFrameCache.scrubHoldWindow + 0.05
-play("one camera after a seek", for: 4)
+run("one camera after a seek", for: 4)
 
-// What the app gives back during playback when iOS warns it.
+// What the app gives back when iOS warns it: the readers stay only during playback.
 cache.releaseMemory(keepingShown: true, keepingReaders: true)
-play("one camera after a memory warning", for: 3)
+run("one camera after a memory warning", for: 3)
 
 visible = cameras
-var backAfter: [Camera: Double] = [:]
-play("grid again", for: 5) { shown, elapsed in
-  for camera in shown where backAfter[camera] == nil { backAfter[camera] = elapsed }
-}
+let backPlaying = run("grid again", for: 4)
+
+// The same at rest, on one position from here on.
+isPlaying = false
+run("paused, grid", for: 3)
+isAtRest = true
+hideAllButOne()
+run("paused, one camera", for: 2)
+cache.releaseMemory(keepingShown: true, keepingReaders: false)
+run("paused, after a memory warning", for: 2)
+visible = cameras
+let backPaused = run("paused, grid again", for: 4)
 
 func mib(_ bytes: Int) -> String { String(format: "%.1f", Double(bytes) / 1_048_576) }
 func row(_ cells: [String]) -> String {
@@ -162,7 +190,7 @@ func row(_ cells: [String]) -> String {
   }.joined()
 }
 print("cameras: \(cameras.count), clip seconds: \(duration), focus: \(focusSeconds) s, hidden cameras: \(retires ? "retired" : "as in the app")")
-print("middle values of the last second of each part, memory in MiB; pending is the most at any time")
+print("middle values of the last half second of each part, memory in MiB; pending is the most at any time")
 print(row(["", "readers", "prepared", "pending", "pictures", "shown", "cached", "footprint", "resident"]))
 for phase in phases {
   print(row([
@@ -173,16 +201,17 @@ for phase in phases {
     mib(phase.settled { $0.footprint }), mib(phase.settled { $0.resident }),
   ]))
 }
-let delays = hidden.compactMap { backAfter[$0] }.sorted()
-if let quickest = delays.first, let slowest = delays.last {
-  print(String(format: "hidden cameras back: %d of %d, first after %.0f ms, last after %.0f ms", delays.count, hidden.count, quickest * 1000, slowest * 1000))
-} else {
-  print("hidden cameras back: 0 of \(hidden.count)")
+var failures: [String] = []
+for (moment, back) in [("during playback", backPlaying), ("while paused", backPaused)] {
+  let delays = hidden.compactMap { back[$0] }.sorted()
+  var line = "hidden cameras back \(moment): \(delays.count) of \(hidden.count)"
+  if let quickest = delays.first, let slowest = delays.last {
+    line += String(format: ", first after %.0f ms, last after %.0f ms", quickest * 1000, slowest * 1000)
+  }
+  print(line)
+  if delays.count < hidden.count { failures.append("not every hidden camera came back \(moment) in 4 s") }
 }
 print("pictures from another moment: \(wrongPictures)")
-
-var failures: [String] = []
-if delays.count < hidden.count { failures.append("not every hidden camera came back in 5 s") }
 if wrongPictures > 0 { failures.append("a picture from another moment was shown") }
 for failure in failures { FileHandle.standardError.write(Data("FAILED: \(failure)\n".utf8)) }
 exit(failures.isEmpty ? 0 : 1)

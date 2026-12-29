@@ -76,7 +76,7 @@ Native export is the app's shipping export path. Keep export plans, preflight, p
 
 After a change to scrubbing or to the preview's frame cache, compare the numbers before and after on a Mac: build the app once, make six synthetic clips with `script/measure_scrub.sh --make <new folder outside Git>`, then run `TESCAM_PRODUCTS=<DerivedData>/Build/Products/Debug script/measure_scrub.sh <folder>`. It drags a playhead across all six and prints the pending decodes, the time spent on the main thread, the memory held and how long the final picture took. `TESCAM_HARNESS_RENDERER` measures another version of `MetalRenderer.swift` against the same sources.
 
-`script/measure_hidden_cameras.sh <folder>` uses the same clips and products folder to measure what the hidden cameras hold while one camera fills the preview: open readers, pending decodes, shown pictures, cached bytes and the memory of the process, for the grid, a long focus, a seek, a memory warning and the way back, with the delay until all cameras show their pictures again. Run it with and without `--retire`, which gives up what the hidden cameras hold, and compare.
+`script/measure_hidden_cameras.sh <folder>` uses the same clips and products folder to measure what the hidden cameras hold while one camera fills the preview: open readers, pending decodes, shown pictures, cached bytes and the memory of the process, for the grid, a long focus, a seek, a memory warning and the way back, with the delay until all cameras show their pictures again. It does this during playback and then paused, where only a kept picture is there at once. Run it with and without `--retire`, which gives up what the hidden cameras hold, and compare.
 
 ## Debugging and acceptance
 
