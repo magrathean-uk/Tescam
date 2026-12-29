@@ -867,20 +867,21 @@ final class AppState: ObservableObject {
           self.sourceStore.abandonOpening()
           self.isIndexing = false
           let names = normalizedSources.map(\.lastPathComponent)
+          let failure = SourceFailure(error)
           if purpose == .restoration && self.clipSets.isEmpty {
             // Nobody asked for this scan just now: the start screen says what became of it.
             self.restorationReport = RestorationReport(
               restoredNames: [], missingNames: missingNames, unloadedNames: names,
-              encryptedFailure: SourceFailure(error).encryptedOnly
+              encryptedFailure: failure.encryptedOnly, unreadableItems: failure.unreadableItems
             )
           } else {
             self.reportSourceError(
-              SourceFailure(error).message(names: names)
+              failure.message(names: names)
                 + (replacesRunningScan ? " The scan that was running before was stopped." : "")
             )
           }
           self.debug("index failed: \(error.localizedDescription)", category: "index")
-          if case .noReadableRecordings(let unreadable) = SourceFailure(error) { self.logUnreadable(unreadable) }
+          self.logUnreadable(failure.unreadableItems)
         }
       }
     }

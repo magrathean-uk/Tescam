@@ -322,4 +322,24 @@ struct EncryptedClipsTests {
     #expect(!report.message.contains("the drive and try again"))
     #expect(!app.state.showError)
   }
+
+  @Test func aRestorationOfALockedDriveSaysWhatCouldNotBeRead() async throws {
+    let drives = try makeDrives()
+    let locked = drives.ordinary.appendingPathComponent("RecentClips", isDirectory: true)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+      try? drives.root.remove()
+    }
+    let app = try makeApp()
+    defer { app.remove() }
+    app.store.rememberBookmarks(for: [drives.ordinary])
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+
+    app.state.restoreLastSourcesAtLaunch()
+    await settle()
+    let report = try #require(app.state.restorationReport)
+    #expect(report.encryptedFailure == nil)
+    #expect(report.unreadableItems.map(\.url.lastPathComponent) == ["RecentClips"])
+    #expect(report.message.contains("1 folder could not be read: RecentClips."))
+  }
 }

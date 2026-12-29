@@ -198,6 +198,12 @@ nonisolated enum SourceFailure: Error, Equatable {
     return nil
   }
 
+  /// The items of `noReadableRecordings`, otherwise none.
+  var unreadableItems: [UnreadableSourceItem] {
+    if case .noReadableRecordings(let unreadable) = self { return unreadable }
+    return []
+  }
+
   init(_ error: Error) {
     if let failure = error as? SourceFailure {
       self = failure
@@ -218,7 +224,7 @@ nonisolated enum SourceFailure: Error, Equatable {
     case .noRecordings:
       return "No car recordings found in \(list). Choose the drive itself or the folder that contains RecentClips, SavedClips or SentryClips. Recordings from standalone dash cams are not supported."
     case .noReadableRecordings(let unreadable):
-      let what = CoverageReport.unreadableTexts(unreadable).joined(separator: " and ")
+      let what = CoverageReport.unreadableTexts(unreadable, namingSome: true).joined(separator: " and ")
       return "Tescam found no car recordings in \(list), but \(what). Recordings may be there. Check that the drive is connected and that you have permission to open \(unreadable.count == 1 ? "this item" : "these items"), then try again."
     case .onlyEncryptedClips(let count, let isPartial):
       let clips = "\(count) \(count == 1 ? "clip" : "clips")"
@@ -265,6 +271,8 @@ nonisolated struct RestorationReport: Equatable {
   /// Set to `onlyEncryptedClips` when the unloaded folders hold encrypted recordings,
   /// so the drive is not at fault.
   var encryptedFailure: SourceFailure?
+  /// What could not be read in the unloaded folders, when no recording was found in them.
+  var unreadableItems: [UnreadableSourceItem] = []
   private var unloadedAreEncrypted: Bool { encryptedFailure != nil }
 
   /// nil when every remembered folder came back (or none was remembered).
@@ -310,6 +318,7 @@ nonisolated struct RestorationReport: Equatable {
       } else if !unloadedNames.isEmpty {
         let verb = unloadedNames.count == 1 ? "was" : "were"
         parts.append("\(SourceNames.list(unloadedNames)) \(verb) found, but no recordings could be loaded.")
+        parts += CoverageReport.unreadableTexts(unreadableItems, namingSome: true).map { $0 + "." }
       }
       if !missingNames.isEmpty {
         let verb = missingNames.count == 1 ? "was" : "were"

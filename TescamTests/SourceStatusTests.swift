@@ -296,7 +296,7 @@ struct SourceFailureTests {
     let several = message([
       item("SavedClips", isFolder: true), item("a.mp4", isFolder: false), item("b.mp4", isFolder: false), item("c.mp4", isFolder: false)
     ])
-    #expect(several.contains("1 folder could not be read: SavedClips and 3 files could not be read."))
+    #expect(several.contains("1 folder could not be read: SavedClips and 3 files could not be read: a.mp4, b.mp4 and 1 more."))
     #expect(several.contains("permission to open these items"))
   }
 }
@@ -314,6 +314,18 @@ struct RestorationReportTests {
     #expect(report.message.contains("“Rear drive”"))
     #expect(report.message.contains("only what was reopened"))
     #expect(report.message.contains("try again"))
+  }
+
+  @Test func aRestoredFolderThatCouldNotBeReadNamesWhatIsLocked() {
+    let locked = ["RecentClips", "SavedClips", "SentryClips"].map {
+      UnreadableSourceItem(url: URL(fileURLWithPath: "/Volumes/Drive/\($0)"), isFolder: true, reason: "No permission")
+    }
+    var report = RestorationReport(restoredNames: [], missingNames: [], unloadedNames: ["Drive"])
+    let general = "“Drive” was found, but no recordings could be loaded."
+    let advice = "Check the drive and try again, or choose a folder."
+    #expect(report.message == "\(general) \(advice)")
+    report.unreadableItems = locked
+    #expect(report.message == "\(general) 3 folders could not be read: RecentClips, SavedClips and 1 more. \(advice)")
   }
 
   @Test func nothingRestoredSaysSoAndOffersRecovery() throws {

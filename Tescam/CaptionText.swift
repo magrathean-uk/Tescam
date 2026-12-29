@@ -155,17 +155,21 @@ nonisolated struct CoverageReport: Equatable {
   }
 
   /// What the scan could not read: one text for the folders and one for the files, if any.
-  static func unreadableTexts(_ unreadable: [UnreadableSourceItem]) -> [String] {
+  /// Each names up to two items; for more, `namingSome` still names two instead of only counting.
+  static func unreadableTexts(_ unreadable: [UnreadableSourceItem], namingSome: Bool = false) -> [String] {
     let folders = unreadable.filter(\.isFolder)
     let files = unreadable.filter { !$0.isFolder }
-    return (folders.isEmpty ? [] : [unreadableText(folders, one: "folder", many: "folders")])
-      + (files.isEmpty ? [] : [unreadableText(files, one: "file", many: "files")])
+    return (folders.isEmpty ? [] : [unreadableText(folders, one: "folder", many: "folders", namingSome: namingSome)])
+      + (files.isEmpty ? [] : [unreadableText(files, one: "file", many: "files", namingSome: namingSome)])
   }
 
-  /// Names up to two of the items; a longer list is in the log.
-  private static func unreadableText(_ unreadable: [UnreadableSourceItem], one: String, many: String) -> String {
+  /// The whole list is in the log.
+  private static func unreadableText(
+    _ unreadable: [UnreadableSourceItem], one: String, many: String, namingSome: Bool
+  ) -> String {
     let count = "\(unreadable.count) \(unreadable.count == 1 ? one : many) could not be read"
-    guard unreadable.count <= 2 else { return count }
-    return count + ": " + unreadable.map(\.url.lastPathComponent).joined(separator: ", ")
+    guard unreadable.count <= 2 || namingSome else { return count }
+    let names = unreadable.prefix(2).map(\.url.lastPathComponent).joined(separator: ", ")
+    return "\(count): \(names)" + (unreadable.count > 2 ? " and \(unreadable.count - 2) more" : "")
   }
 }
