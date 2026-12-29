@@ -233,6 +233,19 @@ struct ExportResultPlacementTests {
       #expect(all.evidenceOmissionNotes == [noHash], "without \(moved.lastPathComponent)")
     }
 
+    // The same when the result is read from its session again, for example after a save.
+    let session = MutableExportSession(
+      id: UUID(), request: all.request, phase: .completed, progress: 1, phaseLabel: "Export complete", startedAt: base,
+      finishedAt: base, outputURL: movie, logFileURL: all.logFileURL, failureReason: nil, completedParts: 1, totalParts: 1,
+      completedDuration: 10, totalDuration: 10, isTerminal: true, canRevealOutput: true,
+      evidenceFileURLs: [csv, gpx, manifest], missingFootage: (1...7).map { "loss \($0)" }
+    )
+    let again = session.snapshot(fileManager: .default)
+    #expect(again.evidenceOmissionNotes.isEmpty)
+    #expect(again.presentation(placement: .chosenDestination, transfer: nil).detail
+      .contains("1 more, all listed in the manifest, which is no longer beside the video."))
+    #expect(again.savedOutputURLs == [movie])
+
     // What the export really did not write is still explained, wherever the rest is.
     let noPosition = job(output: movie, companions: [csv, manifest], evidence: true)
     #expect(noPosition.evidenceOmissionNotes == ["No GPX track was written: the telemetry in this range has no GPS position."])

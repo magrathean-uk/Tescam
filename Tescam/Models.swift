@@ -2182,7 +2182,9 @@ struct MutableExportSession {
       totalDuration: totalDuration,
       isTerminal: isTerminal,
       canRevealOutput: canRevealOutput && fileManager.fileExists(atPath: outputURL.path),
-      evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) },
+      // Also those that were moved since: the result says what was written, and
+      // `savedOutputURLs` leaves out what is gone.
+      evidenceFileURLs: evidenceFileURLs,
       evidenceUnreadableClips: evidenceUnreadableClips,
       movieIsComplete: movieIsComplete,
       cancelRequested: cancelRequested,
