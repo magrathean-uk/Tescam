@@ -88,10 +88,13 @@ Both platforms use the same views (`TimelinePanel`, `RangePresets`, `TrimTimeFie
 - The range buttons select the whole timeline, the minute at the playhead, or 5 or 15 minutes around it.
 - **In and Out** accept a position from the start (`0:12`, `1:05:30`) or the recorded date and time
   (`2026-12-23 14:32:00`). Hours, minutes and seconds without a date are a position, unless they lie past
-  the end of the timeline and were recorded on exactly one day. A time without footage is refused, and
-  the message names the next recording.
+  the end of the timeline and were recorded on exactly one day. A time without footage is refused, however
+  short the gap, and the message names the next recording.
+- A typed time in the hour that comes twice in autumn means the pass that was recorded. If both were, the
+  message gives the position of each to enter instead. A time that the clocks skipped in spring is refused.
 - `TrimTimeEntry`, owned by `AppState`, holds what is typed. Every export applies it first and stops if it
-  is refused, so the range on screen is the range exported.
+  is refused, so the range on screen is the range exported. Opening another recording forgets what is
+  typed; a scan that fails keeps it.
 - **Recorded**, the clock beside the picture, opens a date and time picker that moves the playhead. Where
   nothing was recorded it goes to the next recording and says so.
 

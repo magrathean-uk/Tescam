@@ -1339,6 +1339,18 @@ nonisolated struct TimelineCoverageMap {
     return totalDuration
   }
 
+  /// Where the footage goes on when no clip covers `date`, however short the gap; nil
+  /// when one does or none follows. Clip ends count as covered, to the precision that
+  /// times are shown with. `clockJumps` leaves gaps of up to a second out.
+  func nextRecording(whenUncovered date: Date) -> (seconds: Double, start: Date)? {
+    let isCovered = sourceStartDates.indices.contains {
+      date >= sourceStartDates[$0].addingTimeInterval(-TrimRules.displayRounding)
+        && date <= sourceEndDates[$0].addingTimeInterval(TrimRules.displayRounding)
+    }
+    guard !isCovered, let next = sourceStartDates.firstIndex(where: { $0 > date }) else { return nil }
+    return (startOffsets[next], sourceStartDates[next])
+  }
+
   func clipStartOffset(at index: Int) -> Double {
     guard index >= 0, index < originalToSortedIndices.count else { return 0 }
     let sortedIndex = originalToSortedIndices[index]

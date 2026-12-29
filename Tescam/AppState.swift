@@ -145,6 +145,10 @@ struct TimelineStore {
     coverage.globalSeconds(for: date)
   }
 
+  func nextRecording(whenUncovered date: Date) -> (seconds: Double, start: Date)? {
+    coverage.nextRecording(whenUncovered: date)
+  }
+
   func clipStartOffset(at index: Int) -> Double {
     coverage.clipStartOffset(at: index)
   }
@@ -1915,7 +1919,9 @@ final class AppState: ObservableObject {
     updateOverlayAndTelemetry(globalSeconds: global, clipIndex: currentSegmentClipIndex, localSeconds: local)
   }
 
+  /// Follows a change of the recording, so what was typed for the old one goes too.
   private func rebuildTimeline() {
+    timeEntry.reset()
     guard !clipSets.isEmpty else {
       timelineStore.clear()
       publishTimeline()
@@ -1968,6 +1974,10 @@ final class AppState: ObservableObject {
 
   func globalSeconds(for date: Date) -> Double {
     timelineStore.globalSeconds(for: date)
+  }
+
+  func nextRecording(whenUncovered date: Date) -> (seconds: Double, start: Date)? {
+    timelineStore.nextRecording(whenUncovered: date)
   }
 
   private func clipStartOffset(at index: Int) -> Double {
