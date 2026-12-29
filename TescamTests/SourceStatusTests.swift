@@ -163,6 +163,30 @@ struct ClipDetailsCacheTests {
     let reread = ClipDetailsCache(fileURL: file)
     #expect(clips.filter { reread.probe(for: $0) != nil }.count == 2)
   }
+
+  @Test func repeatedScansRememberNoMoreUsedClipsThanTheLimit() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let file = root.url.appendingPathComponent("details.json")
+    let cache = ClipDetailsCache(fileURL: file, entryLimit: 2)
+    var clips: [URL] = []
+    for scan in 0..<4 {
+      let scanned = try (0..<2).map { try clip(in: root.url.appendingPathComponent("drive \(scan)"), $0) }
+      clips += scanned
+      for url in scanned { cache.keep(probe, for: try #require(ClipDetailsCache.Key(url))) }
+      cache.save()
+      #expect(cache.usedCount == 2)
+    }
+
+    // What is still held is found again, and a changed clip is not.
+    let held = try #require(clips.first { cache.probe(for: $0) != nil })
+    cache.keepOnlyUsed()
+    #expect(cache.probe(for: held) != nil)
+    #expect(cache.usedCount == 2)
+    try Data("a longer clip".utf8).write(to: held)
+    #expect(cache.probe(for: held) == nil)
+    #expect(cache.usedCount == 2)
+  }
 }
 
 struct SourceFailureTests {

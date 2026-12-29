@@ -453,7 +453,9 @@ final class AppState: ObservableObject {
   /// recording's files, which must be replaced even if the first segment looks
   /// identical (same index, offset and duration).
   private var playbackNeedsReload = false
-  private var eventsRevision = 0
+  /// Changes with every index that is taken over, also one of the same folder. A
+  /// failed scan leaves it alone, like the events themselves.
+  private(set) var eventsRevision = 0
   private var clipSetsRevision = 0
   private let derived = DerivedBrowsingCache()
   #if os(macOS)

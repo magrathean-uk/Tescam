@@ -535,7 +535,7 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
   private let lock = NSLock()
   /// Nil until the first use has read the file.
   private var loaded: [String: ClipAssetProbe]?
-  /// What the scans of this launch asked for.
+  /// What the scans of this launch asked for, among the entries that are still held.
   private var used = Set<String>()
   private var hasChanges = false
 
@@ -549,6 +549,8 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
       .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Tescam", isDirectory: true)
       .appendingPathComponent("ClipDetails.json")
   }
+
+  var usedCount: Int { lock.withLock { used.count } }
 
   /// The earlier result for this file, nil when it is new or has changed.
   func probe(for url: URL) -> ClipAssetProbe? {
@@ -590,6 +592,7 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
         let wanted = entries.keys.sorted { used.contains($0) && !used.contains($1) }.prefix(entryLimit)
         entries = Dictionary(uniqueKeysWithValues: wanted.compactMap { key in entries[key].map { (key, $0) } })
         loaded = entries
+        used.formIntersection(entries.keys)
       }
       hasChanges = false
       guard let data = try? JSONEncoder().encode(Contents(version: Self.version, entries: entries)) else { return }
