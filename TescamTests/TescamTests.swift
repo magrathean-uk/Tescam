@@ -1992,7 +1992,9 @@ private func snapshotHasVisibleContent(_ bitmap: NSBitmapImageRep) -> Bool {
 
 /// What the computer that runs the tests has. A test that needs more is shown as skipped.
 enum TestHardware {
-  static let hasMetal = MTLCreateSystemDefaultDevice() != nil
+  /// TESCAM_WITHOUT_METAL=1 stands in for a computer without a device.
+  static let hasMetal = ProcessInfo.processInfo.environment["TESCAM_WITHOUT_METAL"] != "1"
+    && MTLCreateSystemDefaultDevice() != nil
   static let needsMetal: Comment = "This computer has no Metal device."
 }
 
