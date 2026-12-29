@@ -43,6 +43,13 @@ class MeasureOrientationTests(unittest.TestCase):
             with self.subTest(composite=composite, counts=counts), self.assertRaises(SystemExit):
                 self.run_harness(composite, counts)
 
+    def test_the_harness_deletes_nothing(self):
+        source = (REPO_ROOT / "script" / "export_harness" / "main.swift").read_text(encoding="utf-8")
+        for call in ("removeItem", "replaceItem", "trashItem", "unlink("):
+            self.assertNotIn(call, source)
+        # The name is checked before the first use of the exporter.
+        self.assertLess(source.index("guard !isTaken(out)"), source.index("NativeExportController()"))
+
     def test_a_picture_without_its_marks_fails(self):
         grey = orientation_measure.Frame(480, 270, b"\x80" * (480 * 270 * 3))
         cells = {camera: (0, 0, 480, 270) for camera in measure_orientation.SIX}
