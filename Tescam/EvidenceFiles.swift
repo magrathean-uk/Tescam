@@ -351,11 +351,18 @@ nonisolated extension TelemetryTimeline {
 
 nonisolated enum EvidenceCSV {
   /// RFC 4180: quote a field containing a comma, quote, CR or LF; double embedded quotes.
+  /// By scalar, because CRLF, or a comma or quote with a combining mark, is one `Character`
+  /// that equals none of them, while a reader of the file still sees the separator.
   static func escape(_ field: String) -> String {
-    guard field.contains(where: { $0 == "," || $0 == "\"" || $0 == "\r" || $0 == "\n" }) else {
-      return field
+    let isSpecial: (Unicode.Scalar) -> Bool = { $0 == "," || $0 == "\"" || $0 == "\r" || $0 == "\n" }
+    guard field.unicodeScalars.contains(where: isSpecial) else { return field }
+    var out = "\""
+    for scalar in field.unicodeScalars {
+      if scalar == "\"" { out.unicodeScalars.append(scalar) }
+      out.unicodeScalars.append(scalar)
     }
-    return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    out.unicodeScalars.append("\"")
+    return out
   }
 }
 
@@ -563,21 +570,12 @@ nonisolated struct EvidencePassage: Equatable {
   }
 
   /// Where the movie skips unrecorded time, with positions in the movie. The
-  /// same rule as the timeline's clock jumps, applied to the exported passages.
+  /// timeline's own rule, applied to the exported passages.
   static func clockJumps(_ passages: [EvidencePassage], minimumSkip: Double = 1) -> [ClockJump] {
-    guard var coveredEnd = passages.first?.end else { return [] }
-    var jumps: [ClockJump] = []
-    for passage in passages.dropFirst() {
-      let skipped = passage.start.timeIntervalSince(coveredEnd)
-      if skipped > minimumSkip {
-        jumps.append(ClockJump(
-          timelineSeconds: passage.movieStart, skippedSeconds: skipped,
-          lastCoveredDate: coveredEnd, nextStartDate: passage.start
-        ))
-      }
-      coveredEnd = max(coveredEnd, passage.end)
-    }
-    return jumps
+    ClockJump.all(
+      in: passages.map { (timelineSeconds: $0.movieStart, start: $0.start, end: $0.end) },
+      minimumSkip: minimumSkip
+    )
   }
 }
 

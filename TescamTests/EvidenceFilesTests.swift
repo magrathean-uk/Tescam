@@ -105,6 +105,106 @@ private func segments(ofTrack gpx: String) -> [[String]] {
   }
 }
 
+/// The fields of each record as a reader that follows RFC 4180 finds them, byte by byte.
+private func csvRecords(_ data: Data) -> [[String]] {
+  let quote = UInt8(ascii: "\""), comma = UInt8(ascii: ","), cr = UInt8(ascii: "\r"), lf = UInt8(ascii: "\n")
+  let bytes = Array(data)
+  var records: [[String]] = []
+  var record: [String] = []
+  var field: [UInt8] = []
+  var isQuoted = false
+  var index = 0
+  func endField() {
+    record.append(String(decoding: field, as: UTF8.self))
+    field = []
+  }
+  while index < bytes.count {
+    let byte = bytes[index]
+    let next = index + 1 < bytes.count ? bytes[index + 1] : nil
+    index += 1
+    if isQuoted {
+      if byte != quote {
+        field.append(byte)
+      } else if next == quote {
+        field.append(quote)
+        index += 1
+      } else {
+        isQuoted = false
+      }
+    } else if byte == quote {
+      isQuoted = true
+    } else if byte == comma {
+      endField()
+    } else if byte == cr || byte == lf {
+      if byte == cr, next == lf { index += 1 }
+      endField()
+      records.append(record)
+      record = []
+    } else {
+      field.append(byte)
+    }
+  }
+  if !field.isEmpty || !record.isEmpty {
+    endField()
+    records.append(record)
+  }
+  return records
+}
+
+/// What is wrong with the companion entries of a manifest: their kinds and names, in
+/// order, then the size and hash of the file that each names. Empty when all is right.
+private func companionFaults(
+  _ entries: [[String: Any]], expected: [(kind: String, name: String)], in folder: URL
+) throws -> [String] {
+  let found = entries.map { "\($0["kind"] as? String ?? "?") \($0["name"] as? String ?? "?")" }
+  let wanted = expected.map { "\($0.kind) \($0.name)" }
+  guard found == wanted else { return ["entries \(found), not \(wanted)"] }
+  var faults: [String] = []
+  for (entry, file) in zip(entries, expected) {
+    let fingerprint = try FileHasher.fingerprint(of: folder.appendingPathComponent(file.name))
+    if entry["sha256"] as? String != fingerprint.sha256 { faults.append("hash of \(file.name)") }
+    if entry["bytes"] as? Int != Int(fingerprint.byteCount) { faults.append("size of \(file.name)") }
+  }
+  return faults
+}
+
+private let abcHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+private func manifestInput(
+  exportedAt: Double = 1_775_700_000, passages: [EvidencePassage] = []
+) -> EvidenceManifestInput {
+  EvidenceManifestInput(
+    appVersion: "1.0.1",
+    appBuild: "8",
+    exportedAt: Date(timeIntervalSince1970: exportedAt),
+    rangeStart: Date(timeIntervalSince1970: 1_775_650_200),
+    rangeEnd: Date(timeIntervalSince1970: 1_775_650_260),
+    rangeText: "12:50:00 - 12:51:00",
+    trimStartSeconds: 0,
+    trimEndSeconds: 60,
+    cameras: ["front"],
+    layout: "auto",
+    useSixCam: false,
+    canvasWidth: 1280,
+    canvasHeight: 960,
+    preset: "maxQualityHEVC",
+    presetName: "Evidence HEVC",
+    codec: "hevc",
+    overlays: ExportOverlayOptions(),
+    sources: [EvidenceSourceRecord(
+      path: "RecentClips/clip-front.mp4",
+      camera: "front",
+      clipStart: Date(timeIntervalSince1970: 1_775_650_200),
+      byteCount: 3,
+      sha256: abcHash
+    )],
+    output: EvidenceFileRecord(name: "out.mp4", byteCount: 3, sha256: abcHash),
+    companions: [("gpx", EvidenceFileRecord(name: "out.gpx", byteCount: 3, sha256: abcHash))],
+    timeZone: london,
+    passages: passages
+  )
+}
+
 private func json(_ url: URL) throws -> [String: Any] {
   try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
 }
@@ -142,46 +242,13 @@ struct EvidenceFilesTests {
     let clip = root.url.appendingPathComponent("RecentClips/clip-front.mp4")
     try FileManager.default.createDirectory(at: clip.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("abc".utf8).write(to: clip)
-    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     let fingerprint = try FileHasher.fingerprint(of: clip)
-    #expect(fingerprint.sha256 == abc)
+    #expect(fingerprint == FileFingerprint(sha256: abcHash, byteCount: 3))
     #expect(EvidenceExporter.relativePath(of: clip, roots: [root.url]) == "RecentClips/clip-front.mp4")
     #expect(EvidenceExporter.relativePath(of: clip, roots: []) == "clip-front.mp4")
 
-    func input(exportedAt: Double) -> EvidenceManifestInput {
-      EvidenceManifestInput(
-        appVersion: "1.0.1",
-        appBuild: "8",
-        exportedAt: Date(timeIntervalSince1970: exportedAt),
-        rangeStart: Date(timeIntervalSince1970: 1_775_650_200),
-        rangeEnd: Date(timeIntervalSince1970: 1_775_650_260),
-        rangeText: "12:50:00 - 12:51:00",
-        trimStartSeconds: 0,
-        trimEndSeconds: 60,
-        cameras: ["front"],
-        layout: "auto",
-        useSixCam: false,
-        canvasWidth: 1280,
-        canvasHeight: 960,
-        preset: "maxQualityHEVC",
-        presetName: "Evidence HEVC",
-        codec: "hevc",
-        overlays: ExportOverlayOptions(),
-        sources: [EvidenceSourceRecord(
-          path: "RecentClips/clip-front.mp4",
-          camera: "front",
-          clipStart: Date(timeIntervalSince1970: 1_775_650_200),
-          byteCount: fingerprint.byteCount,
-          sha256: fingerprint.sha256
-        )],
-        output: EvidenceFileRecord(name: "out.mp4", byteCount: 3, sha256: abc),
-        companions: [("gpx", EvidenceFileRecord(name: "out.gpx", byteCount: 3, sha256: abc))],
-        timeZone: london
-      )
-    }
-
-    let first = try EvidenceManifest.data(input(exportedAt: 1_775_700_000))
-    let second = try EvidenceManifest.data(input(exportedAt: 1_775_700_000))
+    let first = try EvidenceManifest.data(manifestInput())
+    let second = try EvidenceManifest.data(manifestInput())
     #expect(first == second)
 
     let json = try #require(JSONSerialization.jsonObject(with: first) as? [String: Any])
@@ -197,7 +264,7 @@ struct EvidenceFilesTests {
       "telemetry_hud": false, "route_map": false, "privacy_mask": false, "report": false, "screenshot": false
     ])
     let sources = try #require(json["source_clips"] as? [[String: Any]])
-    #expect(sources.first?["sha256"] as? String == abc)
+    #expect(sources.first?["sha256"] as? String == abcHash)
     #expect(sources.first?["path"] as? String == "RecentClips/clip-front.mp4")
     #expect(sources.first?["bytes"] as? Int == 3)
     #expect(json["exported_at"] as? String == "2026-04-09T02:00:00Z")
@@ -210,13 +277,145 @@ struct EvidenceFilesTests {
     #expect(range["start_local"] as? String == "2026-04-08T13:10:00.000+01:00")
     #expect(sources.first?["clip_start_local"] as? String == "2026-04-08T13:10:00.000+01:00")
 
+    // Every byte is part of the format: a change here needs a new version or a good reason.
+    #expect(EvidenceManifest.formatVersion == 2)
+    #expect(json["manifest_version"] as? Int == 2)
+    let expected = Data(Self.manifestVersion2.utf8)
+    /// The manifest with the export time, and nothing else, replaced by a placeholder.
+    func withoutExportTime(_ data: Data, _ time: String) -> Data {
+      Data(text(data).replacingOccurrences(of: "\"exported_at\" : \"\(time)\"", with: "\"exported_at\" : \"TIME\"").utf8)
+    }
+    #expect(withoutExportTime(first, "2026-04-09T02:00:00Z") == expected, "\(text(first))")
     // Only the export time differs between two exports of the same inputs.
-    let later = text(try EvidenceManifest.data(input(exportedAt: 1_775_800_000)))
-    let differing = zip(text(first).split(separator: "\n"), later.split(separator: "\n")).filter { $0 != $1 }
-    #expect(differing.count == 1)
-    #expect(differing.first?.0.contains("exported_at") == true)
+    let later = try EvidenceManifest.data(manifestInput(exportedAt: 1_775_800_000))
+    #expect(withoutExportTime(later, "2026-04-10T05:46:40Z") == expected)
+
+    // The comparison notices each of these.
+    let whole = text(later)
+    let altered = [
+      whole + "\n",
+      whole + "{}\n",
+      String(whole.dropLast()),
+      whole.replacingOccurrences(of: "\n  \"app\"", with: "\n    \"app\""),
+      whole.replacingOccurrences(of: "\"manifest_version\" : 2", with: "\"manifest_version\" : 3"),
+      whole.replacingOccurrences(of: "\"width\" : 1280", with: "\"width\" : 1281")
+    ]
+    for manifest in altered {
+      #expect(manifest != whole)
+      #expect(withoutExportTime(Data(manifest.utf8), "2026-04-10T05:46:40Z") != expected)
+    }
   }
 
+  /// The bytes of `manifestInput()` with its export time replaced.
+  private static let manifestVersion2 = """
+    {
+      "app" : {
+        "build" : "8",
+        "name" : "Tescam",
+        "version" : "1.0.1"
+      },
+      "cameras" : [
+        "front"
+      ],
+      "cameras_in_movie" : [
+
+      ],
+      "cameras_left_out_by_layout" : [
+
+      ],
+      "cameras_switched_off" : [
+
+      ],
+      "clock_jumps" : [
+
+      ],
+      "companion_files" : [
+        {
+          "bytes" : 3,
+          "kind" : "gpx",
+          "name" : "out.gpx",
+          "sha256" : "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+      ],
+      "export" : {
+        "camera_cuts" : 0,
+        "canvas" : {
+          "height" : 960,
+          "width" : 1280
+        },
+        "codec" : "hevc",
+        "layout" : "auto",
+        "overlays" : {
+          "privacy_mask" : false,
+          "report" : false,
+          "route_map" : false,
+          "screenshot" : false,
+          "telemetry_hud" : false
+        },
+        "preset" : "maxQualityHEVC",
+        "preset_name" : "Evidence HEVC",
+        "six_camera_grid" : false
+      },
+      "exported_at" : "TIME",
+      "manifest_version" : 2,
+      "missing_footage" : [
+
+      ],
+      "output" : {
+        "bytes" : 3,
+        "name" : "out.mp4",
+        "sha256" : "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      },
+      "passages" : [
+
+      ],
+      "range" : {
+        "clock_span_seconds" : 60,
+        "description" : "12:50:00 - 12:51:00",
+        "duration_seconds" : 60,
+        "end_local" : "2026-04-08T13:11:00.000+01:00",
+        "end_utc" : "2026-04-08T12:11:00.000Z",
+        "footage_seconds" : 0,
+        "start_local" : "2026-04-08T13:10:00.000+01:00",
+        "start_utc" : "2026-04-08T12:10:00.000Z",
+        "trim_end_seconds" : 60,
+        "trim_start_seconds" : 0
+      },
+      "source_clips" : [
+        {
+          "bytes" : 3,
+          "camera" : "front",
+          "clip_start_local" : "2026-04-08T13:10:00.000+01:00",
+          "clip_start_utc" : "2026-04-08T12:10:00.000Z",
+          "path" : "RecentClips/clip-front.mp4",
+          "sha256" : "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+      ],
+      "telemetry" : {
+        "estimated_time_samples" : 0,
+        "files" : "none_in_range",
+        "incomplete_clips" : [
+
+        ],
+        "samples" : 0,
+        "samples_after_clip_end" : 0,
+        "source_clips" : [
+
+        ],
+        "timing" : "none",
+        "unreadable_clips" : 0
+      },
+      "time_basis" : {
+        "assumed_time_zone" : "Europe/London",
+        "source" : "Clip file names hold local wall-clock time. UTC values are derived from the assumed time zone, not recorded by the camera.",
+        "utc_offset_at_range_start" : "+01:00"
+      },
+      "unreadable_clips" : [
+
+      ]
+    }
+
+    """
   @Test func scanTimeZoneSurvivesExportInDifferentZone() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
@@ -308,6 +507,51 @@ struct EvidenceFilesTests {
     #expect(GPXWriter.data(samples: [sample(at: 0)], name: "none") == nil)
   }
 
+  /// Folder names are the user's. CRLF, and a comma or quote with a combining mark, are
+  /// single characters in Swift, but a reader of the file sees the bytes.
+  @Test func folderNamesWithSeparatorsKeepTheirCell() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let folders = ["plain", "a,b", "a\nb", "a\rb", "a\r\nb", "a\"b", "a,\u{301}b", "a\"\u{301}b", "a\r\n,\u{301}\"\u{301}b"]
+    for field in folders {
+      let row = Data(("x," + EvidenceCSV.escape(field) + ",y\r\n").utf8)
+      let cells = try #require(csvRecords(row).first)
+      #expect(csvRecords(row).count == 1)
+      #expect(cells.map { Array($0.utf8) } == ["x", field, "y"].map { Array($0.utf8) }, "\(field.debugDescription)")
+    }
+    // Everything else is written as it is.
+    for field in ["", "plain", "Clips/2026-04-08 13.10", "a;b\tc", "e\u{301}", "\u{1F697}"] {
+      #expect(Array(EvidenceCSV.escape(field).utf8) == Array(field.utf8))
+    }
+
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    var sets: [ClipSet] = []
+    for (index, folder) in folders.enumerated() {
+      let clip = root.url.appendingPathComponent(folder, isDirectory: true).appendingPathComponent("\(index)-front.mp4")
+      try FileManager.default.createDirectory(at: clip.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try timedClip(latitude: 51, positions: [true]).write(to: clip)
+      sets.append(ClipSet(
+        timestamp: "\(index)", date: start.addingTimeInterval(Double(index)), duration: 1, files: [.front: clip]
+      ))
+    }
+    let output = root.url.appendingPathComponent("names.mp4")
+    try Data("video".utf8).write(to: output)
+    let input = evidenceInput(
+      output: output, sets: sets, cameras: [.front], root: root.url, start: start, seconds: Double(sets.count)
+    )
+    let files = try writeEvidence(input, used: sets.map { ($0.files[.front]!, .front, $0.date) })
+
+    let records = csvRecords(try Data(contentsOf: files[0]))
+    let paths = folders.enumerated().map { "\($1)/\($0)-front.mp4" }
+    try #require(records.count == folders.count + 1)
+    #expect(records.allSatisfy { $0.count == 19 })
+    #expect(records[0][12] == "source_clip")
+    #expect(records.dropFirst().map { Array($0[12].utf8) } == paths.map { Array($0.utf8) })
+    let companions = try #require(try json(files[2])["companion_files"] as? [[String: Any]])
+    let expected = [("gpx", "names.mp4.gpx"), ("telemetry_csv", "names.mp4.telemetry.csv")]
+    #expect(try companionFaults(companions, expected: expected, in: root.url) == [])
+  }
+
   @Test func gpxDeclaresTrackPointExtensionV2AndClampsCoordinates() throws {
     let rows = [
       sample(at: 1_775_650_200, speedMps: 5, heading: 10, latitude: 89.99999999, longitude: 179.99999999),
@@ -352,18 +596,30 @@ struct EvidenceFilesTests {
     #expect(full.map(\.lastPathComponent) == ["full.mp4.telemetry.csv", "full.mp4.gpx", "full.mp4.manifest.json"])
     let manifest = try json(full[2])
     let companions = try #require(manifest["companion_files"] as? [[String: Any]])
-    #expect(companions.count == 2)
-    for entry in companions {
-      let url = root.url.appendingPathComponent(try #require(entry["name"] as? String))
-      let fingerprint = try FileHasher.fingerprint(of: url)
-      #expect(entry["sha256"] as? String == fingerprint.sha256)
-      #expect(entry["bytes"] as? Int == Int(fingerprint.byteCount))
+    let expected = [("gpx", "full.mp4.gpx"), ("telemetry_csv", "full.mp4.telemetry.csv")]
+    #expect(try companionFaults(companions, expected: expected, in: root.url) == [])
+    // The check notices each of these.
+    let (gpx, csv) = (companions[0], companions[1])
+    func changed(_ entry: [String: Any], _ key: String, _ value: Any) -> [String: Any] {
+      entry.merging([key: value]) { $1 }
+    }
+    let wrong: [[[String: Any]]] = [
+      [], [gpx], [csv], [csv, csv], [gpx, csv, csv], [csv, gpx],
+      [changed(gpx, "kind", "telemetry_csv"), csv],
+      [gpx, changed(csv, "name", "full.mp4.gpx")],
+      [gpx, changed(csv, "sha256", abcHash)],
+      [changed(gpx, "bytes", 1), csv]
+    ]
+    for entries in wrong {
+      #expect(try companionFaults(entries, expected: expected, in: root.url) != [], "\(entries)")
     }
     // No per-sample timing in this clip: the samples are flagged as estimates, never exact.
     let telemetry = try #require(manifest["telemetry"] as? [String: Any])
     #expect(telemetry["timing"] as? String == "estimated")
-    #expect(telemetry["estimated_time_samples"] as? Int == telemetry["samples"] as? Int)
+    #expect(telemetry["samples"] as? Int == 1)
+    #expect(telemetry["estimated_time_samples"] as? Int == 1)
     let csvLines = text(try Data(contentsOf: full[0])).components(separatedBy: "\r\n")
+    #expect(csvLines.count == 3) // header, one reading and the end of the last line
     #expect(csvLines[1].components(separatedBy: ",")[10] == "1")
 
     #expect(try run(clip: withoutTelemetry, name: "plain.mp4").map(\.lastPathComponent) == ["plain.mp4.manifest.json"])
@@ -1001,6 +1257,101 @@ struct EvidenceFilesTests {
     #expect(passages.map { $0["clip"] as? String } == ["a", "b", "c"])
     #expect(passages.map { $0["movie_start_seconds"] as? Double } == [0, 5, 7])
     #expect(passages.map { $0["out_seconds"] as? Double } == [5, 2, 2])
+  }
+
+  /// A trimmed selection with a recording inside a longer one, one that follows at once,
+  /// a skip of exactly one second, one just over it, an overlap and a long gap.
+  @Test func theManifestListsTheJumpsOfTheTimeline() throws {
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let clips: [(id: String, at: Double, length: Double)] = [
+      ("long", 0, 100), ("nested", 10, 10), ("adjacent", 100, 10), ("one second", 111, 10),
+      ("just over", 122.125, 10), ("overlapping", 130, 10), ("late", 200, 20)
+    ]
+    let sets = clips.map {
+      ClipSet(timestamp: $0.id, date: start.addingTimeInterval($0.at), duration: $0.length, files: [:])
+    }
+    // The last 10 seconds of the first recording to the first 10 of the last one.
+    let selected = TimelineCoverageMap(sets: sets).selectedIntervals(startSeconds: 90, endSeconds: 160)
+    let resolved = ResolvedClipInterval.resolve(selected, sets: sets)
+    let passages = EvidencePassage.list(resolved)
+    #expect(passages.map(\.movieStart) == [0, 10, 20, 30, 40, 50, 60])
+
+    let jumps = EvidencePassage.clockJumps(passages)
+    #expect(jumps.map(\.timelineSeconds) == [40, 60])
+    #expect(jumps.map(\.skippedSeconds) == [1.125, 60])
+    // The timeline counts from its own start, 90 seconds before the movie's.
+    #expect(ClockJump.all(in: resolved) == jumps.map {
+      ClockJump(
+        timelineSeconds: $0.timelineSeconds + 90, skippedSeconds: $0.skippedSeconds,
+        lastCoveredDate: $0.lastCoveredDate, nextStartDate: $0.nextStartDate
+      )
+    })
+
+    let manifest = text(try EvidenceManifest.data(manifestInput(passages: passages)))
+    #expect(manifest.contains("""
+
+        "clock_jumps" : [
+          {
+            "last_covered_local" : "2026-04-08T13:12:01.000+01:00",
+            "last_covered_utc" : "2026-04-08T12:12:01.000Z",
+            "movie_seconds" : 40,
+            "next_start_local" : "2026-04-08T13:12:02.125+01:00",
+            "next_start_utc" : "2026-04-08T12:12:02.125Z",
+            "skipped_seconds" : 1.125
+          },
+          {
+            "last_covered_local" : "2026-04-08T13:12:20.000+01:00",
+            "last_covered_utc" : "2026-04-08T12:12:20.000Z",
+            "movie_seconds" : 60,
+            "next_start_local" : "2026-04-08T13:13:20.000+01:00",
+            "next_start_utc" : "2026-04-08T12:13:20.000Z",
+            "skipped_seconds" : 60
+          }
+        ],
+
+      """), "\(manifest)")
+  }
+
+  @Test func theExportLogAndTheManifestPlaceAJumpAlike() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let recordings = root.url.appendingPathComponent("recordings", isDirectory: true)
+    try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+    let size = CGSize(width: 160, height: 120)
+    var sets: [ClipSet] = []
+    for (id, offset) in [("a", 0.0), ("b", 20.0)] {
+      let clip = recordings.appendingPathComponent("\(id)-front.mov")
+      try await makeVideo(at: clip, duration: 2, size: size, fill: 90)
+      sets.append(ClipSet(
+        timestamp: id, date: start.addingTimeInterval(offset), duration: 2, files: [.front: clip],
+        cameraDurations: [.front: 2], naturalSizes: [.front: size]
+      ))
+    }
+    let output = root.url.appendingPathComponent("jump.mp4")
+    let controller = NativeExportController.forTests()
+    controller.export(request: ExportRequest(
+      sets: sets, outputURL: output, preset: .maxQualityH264, enabledCameras: [.front],
+      trimStartSeconds: 1, trimEndSeconds: 3, trimStartDate: start.addingTimeInterval(1),
+      trimEndDate: start.addingTimeInterval(21),
+      intervals: [
+        SelectedClipInterval(clipID: "a", localStart: 1, localEnd: 2, timelineStart: 1),
+        SelectedClipInterval(clipID: "b", localStart: 0, localEnd: 1, timelineStart: 2)
+      ],
+      selectedRangeText: "jump", partialClipCount: 0,
+      evidenceFiles: true, evidenceSourceRoots: [recordings], evidenceTimeZone: london
+    ))
+    _ = await waitForTerminalExport(controller, timeout: 90)
+    #expect(controller.currentJob?.phase == .completed)
+
+    // One second into the movie, two into the timeline.
+    let jumps = try #require(try json(EvidenceExporter.manifestURL(for: output))["clock_jumps"] as? [[String: Any]])
+    #expect(jumps.map { $0["movie_seconds"] as? Double } == [1])
+    #expect(jumps.map { $0["skipped_seconds"] as? Double } == [18])
+    #expect(controller.log.components(separatedBy: "Clock jump at ").count == 2)
+    #expect(controller.log.contains("Clock jump at 00:00:01 in the video."))
+    #expect(controller.log.contains("\"movie_seconds\":\"1.000\""))
+    #expect(controller.log.contains("\"skipped_seconds\":\"18.000\""))
   }
 
   @Test func onlyCamerasInTheMovieAreHashedAndTheOthersAreNamed() throws {
