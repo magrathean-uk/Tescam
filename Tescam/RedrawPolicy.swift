@@ -68,6 +68,31 @@ nonisolated struct DrawCounters: Equatable {
   var missingInput = 0
 }
 
+/// When a draw that failed is tried again in a paused view, which gets no other tick.
+/// The pauses grow and the attempts end, so a GPU that stays unavailable costs nothing;
+/// the next real refresh starts afresh.
+nonisolated struct DrawRetries: Equatable {
+  /// About four seconds in all.
+  static let limit = 8
+
+  private(set) var isPending = false
+  private var used = 0
+
+  /// The pause before the next attempt, or nil when one is already on its way or no more are left.
+  mutating func next() -> TimeInterval? {
+    guard !isPending, used < Self.limit else { return nil }
+    isPending = true
+    used += 1
+    return min(1, 0.03 * pow(2, Double(used - 1)))
+  }
+
+  /// The pause is over.
+  mutating func begin() { isPending = false }
+
+  /// Something new is to be shown.
+  mutating func refresh() { used = 0 }
+}
+
 /// How often a playing view asks to draw. No rate is promised: the display and
 /// the decoders decide what is achieved, and `DrawCounters` records the shortfall.
 nonisolated enum PresentationCadence {

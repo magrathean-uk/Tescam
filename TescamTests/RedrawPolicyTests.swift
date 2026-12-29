@@ -231,4 +231,21 @@ struct SwitchedOffCameraCanvasTests {
     // Without the large camera the canvas follows the small ones.
     #expect(try canvas(exporting: [.back, .left_repeater, .right_repeater]) == CGSize(width: 2896, height: 1876))
   }
+
+  @Test func failedDrawsAreTriedAgainMoreAndMoreSeldomAndThenNotAtAll() {
+    var retries = DrawRetries()
+    var pauses: [TimeInterval] = []
+    while let pause = retries.next(), pauses.count < 100 {
+      #expect(retries.isPending && retries.next() == nil, "one at a time")
+      pauses.append(pause)
+      retries.begin()
+    }
+    #expect(pauses.count == DrawRetries.limit)
+    #expect(pauses.first == 0.03 && pauses == pauses.sorted() && pauses.last == 1)
+    #expect(pauses.reduce(0, +) < 5)
+    #expect(retries.next() == nil && !retries.isPending)
+
+    retries.refresh()
+    #expect(retries.next() == 0.03, "a new picture is worth new attempts")
+  }
 }

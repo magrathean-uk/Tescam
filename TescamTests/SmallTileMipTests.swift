@@ -45,6 +45,28 @@ struct SmallTileMipTests {
     #expect(ledger.reuses == 2)
   }
 
+  @Test func aBuildThatDidNotHappenIsDoneAgainAndALateFailureLeavesANewerOne() throws {
+    var ledger = PausedMipLedger()
+    let texture = NSObject()
+    let first = key(texture), second = key(texture, index: 4, time: 0.13)
+    func plan(_ key: PausedMipLedger.Key) -> PausedMipLedger.Action {
+      ledger.plan(camera: .front, key: key, paused: true, fullQuality: true, scale: 0.3)
+    }
+    #expect(plan(first) == .build)
+    let lost = try #require(ledger.buildNumbers[.front])
+    ledger.discard([.front: lost])
+    #expect(plan(first) == .build, "the chain still holds something else")
+    #expect(plan(first) == .reuse)
+
+    // The first build is reported as failed only now, also after the next picture.
+    ledger.discard([.front: lost])
+    #expect(plan(first) == .reuse)
+    let older = try #require(ledger.buildNumbers[.front])
+    #expect(plan(second) == .build)
+    ledger.discard([.front: older, .back: older])
+    #expect(plan(second) == .reuse)
+  }
+
   @Test func growingToHalfScaleOrPlayingReleasesTheChain() {
     var ledger = PausedMipLedger()
     let texture = NSObject()

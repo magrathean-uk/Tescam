@@ -59,6 +59,79 @@ struct PreviewDrawTests {
     #expect(renderer.redrawPolicy.mode == .suspended)
   }
 
+  /// Serves one plain picture and counts who still holds it.
+  private final class OnePicture: PreviewFrameCaching {
+    final class Owner {}
+    var shown: PreviewFrame?
+    func frame(for camera: Camera, snapshot: PlaybackSnapshot, onReady: @escaping @MainActor @Sendable () -> Void) -> PreviewFrame? { shown }
+    func releaseMemory(keepingShown: Bool, keepingReaders: Bool) {}
+  }
+
+  private func plain(_ grey: UInt8, sample: Int, owner: AnyObject, device: MTLDevice) throws -> PreviewFrame {
+    let width = 640, height = 480
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+    let texture = try #require(device.makeTexture(descriptor: descriptor))
+    let pixels = [UInt8](repeating: grey, count: width * height * 4)
+    texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: pixels, bytesPerRow: width * 4)
+    return PreviewFrame(texture: texture, sampleTime: Double(sample) / 10, sampleIndex: sample, owner: owner)
+  }
+
+  /// A paused small tile whose second picture meets a draw that cannot be submitted. The
+  /// draw after it must show the second picture and not what the first one left behind.
+  @Test(arguments: [MetalRenderer.DrawFault.drawable, .commandBuffer, .renderEncoder])
+  func aPausedPictureIsRightAfterADrawThatCouldNotBeSubmitted(fault: MetalRenderer.DrawFault) async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let size = CGSize(width: 160, height: 120)
+    let view = MTKView(frame: CGRect(origin: .zero, size: size), device: device)
+    view.autoResizeDrawable = false
+    view.drawableSize = size
+    let cache = OnePicture()
+    let renderer = try #require(MetalRenderer(mtkView: view, frameCache: cache))
+    renderer.cameraOrder = [.front]
+    renderer.previewLayoutMode = .focus
+    renderer.focusedCamera = .front
+    renderer.handle(.contentChanged)
+    view.delegate = renderer
+    /// The middle of the chain that the small tile is drawn from.
+    func level() throws -> Int {
+      let chain = try read(try #require(renderer.mipTextures[.front]), device: device)
+      return chain.level(chain.width / 2, chain.height / 2)
+    }
+    func settles(on grey: Int) async throws -> Bool {
+      for _ in 0..<40 {
+        if try abs(level() - grey) <= 2 { return true }
+        try await Task.sleep(nanoseconds: 50_000_000)
+      }
+      return false
+    }
+
+    var owner: OnePicture.Owner? = OnePicture.Owner()
+    weak var held = owner
+    cache.shown = try plain(60, sample: 1, owner: try #require(owner), device: device)
+    view.draw()
+    try #require(renderer.drawCounters.submitted == 1, "the view gave no surface to draw on")
+    #expect(try await settles(on: 60))
+
+    cache.shown = try plain(200, sample: 2, owner: try #require(owner), device: device)
+    renderer.drawFault = fault
+    // More often than draws may be under way: each one must give its place back.
+    for _ in 0..<5 { view.draw() }
+    #expect(renderer.drawCounters.submitted == 1)
+    #expect(renderer.drawCounters.deferred >= 5)
+
+    renderer.drawFault = nil
+    view.draw()
+    #expect(renderer.drawCounters.submitted >= 2)
+    #expect(try await settles(on: 200))
+
+    // Nothing holds the pictures any longer than the GPU needs them.
+    owner = nil
+    cache.shown = nil
+    view.draw()
+    for _ in 0..<40 where held != nil { try await Task.sleep(nanoseconds: 50_000_000) }
+    #expect(held == nil)
+  }
+
   // MARK: Where
 
   /// Dark, with a white mark in every corner but the lower right one.
