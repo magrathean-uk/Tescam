@@ -1182,12 +1182,14 @@ struct EvidenceFilesTests {
 
   // MARK: What the export sheet and the quit prompt say
 
-  private func snapshot(output: URL, phase: ExportJobPhase, isTerminal: Bool) -> ExportJobSnapshot {
+  private func snapshot(
+    output: URL, phase: ExportJobPhase, isTerminal: Bool, telemetry: Bool = false
+  ) -> ExportJobSnapshot {
     let start = Date(timeIntervalSince1970: 1_775_650_200)
     let request = ExportRequest(
       sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: start, trimEndDate: start.addingTimeInterval(10),
-      selectedRangeText: "range", partialClipCount: 0, evidenceFiles: true
+      selectedRangeText: "range", partialClipCount: 0, evidenceFiles: true, evidenceTelemetry: telemetry
     )
     return ExportJobSnapshot(
       id: UUID(), request: request, phase: phase, progress: 0.9, phaseLabel: "Checking source clips", startedAt: start,
@@ -1198,7 +1200,9 @@ struct EvidenceFilesTests {
   }
 
   @Test func stopTextsFollowWhatAStopWouldKeep() {
-    var job = snapshot(output: URL(fileURLWithPath: "/tmp/never.mp4"), phase: .renderingParts, isTerminal: false)
+    var job = snapshot(
+      output: URL(fileURLWithPath: "/tmp/never.mp4"), phase: .renderingParts, isTerminal: false, telemetry: true
+    )
     #expect(job.presentation.detail.contains("as a partial video"))
     #expect(job.presentation.detail.contains("No evidence files are written if you stop."))
     job.evidenceUnreadableClips = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
@@ -1214,16 +1218,32 @@ struct EvidenceFilesTests {
     #expect(rendering.message.contains("as a partial video"))
     #expect(rendering.message.contains("No evidence files are written if you stop."))
     let evidence = ExportQuitPrompt.make(
-      phaseLabel: "Checking source clips", progressPercent: 95, writesEvidence: true, movieIsComplete: true
+      phaseLabel: "Checking source clips", progressPercent: 95, writesEvidence: true, writesTelemetry: true, movieIsComplete: true
     )
     #expect(evidence.message.contains("The video is complete. If you stop now, \(incomplete)"))
     #expect(!evidence.message.contains("partial"))
-    #expect(ExportQuitPrompt.overdue(movieIsComplete: true).message.contains("The video is complete. If you quit now, \(incomplete)"))
+    let overdue = ExportQuitPrompt.overdue(movieIsComplete: true, writesTelemetry: true)
+    #expect(overdue.message.contains("The video is complete. If you quit now, \(incomplete)"))
     #expect(ExportQuitPrompt.overdue(movieIsComplete: false).message.contains("the partial video is not saved"))
     // No text promises that a stop leaves nothing once the files are being published.
-    for text in [job.presentation.detail, evidence.message, ExportQuitPrompt.overdue(movieIsComplete: true).message] {
+    for text in [job.presentation.detail, evidence.message, overdue.message] {
       #expect(!text.contains("without evidence files"))
       #expect(!text.contains("no evidence files"))
+    }
+
+    // Without route and driving data the manifest is the only file, so no other is named.
+    var plain = snapshot(output: URL(fileURLWithPath: "/tmp/never.mp4"), phase: .finishing, isTerminal: false)
+    plain.movieIsComplete = true
+    let texts = [
+      plain.presentation.detail,
+      ExportQuitPrompt.make(
+        phaseLabel: "Checking source clips", progressPercent: 95, writesEvidence: true, movieIsComplete: true
+      ).message,
+      ExportQuitPrompt.overdue(movieIsComplete: true).message,
+    ]
+    for text in texts {
+      #expect(text.contains("its manifest may not be written."))
+      #expect(!text.contains("CSV") && !text.contains("GPX"))
     }
   }
 

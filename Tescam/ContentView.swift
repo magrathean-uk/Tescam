@@ -2837,7 +2837,7 @@ private struct ExportStatusSheet: View {
         Button("Keep Exporting", role: .cancel) {}
       } message: {
         Text(job.movieIsComplete
-          ? ExportEvidenceNotes.stopKeepsWholeMovie
+          ? ExportEvidenceNotes.stopKeepsWholeMovie(writesTelemetry: job.request.evidenceTelemetry)
           : "The footage rendered so far is kept as a partial video. If nothing has been rendered yet, nothing is saved.")
       }
       .alert("Delete this video?", isPresented: $asksToDelete) {
