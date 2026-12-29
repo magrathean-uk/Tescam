@@ -5,7 +5,6 @@
 #   script/measure_scrub.sh --make <new folder> [clip seconds]
 #
 # The Xcode products folder supplies the compiled packages (build the app once first).
-# TESCAM_HARNESS names another harness folder to build; script/measure_hidden_cameras.sh uses it.
 # TESCAM_HARNESS_RENDERER points at another MetalRenderer.swift to compare against.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,6 +19,7 @@ if [ "${1:-}" = "--make" ]; then
 fi
 products="${TESCAM_PRODUCTS:?set TESCAM_PRODUCTS to the Xcode Build/Products/Debug folder}"
 work="${TESCAM_HARNESS_BUILD:-$root/build/harness}"
+# Another folder in script/ with a harness; measure_hidden_cameras.sh sets it.
 harness="${TESCAM_HARNESS:-scrub_harness}"
 mkdir -p "$work"
 # Every app source except the entry points, so a new file never has to be named here.
