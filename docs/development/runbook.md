@@ -124,7 +124,7 @@ Before step 1 of an update, prepare the store pictures and the release notes:
 2. `script/release.sh check` stops unless the tree is clean, the commit is on `main`, both workflows are green for exactly this commit, the changelog names the version, the package versions are tracked and the release Xcode is selected.
 3. `script/release.sh archive` repeats the check, then archives and exports both apps into `build/release/<version>-<build>/` with `script/ExportOptions.plist`. It uploads nothing.
 4. With approval, upload the two exported packages and submit them. Use the [texts for the next version](current-asc-platform-version.md#texts-for-the-next-version) as long as that section exists. For an update, choose the phased release in App Store Connect. For a change that touches exports, times or stored settings, also choose the manual release, so that approval alone does not publish it.
-5. `script/release.sh finish` sends the crash symbols of both archives and creates the tag locally. Pushing the tag is a separate, approved step.
+5. `script/release.sh finish` sends the crash symbols of both archives and creates the tag locally. Its last line says whether the symbols were sent or skipped (`SKIP_DSYM_UPLOAD=1`), and whether the tag is new or already named this commit. A failed upload stops it before the tag. Pushing the tag is a separate, approved step.
 6. Update the release record. One day after the version is available, look at the new crash groups of the iPhone and iPad app and of the Mac app. Mac versions up to 2027.1.1 have no network access and send no crash reports; their crashes are in Xcode's Organizer. The person who submitted the version does this.
 
 ### When a released version is bad
