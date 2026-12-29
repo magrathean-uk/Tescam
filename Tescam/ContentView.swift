@@ -2475,8 +2475,8 @@ private struct FinishedVideosScreen: View {
   }
 }
 
-/// One finished video, of this launch or an earlier one: a tap opens it again to save or share it,
-/// a swipe deletes it.
+/// One finished video, of this launch or an earlier one: a tap opens it again to
+/// save or share it, a swipe deletes it.
 private struct FinishedVideoRow: View {
   @ObservedObject var state: AppState
   let job: ExportJobSnapshot
