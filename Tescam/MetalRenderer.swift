@@ -926,7 +926,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   /// time within one interval of the request, or if the file has no later sample
   /// before the request and that one still lasts (recordings with a dropped or long
   /// frame). `maxSize` bounds the image (`.zero` = native size). `videoEnd` is where the
-  /// file says its pictures end.
+  /// file says its pictures end, unless the sample lies past the whole file.
   private func copyPreviewImage(
     camera: Camera, url: URL, sampleIndex: Int, interval: Double, maxSize: CGSize
   ) -> (answer: PreviewImageAnswer?, videoEnd: Double?) {
@@ -956,8 +956,10 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
       cacheLock.unlock()
     }) {
       let answer = await generator.image(at: requested, interval: interval, maximumSize: maxSize)
-      let videoEnd = await generator.videoEnd()
-      return (answer: answer, videoEnd: videoEnd)
+      // Without a picture, and past the whole file, the clip is shorter than was said of
+      // it. That stays a failure, not a clip that ended.
+      let reachesTheMoment = if answer == nil { await generator.reaches(requested) } else { true }
+      return (answer: answer, videoEnd: reachesTheMoment ? await generator.videoEnd() : nil)
     }
     return found ?? (answer: nil, videoEnd: nil)
   }
@@ -1076,6 +1078,12 @@ actor PreviewImageGeneratorBox {
     let timing = (found?.firstPictureStart ?? 0, found?.usualInterval ?? 0, trackEnd)
     known = timing
     return timing
+  }
+
+  /// Whether the file, with its sound, goes on to `seconds`.
+  func reaches(_ seconds: Double) async -> Bool {
+    guard let duration = try? await asset.load(.duration), duration.isNumeric else { return false }
+    return seconds < duration.seconds
   }
 
   /// Where the pictures end, as far as the file says.
