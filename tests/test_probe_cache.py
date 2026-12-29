@@ -121,6 +121,21 @@ class ClipMetadataTests(unittest.TestCase):
         self.exit_code, self.answer = 0, self.video()
         self.assertEqual(self.ask(probe), (60.0, Dimensions(1280, 960), 36.0, True))
 
+    def test_the_length_of_the_file_counts_only_with_a_video(self):
+        sound_only = {"format": {"duration": "4.0"}, "streams": []}
+        longer_sound = self.video(duration="4.0")
+        longer_sound["streams"][0]["duration"] = "1.0"
+        for name, answer, expected in (
+            ("sound only", sound_only, (None, False)),
+            ("a video without a length of its own", self.video(duration="4.0"), (4.0, True)),
+            ("sound longer than the video", longer_sound, (1.0, True)),
+            ("a video without a picture size", self.video(width=0, height=0), (None, False)),
+        ):
+            with self.subTest(name):
+                self.answer = answer
+                duration, _size, _rate, readable = self.ask(MediaProbe())
+                self.assertEqual((duration, readable), expected)
+
     def test_a_length_or_shape_that_no_clip_has_is_left_out_with_a_warning(self):
         cases = {
             "a length of 8000000 s": (self.video(duration="8000000"), (None, Dimensions(1280, 960))),

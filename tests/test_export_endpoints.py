@@ -10,7 +10,7 @@ import json
 import re
 import shutil
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Dict, List
@@ -22,6 +22,7 @@ from tescam_cli.composer import (
     NORMAL_END_GRACE_SECONDS,
     coverage_gaps,
     compose,
+    select_clip_sets,
 )
 from tescam_cli.ffmpeg_tools import MediaProbe
 from tescam_cli.layouts import build_camera_layout_plan
@@ -185,6 +186,40 @@ class ShortStreamTailTests(unittest.TestCase):
             self.assertAlmostEqual(stream["duration"], 1.0, delta=0.05)
             self.assertLess(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.BACK]), 25)
             self.assertGreater(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.FRONT]), 40)
+
+    def test_sound_without_pictures_does_not_lengthen_the_movie(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            make_clip(front, 1, "25")
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                 "-i", "sine=duration=4", "-c:a", "aac", str(back)],
+                check=True,
+            )
+            ffprobe, start = Path(shutil.which("ffprobe")), datetime(2026, 1, 1)
+
+            def select(files: Dict[Camera, Path]) -> SelectedSet:
+                chosen, = select_clip_sets(
+                    [ClipSet("2026-01-01_00-00-00", start, files)], start, start + timedelta(minutes=5), ffprobe
+                )
+                return chosen
+
+            alone = select({Camera.BACK: back})
+            self.assertEqual((alone.duration, alone.duration_assumed), (60.0, True))
+            both = select({Camera.FRONT: front, Camera.BACK: back})
+            self.assertFalse(both.duration_assumed)
+            self.assertAlmostEqual(both.duration, 1.0, delta=0.05)
+
+            output, layout, _ = self.render(
+                root, {Camera.FRONT: front, Camera.BACK: back}, fps=25.0,
+                trim_start=both.trim_start, trim_end=both.trim_end, set_duration=both.duration,
+            )
+            stream = probe_stream(output)
+            self.assertEqual(stream["frames"], 25)
+            self.assertAlmostEqual(stream["duration"], 1.0, delta=0.05)
+            self.assertGreater(tile_brightness(output, 0.9, layout.cell_by_camera[Camera.FRONT]), 40)
+            self.assertLess(tile_brightness(output, 0.9, layout.cell_by_camera[Camera.BACK]), 20)
 
     def test_trim_into_a_hole_keeps_the_camera_in_step(self):
         with TemporaryDirectory() as temp:

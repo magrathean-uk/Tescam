@@ -359,10 +359,10 @@ final class ClipIndexer {
     return head.count < 8 || !head.dropFirst(4).elementsEqual("ftyp".utf8)
   }
 
-  /// A clip whose length cannot be read does not lengthen its set; without any
-  /// readable camera the fallback length stands.
+  /// A clip without a usable length does not lengthen its set, whatever it declares: a
+  /// file with only sound can be longer than any video. Without any other clip 60 s is assumed.
   static nonisolated func setDuration(_ durations: [Camera: Double], unreadable: Set<Camera>) -> Double {
-    durations.filter { !unreadable.contains($0.key) }.values.max() ?? durations.values.max() ?? 60.0
+    durations.filter { !unreadable.contains($0.key) }.values.max() ?? 60.0
   }
 
   private static nonisolated func firstMatch(in filename: String) -> (timestamp: String, camera: Camera)? {

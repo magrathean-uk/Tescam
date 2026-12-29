@@ -104,6 +104,26 @@ struct ScanCoverageTests {
     #expect(!probe(20, size: nil).isReadable)
   }
 
+  /// 12:00 holds only sound of 300 s, 12:10 the same sound beside a video of 12 s.
+  @Test func soundWithoutPicturesDoesNotDecideTheLengthOfAClipSet() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    try write([
+      "2026-05-01_12-00-00-front.mp4", "2026-05-01_12-10-00-front.mp4", "2026-05-01_12-10-00-back.mp4"
+    ], in: root.url)
+
+    let index = try ClipIndexer.index(inputURLs: [root.url], probe: { url in
+      let isVideo = url.lastPathComponent == "2026-05-01_12-10-00-front.mp4"
+      return ClipLengthRule.probe(
+        declaredSeconds: isVideo ? 12 : 300,
+        naturalSize: isVideo ? CGSize(width: 1280, height: 960) : nil,
+        frameRate: isVideo ? 36.027 : nil
+      )
+    })
+    #expect(index.sets.map(\.duration) == [60, 12])
+    #expect(index.sets.map(\.unreadableCameras) == [[.front], [.back]])
+  }
+
   /// A real movie of two pictures that declares three hours, alone in its set, so
   /// that no readable camera can hide its length.
   @Test func aClipThatDeclaresThreeHoursDoesNotStretchTheTimeline() async throws {

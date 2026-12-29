@@ -495,7 +495,12 @@ def _has_colour_matrix(payload: Dict[str, Any]) -> bool:
 
 
 def _duration_of(payload: Dict[str, Any]) -> Optional[float]:
-    """The end of the pictures. Sound can last longer; it counts only when the video names no length."""
+    """The end of the pictures; ``None`` for a file without any.
+
+    Sound can last longer; it counts only when the video names no length.
+    """
+    if not _has_video(payload):
+        return None
     for part, start in (
         (_video_stream(payload), _picture_start_of(payload)), (payload.get("format"), _late_start_of(payload))
     ):

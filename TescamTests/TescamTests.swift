@@ -806,6 +806,7 @@ struct TescamTests {
     #expect(ClipIndexer.setDuration(durations, unreadable: [.back]) == 20)
     #expect(ClipIndexer.setDuration(durations, unreadable: []) == 60)
     #expect(ClipIndexer.setDuration([.front: 60], unreadable: [.front]) == 60)
+    #expect(ClipIndexer.setDuration([.front: 300, .back: 20], unreadable: [.front, .back]) == 60)
     #expect(ClipIndexer.setDuration([:], unreadable: []) == 60)
   }
 
