@@ -1259,6 +1259,39 @@ struct EvidenceFilesTests {
     #expect(passages.map { $0["out_seconds"] as? Double } == [5, 2, 2])
   }
 
+  @Test func onlyCamerasInTheMovieAreHashedAndTheOthersAreNamed() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let start = Date(timeIntervalSince1970: 1_775_650_200)
+    let recorded: [Camera] = [.front, .back, .left_repeater, .right_repeater, .left_pillar, .right_pillar]
+    var clips: [Camera: URL] = [:]
+    for camera in recorded {
+      let clip = root.url.appendingPathComponent("t-\(camera.rawValue).mp4")
+      try Data(camera.rawValue.utf8).write(to: clip)
+      clips[camera] = clip
+    }
+    let output = root.url.appendingPathComponent("six.mp4")
+    try Data("video".utf8).write(to: output)
+    let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: clips)]
+    var input = evidenceInput(
+      output: output, sets: sets, cameras: recorded.filter { $0 != .back }, root: root.url, start: start, telemetryFiles: false
+    )
+    input.layoutCameras = [.front, .back, .right_repeater, .left_pillar, .right_pillar]
+
+    let prepared = try EvidenceExporter.prepare(input)
+    let shown: [Camera] = [.front, .left_pillar, .right_pillar, .right_repeater]
+    #expect(Set(prepared.sources.keys) == Set(shown.compactMap { clips[$0]?.path }))
+
+    let usage = EvidenceSourceUsage()
+    for camera in shown { usage.record(url: try #require(clips[camera]), camera: camera, clipStart: start) }
+    let written = try EvidenceExporter.write(input, prepared: prepared, usage: usage)
+    let manifest = try json(try #require(written.last))
+    #expect(manifest["cameras_in_movie"] as? [String] == ["front", "left_pillar", "right_pillar", "right_repeater"])
+    #expect(manifest["cameras_left_out_by_layout"] as? [String] == ["left_repeater"])
+    #expect(manifest["cameras_switched_off"] as? [String] == ["back"])
+    #expect((manifest["telemetry"] as? [String: Any])?["files"] as? String == "left_out_by_choice")
+  }
+
   /// A trimmed selection with a recording inside a longer one, one that follows at once,
   /// a skip of exactly one second, one just over it, an overlap and a long gap.
   @Test func theManifestListsTheJumpsOfTheTimeline() throws {
@@ -1352,39 +1385,6 @@ struct EvidenceFilesTests {
     #expect(controller.log.contains("Clock jump at 00:00:01 in the video."))
     #expect(controller.log.contains("\"movie_seconds\":\"1.000\""))
     #expect(controller.log.contains("\"skipped_seconds\":\"18.000\""))
-  }
-
-  @Test func onlyCamerasInTheMovieAreHashedAndTheOthersAreNamed() throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-    let start = Date(timeIntervalSince1970: 1_775_650_200)
-    let recorded: [Camera] = [.front, .back, .left_repeater, .right_repeater, .left_pillar, .right_pillar]
-    var clips: [Camera: URL] = [:]
-    for camera in recorded {
-      let clip = root.url.appendingPathComponent("t-\(camera.rawValue).mp4")
-      try Data(camera.rawValue.utf8).write(to: clip)
-      clips[camera] = clip
-    }
-    let output = root.url.appendingPathComponent("six.mp4")
-    try Data("video".utf8).write(to: output)
-    let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: clips)]
-    var input = evidenceInput(
-      output: output, sets: sets, cameras: recorded.filter { $0 != .back }, root: root.url, start: start, telemetryFiles: false
-    )
-    input.layoutCameras = [.front, .back, .right_repeater, .left_pillar, .right_pillar]
-
-    let prepared = try EvidenceExporter.prepare(input)
-    let shown: [Camera] = [.front, .left_pillar, .right_pillar, .right_repeater]
-    #expect(Set(prepared.sources.keys) == Set(shown.compactMap { clips[$0]?.path }))
-
-    let usage = EvidenceSourceUsage()
-    for camera in shown { usage.record(url: try #require(clips[camera]), camera: camera, clipStart: start) }
-    let written = try EvidenceExporter.write(input, prepared: prepared, usage: usage)
-    let manifest = try json(try #require(written.last))
-    #expect(manifest["cameras_in_movie"] as? [String] == ["front", "left_pillar", "right_pillar", "right_repeater"])
-    #expect(manifest["cameras_left_out_by_layout"] as? [String] == ["left_repeater"])
-    #expect(manifest["cameras_switched_off"] as? [String] == ["back"])
-    #expect((manifest["telemetry"] as? [String: Any])?["files"] as? String == "left_out_by_choice")
   }
 
   // MARK: Unreadable clips, progress and late changes
