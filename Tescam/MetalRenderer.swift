@@ -146,7 +146,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   // Sequential-decode path (zero-copy AVAssetReader -> CVMetalTextureCache) used
   // during linear playback; the image-generator path below serves every paused,
   // seeked or scrubbed position exactly. nil when no Metal device was supplied (tests).
-  private let device: MTLDevice?
+  // The texture loader keeps the device alive.
   private let metalTextureCache: CVMetalTextureCache?
   private let makeSequentialDecoder: (() -> SequentialDecoding)?
   private var sequentialDecoders: [Camera: SequentialDecoding] = [:]
@@ -238,7 +238,6 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   ) {
     self.textureLoader = textureLoader
     self.makeSequentialDecoder = makeSequentialDecoder
-    self.device = device
     self.clock = clock
     if let device {
       var cache: CVMetalTextureCache?
