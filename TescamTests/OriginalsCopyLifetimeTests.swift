@@ -129,6 +129,38 @@ struct OriginalsCopyLifetimeTests {
     #expect(message(drive)?.isComplete == true)
   }
 
+  /// A scan can finish while the place for the copy is being chosen.
+  @Test func theCopyTakesTheClipsThatWereSelectedWhenItWasAskedFor() async throws {
+    let drive = try drive()
+    defer { try? drive.root.remove() }
+    let selected = drive.state.clipSets
+    var asked = 0
+    var choose: ((URL?) -> Void)?
+
+    drive.state.clipSets = []
+    drive.state.rebuildTimelineForTesting()
+    drive.state.copyOriginalClips { _ in asked += 1 }
+    #expect(asked == 0)                          // nothing is selected
+    #expect(!drive.state.isCopyingOriginals)
+
+    drive.state.clipSets = selected
+    drive.state.rebuildTimelineForTesting()
+    drive.state.copyOriginalClips { asked += 1; choose = $0 }
+    drive.state.copyOriginalClips { _ in asked += 1 }
+    #expect(asked == 1)                          // a place is already being chosen
+
+    drive.state.clipSets = []
+    drive.state.rebuildTimelineForTesting()
+    let answer = try #require(choose)
+    answer(drive.destination)
+    try await until { !drive.state.isCopyingOriginals }
+    #expect(message(drive)?.isComplete == true)
+    let folder = drive.destination.appendingPathComponent(try #require(drive.folders.first))
+    let copies = try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".mp4") }
+    #expect(copies.map { ($0 as NSString).lastPathComponent }.sorted() == drive.clips.map(\.lastPathComponent).sorted())
+    try expectUntouched(drive)
+  }
+
   @Test func theScreenMaySleepAgainAfterAFailureAndAfterACancel() async throws {
     let failing = try drive()
     defer { try? failing.root.remove() }

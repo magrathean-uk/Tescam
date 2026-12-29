@@ -50,6 +50,44 @@ struct TrimStateTests {
     #expect(state.derivedWorkCounters.eventOffsetBuilds > builds)
   }
 
+  @Test func aLoadedTimelineHasItsWholeRangeSelected() {
+    let shapes: [String: [ClipSet]] = [
+      "adjoining": twoClips,
+      "separated": [clip("a", at: 0, length: 60), clip("b", at: 600, length: 60)],
+      "overlapping": [clip("a", at: 0, length: 100), clip("b", at: 10, length: 10)],
+      "repeated": [clip("a", at: 0, length: 60), clip("a", at: 0, length: 30)],
+      "out of order": [clip("b", at: 60, length: 45.5), clip("a", at: 0, length: 0.01)],
+      "empty": []
+    ]
+    for (name, sets) in shapes {
+      var store = TimelineStore()
+      store.load(sets: twoClips)
+      store.setTrimRange(startSeconds: 20, endSeconds: 30)
+      store.load(sets: sets)
+      guard !sets.isEmpty else {
+        #expect(store.selectedIntervals.isEmpty && store.trimEndSeconds == 0, "\(name)")
+        continue
+      }
+      let loaded = store
+      store.setFullRange()
+      #expect(loaded.trimStartSeconds == 0 && loaded.trimEndSeconds == loaded.totalDuration, "\(name)")
+      #expect(loaded.trimEndSeconds == store.trimEndSeconds, "\(name)")
+      #expect(loaded.trimStartDate == store.trimStartDate, "\(name)")
+      #expect(loaded.trimEndDate == store.trimEndDate, "\(name)")
+      #expect(loaded.selectedIntervals == store.selectedIntervals, "\(name)")
+      #expect(loaded.selectedIntervals.count == sets.count, "\(name)")
+    }
+  }
+
+  @Test func theDemoOpensWithItsWholeRangeSelected() {
+    let state = makeState(twoClips)
+    state.updateTrimRange(startSeconds: 5, endSeconds: 15)
+    state.loadDemoTimeline()
+    defer { state.playback.stop() }
+    #expect(state.trimStartSeconds == 0 && state.trimEndSeconds == state.totalDuration)
+    #expect(state.selectedSetsForExport.map(\.id) == state.clipSets.map(\.id))
+  }
+
   @Test func everyNewRangeTakesTheRefusalOfTheLastEditAway() {
     let changes: [(AppState) -> Void] = [
       { $0.setFullRange() },

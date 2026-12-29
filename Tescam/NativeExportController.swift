@@ -516,7 +516,7 @@ nonisolated enum ExportDestinationCheck {
   /// a recording's name and no file inside the source is replaced either.
   static func recordingConflict(for request: ExportRequest) -> String? {
     guard let destination = identity(of: request.outputURL) else { return nil }
-    let recordings = Set(request.sets.flatMap { $0.files.values } + request.protectedRecordings)
+    let recordings = request.protectedRecordings.union(request.sets.flatMap { $0.files.values })
     if recordings.contains(where: { identity(of: $0) == destination }) {
       return "The export destination is one of the source recordings. Choose another name."
     }
