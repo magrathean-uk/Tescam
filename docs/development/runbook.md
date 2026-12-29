@@ -70,7 +70,7 @@ Both native scripts source `TESCAM_BUILD_ENV` when set, and stop if that file do
 
 The test script invokes Xcode once and defaults to `TescamTests`. Supply a selector to run only a test or target. For example, `script/test_native.sh TescamUITests/TescamUITests/testSampleMacEventBrowserNavigates` runs the named Mac interaction test. The run script stops an existing Tescam process, builds the macOS app and launches it.
 
-The project contains `Tescam` and `Tescam iPad` schemes. The local scripts above target macOS. For mobile UI boundaries and source registration, see [the iOS/iPadOS guide](../architecture/ios-ipados-app.md).
+The project contains `Tescam` and `Tescam iPad` schemes. The local scripts above target macOS, except for one selector: `script/test_native.sh TescamMobileUITests` tests the iPhone and iPad app on the sample timeline, in a phone and then a tablet simulator. It checks that the export controls can be reached upright, sideways and with enlarged text, that the codec stays, and that each option changes only itself. The defaults are `iPhone 17` and `iPad Pro 11-inch (M5)`; name others with `TESCAM_PHONE_SIM` and `TESCAM_PAD_SIM`. The sample is Demo, for which the app plans no export, so these tests do not show the plan or where the telemetry panel goes. For mobile UI boundaries and source registration, see [the iOS/iPadOS guide](../architecture/ios-ipados-app.md).
 
 Native export is the app's shipping export path. Keep export plans, preflight, preview layouts and camera controls aligned. The 4-camera grid has two columns and two rows; the 6-camera grid has three columns and two rows. The cameras of the selected range choose the grid. Missing cameras use black placeholders.
 
@@ -98,7 +98,7 @@ For playback, layout or export changes, verify the affected step with representa
 
 The Python workflow runs the full unittest suite on Linux with Python 3.11, 3.13 and 3.15 after installing FFmpeg and the package. On macOS and Windows it runs only the quick modules for publishing a movie, scanning and the shared rules, without FFmpeg, and starts the launcher once with `--help`. Rendering on those two systems is not tested.
 
-The native workflow runs `TescamTests` on `xcode-27` with signing disabled, tests the telemetry parser package, and builds the iPhone and iPad app in Release. It names its Xcode version in `DEVELOPER_DIR`. When the unit tests fail, the run keeps their result bundle for 14 days as `TescamTests-xcresult`. It does not run the UI tests. Those cover the Mac app only; no automated test runs the iPhone and iPad app.
+The native workflow runs `TescamTests` on `xcode-27` with signing disabled, tests the telemetry parser package, and builds the iPhone and iPad app in Release. It names its Xcode version in `DEVELOPER_DIR`. When the unit tests fail, the run keeps their result bundle for 14 days as `TescamTests-xcresult`. It does not run the UI tests, neither those of the Mac app nor those of the iPhone and iPad app.
 
 Dependabot proposes updates for the workflow actions and the Python build tools once a month. It does not cover the Swift packages, see [Releases](#releases).
 
@@ -110,7 +110,7 @@ Keep release records in [docs/development/](.). Compare the Xcode project's vers
 
 Signing, uploads, publication and production access require their existing authority. Keep platform bundle identifiers, screenshots and App Store Connect operations separate. Do not replace owner holds with historical instructions.
 
-Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs use the same Xcode, named by `DEVELOPER_DIR` in the native workflow; raise it together with the script. No hosted run covers the UI tests, so run `script/test_native.sh TescamUITests` once with the release Xcode for each version and note the results in the release record.
+Releases are built with Xcode 27.3. `script/release.sh` stops with any other version; raise the number there and here together. The hosted runs use the same Xcode, named by `DEVELOPER_DIR` in the native workflow; raise it together with the script. No hosted run covers the UI tests, so run `script/test_native.sh TescamUITests` and `script/test_native.sh TescamMobileUITests` once with the release Xcode for each version and note the results in the release record.
 
 The version of sentry-cocoa that the apps contain is recorded in `Tescam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. To raise it, choose File > Packages > Update to Latest Package Versions in Xcode, read the changes of the new version, and commit the file on its own.
 

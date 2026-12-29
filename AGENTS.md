@@ -6,7 +6,7 @@ Tescam reads multi-camera dashcam footage. The SwiftUI app for macOS, iPhone and
 
 - `Tescam/`: the app. One engine and two view trees: `Main.swift` starts macOS, `IPadMain.swift` starts iPhone and iPad, `ContentView.swift` forks by platform, and both sides bind to `AppState`. The engine is `Indexer`, `Models`, `PlaybackController`, `MetalRenderer`, `TelemetryProcessor`, `NativeExportController` and `EvidenceFiles`.
 - `Tescam.xcodeproj`: the schemes `Tescam` (macOS) and `Tescam iPad` (iPhone and iPad). It lists sources file by file, so a new shared Swift file must be registered in both app targets or one of them does not compile.
-- `TescamTests/` and `TescamUITests/`: native tests. Both folders pick up new files by themselves. Only the unit tests run in CI.
+- `TescamTests/` and `TescamUITests/`: native tests of the Mac app. `TescamMobileUITests/`: UI tests of the iPhone and iPad app. The three folders pick up new files by themselves. Only the unit tests run in CI.
 - `Packages/TescamTelemetry/`: the parser for the telemetry inside the clips. `Packages/magrathean-telemetry/` and `Packages/magrathean-stats/` are copies of packages maintained elsewhere: report a defect in them, do not edit them here, because the next copy would undo it.
 - `tescam_cli/` and `tests/`: the CLI and its tests. `tescam-cli`, `tescam.py`, `tescam.sh` and `tescam-cli.bat` all start the same module.
 - `docs/architecture/domain-contract.md` and `fixtures/domain/`: the rules both implementations follow, and the cases that pin them.
@@ -25,7 +25,8 @@ Run them from the repository root.
 - The whole Python suite: `python3 -m unittest discover tests`. Tests that need FFmpeg are skipped without it, so read the skip count before you call it a pass, or set `TESCAM_REQUIRE_FFMPEG=1` to make a missing FFmpeg fail.
 - Native tests: `TESCAM_NO_SIGNING=1 script/test_native.sh`, with the same build settings as CI. Name a suite or a test for a small change, for example `script/test_native.sh TescamTests/TrimAlignmentTests`.
 - The telemetry parser alone, on macOS or Linux: `swift test --package-path Packages/TescamTelemetry`.
-- iPhone and iPad, compile only: `xcodebuild -project Tescam.xcodeproj -scheme 'Tescam iPad' -derivedDataPath build -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`. CI only compiles this target, and it has no tests of its own.
+- iPhone and iPad, compile only: `xcodebuild -project Tescam.xcodeproj -scheme 'Tescam iPad' -derivedDataPath build -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`. CI only compiles this target.
+- iPhone and iPad export controls, on a phone and a tablet simulator: `TESCAM_NO_SIGNING=1 script/test_native.sh TescamMobileUITests`. CI does not run them.
 - After a change to the shared rules: `PYTHONPATH=. python3 script/regen_fixtures.py` shows what differs from the fixtures. Check it against the contract, then store it with `--write`. Without the path the script stops on a clean checkout, or uses an installed copy of the package instead of this one.
 - There is no linter or formatter. `git diff --check origin/main...HEAD` checks committed work for whitespace errors and `git diff --cached --check` staged work; plain `git diff --check` sees only unstaged edits.
 

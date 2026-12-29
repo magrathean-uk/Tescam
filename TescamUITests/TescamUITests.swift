@@ -1,7 +1,7 @@
 import XCTest
 
 /// Mac only: the test target is built for macOS and launches the Mac app.
-/// The iPhone and iPad app has no UI tests.
+/// The iPhone and iPad app has its own, in TescamMobileUITests.
 final class TescamUITests: XCTestCase {
   override func setUpWithError() throws {
     continueAfterFailure = false
