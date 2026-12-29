@@ -389,10 +389,12 @@ extension AppState {
         trimEditMessage = "This time was recorded on several days. Add the date, for example \(example)."
         return nil
       }
-      if first.count == 1 { return first[0].seconds }
-      // The date does not tell the two passes apart, but the place on the timeline does.
+      // The date does not tell two passes apart, but the place on the timeline does. One
+      // place is left where the first pass was recorded until this time and the second from it.
+      let positions = first.map { formatPreciseHMS($0.seconds) }
+      if Set(positions).count == 1 { return first[0].seconds }
       trimEditMessage = "This time was recorded twice, because the clocks went back. Enter its position instead: "
-        + first.map { formatPreciseHMS($0.seconds) }.joined(separator: " or ") + "."
+        + positions.joined(separator: " or ") + "."
       return nil
     }
     // A plain time outside the recording is more likely a position past the end.

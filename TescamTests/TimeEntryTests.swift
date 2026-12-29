@@ -333,6 +333,14 @@ struct TimeEntryTests {
     }
   }
 
+  @Test func aTimeWhereOnePassEndsAndTheOtherBeginsIsOnePosition() async throws {
+    let clips = [(start: utc("2026-10-25T00:00:00Z"), seconds: 600.0), (start: utc("2026-10-25T01:10:00Z"), seconds: 600.0)]
+    try await withFootage(in: "Europe/London", clips) { state in
+      #expect(state.applyTrimStartInput("2026-10-25 01:10:00"))
+      #expect(state.trimStartSeconds == 600)
+    }
+  }
+
   @Test func fractionsBesideTheClockChangeStayInTheirPass() async throws {
     try await withFootage(in: "Europe/London", [(start: utc("2026-10-25T00:55:00Z"), seconds: 600)]) { state in
       #expect(state.applyTrimStartInput("2026-10-25 01:59:59.5"))
