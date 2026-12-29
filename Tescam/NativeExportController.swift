@@ -513,7 +513,7 @@ nonisolated enum ExportDestinationCheck {
   /// Why the destination can never be used, or nil. Recordings are recognised by
   /// file identity, so another spelling of the path or a link is caught as well.
   /// A scan leaves out duplicates and other sources are not loaded, so no file with
-  /// a recording's name and no file inside the source is replaced either.
+  /// a recording's name and no file inside a loaded source is replaced either.
   static func recordingConflict(for request: ExportRequest) -> String? {
     guard let destination = identity(of: request.outputURL) else { return nil }
     let recordings = Set(request.sets.flatMap { $0.files.values } + request.protectedRecordings)
@@ -524,7 +524,7 @@ nonisolated enum ExportDestinationCheck {
     if ClipIndexer.isRecordingName(request.outputURL.lastPathComponent) {
       return "The file to replace has the name of a recording. Choose another name."
     }
-    if isInside(request.evidenceSourceRoots, file: request.outputURL) {
+    if isInside(request.evidenceSourceRoots + request.protectedFolders, file: request.outputURL) {
       return "The file to replace is in the folder of the source recordings. Choose another name or folder."
     }
     return nil
@@ -1093,6 +1093,9 @@ final class NativeExportController: ObservableObject {
   weak var debugLog: DebugLogSink?
   /// Called when a partial movie had to take the name chosen for the whole one.
   var onPartialNeedsName: ((ExportJobSnapshot) -> Void)?
+  /// Adds the source that is loaded by now to what a request made earlier must not
+  /// replace. Asked before a retry and before a partial movie is renamed.
+  var protectLoadedSource: ((inout ExportRequest) -> Void)?
 
   var isExporting: Bool {
     guard let currentJob else { return false }
@@ -1326,7 +1329,9 @@ final class NativeExportController: ObservableObject {
     if snapshot.request.createdOutputFolder {
       _ = mkdir(snapshot.request.outputURL.deletingLastPathComponent().path, 0o755)
     }
-    export(request: snapshot.request)
+    var request = snapshot.request
+    protectLoadedSource?(&request)
+    export(request: request)
   }
 
   /// Brings a finished result back to the status sheet, for example after it
@@ -2180,6 +2185,7 @@ final class NativeExportController: ObservableObject {
   func movePartial(_ job: ExportJobSnapshot, to url: URL) throws {
     guard url.standardizedFileURL != job.outputURL.standardizedFileURL else { return }
     var request = job.request
+    protectLoadedSource?(&request)
     request.outputURL = url
     request.replacesExistingFile = fm.fileExists(atPath: url.path)
     if let problem = ExportDestinationCheck.recordingConflict(for: request) ?? ExportDestinationCheck.occupiedMessage(for: request) {

@@ -475,6 +475,9 @@ final class AppState: ObservableObject {
     exporter.onPartialNeedsName = { [weak self] job in
       DispatchQueue.main.async { self?.offerPartialName(for: job) }
     }
+    exporter.protectLoadedSource = { [weak self] request in
+      self?.protectLoadedSource(in: &request)
+    }
     // Of the exporter only the start and end of a job, its sheet and the finished
     // results reach the whole UI. The export sheet observes the progress itself.
     exporter.$currentJob
@@ -2296,9 +2299,20 @@ final class AppState: ObservableObject {
       request.outputURL = chosenURL
       request.replacesExistingFile = FileManager.default.fileExists(atPath: chosenURL.path)
     }
-    // The source on screen may be another one by now; its recordings count too.
-    request.protectedRecordings += clipSets.flatMap { $0.files.values }
+    protectLoadedSource(in: &request)
     submitExport(request)
+  }
+
+  /// The source on screen may no longer be the one `request` was made from. Its
+  /// recordings and folders must not be replaced either; the export still
+  /// describes its own source.
+  private func protectLoadedSource(in request: inout ExportRequest) {
+    request.protectedRecordings += clipSets.flatMap { $0.files.values }
+    request.protectedFolders += loadedSourceRoots
+  }
+
+  private var loadedSourceRoots: [URL] {
+    sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs
   }
 
   private func reportEmptyExportRange() {
@@ -2353,7 +2367,7 @@ final class AppState: ObservableObject {
       partialClipCount: partialSelectedSetCount,
       evidenceFiles: evidenceFilesEnabled,
       evidenceTelemetry: evidenceTelemetryEnabled,
-      evidenceSourceRoots: sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs,
+      evidenceSourceRoots: loadedSourceRoots,
       evidenceTimeZone: indexTimeZone,
       preserveChosenFileURL: preserveChosenFileURL
     )
