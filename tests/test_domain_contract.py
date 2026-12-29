@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 import json
@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from tescam_cli.cli import (
     default_output_filename,
@@ -97,6 +98,42 @@ class DomainFixtureParityTests(unittest.TestCase):
                         "The command line no longer does what this case says. Check the rule in "
                         "docs/architecture/domain-contract.md first; script/regen_fixtures.py shows the difference.",
                     )
+
+    def test_regenerating_leaves_no_block_that_a_case_no_longer_asks_for(self):
+        regen = _load_regen_module()
+        committed = json.loads((FIXTURE_DIR / "event_repeated_hour.json").read_text(encoding="utf-8"))
+        for changes, missing in (
+            ({"event_files": None}, {"expected_events"}),
+            ({"time_zone": None}, {"expected_time"}),
+            ({"event_files": None, "time_zone": None}, {"expected_events", "expected_time"}),
+            ({"event_files": []}, set()),
+        ):
+            with self.subTest(changes=changes), TemporaryDirectory() as temp_dir:
+                edited = {key: value for key, value in {**committed, **changes}.items() if value is not None}
+                clean = regen.regenerate({k: v for k, v in edited.items() if not k.startswith("expected_")})
+                self.assertEqual({key for key in committed if key.startswith("expected_")} - set(clean), missing)
+                if "event_files" in edited:
+                    # A case that says there are no events differs from one that says nothing about them.
+                    self.assertEqual(len(clean["expected_events"]), len(edited["event_files"]))
+
+                case_file = Path(temp_dir) / "case.json"
+                case_file.write_text(json.dumps(edited, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+                def run(*options):
+                    with (
+                        patch.object(regen, "FIXTURE_DIR", Path(temp_dir)),
+                        patch.object(sys, "argv", ["regen_fixtures.py", *options]),
+                        redirect_stdout(StringIO()),
+                    ):
+                        return regen.main()
+
+                self.assertEqual(run(), 1)
+                self.assertEqual(run("--write"), 0)
+                written = case_file.read_text(encoding="utf-8")
+                self.assertEqual(json.loads(written), clean)
+                self.assertEqual(run(), 0)
+                self.assertEqual(run("--write"), 0)
+                self.assertEqual(case_file.read_text(encoding="utf-8"), written)
 
     def test_shared_ranges_select_the_same_stretches(self):
         fixture = json.loads((FIXTURE_DIR.parent / "selection.json").read_text(encoding="utf-8"))

@@ -13,9 +13,11 @@ Python code does, right or wrong.
 - ``expected_output`` from ``apply_output_conflict_policy`` exercised
   against the fixture's natural default filename, and the app's own default name
 - ``expected_time`` (cases with a ``time_zone``) from the start of each clip set
-- ``expected_events`` (cases with ``event_files``) from ``scan_events``
+- ``expected_events`` (cases with ``event_files``) from ``scan_events``; with a
+  ``time_zone`` also the instant at which the app opens each event
 
-No media is read: a stand-in probe answers with the length each file declares.
+A block that the case no longer asks for is removed. No media is read: a stand-in
+probe answers with the length each file declares.
 
 Authoring a new fixture: drop a JSON file under
 ``fixtures/domain/cases/`` containing at minimum::
@@ -39,6 +41,7 @@ import argparse
 import difflib
 import json
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional
@@ -51,14 +54,14 @@ from tescam_cli.cli import (
     probe_copy_lengths,
     recorded_stretch,
 )
-from tescam_cli.composer import select_in_windows
+from tescam_cli.composer import clip_set_duration, select_in_windows
 from tescam_cli.domain_contract import (
     datetime_for_manifest,
     layout_manifest,
     scan_manifest,
     selected_sets_manifest,
 )
-from tescam_cli.events import scan_events
+from tescam_cli.events import CamEvent, scan_events
 from tescam_cli.ffmpeg_tools import MAX_CLIP_SECONDS
 from tescam_cli.layouts import build_camera_layout_plan
 from tescam_cli.models import DuplicatePolicy, OutputConflictPolicy, ScanResult
@@ -220,21 +223,58 @@ def _time_block(case: Dict[str, Any]) -> Dict[str, Any]:
     return {"start_utc": [datetime_for_manifest(item.instant) + "Z" for item in clip_sets]}
 
 
+def _app_trigger(case: Dict[str, Any], source: Path, event: CamEvent) -> Optional[datetime]:
+    """The instant at which the app opens ``event``, by the rule in **Events** of the contract.
+
+    The command line has no such choice: it takes a window around both instants of a
+    time that came twice.
+    """
+    if event.timestamp is None:
+        return None
+    clip_sets = scan_case(case, source).clip_sets
+    clock = clip_sets[0].clock
+    if not clock.is_repeated(event.timestamp):
+        return clock.instant(event.timestamp)
+    # Every copy counts for the pass it was recorded in, so also one that its clip set does not use.
+    own = {
+        clip_set.instant
+        for clip_set in scan_case(case, source, DuplicatePolicy.KEEP_ALL).clip_sets
+        if any(path.parent == event.folder for path in clip_set.files.values())
+    }
+    probe = CaseMediaProbe(case, source)
+    stretches = [
+        (item.instant, item.instant + timedelta(seconds=clip_set_duration(item, STUB_FFPROBE, media_probe=probe)))
+        for item in clip_sets if item.instant in own
+    ]
+
+    def distance(instant: datetime) -> timedelta:
+        return min((max(timedelta(0), start - instant, instant - end) for start, end in stretches),
+                   default=timedelta.max)
+
+    first, second = clock.readings(event.timestamp)
+    return first if distance(first) < distance(second) else second
+
+
 def _events_block(case: Dict[str, Any]) -> List[Dict[str, Any]]:
     with TemporaryDirectory() as temp_dir:
-        source = Path(temp_dir)
+        source = Path(temp_dir).resolve()
         materialize_case(case, source)
-        return [
-            {
+        block: List[Dict[str, Any]] = []
+        for event in scan_events(source):
+            block.append({
                 "folder": event.folder.relative_to(source).as_posix(),
                 "timestamp": datetime_for_manifest(event.timestamp) if event.timestamp else None,
                 "reason": event.reason,
-            }
-            for event in scan_events(source)
-        ]
+            })
+            if "time_zone" in case:
+                trigger = _app_trigger(case, source, event)
+                block[-1]["app_trigger_utc"] = datetime_for_manifest(trigger) + "Z" if trigger else None
+        return block
 
 
-def regenerate(case: Dict[str, Any]) -> Dict[str, Any]:
+def regenerate(committed: Dict[str, Any]) -> Dict[str, Any]:
+    """The case with the blocks that the command line gives now, and no other ``expected_*`` block."""
+    case = {key: value for key, value in committed.items() if not key.startswith("expected_")}
     case["expected_scan"] = _scan_block(case)
     case["expected_layout"] = _layout_block(case)
     case["expected_selection"] = _selection_block(case)

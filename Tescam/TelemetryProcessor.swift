@@ -9,22 +9,20 @@ nonisolated enum TelemetryProcessor {
   /// One summary per event folder among the scanned recordings. Folders come from
   /// every recording found, also from those whose clips lost to a duplicate in
   /// another folder: the event is attached to the clip sets of its minutes.
+  /// `setID` names the set of each recording's own pass, whichever copy that set shows.
   /// Reads files, so it belongs on the scan queue.
   static func buildEventSummaries(
-    recordings: [URL],
+    recordings: [(file: URL, setID: String)],
     sets: [ClipSet],
     timeZone: TimeZone
   ) -> [TescamEventSummary] {
-    var setsByTimestamp: [String: [Int]] = [:]
-    for (index, set) in sets.enumerated() { setsByTimestamp[set.timestamp, default: []].append(index) }
+    var indexByID: [String: Int] = [:]
+    for (index, set) in sets.enumerated() { indexByID[set.id] = index }
 
     var folders: [URL: Set<Int>] = [:]
-    for file in recordings {
-      let candidates = setsByTimestamp[String(file.lastPathComponent.prefix(timestampLength))] ?? []
-      // In the hour that comes twice, two sets share a minute: take the one that holds this file.
-      let own = candidates.count > 1 ? candidates.first { sets[$0].files.values.contains(file) } : nil
-      guard let index = own ?? candidates.first else { continue }
-      folders[file.deletingLastPathComponent(), default: []].insert(index)
+    for recording in recordings {
+      guard let index = indexByID[recording.setID] else { continue }
+      folders[recording.file.deletingLastPathComponent(), default: []].insert(index)
     }
 
     let timestamps = EventTimestampParser(timeZone: timeZone)
@@ -39,9 +37,6 @@ nonisolated enum TelemetryProcessor {
     }
     return events.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
   }
-
-  /// "yyyy-MM-dd_HH-mm-ss" at the start of every recording's name.
-  private static let timestampLength = 19
 
   /// What the car wrote as an event even if its event.json is missing: a folder in
   /// SentryClips or SavedClips. Rolling footage and plain folders are not events.

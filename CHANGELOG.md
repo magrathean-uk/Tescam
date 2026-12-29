@@ -7,7 +7,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 ### Fixed
 
 - A long export is no longer lost when the drive fills up or the device stops the encoder. What was written up to about ten seconds before is kept as a partial video; an export that fails in its first seconds still leaves nothing.
-- An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late.
+- An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late, or an hour early when another folder held a larger copy of its recording.
 - iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.
 - When a drive holds the same clip twice, Tescam and the command line use the larger of two equally long copies, so a copy that was cut off no longer wins over the whole one.
 - After Save to Files, Tescam compares the size of the saved video with its own copy before it deletes that one, and keeps it when they differ.
