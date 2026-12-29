@@ -227,20 +227,21 @@ def _app_trigger(case: Dict[str, Any], source: Path, event: CamEvent) -> Optiona
     """The instant at which the app opens ``event``, by the rule in **Events** of the contract.
 
     The command line has no such choice: it takes a window around both instants of a
-    time that came twice.
+    time that came twice. ``None`` without a trigger time, and for an event without
+    recordings, which the app does not list.
     """
-    if event.timestamp is None:
-        return None
-    clip_sets = scan_case(case, source).clip_sets
-    clock = clip_sets[0].clock
-    if not clock.is_repeated(event.timestamp):
-        return clock.instant(event.timestamp)
     # Every copy counts for the pass it was recorded in, so also one that its clip set does not use.
     own = {
         clip_set.instant
         for clip_set in scan_case(case, source, DuplicatePolicy.KEEP_ALL).clip_sets
         if any(path.parent == event.folder for path in clip_set.files.values())
     }
+    if event.timestamp is None or not own:
+        return None
+    clip_sets = scan_case(case, source).clip_sets
+    clock = clip_sets[0].clock
+    if not clock.is_repeated(event.timestamp):
+        return clock.instant(event.timestamp)
     probe = CaseMediaProbe(case, source)
     stretches = [
         (item.instant, item.instant + timedelta(seconds=clip_set_duration(item, STUB_FFPROBE, media_probe=probe)))
@@ -248,8 +249,7 @@ def _app_trigger(case: Dict[str, Any], source: Path, event: CamEvent) -> Optiona
     ]
 
     def distance(instant: datetime) -> timedelta:
-        return min((max(timedelta(0), start - instant, instant - end) for start, end in stretches),
-                   default=timedelta.max)
+        return min(max(timedelta(0), start - instant, instant - end) for start, end in stretches)
 
     first, second = clock.readings(event.timestamp)
     return first if distance(first) < distance(second) else second

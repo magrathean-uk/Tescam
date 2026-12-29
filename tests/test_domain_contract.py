@@ -135,6 +135,15 @@ class DomainFixtureParityTests(unittest.TestCase):
                 self.assertEqual(run("--write"), 0)
                 self.assertEqual(case_file.read_text(encoding="utf-8"), written)
 
+    def test_an_event_without_recordings_has_no_place_in_the_app(self):
+        case = json.loads((FIXTURE_DIR / "event_repeated_hour.json").read_text(encoding="utf-8"))
+        case["event_files"][0]["path"] = "SentryClips/empty/event.json"
+        for timestamp in ("2026-10-25T01:30:00", "2026-10-25T12:00:00"):
+            with self.subTest(timestamp):
+                case["event_files"][0]["content"]["timestamp"] = timestamp
+                event, = _load_regen_module().regenerate(case)["expected_events"]
+                self.assertEqual((event["timestamp"], event["app_trigger_utc"]), (timestamp, None))
+
     def test_shared_ranges_select_the_same_stretches(self):
         fixture = json.loads((FIXTURE_DIR.parent / "selection.json").read_text(encoding="utf-8"))
         for case in fixture["cases"]:
