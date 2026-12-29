@@ -46,6 +46,68 @@ struct ScanCoverageTests {
     #expect(report.warningLine == "1 folder could not be read: locked · 1 clock jump · 1 min without clips")
   }
 
+  /// The error of a scan that opens nothing, or nil when it opens something.
+  private func failure(of source: URL) -> SourceFailure? {
+    do {
+      _ = try ClipIndexer.index(inputURLs: [source], probe: Self.probe())
+      return nil
+    } catch {
+      return SourceFailure(error)
+    }
+  }
+
+  @Test func aSourceWithoutUsableClipsSaysWhetherSomethingCouldNotBeRead() throws {
+    let root = try TemporaryDirectory.make()
+    let source = root.url.appendingPathComponent("drive", isDirectory: true)
+    let locked = source.appendingPathComponent("locked", isDirectory: true)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+      try? root.remove()
+    }
+    try write(["notes.txt"], in: source)
+    #expect(failure(of: source) == .noRecordings)
+
+    try write(["2026-05-01_12-01-00-front.mp4"], in: locked)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+    guard case .noReadableRecordings(let unreadable) = failure(of: source) else {
+      Issue.record("a folder that could not be read was not reported")
+      return
+    }
+    #expect(unreadable.map(\.url.lastPathComponent) == ["locked"])
+    #expect(unreadable.allSatisfy { $0.isFolder })
+
+    // With encrypted clips the message is about those, and still says that others may exist.
+    let encrypted = source.appendingPathComponent("EncryptedClips", isDirectory: true)
+    try write(["2026-05-01_12-02-00-front.mp4"], in: encrypted)
+    #expect(failure(of: source) == .onlyEncryptedClips(count: 1, isPartial: true))
+    #expect(failure(of: encrypted) == .onlyEncryptedClips(count: 1, isPartial: false))
+  }
+
+  @Test func aNameIsAClipARejectedOneOrNoRecording() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let clips = ["2026-05-01_12-00-00-front.mp4", "2026-05-01_12-00-00-LEFT_Repeater.MOV"]
+    let rejected = [
+      "2026-13-01_12-00-00-front.mp4",     // no such month
+      "2026-05-01_12-01-00-cabin.mp4",     // a camera this app does not know
+      "2026-05-01_12-01-00-Front-Bumper.Mp4"
+    ]
+    let others = ["holiday.mp4", "2026-05-01_12-02-00.mp4", "2026-05-01_12-02-00-front.mp4.part", "2026-05-01_12-02-00-frönt.mp4"]
+    try write(clips + rejected + others, in: root.url)
+    // A second copy of the first clip.
+    try write([clips[0]], in: root.url.appendingPathComponent("copy", isDirectory: true))
+
+    let index = try ClipIndexer.index(inputURLs: [root.url], probe: Self.probe())
+    #expect(index.sets.map(\.timestamp) == ["2026-05-01_12-00-00"])
+    #expect(index.sets.first?.files.mapValues(\.lastPathComponent) == [.front: clips[0], .left_repeater: clips[1]])
+    #expect(index.camerasFound == [.front, .left_repeater])
+    #expect(index.notes.rejectedNameCount == rejected.count)
+    #expect(index.duplicateSummary.duplicateFileCount == 1)
+    // The names an export must not take include the rejected ones.
+    #expect((clips + rejected).allSatisfy(ClipIndexer.isRecordingName))
+    #expect(!others.contains(where: ClipIndexer.isRecordingName))
+  }
+
   @Test func aFolderInsideAnotherChosenFolderIsCountedOnce() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }

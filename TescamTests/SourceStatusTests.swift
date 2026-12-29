@@ -56,6 +56,109 @@ struct ScanProgressTests {
     #expect(received.value.first?.completed == 0)
   }
 
+  @Test func aReportThatWasOvertakenIsDropped() {
+    let now = LockedBox(0.0)
+    let received = LockedBox<[Int]>([])
+    let reporter = ScanProgressReporter(
+      minimumInterval: 0.1, clock: { now.value }, sink: { progress in received.update { $0.append(progress.completed) } }
+    )
+    for (step, done) in [0, 1, 3, 2].enumerated() {
+      now.update { $0 = Double(step) }
+      reporter.report(ScanProgress(phase: .probing, completed: done, total: 3))
+    }
+    #expect(received.value == [0, 1, 3])
+    now.update { $0 = 9 }
+    reporter.report(ScanProgress(phase: .matching, completed: 0, total: 3))
+    now.update { $0 = 10 }
+    reporter.report(ScanProgress(phase: .probing, completed: 3, total: 3))
+    #expect(received.value == [0, 1, 3, 0])
+  }
+
+  /// The worker that delivers 1 is held up while others report 2 and the last clip.
+  @Test func aSlowDeliveryIsNotOvertakenAndHoldsUpNobody() {
+    let received = LockedBox<[Int]>([])
+    let isDelivering = DispatchSemaphore(value: 0)
+    let mayGoOn = DispatchSemaphore(value: 0)
+    let reporter = ScanProgressReporter(minimumInterval: 0, sink: { progress in
+      if progress.completed == 1 {
+        isDelivering.signal()
+        _ = mayGoOn.wait(timeout: .now() + 10)
+      }
+      received.update { $0.append(progress.completed) }
+    })
+    func report(_ done: Int) { reporter.report(ScanProgress(phase: .probing, completed: done, total: 3)) }
+    let worker = DispatchGroup()
+    DispatchQueue.global().async(group: worker) {
+      reporter.report(ScanProgress(phase: .probing, completed: 1, total: 3))
+    }
+    #expect(isDelivering.wait(timeout: .now() + 10) == .success)
+    report(2)
+    report(3)
+    #expect(received.value == [])      // both came back although 1 is still under way
+    mayGoOn.signal()
+    #expect(worker.wait(timeout: .now() + 10) == .success)
+    #expect(received.value == [1, 2, 3])
+  }
+
+  @Test func nothingIsDeliveredAfterACancellation() {
+    let isCancelled = LockedBox(false)
+    let received = LockedBox<[Int]>([])
+    let reporter = LockedBox<ScanProgressReporter?>(nil)
+    reporter.update {
+      $0 = ScanProgressReporter(minimumInterval: 0, isCancelled: { isCancelled.value }, sink: { progress in
+        received.update { $0.append(progress.completed) }
+        // The next report is already waiting when the scan is cancelled.
+        reporter.value?.report(ScanProgress(phase: .probing, completed: 2, total: 3))
+        isCancelled.update { $0 = true }
+      })
+    }
+    reporter.value?.report(ScanProgress(phase: .probing, completed: 1, total: 3))
+    reporter.value?.report(ScanProgress(phase: .probing, completed: 3, total: 3))
+    #expect(received.value == [1])
+    reporter.update { $0 = nil }
+  }
+
+  @Test func aScanWithCachedClipsReportsThemAndGivesTheSameIndex() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let folder = root.url.appendingPathComponent("drive", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for second in 0..<12 {
+      let name = String(format: "2024-01-01_10-00-%02d-front.mp4", second)
+      try Data("clip".utf8).write(to: folder.appendingPathComponent(name))
+    }
+    let cache = ClipDetailsCache(fileURL: root.url.appendingPathComponent("details.json"))
+    let probed = LockedBox(0)
+
+    func scan() throws -> (index: ClipIndex, counts: [Int]) {
+      let counts = LockedBox<[Int]>([])
+      let index = try ClipIndexer.index(inputURLs: [folder], phase: { progress in
+        if progress.phase == .probing { counts.update { $0.append(progress.completed) } }
+      }, clipDetails: cache, probe: { url in
+        probed.update { $0 += 1 }
+        // One worker is slower than the others.
+        if url.lastPathComponent.contains("10-00-05") { Thread.sleep(forTimeInterval: 0.2) }
+        return ClipAssetProbe(duration: 12, naturalSize: CGSize(width: 1448, height: 938), frameRate: 36)
+      })
+      return (index, counts.value)
+    }
+
+    let clean = try scan()
+    #expect(probed.value == 12)
+    let cached = try scan()
+    #expect(probed.value == 12)
+    for counts in [clean.counts, cached.counts] {
+      #expect(counts == counts.sorted())
+      #expect(counts.first == 0)
+      #expect(counts.last == 12)
+      #expect(counts.filter { $0 == 12 }.count == 1)
+    }
+    #expect(cached.index.sets.map(\.id) == clean.index.sets.map(\.id))
+    #expect(cached.index.sets.map(\.files) == clean.index.sets.map(\.files))
+    #expect(cached.index.sets.map(\.cameraDurations) == clean.index.sets.map(\.cameraDurations))
+    #expect(cached.index.notes == clean.index.notes)
+  }
+
   @Test func theIndexerReportsProbingForEveryClipInOrder() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
@@ -175,6 +278,26 @@ struct SourceFailureTests {
     let gone = SourceFailure(SourceFailure.disappeared).message(names: ["Drive"])
     #expect(gone.contains("“Drive” is no longer available"))
     #expect(gone.contains("connected"))
+  }
+
+  @Test func whatCouldNotBeReadIsNamedInsteadOfAdvisingAnotherFolder() {
+    func item(_ name: String, isFolder: Bool) -> UnreadableSourceItem {
+      UnreadableSourceItem(url: URL(fileURLWithPath: "/Volumes/Drive/\(name)"), isFolder: isFolder, reason: "No permission")
+    }
+    func message(_ items: [UnreadableSourceItem]) -> String {
+      SourceFailure(ClipIndexError.noReadableClips(unreadable: items)).message(names: ["Drive"])
+    }
+    let one = message([item("SavedClips", isFolder: true)])
+    #expect(one.contains("“Drive”"))
+    #expect(one.contains("1 folder could not be read: SavedClips."))
+    #expect(one.contains("permission to open this item"))
+    #expect(!one.contains("RecentClips"))
+    #expect(!one.contains("standalone dash cams"))
+    let several = message([
+      item("SavedClips", isFolder: true), item("a.mp4", isFolder: false), item("b.mp4", isFolder: false), item("c.mp4", isFolder: false)
+    ])
+    #expect(several.contains("1 folder could not be read: SavedClips and 3 files could not be read."))
+    #expect(several.contains("permission to open these items"))
   }
 }
 

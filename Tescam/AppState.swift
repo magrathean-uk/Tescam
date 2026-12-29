@@ -861,9 +861,7 @@ final class AppState: ObservableObject {
           if encrypted > 0 {
             self.debug("encrypted clips left out: \(encrypted)", category: "index")
           }
-          for item in index.notes.unreadableItems.prefix(50) {
-            self.debug("could not read \(item.url.path): \(item.reason)", category: "index")
-          }
+          self.logUnreadable(index.notes.unreadableItems)
         case .failure(let error):
           self.sourceStore.endScanAccess(scanAccess)
           self.sourceStore.abandonOpening()
@@ -882,8 +880,15 @@ final class AppState: ObservableObject {
             )
           }
           self.debug("index failed: \(error.localizedDescription)", category: "index")
+          if case .noReadableRecordings(let unreadable) = SourceFailure(error) { self.logUnreadable(unreadable) }
         }
       }
+    }
+  }
+
+  private func logUnreadable(_ items: [UnreadableSourceItem]) {
+    for item in items.prefix(50) {
+      debug("could not read \(item.url.path): \(item.reason)", category: "index")
     }
   }
 

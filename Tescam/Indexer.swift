@@ -4,6 +4,8 @@ import CoreGraphics
 
 enum ClipIndexError: Error {
   case noClipsFound
+  /// No clip set can be made, but these items could not be read and may hold recordings.
+  case noReadableClips(unreadable: [UnreadableSourceItem])
   /// No clip set can be made, and `count` recordings are encrypted. `isPartial` when
   /// something could not be read, so there may be other recordings.
   case onlyEncryptedClips(count: Int, isPartial: Bool)
@@ -23,14 +25,14 @@ final class ClipIndexer {
     timeZone: TimeZone = .current,
     phase: (@Sendable (ScanProgress) -> Void)? = nil,
     clipDetails: ClipDetailsCache? = nil,
-    isCancelled: @Sendable () -> Bool = { false },
+    isCancelled: @escaping @Sendable () -> Bool = { false },
     probe: (@Sendable (URL) -> ClipAssetProbe)? = nil
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
       let fm = FileManager.default
       // Discovery, probing and matching are reported separately and coalesced, so a
       // large folder shows movement through the slow probe rather than a stuck count.
-      let reporter = phase.map { ScanProgressReporter(sink: $0) }
+      let reporter = phase.map { ScanProgressReporter(isCancelled: isCancelled, sink: $0) }
       var discovered = 0
       let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .nameKey, .isHiddenKey]
 
@@ -156,9 +158,10 @@ final class ClipIndexer {
       // the cold-scan bottleneck on large dumps; parallelizing it is the win.
       let wallTimes = ClipClock.wallTimeParser()
       var clips: [NamedClip] = []
-      for url in openURLs where isRecordingName(url.lastPathComponent) {
-        if let match = firstMatch(in: url.lastPathComponent), let wall = wallTimes.date(from: match.timestamp) {
-          clips.append(NamedClip(url: url, timestamp: match.timestamp, wall: wall, camera: match.camera))
+      for url in openURLs {
+        guard let name = recordingName(in: url.lastPathComponent) else { continue }
+        if let camera = name.camera, let wall = wallTimes.date(from: name.timestamp) {
+          clips.append(NamedClip(url: url, timestamp: name.timestamp, wall: wall, camera: camera))
         } else {
           notes.rejectedNameCount += 1
         }
@@ -218,6 +221,9 @@ final class ClipIndexer {
           throw ClipIndexError.onlyEncryptedClips(
             count: notes.encryptedClipCount, isPartial: !notes.unreadableItems.isEmpty
           )
+        }
+        if !notes.unreadableItems.isEmpty {
+          throw ClipIndexError.noReadableClips(unreadable: notes.unreadableItems)
         }
         throw ClipIndexError.noClipsFound
       }
@@ -365,15 +371,13 @@ final class ClipIndexer {
     durations.filter { !unreadable.contains($0.key) }.values.max() ?? durations.values.max() ?? 60.0
   }
 
-  private static nonisolated func firstMatch(in filename: String) -> (timestamp: String, camera: Camera)? {
-    let range = NSRange(filename.startIndex..<filename.endIndex, in: filename)
-    guard let m = regex.firstMatch(in: filename, options: [], range: range) else { return nil }
-    guard let tsRange = Range(m.range(at: 1), in: filename) else { return nil }
-    guard let camRange = Range(m.range(at: 2), in: filename) else { return nil }
-    let timestamp = String(filename[tsRange])
-    let rawCamera = String(filename[camRange])
-    guard let camera = normalizeCamera(rawCamera) else { return nil }
-    return (timestamp, camera)
+  /// The parts of a name for which `isRecordingName` is true, otherwise nil. The camera
+  /// is nil when this app does not know it; the time can still be an impossible one.
+  private static nonisolated func recordingName(in filename: String) -> (timestamp: String, camera: Camera?)? {
+    let name = filename as NSString
+    let range = NSRange(location: 0, length: name.length)
+    guard let match = regex.firstMatch(in: filename, range: range) else { return nil }
+    return (name.substring(with: match.range(at: 1)), normalizeCamera(name.substring(with: match.range(at: 2))))
   }
 
   private static nonisolated func normalizeCamera(_ raw: String) -> Camera? {
@@ -452,10 +456,12 @@ final class ClipIndexer {
         toProbe.append(url)
       }
     }
+    let known = cache.count
+    // The clips known from an earlier scan are done, which can be all of them.
+    progress(known)
     guard !toProbe.isEmpty else {
       return
     }
-    let known = cache.count
 
     guard toProbe.count > 1 else {
       for url in toProbe {
@@ -476,6 +482,7 @@ final class ClipIndexer {
         $0[url.path] = result
         done += $0.count
       }
+      // Outside the lock, so a later count can overtake this one; the reporter then drops this one.
       progress(done)
     }
     for (path, result) in results.value {

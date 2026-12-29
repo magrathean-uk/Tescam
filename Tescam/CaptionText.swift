@@ -61,14 +61,7 @@ nonisolated struct CoverageReport: Equatable {
     notes: ScanNotes = ScanNotes()
   ) -> CoverageReport {
     var items: [Item] = []
-    let unreadableFolders = notes.unreadableItems.filter(\.isFolder)
-    let unreadableFiles = notes.unreadableItems.filter { !$0.isFolder }
-    if !unreadableFolders.isEmpty {
-      items.append(Item(severity: .warning, text: unreadableText(unreadableFolders, one: "folder", many: "folders")))
-    }
-    if !unreadableFiles.isEmpty {
-      items.append(Item(severity: .warning, text: unreadableText(unreadableFiles, one: "file", many: "files")))
-    }
+    items += unreadableTexts(notes.unreadableItems).map { Item(severity: .warning, text: $0) }
     if notes.encryptedClipCount > 0 {
       let n = notes.encryptedClipCount
       items.append(Item(severity: .warning, text: "\(n) encrypted \(n == 1 ? "clip" : "clips") left out"))
@@ -159,6 +152,14 @@ nonisolated struct CoverageReport: Equatable {
       items.append(Item(severity: .complete, text: "Every camera recorded the whole selection"))
     }
     return CoverageReport(items: items)
+  }
+
+  /// What the scan could not read: one text for the folders and one for the files, if any.
+  static func unreadableTexts(_ unreadable: [UnreadableSourceItem]) -> [String] {
+    let folders = unreadable.filter(\.isFolder)
+    let files = unreadable.filter { !$0.isFolder }
+    return (folders.isEmpty ? [] : [unreadableText(folders, one: "folder", many: "folders")])
+      + (files.isEmpty ? [] : [unreadableText(files, one: "file", many: "files")])
   }
 
   /// Names up to two of the items; a longer list is in the log.
