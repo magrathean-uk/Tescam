@@ -15,14 +15,20 @@ import Testing
 /// centre whose colour names the camera. (`script/make_orientation_samples.py` makes
 /// the same clips for the CLI and for the numbers in
 /// docs/architecture/orientation-colour-measurements.md.) Needs ffmpeg; the tests
-/// are disabled without it.
+/// are disabled without it, and the colour tests also without ffprobe.
 @MainActor
 struct ExportOrientationColourTests {
   // MARK: ffmpeg fixtures
 
-  nonisolated static let ffmpegPath: String? = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
-    .first { FileManager.default.isExecutableFile(atPath: $0) }
+  private nonisolated static func tool(_ name: String) -> String? {
+    ["/opt/homebrew/bin/", "/usr/local/bin/", "/usr/bin/"].map { $0 + name }
+      .first { FileManager.default.isExecutableFile(atPath: $0) }
+  }
+  nonisolated static let ffmpegPath = tool("ffmpeg")
+  nonisolated static let ffprobePath = tool("ffprobe")
   nonisolated static var haveFFmpeg: Bool { ffmpegPath != nil }
+  /// The colour tests also read the range that the stream states.
+  nonisolated static var haveFFprobe: Bool { haveFFmpeg && ffprobePath != nil }
 
   private static let red = [255, 0, 0], lime = [0, 255, 0], blue = [0, 0, 255], white = [255, 255, 255]
 
@@ -121,7 +127,7 @@ struct ExportOrientationColourTests {
   /// hands out the picture as it was coded, where AVFoundation could convert it.
   private nonisolated static func storedLuma(of movie: URL, in dir: URL) throws -> (range: String?, width: Int, luma: [UInt8]) {
     let probe = Process(), answer = Pipe()
-    probe.executableURL = URL(fileURLWithPath: ffmpegPath ?? "").deletingLastPathComponent().appendingPathComponent("ffprobe")
+    probe.executableURL = URL(fileURLWithPath: try #require(ffprobePath))
     probe.arguments = [
       "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,pix_fmt,color_range",
       "-of", "default=noprint_wrappers=1", movie.path,
@@ -415,7 +421,7 @@ struct ExportOrientationColourTests {
   }
 
   /// Both files are tagged correctly, and a player shows the same colours for both.
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFprobe))
   func aFullRangeMovieIsNoticed() throws {
     let dir = try TemporaryDirectory.make()
     defer { try? dir.remove() }
@@ -521,12 +527,12 @@ struct ExportOrientationColourTests {
     }
   }
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFprobe), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func metalExportConvertsEverySourceMatrixAndRangeToTaggedRec709() async throws {
     try await assertColour(forceCPU: false)
   }
 
-  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFprobe))
   func cpuExportConvertsEverySourceMatrixAndRangeToTaggedRec709() async throws {
     try await assertColour(forceCPU: true)
   }
