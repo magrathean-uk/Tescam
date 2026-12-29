@@ -8,7 +8,8 @@ generated seeds the Swift result is also compared with the readings they were bu
                                     [--expected fuzz/expected/mp4_telemetry.json]
 
 Exit status: 0 when every file was compared without a finding, 1 for findings, 2 when no file was compared. Files over
-1 MiB are skipped and counted.
+1 MiB are skipped and counted. An mp4_dump that is missing or was not built from the sources of this checkout is refused
+with 2, because its results would say nothing about the current parser.
 
 Categories (one line each in OUT/disagreements.tsv):
   wrong-value          Swift does not give the readings that the seed was built from
@@ -31,6 +32,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import provenance  # noqa: E402
 import py_reference  # noqa: E402
 
 TIMEOUT_PER_CHUNK = 600
@@ -134,6 +136,11 @@ def main() -> int:
         print(f"differential: nothing to compare in {args.corpus} ({skipped} file(s) over {MAX_FILE} bytes skipped)",
               file=sys.stderr)
         return 2
+    build, reason = provenance.check(Path(args.dump))
+    if reason:
+        print(f"differential: {reason}: run fuzz/build.sh", file=sys.stderr)
+        return 2
+    print(f"differential: {args.dump}, {build['variant']} build, sources {build['source'][:12]}")
     expected = load_expected(args.expected)
     out = Path(args.out)
     (out / "files").mkdir(parents=True, exist_ok=True)

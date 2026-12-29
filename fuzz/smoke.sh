@@ -3,6 +3,7 @@
 #   FZ (default ~/.cache/tescam-fuzz)  SMOKE_SECONDS (60)  SMOKE_CPUS (0-1)  SMOKE_TARGETS (default: all in campaign.tsv)
 # Writes $FZ/smoke/<target>.log and prints one summary line per target: execs/s, cov, ft, corpus size, crash files.
 # Crash files go to a new folder per run, $FZ/crashes/<target>/<time>-<process>, and earlier ones are kept.
+# A binary that is missing or was not built from the sources of this checkout is refused (fuzz/provenance.py).
 # Exit status: 0 only when every target ran, executed at least one unit and found nothing; 1 for a crash, a failed or an
 # empty run; 2 when nothing could be started.
 set -uo pipefail
@@ -18,7 +19,7 @@ selected() { [ -z "${SMOKE_TARGETS:-}" ] || grep -qw "$1" <<<"$SMOKE_TARGETS"; }
 command -v taskset >/dev/null || { echo "smoke: taskset is missing (package util-linux)" >&2; exit 2; }
 while IFS=$'\t' read -r target _; do
   [ -n "$target" ] && selected "$target" || continue
-  [ -x "$FZ/bin/$target" ] || { echo "smoke: $FZ/bin/$target is missing: run fuzz/build.sh first" >&2; exit 2; }
+  python3 -I "$HERE/provenance.py" check "$FZ/bin/$target" || { echo "smoke: $target was not run" >&2; exit 2; }
 done < "$HERE/campaign.tsv"
 
 mkdir -p "$FZ/smoke" "$FZ/crashes"

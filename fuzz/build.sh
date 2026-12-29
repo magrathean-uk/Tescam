@@ -9,13 +9,15 @@
 #   FUZZ_JOBS          parallel build jobs (default 4)
 #   FUZZ_TARGETS       space separated subset to build (default: all)
 #   FUZZ_SWIFTPM_CACHE SwiftPM cache dir (default $FZ/cache)
-# Also builds mp4_dump (plain build, no sanitizer runtime) for fuzz/differential.py into $FZ/bin/mp4_dump.
+# Also builds mp4_dump (plain build, no sanitizer runtime) for fuzz/differential.py into $FZ/bin/mp4_dump, unless
+# FUZZ_TARGETS leaves it out. Next to each binary, <target>.build.json records what that binary was built from
+# (fuzz/provenance.py). A target that is asked for and fails leaves no binary; one that is not asked for stays as it is.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FZ="${FZ:-$HOME/.cache/tescam-fuzz}"
 JOBS="${FUZZ_JOBS:-4}"
-TARGETS="${FUZZ_TARGETS:-mp4_telemetry}"
+TARGETS="${FUZZ_TARGETS:-mp4_telemetry mp4_dump}"
 ROOT="${FUZZ_SWIFT_ROOT:-$HOME/.cache/fuzz-swift-toolchain}"
 
 # --- toolchain: a Swift 6.4 or later already on PATH (container), else the shared swift.org install (installed only if missing) ---
@@ -32,7 +34,9 @@ if ! suitable swiftc; then
     export LD_LIBRARY_PATH="$ROOT/deps/usr/lib/$(uname -m)-linux-gnu:${LD_LIBRARY_PATH:-}"
   fi
 fi
-swiftc --version | head -1
+COMPILER="$(swiftc --version | head -1)"
+echo "$COMPILER"
+command -v python3 >/dev/null || { echo "build: python3 is missing, it records what each binary was built from" >&2; exit 1; }
 
 mkdir -p "$FZ/bin" "$FZ/build" "$FZ/cache" "$FZ/tmp"
 export TMPDIR="${TMPDIR:-$FZ/tmp}"
@@ -40,9 +44,20 @@ export TMPDIR="${TMPDIR:-$FZ/tmp}"
 # Known product bugs (fuzz/README.md, "Known findings"): by default the fuzz build uses a patched COPY of the product
 # package (fuzz/patches/*.patch, `git apply`, no repository needed) so the campaign does not burn its cores re-finding
 # crashes that are already written up. FUZZ_STRICT=1 or FUZZ_APPLY_KNOWN_FIXES=0 builds the product source exactly as it is.
-# The checkout is never modified. $FZ/bin/VARIANT records which one was built.
+# The checkout is never modified. The record of each binary says which one it was built from.
+for t in $TARGETS; do rm -f "$FZ/bin/$t" "$FZ/bin/$t.build.json"; done
+rm -f "$FZ/bin/VARIANT"   # written by earlier versions of this script, for all binaries at once
+PROVENANCE="$HERE/provenance.py"
 VARIANT=product
 if [ "${FUZZ_STRICT:-0}" != 1 ] && [ "${FUZZ_APPLY_KNOWN_FIXES:-1}" = 1 ] && compgen -G "$HERE/patches/*.patch" >/dev/null; then
+  VARIANT=patched
+fi
+echo "variant: $VARIANT"
+# Taken before anything is copied or compiled, so that an edit during the build makes the binary stale.
+SOURCES=()
+for t in $TARGETS; do SOURCES+=("$(python3 -I "$PROVENANCE" source "$t" "$VARIANT")"); done
+
+if [ "$VARIANT" = patched ]; then
   PATCHED="$FZ/patched-src"
   rm -rf "$PATCHED"; mkdir -p "$PATCHED"
   cp -R "$HERE/../Packages" "$PATCHED/Packages"
@@ -52,25 +67,24 @@ if [ "${FUZZ_STRICT:-0}" != 1 ] && [ "${FUZZ_APPLY_KNOWN_FIXES:-1}" = 1 ] && com
     (cd "$PATCHED" && git apply --whitespace=nowarn "$p")
   done
   HERE="$PATCHED/fuzz"
-  VARIANT=patched
 fi
-echo "variant: $VARIANT"
-echo "$VARIANT" > "$FZ/bin/VARIANT"
 
 cd "$HERE"
-# Fuzzer + ASan on every Swift module, product package included.
-SANITIZE=(-Xswiftc -sanitize=fuzzer,address)
+i=0
 for t in $TARGETS; do
   echo "== building $t"
-  swift build -c release --product "$t" --scratch-path "$FZ/build" --cache-path "${FUZZ_SWIFTPM_CACHE:-$FZ/cache}" \
-    -j "$JOBS" "${SANITIZE[@]}"
-  cp -f "$FZ/build/release/$t" "$FZ/bin/$t"
+  if [ "$t" = mp4_dump ]; then
+    # The replay dumper: same parser source, no sanitizer, own scratch path so the two builds do not invalidate each other.
+    SCRATCH="$FZ/build-plain"
+    swift build -c release --product "$t" --scratch-path "$SCRATCH" --cache-path "${FUZZ_SWIFTPM_CACHE:-$FZ/cache}" -j "$JOBS"
+  else
+    # Fuzzer + ASan on every Swift module, product package included.
+    SCRATCH="$FZ/build"
+    swift build -c release --product "$t" --scratch-path "$SCRATCH" --cache-path "${FUZZ_SWIFTPM_CACHE:-$FZ/cache}" \
+      -j "$JOBS" -Xswiftc -sanitize=fuzzer,address
+  fi
+  cp -f "$SCRATCH/release/$t" "$FZ/bin/$t"
+  python3 -I "$PROVENANCE" record "$FZ/bin/$t" "$VARIANT" "${SOURCES[$i]}" "$COMPILER"
+  i=$((i + 1))
 done
-
-# The replay dumper: same parser source, no sanitizer, own scratch path so the two builds do not invalidate each other.
-if [ -z "${FUZZ_TARGETS:-}" ] || grep -qw mp4_dump <<<"$FUZZ_TARGETS"; then
-  echo "== building mp4_dump"
-  swift build -c release --product mp4_dump --scratch-path "$FZ/build-plain" --cache-path "${FUZZ_SWIFTPM_CACHE:-$FZ/cache}" -j "$JOBS"
-  cp -f "$FZ/build-plain/release/mp4_dump" "$FZ/bin/mp4_dump"
-fi
 ls -l "$FZ/bin"
