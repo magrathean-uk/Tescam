@@ -29,6 +29,15 @@ nonisolated enum EncoderWait {
       try await Task.sleep(for: .milliseconds(1))
     }
   }
+
+  /// Starts finishing a file and waits until it is no longer written. The completion
+  /// handler of the writer is not waited for: one that never comes would hang the test.
+  static func finish(
+    limit: Duration = limit, start: () -> Void, failure: () -> Problem?, isWriting: () -> Bool
+  ) async throws {
+    start()
+    try await wait(for: "Finishing the movie", limit: limit, failure: failure, until: { !isWriting() })
+  }
 }
 
 nonisolated extension AVAssetWriter {
@@ -56,8 +65,7 @@ nonisolated extension AVAssetWriter {
 
   /// Finishes the file, or throws why it is not whole.
   func finishTestMovie() async throws {
-    finishWriting {}
-    try await EncoderWait.wait(for: "Finishing the movie", failure: { failure }, until: { status != .writing })
+    try await EncoderWait.finish(start: { finishWriting {} }, failure: { failure }, isWriting: { status == .writing })
     try check(status == .completed, "The movie was not finished")
   }
 }

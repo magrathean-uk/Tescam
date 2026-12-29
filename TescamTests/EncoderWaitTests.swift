@@ -39,6 +39,28 @@ struct EncoderWaitTests {
     #expect(asked == 20)
   }
 
+  /// A writer that took every picture and then never finishes.
+  @Test(.timeLimit(.minutes(1))) func aFinishThatNeverComesEndsAtTheLimitAndIsNamed() async {
+    var starts = 0
+    await #expect(throws: EncoderWait.Problem.stuck("Finishing the movie took longer than 0.05 seconds")) {
+      try await EncoderWait.finish(limit: .milliseconds(50), start: { starts += 1 }, failure: { nil }, isWriting: { true })
+    }
+    #expect(starts == 1)
+  }
+
+  @Test func aLateFinishIsWaitedForAndAFailedOneGivesItsError() async throws {
+    var started = false, asked = 0
+    try await EncoderWait.finish(
+      start: { started = true }, failure: { nil }, isWriting: { asked += 1; return !started || asked < 20 }
+    )
+    #expect(asked == 20)
+
+    var questions = 0
+    await #expect(throws: failed) {
+      try await EncoderWait.finish(start: {}, failure: { questions += 1; return questions > 5 ? failed : nil }, isWriting: { true })
+    }
+  }
+
   @Test(.timeLimit(.minutes(1))) func aCancelledTestDoesNotWaitOn() async {
     let waiting = Task { try await EncoderWait.wait(for: "The encoder", failure: { nil }, until: { false }) }
     waiting.cancel()
