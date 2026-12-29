@@ -50,4 +50,68 @@ struct PlaybackClockTests {
     controller.playbackRate = 4
     #expect(controller.snapshot().itemSeconds == 12)
   }
+
+  // MARK: What a pause publishes
+
+  @Test func pausingPublishesThePositionOnScreenOnce() {
+    for rate in AppState.allowedPlaybackRates {
+      let clock = HostClock()
+      let controller = makeController(clock)
+      controller.playbackRate = rate
+      var published: [Double] = []
+      controller.onTimeUpdate = { published.append($0) }
+      controller.pause()
+      #expect(published.isEmpty, "was not playing")
+      controller.play()
+      clock.now += 0.08                  // just before the next tick
+      let shown = controller.snapshot().itemSeconds
+      controller.pause()
+      controller.pause()
+      #expect(abs(shown - 0.08 * rate) < 1e-6)
+      #expect(published == [shown], "at \(rate)")
+      #expect(controller.snapshot().itemSeconds == shown)
+    }
+  }
+
+  @Test func replacingOrClosingAPlayingClipDoesNotPublishItsOldPosition() {
+    let clock = HostClock()
+    let controller = makeController(clock)
+    var published: [Double] = []
+    controller.onTimeUpdate = { published.append($0) }
+    controller.play()
+    clock.now += 0.08
+    controller.load(files: [:], duration: 60, startSeconds: 5)
+    #expect(published == [5])
+    controller.play()
+    clock.now += 0.08
+    controller.stop()
+    #expect(published == [5])
+    #expect(!controller.isPlaying)
+  }
+
+  /// The sample recording has a vehicle reading every half second. In its second
+  /// clip, the clock and the position in the clip differ by ten seconds.
+  @Test func theClockTelemetryAndNewTrimAgreeWithThePausedPicture() {
+    for rate in AppState.allowedPlaybackRates {
+      for isSeekStart in [false, true] {
+        let clock = HostClock()
+        let state = AppState(playback: MultiCamPlaybackController(timeProvider: { clock.now }))
+        state.loadDemoTimeline()
+        state.playbackRate = rate
+        state.stepPlayback(by: 12.2)
+        state.togglePlay()
+        clock.now += 0.08
+        if isSeekStart { state.beginSeek() } else { state.togglePlay() }
+
+        let shown = state.playback.snapshot()
+        #expect(!shown.isPlaying)
+        #expect(abs(shown.itemSeconds - (2.2 + 0.08 * rate)) < 1e-6, "at \(rate)")
+        #expect(abs(state.currentSeconds - (10 + shown.itemSeconds)) < 1e-6, "at \(rate)")
+        #expect(abs(state.telemetryReading.requestedSeconds - shown.itemSeconds) < 1e-6, "at \(rate)")
+        #expect(state.setTrimStartAtPlayhead())
+        #expect(abs(state.trimStartSeconds - (10 + shown.itemSeconds)) < 1e-6, "at \(rate)")
+        state.playback.stop()
+      }
+    }
+  }
 }

@@ -58,9 +58,10 @@ edited survive a change of window size.
 - **Notices** about a partial restore or a running scan are the first section of the form, and are
   repeated between the bars in full screen.
 
-When the app leaves the foreground, `AppState.leaveForeground()` ends a drag that is under way and
-saves the range, the playhead, the cameras that are off, the codec and the telemetry switch. iOS may
-end the app in the background; the next launch brings them back once the same folders have opened.
+When the app leaves the foreground, `AppState.leaveForeground()` ends a drag that is under way, pauses
+playback, which settles the playhead on the picture shown, and then saves the range, the playhead, the
+cameras that are off, the codec and the telemetry switch. iOS may end the app in the background; the
+next launch brings them back once the same folders have opened.
 Positions are stored as a clip and a time inside it. A position whose clip is gone is dropped, and
 the whole recording is selected. A folder that the user chooses starts with the whole recording and
 all cameras; the codec and the telemetry switch stay as they are on screen.

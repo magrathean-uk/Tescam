@@ -29,13 +29,16 @@ struct SavedSessionTests {
   }
 
   /// A launch of the app that finds `clips` in the remembered folder.
-  private func launch(_ defaults: UserDefaults, clips: [String], open folder: URL? = nil) async -> AppState {
+  private func launch(
+    _ defaults: UserDefaults, clips: [String], open folder: URL? = nil,
+    playback: MultiCamPlaybackController = MultiCamPlaybackController()
+  ) async -> AppState {
     let store = SourceStore(
       bookmarkKey: key, userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: []
     )
     let state = AppState(sourceStore: store, scanRunner: { urls, finish in
       finish(.success(self.index(urls[0], clips: clips)))
-    })
+    }, playback: playback)
     if let folder { state.indexSources([folder]) } else { state.retryRestoration() }
     await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
     return state
@@ -75,6 +78,36 @@ struct SavedSessionTests {
       #expect(state.selectedExportCameras == [.front])
       #expect(state.exportPreset == .maxQualityH264)
       #expect(state.exportOverlayOptions.telemetryHUD)
+    }
+  }
+
+  @Test func leavingDuringPlaybackSavesThePictureOnScreen() async throws {
+    for isSeeking in [false, true] {
+      try await withDefaults { defaults, root in
+        var now: Double = 100
+        let left = await launch(
+          defaults, clips: ["0", "1", "2"], open: try folder(root, "drive"),
+          playback: MultiCamPlaybackController(timeProvider: { now })
+        )
+        left.playbackRate = 4
+        left.stepPlayback(by: 90)
+        left.togglePlay()
+        now += 0.08                      // just before the next tick
+        if isSeeking {
+          // The end of this drag starts playback again.
+          left.beginSeek()
+          left.liveSeek(to: 100)
+        }
+        left.leaveForeground()
+        #expect(!left.playback.isPlaying)
+        let shown = 60 + left.playback.snapshot().itemSeconds
+        #expect(abs(shown - (isSeeking ? 100 : 90.32)) < 0.001)
+        left.playback.stop()
+
+        let state = await launch(defaults, clips: ["0", "1", "2"])
+        defer { state.playback.stop() }
+        #expect(abs(state.currentSeconds - shown) < 0.001)
+      }
     }
   }
 

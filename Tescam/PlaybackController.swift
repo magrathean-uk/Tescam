@@ -87,7 +87,7 @@ final class MultiCamPlaybackController: ObservableObject {
     startSeconds: Double = 0,
     sameRecording: Bool = false
   ) {
-    pause()
+    halt()
     if !sameRecording { loadEpoch &+= 1 }
     seekGeneration &+= 1
     self.files = files
@@ -115,7 +115,17 @@ final class MultiCamPlaybackController: ObservableObject {
     self.timer = timer
   }
 
+  /// Holds the picture on screen and publishes its position: the last tick is up
+  /// to a twelfth of a second older, and at 4x that is several frames.
   func pause() {
+    guard isPlaying else { return }
+    halt()
+    onTimeUpdate?(currentSecondsValue)
+  }
+
+  /// Ends playback without publishing: for a caller that has just published the
+  /// position, or that replaces the clip the position belongs to.
+  private func halt() {
     rebaseClock()
     timer?.invalidate()
     timer = nil
@@ -123,7 +133,7 @@ final class MultiCamPlaybackController: ObservableObject {
   }
 
   func stop() {
-    pause()
+    halt()
     loadEpoch &+= 1
     seekGeneration &+= 1
     files.removeAll()
@@ -170,7 +180,7 @@ final class MultiCamPlaybackController: ObservableObject {
     onTimeUpdate?(currentSecondsValue)
 
     if currentSecondsValue >= currentDuration {
-      pause()
+      halt()
       onFinished?()
     }
   }
