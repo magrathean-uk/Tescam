@@ -22,6 +22,8 @@ guard urls.count >= cameras.count, let device = MTLCreateSystemDefaultDevice() e
 
 var files: [Camera: URL] = [:]
 for (camera, url) in zip(cameras, urls) { files[camera] = url }
+let seedText = ProcessInfo.processInfo.environment["HARNESS_SEED"] ?? "1"
+guard let seed = UInt64(seedText) else { print("HARNESS_SEED must be a whole number from 0, not \(seedText)"); exit(2) }
 let duration = Double(ProcessInfo.processInfo.environment["HARNESS_CLIP_SECONDS"] ?? "") ?? 120
 let tile = CGSize(width: 640, height: 540) // one cell of a 3x2 grid on a 1920x1080 drawable
 let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: nil)
@@ -31,8 +33,9 @@ func snapshot(generation: Int, seconds: Double) -> PlaybackSnapshot {
                    cameraDurations: files.mapValues { _ in duration }, cameraFrameRates: files.mapValues { _ in 30 })
 }
 
-/// The jumps of the drag. The same seed gives the same places in every run, so two
-/// versions of the preview get the same work. HARNESS_SEED picks another sequence.
+/// The jumps of the drag. The same seed gives the same places in the same order in every
+/// run. The drag ends by the clock, so a slower preview gets less far along them; the
+/// report says how many steps were made. HARNESS_SEED picks another sequence.
 struct Jumps {
   private var state: UInt64
   init(seed: UInt64) { state = seed }
@@ -66,7 +69,6 @@ var drawSeconds = 0.0
 var maxDrawSeconds = 0.0
 let begin = ProcessInfo.processInfo.systemUptime
 var step = 0
-let seed = UInt64(ProcessInfo.processInfo.environment["HARNESS_SEED"] ?? "") ?? 1
 var jumps = Jumps(seed: seed)
 while ProcessInfo.processInfo.systemUptime - begin < dragSeconds {
   let t0 = ProcessInfo.processInfo.systemUptime
