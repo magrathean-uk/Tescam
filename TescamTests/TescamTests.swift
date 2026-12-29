@@ -1822,8 +1822,10 @@ struct TescamTests {
     let track = try #require(await asset.loadTracks(withMediaType: .video).first)
     let naturalSize = try await track.load(.naturalSize)
 
-    #expect(Int(naturalSize.width.rounded()) == 5760)
-    #expect(Int(naturalSize.height.rounded()) == 2160)
+    // An encoder that takes less gets the same grid scaled down.
+    let plan = try ExportPlan(request: request)
+    #expect((plan.fullCanvasSize ?? plan.canvasSize) == CGSize(width: 5760, height: 2160))
+    #expect(naturalSize == plan.canvasSize)
   }
 
   @Test(.enabled(if: RealFootage.exportsAtScale, RealFootage.needsScaleExport))
