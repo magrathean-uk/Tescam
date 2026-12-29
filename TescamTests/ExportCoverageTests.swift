@@ -400,8 +400,9 @@ struct ExportCoverageTests {
     for end in [7.70, 7.75, 8.0] {
       let front = recordings.appendingPathComponent("front-\(end).mov")
       try await makeVideo(at: front, duration: end, size: size, fill: 120, framesPerSecond: 20)
-      // In the longer set the plan already reports front from 8.25 s on.
-      for setDuration in [8.2, 9.0] {
+      // In the longer set the plan already reports front from 8.25 s on. The movie runs at
+      // the 20 fps of the clips and rounds its length up to a whole frame.
+      for (setDuration, frameCount) in [(8.125, 23), (9.0, 40)] {
         let name = "end \(end), set \(setDuration)"
         let clip = ClipSet(
           timestamp: "short", date: base, duration: setDuration, files: [.front: front, .back: back],
@@ -432,7 +433,7 @@ struct ExportCoverageTests {
         }
 
         let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
-        #expect(frames.count > 40, "\(name)")
+        #expect(frames.count == frameCount, "\(name)")
         #expect(frames.allSatisfy { ($0.tiles[.back] ?? 0) > 60 }, "\(name)")
         let blackFrom = end + ExportSampleHold.normalEndGrace - trimStart
         for frame in frames {
