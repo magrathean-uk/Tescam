@@ -838,10 +838,13 @@ nonisolated struct ExportPlanSummary: Equatable {
   }
 
   /// Where the telemetry panel would sit, as fractions of the movie (origin at
-  /// the top left, y down) - the #31 indicative bounds, ready to draw.
+  /// the top left, y down) - the #31 indicative bounds, ready to draw. On a
+  /// movie too short for all the rows, only the part that lies on the picture.
   static func telemetryPlacement(canvas: CGSize, mode: ExportTelemetryHUDMode) -> CGRect? {
     guard canvas.width > 0, canvas.height > 0 else { return nil }
     let bounds = TelemetryPanelGeometry.indicativeBounds(canvas: canvas, rowCount: mode.indicativeRowCount)
+      .intersection(CGRect(origin: .zero, size: canvas))
+    guard !bounds.isEmpty else { return nil }
     return CGRect(
       x: bounds.minX / canvas.width,
       y: (canvas.height - bounds.maxY) / canvas.height,

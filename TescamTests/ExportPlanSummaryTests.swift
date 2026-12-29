@@ -375,6 +375,19 @@ struct ExportPlanSummaryTests {
     #expect(ExportPlanSummary.telemetryPlacement(canvas: .zero, mode: .detailed) == nil)
   }
 
+  @Test func telemetryPlacementNeverLeavesAPictureTooShortForThePanel() throws {
+    for height in [180.0, 141, 140, 120, 60] {
+      let canvas = CGSize(width: 320, height: height)
+      for mode in [ExportTelemetryHUDMode.detailed, .minimal] {
+        let placement = try #require(ExportPlanSummary.telemetryPlacement(canvas: canvas, mode: mode))
+        #expect(placement.minX >= 0 && placement.minY >= 0 && placement.maxX <= 1 && placement.maxY <= 1, "\(height) \(mode): \(placement)")
+      }
+    }
+    // The six rows are 122 px tall above a margin of 19 px, so 101 px of them are on a picture of 120 px.
+    let short = try #require(ExportPlanSummary.telemetryPlacement(canvas: CGSize(width: 320, height: 120), mode: .detailed))
+    #expect(short.minY == 0 && abs(short.height * 120 - 101) < 1e-6)
+  }
+
   // MARK: Settings recalculate
 
   @Test func changingSettingsChangesThePlanAndItsKey() throws {
