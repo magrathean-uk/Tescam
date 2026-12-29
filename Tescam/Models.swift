@@ -1771,7 +1771,7 @@ nonisolated struct ExportQuitPrompt: Equatable {
     ExportQuitPrompt(
       title: "The export has not stopped yet",
       message: "The drive may be slow or not responding. " + (movieIsComplete
-        ? "The video is complete. If you quit now, it has no evidence files."
+        ? "The video is complete. If you quit now, \(ExportEvidenceNotes.incompleteEvidence)"
         : "If you quit now, the partial video is not saved."),
       stopLabel: "Quit Now", keepLabel: "Keep Waiting"
     )
@@ -1827,7 +1827,9 @@ nonisolated enum ExportTransferOutcome: Equatable {
 }
 
 nonisolated enum ExportEvidenceNotes {
-  static let stopKeepsWholeMovie = "The video is complete. Stopping now leaves it without evidence files."
+  /// The files are published one by one and never taken back, the manifest last.
+  static let incompleteEvidence = "its evidence files may be incomplete: a telemetry CSV or GPX track can be left without the manifest."
+  static let stopKeepsWholeMovie = "The video is complete. If you stop now, \(incompleteEvidence)"
   static let stopWritesNone = "No evidence files are written if you stop."
 
   /// "a.mp4, b.mp4, c.mp4 and 2 more".

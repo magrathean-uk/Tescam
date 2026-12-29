@@ -653,6 +653,27 @@ struct EvidenceFilesTests {
       try clearFamily()
     }
 
+    // A stop before the first file leaves only the video.
+    var beforeAny: [URL] = []
+    #expect(throws: EvidenceError.cancelled) {
+      try writeEvidence(input, used: used, shouldCancel: { true }, onPublished: { beforeAny.append($0) })
+    }
+    #expect(beforeAny.isEmpty)
+    #expect(family.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    #expect(try Data(contentsOf: output) == movie)
+    #expect(try noTemps())
+
+    // A stop after the manifest is too late: the set is whole.
+    var all: [URL] = []
+    let written = try writeEvidence(
+      input, used: used, shouldCancel: { all.count == family.count }, onPublished: { all.append($0) }
+    )
+    #expect(written == family)
+    #expect(all == family)
+    #expect(family.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+    #expect(try noTemps())
+    try clearFamily()
+
     // Cancel after each companion leaves the published prefix and no manifest.
     for index in 0..<2 {
       var published: [URL] = []
@@ -662,7 +683,8 @@ struct EvidenceFilesTests {
         }, onPublished: { published.append($0) })
       }
       #expect(published == Array(family.prefix(index + 1)))
-      #expect(!FileManager.default.fileExists(atPath: family[2].path))
+      // What the stop texts say: these files stay, and nothing lists them.
+      #expect(family.map { FileManager.default.fileExists(atPath: $0.path) } == family.indices.map { $0 <= index })
       #expect(try Data(contentsOf: output) == movie)
       #expect(try noTemps())
       try clearFamily()
@@ -1184,7 +1206,8 @@ struct EvidenceFilesTests {
 
     job.phase = .finishing
     job.movieIsComplete = true
-    #expect(job.presentation.detail.contains("The video is complete. Stopping now leaves it without evidence files."))
+    let incomplete = "its evidence files may be incomplete: a telemetry CSV or GPX track can be left without the manifest."
+    #expect(job.presentation.detail.contains("The video is complete. If you stop now, \(incomplete)"))
     #expect(!job.presentation.detail.contains("partial"))
 
     let rendering = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40, writesEvidence: true)
@@ -1193,8 +1216,15 @@ struct EvidenceFilesTests {
     let evidence = ExportQuitPrompt.make(
       phaseLabel: "Checking source clips", progressPercent: 95, writesEvidence: true, movieIsComplete: true
     )
-    #expect(evidence.message.contains("Stopping now leaves it without evidence files."))
+    #expect(evidence.message.contains("The video is complete. If you stop now, \(incomplete)"))
     #expect(!evidence.message.contains("partial"))
+    #expect(ExportQuitPrompt.overdue(movieIsComplete: true).message.contains("The video is complete. If you quit now, \(incomplete)"))
+    #expect(ExportQuitPrompt.overdue(movieIsComplete: false).message.contains("the partial video is not saved"))
+    // No text promises that a stop leaves nothing once the files are being published.
+    for text in [job.presentation.detail, evidence.message, ExportQuitPrompt.overdue(movieIsComplete: true).message] {
+      #expect(!text.contains("without evidence files"))
+      #expect(!text.contains("no evidence files"))
+    }
   }
 
   @Test func aResultWithoutItsMovieIsNotAFinishedExport() throws {

@@ -10,6 +10,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late.
 - iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.
 - When a drive holds the same clip twice, Tescam and the command line use the larger of two equally long copies, so a copy that was cut off no longer wins over the whole one.
+- Stopping while the evidence files are written no longer promises that none are left: a telemetry CSV or GPX track can stay without its manifest.
 - After Save to Files, Tescam compares the size of the saved video with its own copy before it deletes that one, and keeps it when they differ.
 - Exports of six-camera recordings from newer cars use less than half the memory for their frames, and an H.265 video is made smaller when the device cannot encode the full size.
 - An H.264 export of such a recording stopped at once on an iPad, which accepts the full size and then refuses the first picture. Tescam now tries one picture first and makes the video as large as the device encodes.
