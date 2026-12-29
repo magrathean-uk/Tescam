@@ -251,6 +251,21 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
         hits = _grep_lines(re.compile(r"\.preferredColorScheme\("), _shipping_swift_files())
         self.assertEqual(hits, [], f"the app must follow the system appearance:\n{_format_hits(hits)}")
 
+    def test_ios_first_screen_leads_to_finished_videos(self):
+        # Justification: a video of an earlier launch waits in temporary storage
+        # and must be reachable while no footage is open. The iPhone and iPad
+        # views have no test target of their own.
+        source = (SWIFT_SHIPPING_ROOT / "ContentView.swift").read_text(encoding="utf-8")
+
+        def view(name: str) -> str:
+            found = re.search(rf"^private struct {name}: View \{{\n.*?^\}}$", source, re.MULTILINE | re.DOTALL)
+            self.assertIsNotNone(found, f"{name} is missing")
+            return found.group(0)
+
+        self.assertIn("state.openableExports", view("OnboardingScreen"))
+        self.assertIn("navigationDestination(isPresented: $showsFinishedVideos)", view("IOSContentView"))
+        self.assertIn("FinishedVideoRow(state: state, job: $0)", view("FinishedVideosScreen"))
+
 
 class TestSurfaceTests(unittest.TestCase):
     """Sanity checks on the test surface itself.

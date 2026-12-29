@@ -49,6 +49,28 @@ struct ExportResultListTests {
     #expect(FileManager.default.fileExists(atPath: newer.outputURL.path))
   }
 
+  @Test func moviesOfAnEarlierLaunchCanBeOpenedAndDeletedWithoutFootage() throws {
+    let folder = NativeExportController.temporaryResultsFolder
+    let whole = try movie(in: folder)
+    let partial = folder.appendingPathComponent("tescam-list-\(UUID().uuidString)\(PartialMovieName.marker).mp4")
+    try Data("movie".utf8).write(to: partial)
+    defer { for url in [whole, partial] { try? FileManager.default.removeItem(at: url) } }
+    let state = AppState()
+    state.exporter.restoreTemporaryResults()
+
+    #expect(state.clipSets.isEmpty)
+    for url in [whole, partial] {
+      let result = try #require(state.openableExports.first { $0.outputURL.lastPathComponent == url.lastPathComponent })
+      state.reopenExportResult(result)
+      #expect(state.exporter.currentJob?.id == result.id)
+      #expect(state.exporter.isStatusPresented)
+      state.deleteExportResult(result)
+      #expect(!state.exporter.isStatusPresented)
+      #expect(!state.openableExports.contains { $0.id == result.id })
+      #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+  }
+
   @Test func deletingAResultNeverTouchesAFileOutsideTemporaryStorage() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
