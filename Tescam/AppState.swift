@@ -1263,45 +1263,100 @@ final class AppState: ObservableObject {
 
   @Published private(set) var isSavingPicture = false
 
+  /// The picture that was asked for, with all it needs from the recording it belongs
+  /// to: another source can be opened while the picture is read or its panel is open.
+  struct PictureRequest {
+    let camera: Camera
+    let clip: URL
+    let seconds: Double
+    let frameRate: Double?
+    let duration: Double?
+    let clipStart: Date
+    let timeZone: TimeZone
+    let sources: [URL]
+  }
+
+  /// Shows where to save a picture. `done` must run once, when nothing is needed from
+  /// the recording any more, also after a cancel; an offer that throws does not call it.
+  typealias PictureOffer = @MainActor (
+    _ image: CGImage, _ name: String, _ request: PictureRequest, _ done: @escaping () -> Void
+  ) throws -> Void
+
   /// Saves the frame the opened camera shows now, at its full recorded size.
   func saveCameraPicture() {
     guard canSaveCameraPicture, let camera = inspectedCamera,
           let index = currentSegmentClipIndex, clipSets.indices.contains(index) else { return }
     let snapshot = playback.snapshot()
     guard let clip = snapshot.files[camera] else { return }
-    let clipStart = clipSets[index].date
-    let zone = indexTimeZone
+    let request = PictureRequest(
+      camera: camera, clip: clip, seconds: snapshot.itemSeconds,
+      frameRate: snapshot.cameraFrameRates[camera], duration: snapshot.cameraDurations[camera],
+      clipStart: clipSets[index].date, timeZone: indexTimeZone, sources: sourceURLs
+    )
+    savePicture(request, reading: { request in
+      try await CameraPicture.read(
+        from: request.clip, at: request.seconds, frameRate: request.frameRate, duration: request.duration
+      )
+    }, offering: { [weak self] image, name, request, done in
+      guard let self else { return done() }
+      try self.offerPicture(image, name: name, request: request, done: done)
+    })
+  }
+
+  /// Reads the picture with an access of its own to the recordings, then offers it. When
+  /// its clip is no longer open by then, the picture is dropped: nobody waits for a panel,
+  /// or an error, about a recording they have left.
+  func savePicture(
+    _ request: PictureRequest,
+    reading: @escaping @MainActor (PictureRequest) async throws -> (image: CGImage, seconds: Double),
+    offering: @escaping PictureOffer
+  ) {
     isSavingPicture = true
+    let store = sourceStore
+    let access = store.beginScanAccess(for: request.sources)
     Task { [weak self] in
       do {
-        let picture = try await CameraPicture.read(
-          from: clip, at: snapshot.itemSeconds,
-          frameRate: snapshot.cameraFrameRates[camera], duration: snapshot.cameraDurations[camera]
-        )
-        guard let self else { return }
-        let name = self.exportStore.pictureFilename(
-          camera: camera, date: clipStart.addingTimeInterval(picture.seconds), timeZone: zone
-        )
-        try self.offerPicture(picture.image, name: name)
+        let picture = try await reading(request)
+        if let self, self.isOpen(request) {
+          let name = self.exportStore.pictureFilename(
+            camera: request.camera, date: request.clipStart.addingTimeInterval(picture.seconds), timeZone: request.timeZone
+          )
+          try offering(picture.image, name, request) { store.endScanAccess(access) }
+        } else {
+          store.endScanAccess(access)
+          self?.debug("picture dropped: its recording is no longer open", category: "index")
+        }
       } catch {
-        self?.reportPictureError(error.localizedDescription)
+        store.endScanAccess(access)
+        if let self, self.isOpen(request) { self.reportPictureError(error.localizedDescription) }
       }
       self?.isSavingPicture = false
     }
   }
 
-  private func offerPicture(_ image: CGImage, name: String) throws {
+  /// A reload keeps the clips of a recording, so only their absence counts.
+  private func isOpen(_ request: PictureRequest) -> Bool {
+    clipSets.contains { $0.files[request.camera] == request.clip }
+  }
+
+  private func offerPicture(
+    _ image: CGImage, name: String, request: PictureRequest, done: @escaping () -> Void
+  ) throws {
     #if os(macOS)
     PlatformFileAccess.presentSavePanel(
       title: "Save Picture",
       nameFieldStringValue: name,
       allowedContentTypes: [.png],
-      directoryURL: nil
+      directoryURL: nil,
+      onCancel: done
     ) { [weak self] url in
+      defer { done() }
       guard let self else { return }
-      // The car keeps a picture of its own beside the clips of an event.
+      // The car keeps a picture of its own beside the clips of an event. Another
+      // source may have been opened behind the panel; both are protected.
+      let sources = request.sources + self.sourceURLs
       if FileManager.default.fileExists(atPath: url.path),
-         OriginalClips.isInside(url.deletingLastPathComponent(), sources: OriginalClips.folders(of: self.sourceURLs)) {
+         OriginalClips.isInside(url.deletingLastPathComponent(), sources: OriginalClips.folders(of: sources)) {
         self.reportPictureError("The file to replace is in the folder of the recordings. Choose another name or folder.")
         return
       }
@@ -1317,6 +1372,7 @@ final class AppState: ObservableObject {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let url = folder.appendingPathComponent(name)
     try CameraPicture.writePNG(image, to: url)
+    done()
     PlatformFileAccess.saveToFiles([url]) { [weak self] outcome in
       if let notice = Self.pictureNotice(for: outcome) {
         self?.errorMessage = notice
