@@ -37,6 +37,14 @@ struct PlaybackBoundaryTests {
     #expect(start - 60 >= PlaybackBoundary.lookupTolerance)
   }
 
+  @Test func aPauseStaysBeforeTheEndUnlessNothingFollows() throws {
+    let limit = try #require(PlaybackBoundary.pauseLimit(segmentDuration: 60, next: .segment(startSeconds: 60)))
+    #expect(limit < 60 - PlaybackBoundary.lookupTolerance)
+    #expect(60 - limit < 1.0 / 60.0)   // still its last picture
+    #expect(PlaybackBoundary.pauseLimit(segmentDuration: 0.001, next: .segment(startSeconds: 60)) == 0)
+    #expect(PlaybackBoundary.pauseLimit(segmentDuration: 60, next: .finished) == nil)
+  }
+
   @Test func playStartsOverOnlyAtTheEnd() {
     #expect(PlaybackBoundary.playStart(currentSeconds: 42, totalDuration: 120) == 42)
     #expect(PlaybackBoundary.playStart(currentSeconds: 0, totalDuration: 120) == 0)

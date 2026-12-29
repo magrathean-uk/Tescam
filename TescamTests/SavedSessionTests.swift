@@ -82,7 +82,8 @@ struct SavedSessionTests {
   }
 
   @Test func leavingDuringPlaybackSavesThePictureOnScreen() async throws {
-    for isSeeking in [false, true] {
+    // During playback, during a drag, and when a clip has just run out.
+    for (start, isSeeking, expected) in [(90.0, false, 90.32), (90, true, 100), (119.9, false, 119.998)] {
       try await withDefaults { defaults, root in
         var now: Double = 100
         let left = await launch(
@@ -90,7 +91,7 @@ struct SavedSessionTests {
           playback: MultiCamPlaybackController(timeProvider: { now })
         )
         left.playbackRate = 4
-        left.stepPlayback(by: 90)
+        left.stepPlayback(by: start)
         left.togglePlay()
         now += 0.08                      // just before the next tick
         if isSeeking {
@@ -101,12 +102,13 @@ struct SavedSessionTests {
         left.leaveForeground()
         #expect(!left.playback.isPlaying)
         let shown = 60 + left.playback.snapshot().itemSeconds
-        #expect(abs(shown - (isSeeking ? 100 : 90.32)) < 0.001)
+        #expect(abs(shown - expected) < 0.001)
         left.playback.stop()
 
         let state = await launch(defaults, clips: ["0", "1", "2"])
         defer { state.playback.stop() }
         #expect(abs(state.currentSeconds - shown) < 0.001)
+        #expect(state.currentIndex == 1)
       }
     }
   }

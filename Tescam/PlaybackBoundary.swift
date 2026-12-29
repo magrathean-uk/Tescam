@@ -42,6 +42,14 @@ nonisolated enum PlaybackBoundary {
     return .segment(startSeconds: t)
   }
 
+  /// The latest position a pause keeps in a segment, or nil for the last one,
+  /// which owns its end. Its last picture is still shown there, and the
+  /// timeline's tolerant search still finds this segment.
+  static func pauseLimit(segmentDuration: Double, next: Next) -> Double? {
+    guard case .segment = next else { return nil }
+    return max(0, segmentDuration - 2 * lookupTolerance)
+  }
+
   /// Where Play begins: the current position, or the start when the position
   /// is at (or within a frame of) the end after the recording finished.
   static func playStart(currentSeconds: Double, totalDuration: Double, frameTolerance: Double = 1.0 / 30.0) -> Double {

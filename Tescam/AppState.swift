@@ -2043,6 +2043,7 @@ final class AppState: ObservableObject {
     if segmentChanged {
       playback.load(set: clipSets[clipIndex], startSeconds: local, sameRecording: !isNewRecording)
       playback.upcomingFiles = upcomingClipFiles()
+      playback.pauseLimit = PlaybackBoundary.pauseLimit(segmentDuration: segment.duration, next: nextTimelineSegment())
       debug("seek \(exact ? "exact" : "live") clip \(clipIndex) local=\(String(format: "%.2f", local))", category: "seek")
       if exact || isDemo {
         loadTelemetry(for: clipSets[clipIndex])

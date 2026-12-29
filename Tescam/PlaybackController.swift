@@ -19,6 +19,9 @@ final class MultiCamPlaybackController: ObservableObject {
   /// Files of the clip playback continues with, so the preview can open them
   /// shortly before this clip ends. Set after each load, which clears it.
   var upcomingFiles: [Camera: URL] = [:]
+  /// The latest position a pause keeps in this clip, because its end belongs to
+  /// the clip that follows. Set after each load, which clears it.
+  var pauseLimit: Double?
   /// What each camera's cell shows, as reported by the preview when it changes.
   var onCameraStates: (([Camera: CameraPreviewState]) -> Void)?
   private(set) var currentDuration: Double = 0
@@ -92,6 +95,7 @@ final class MultiCamPlaybackController: ObservableObject {
     seekGeneration &+= 1
     self.files = files
     upcomingFiles.removeAll()
+    pauseLimit = nil
     self.cameraDurations = cameraDurations
     self.cameraFrameRates = cameraFrameRates
     self.unreadableCameras = unreadableCameras
@@ -120,6 +124,8 @@ final class MultiCamPlaybackController: ObservableObject {
   func pause() {
     guard isPlaying else { return }
     halt()
+    // The clip may have run out since the last tick.
+    if let pauseLimit { currentSecondsValue = min(currentSecondsValue, pauseLimit) }
     onTimeUpdate?(currentSecondsValue)
   }
 
@@ -138,6 +144,7 @@ final class MultiCamPlaybackController: ObservableObject {
     seekGeneration &+= 1
     files.removeAll()
     upcomingFiles.removeAll()
+    pauseLimit = nil
     cameraDurations.removeAll()
     cameraFrameRates.removeAll()
     unreadableCameras.removeAll()

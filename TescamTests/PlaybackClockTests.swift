@@ -89,6 +89,53 @@ struct PlaybackClockTests {
     #expect(!controller.isPlaying)
   }
 
+  @Test func aPauseAfterTheClipRanOutKeepsToItsLimit() {
+    let clock = HostClock()
+    let controller = makeController(clock)
+    var published: [Double] = []
+    controller.onTimeUpdate = { published.append($0) }
+    controller.pauseLimit = 59.998
+    controller.seek(to: 59.95)
+    controller.play()
+    clock.now += 0.08
+    controller.pause()
+    #expect(published == [59.95, 59.998])
+    #expect(controller.snapshot().itemSeconds == 59.998)
+
+    controller.load(files: [:], duration: 60, startSeconds: 59.95)
+    #expect(controller.pauseLimit == nil)
+    controller.play()
+    clock.now += 0.08
+    controller.pause()
+    #expect(controller.snapshot().itemSeconds == 60)
+  }
+
+  /// The sample clips last ten seconds and start a minute apart.
+  @Test func aPauseAfterAClipRanOutStaysInThatClip() {
+    for clip in 0..<3 {
+      let clock = HostClock()
+      let state = AppState(playback: MultiCamPlaybackController(timeProvider: { clock.now }))
+      state.loadDemoTimeline()
+      state.stepPlayback(by: Double(clip) * 10 + 9.95)
+      state.togglePlay()
+      clock.now += 0.08                  // past the end, before the next tick
+      state.togglePlay()
+
+      let end = Double(clip + 1) * 10
+      let shown = state.playback.snapshot().itemSeconds
+      #expect(state.currentIndex == clip)
+      #expect(abs(state.currentSeconds - (Double(clip) * 10 + shown)) < 1e-6)
+      #expect(abs(state.telemetryReading.requestedSeconds - shown) < 1e-6)
+      #expect(state.date(forGlobalSeconds: state.currentSeconds) <= state.clipSets[clip].endDate)
+      if clip < 2 {
+        #expect(state.currentSeconds < end && state.currentSeconds > end - 0.01)
+      } else {
+        #expect(state.currentSeconds == state.totalDuration)
+      }
+      state.playback.stop()
+    }
+  }
+
   /// The sample recording has a vehicle reading every half second. In its second
   /// clip, the clock and the position in the clip differ by ten seconds.
   @Test func theClockTelemetryAndNewTrimAgreeWithThePausedPicture() {
