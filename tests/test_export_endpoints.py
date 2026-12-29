@@ -10,16 +10,20 @@ import json
 import re
 import shutil
 import subprocess
+from contextlib import redirect_stdout
 from datetime import datetime
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Dict, List
 import unittest
 
+from tescam_cli.cli import main
 from tescam_cli.composer import (
     CoverageGap,
     RenderCoverageGaps,
     NORMAL_END_GRACE_SECONDS,
+    clips_without_retained_picture,
     coverage_gaps,
     compose,
 )
@@ -80,6 +84,19 @@ def tile_brightness(movie: Path, at: float, cell) -> float:
     match = re.search(r"YAVG=([0-9.]+)", result.stdout)
     assert match, result.stdout
     return float(match.group(1))
+
+
+def frame_brightness(movie: Path, cell) -> List[float]:
+    """Mean brightness of one cell in every frame of the movie."""
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(movie),
+            "-vf", f"crop={cell.width}:{cell.height}:{cell.x}:{cell.y},signalstats,metadata=print:file=-",
+            "-f", "null", "-",
+        ],
+        check=True, capture_output=True, text=True,
+    )
+    return [float(value) for value in re.findall(r"YAVG=([0-9.]+)", result.stdout)]
 
 
 def probe_stream(movie: Path) -> Dict[str, float]:
@@ -186,6 +203,62 @@ class ShortStreamTailTests(unittest.TestCase):
             self.assertLess(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.BACK]), 25)
             self.assertGreater(tile_brightness(output, 0.5, layout.cell_by_camera[Camera.FRONT]), 40)
 
+    def test_plan_and_movie_agree_when_the_trim_starts_near_the_end_of_a_camera(self):
+        """A 4 s set from 2 s on: the picture is held only when one is left behind the trim start."""
+        cases = {
+            # name: length and rate of the back camera, where its black starts in the movie
+            "before the end": (2.2, "25", 0.45),
+            "at the last picture": (2.04, "25", 0.29),
+            "between the last picture and the end": (2.002, "24000/1001", 0.0),
+            "at the end": (2.0, "25", 0.0),
+            "inside the grace": (1.9, "25", 0.0),
+            "at the end of the grace": (1.75, "20", 0.0),
+            "beyond the grace": (1.5, "25", 0.0),
+        }
+        stamp = "2026-01-01_00-00-00"
+        for name, (length, rate, black_from) in cases.items():
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                source = root / "clips"
+                source.mkdir()
+                front, back = source / f"{stamp}-front.mp4", source / f"{stamp}-back.mp4"
+                make_clip(front, 4, "25")
+                make_clip(back, length, rate)
+
+                printed = StringIO()
+                with redirect_stdout(printed):
+                    self.assertEqual(main([str(source), "--start", "2026-01-01 00:00:02", "--dry-run-json"]), 0)
+                manifest = json.loads(printed.getvalue())
+                planned = [gap for gap in manifest["coverage"]["black_intervals"] if gap["camera"] == "back"]
+                self.assertEqual([gap["reason"] for gap in planned], ["ended"])
+                self.assertAlmostEqual(planned[0]["start"], black_from, delta=0.002)
+                self.assertAlmostEqual(planned[0]["end"], 2.0, delta=0.002)
+
+                output, layout, collector = self.render(
+                    root, {Camera.FRONT: front, Camera.BACK: back},
+                    fps=25.0, trim_start=2.0, trim_end=4.0, set_duration=4.0,
+                )
+                warned = [
+                    gap for event in collector.events if isinstance(event, RenderCoverageGaps)
+                    for gap in event.gaps if gap.camera == Camera.BACK
+                ]
+                self.assertEqual(len(warned), 1)
+                self.assertAlmostEqual(warned[0].start, planned[0]["start"], places=5)
+                self.assertAlmostEqual(warned[0].end, planned[0]["end"], places=5)
+                self.assertEqual(manifest["selection"]["rendered_duration"], 2.0)
+                stream = probe_stream(output)
+                self.assertEqual(stream["frames"], 50)
+                self.assertAlmostEqual(stream["duration"], 2.0, delta=0.01)
+
+                shown = [value > 40 for value in frame_brightness(output, layout.cell_by_camera[Camera.BACK])]
+                self.assertEqual(shown[0], black_from > 0.0, "first frame")
+                self.assertEqual(shown, sorted(shown, reverse=True), "black to the end once it is black")
+                # A frame lasts 0.04 s, and pictures land on whole frames.
+                self.assertAlmostEqual(sum(shown) / 25.0, black_from, delta=0.041 if black_from else 0.0)
+                self.assertTrue(all(
+                    value > 40 for value in frame_brightness(output, layout.cell_by_camera[Camera.FRONT])
+                ))
+
     def test_trim_into_a_hole_keeps_the_camera_in_step(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -275,12 +348,44 @@ class CoverageGapTests(unittest.TestCase):
                         trim_start=case["trim_start"], trim_end=case["trim_end"],
                     )
                     gaps = coverage_gaps([selected], [Camera.BACK], {back: True}, {back: case["camera_duration"]})
-                    if case["black_from"] is None:
+                    # The command line has no picture to hold when the trim starts behind the last one.
+                    black_from = case.get("cli_black_from", case["black_from"])
+                    if black_from is None:
                         self.assertEqual(gaps, [])
                     else:
                         self.assertEqual(len(gaps), 1)
-                        self.assertAlmostEqual(gaps[0].start, case["black_from"] - case["trim_start"], places=6)
+                        self.assertAlmostEqual(gaps[0].start, black_from - case["trim_start"], places=6)
                         self.assertAlmostEqual(gaps[0].end, case["trim_end"] - case["trim_start"], places=6)
+
+    def test_the_last_picture_decides_whether_one_is_left_to_hold(self):
+        back = Path("back.mp4")
+        selected = self.selected(Path("."), {Camera.BACK: back}, trim_start=2.0)
+        cases = {
+            "a picture exactly at the trim start": (1.5, 2.0, set()),
+            "pictures behind the stated end": (1.5, 2.4, set()),
+            "the last one is just before the trim start": (2.02, 1.98, {back}),
+            "unknown, and the clip ends at the trim start": (2.0, None, {back}),
+            "unknown, and the clip goes on": (2.02, None, set()),
+            "nothing is known": (None, None, set()),
+        }
+        for name, (duration, last_picture, expected) in cases.items():
+            with self.subTest(name):
+                last_pictures = {} if last_picture is None else {back: last_picture}
+                self.assertEqual(
+                    clips_without_retained_picture(selected, [Camera.FRONT, Camera.BACK], {back: duration}, last_pictures),
+                    expected,
+                )
+
+    def test_a_short_rest_without_a_picture_is_reported_although_the_camera_ends_within_the_grace(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            back = root / "back.mp4"
+            back.write_bytes(b"x")
+            selected = self.selected(root, {Camera.BACK: back}, trim_start=9.95)
+            gaps = coverage_gaps([selected], [Camera.BACK], {back: True}, {back: 9.9})
+            self.assertEqual([gap.reason for gap in gaps], ["ended"])
+            self.assertAlmostEqual(gaps[0].start, 0.0)
+            self.assertAlmostEqual(gaps[0].end, 0.05)
 
     def test_unreadable_clip_is_black_for_the_whole_part(self):
         with TemporaryDirectory() as temp:

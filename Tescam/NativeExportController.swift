@@ -3200,6 +3200,17 @@ nonisolated struct ExportCoverageGap: Equatable {
     return String(format: "%d:%02d.%d", whole / 60, whole % 60, tenths % 10)
   }
 
+  /// Why the plan already leaves a camera black, and from which second of the clip set
+  /// on; nil when it expects pictures to the end of the set.
+  static func planned(
+    in set: ClipSet, camera: Camera, tolerance: Double = ExportSampleHold.normalEndGrace
+  ) -> (reason: Reason, from: Double)? {
+    if set.files[camera] == nil { return (reason: .absent, from: 0) }
+    if set.unreadableCameras.contains(camera) { return (reason: .unreadable, from: 0) }
+    guard let duration = set.cameraDurations[camera], duration < set.duration - tolerance else { return nil }
+    return (reason: .ended, from: max(0, duration) + tolerance)
+  }
+
   /// Gaps for one clip set's segment of the export. `localStart..<localEnd` is
   /// the part of the set that is exported, placed at `renderStart`.
   static func gaps(
@@ -3212,25 +3223,14 @@ nonisolated struct ExportCoverageGap: Equatable {
   ) -> [ExportCoverageGap] {
     var result: [ExportCoverageGap] = []
     for camera in cameras {
-      let reason: Reason
-      var coveredUntil = 0.0
-      if set.files[camera] == nil {
-        reason = .absent
-      } else if set.unreadableCameras.contains(camera) {
-        reason = .unreadable
-      } else if let duration = set.cameraDurations[camera], duration < set.duration - tolerance {
-        reason = .ended
-        coveredUntil = max(0, duration) + tolerance
-      } else {
-        continue
-      }
-      let from = max(localStart, coveredUntil)
+      guard let black = Self.planned(in: set, camera: camera, tolerance: tolerance) else { continue }
+      let from = max(localStart, black.from)
       guard localEnd > from + 0.001 else { continue }
       result.append(ExportCoverageGap(
         camera: camera,
         start: renderStart + (from - localStart),
         end: renderStart + (localEnd - localStart),
-        reason: reason
+        reason: black.reason
       ))
     }
     return result
@@ -3962,9 +3962,9 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   /// Most black stretches kept apart for one clip; later ones extend the last.
   private static let maximumLossesPerClip = 20
 
-  /// Notes a camera clip that has no valid picture for the current frame. Clips
-  /// that merely finish within a normal tolerance of their indexed length, and
-  /// clips the plan already names as unreadable, are not reported.
+  /// Notes a camera clip that has no valid picture for the current frame, which is
+  /// therefore black. Only what the plan already reports is left out: a clip that ends
+  /// a little before its indexed length has held its last picture for the grace by now.
   fileprivate func recordSourceLoss(
     _ request: FrameImageRequest, _ loss: ExportSourceLoss, detail: String?, set: ClipSet?, movieSeconds: Double
   ) {
@@ -3979,11 +3979,10 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       break
     }
     if loss == .unreadable { stats.unreadableSources.insert(request.url) }
-    if let set, set.unreadableCameras.contains(request.camera) { return }
+    // The index can round the end of a clip by a fraction of a millisecond.
+    if let set, let planned = ExportCoverageGap.planned(in: set, camera: request.camera),
+       request.seconds >= planned.from - 0.001 { return }
     let expectedEnd = set.map { $0.duration(for: request.camera) ?? $0.duration } ?? 0
-    if case .ended(let at) = loss, (at ?? request.seconds) + ExportSampleHold.normalEndGrace >= expectedEnd - 0.001 {
-      return
-    }
     var records = stats.sourceLosses[request.url] ?? []
     let end = movieSeconds + frameDuration
     if let last = records.last,

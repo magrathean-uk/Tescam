@@ -878,11 +878,19 @@ struct CameraPreviewStateTests {
     for t in [9.95, 9.99, 10.0, 10.1] {
       #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: t, duration: 9.95) == .live)
     }
-    // 1.0 s short (9.0): held until 0.25 s past its end, black after.
+    // 1.0 s short (9.0): held until 0.25 s past its end, black from that moment on.
     #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.2, duration: 9.0) == .live)
-    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.25, duration: 9.0) == .live)
-    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.26, duration: 9.0) == .ended)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.249, duration: 9.0) == .live)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.25, duration: 9.0) == .ended)
     #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 10.0, duration: 9.0) == .ended)
+    // A stream that was seen to run out there has the same boundary, and so has the export.
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.249, duration: 10, streamEnd: 9) == .live)
+    #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 9.25, duration: 10, streamEnd: 9) == .ended)
+    var hold = ExportSampleHold()
+    hold.recordSample(pts: 8.875, duration: 0.125)
+    hold.markEnded(failed: false)
+    #expect(hold.covers(9.249))
+    #expect(!hold.covers(9.25))
     // A stream that ran out early gets the same grace.
     #expect(S.resolve(hasFile: true, isUnreadable: false, seconds: 3.2, duration: 5, streamEnd: 3) == .live)
   }

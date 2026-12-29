@@ -33,6 +33,7 @@ from .composer import (
     collect_clip_durations,
     collect_clip_readability,
     collect_first_pictures,
+    collect_last_pictures,
     compose,
     coverage_gaps,
     has_finished_parts,
@@ -267,6 +268,8 @@ class RunPlanBuilder:
             options.ffprobe, selected_sets, readability, media_probe=self.media_probe
         )
 
+        last_pictures = collect_last_pictures(options.ffprobe, selected_sets, clip_durations, self.media_probe)
+
         return RunPlan(
             source_dir=options.source_dir,
             output_file=output_file,
@@ -293,7 +296,8 @@ class RunPlanBuilder:
             windows=windows,
             frame_rate=frame_rate,
             black_intervals=coverage_gaps(
-                selected_sets, layout.cameras, readability, clip_durations, first_pictures=first_pictures
+                selected_sets, layout.cameras, readability, clip_durations,
+                first_pictures=first_pictures, last_pictures=last_pictures,
             ),
             unreadable_clips=unreadable_clips(selected_sets, layout.cameras, readability),
             ffmpeg_version=ffmpeg_version(options.ffmpeg),

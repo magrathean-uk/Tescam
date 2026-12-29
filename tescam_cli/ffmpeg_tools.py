@@ -120,6 +120,7 @@ class PictureTimes:
     end: Optional[float]
     holes: Tuple[PictureHole, ...] = ()
     lost: bool = False  # fewer pictures than declared
+    last_picture: Optional[float] = None  # when the last one comes; ``end`` can include its length
 
 
 class MediaProbe:
@@ -166,6 +167,16 @@ class MediaProbe:
     def picture_holes(self, ffprobe: Path, media_path: Path) -> Sequence[PictureHole]:
         times = self._stored(ffprobe, media_path)
         return times.holes if times is not None else ()
+
+    def last_picture(self, ffprobe: Path, media_path: Path) -> Optional[float]:
+        """Seconds from the clip's start to its last stored picture; ``None`` when it cannot be told."""
+        times = self._stored(ffprobe, media_path)
+        return times.last_picture if times is not None else None
+
+    def last_decoded_picture(self, ffprobe: Path, media_path: Path) -> Optional[float]:
+        """Like ``last_picture``, but counts only pictures that decode."""
+        times = self._decoded(ffprobe, media_path)
+        return times.last_picture if times is not None else None
 
     def lost_pictures(self, ffprobe: Path, media_path: Path) -> bool:
         times = self._stored(ffprobe, media_path)
@@ -630,6 +641,7 @@ def probe_stored_pictures(
         end=max(shown) if shown else None,
         holes=find_holes(shown, max(ends)) if ends else (),
         lost=lost,
+        last_picture=max(shown) if shown else None,
     )
 
 
@@ -668,7 +680,9 @@ def probe_decoded_pictures(
         length = _parse_seconds(frame.get("duration_time")) or _parse_seconds(frame.get("pkt_duration_time")) or 0.0
         shown.append(shown_at - clip_zero)
         ends.append(shown_at - clip_zero + length)
-    return PictureTimes(end=max(ends), holes=find_holes(shown, max(ends))) if ends else None
+    if not ends:
+        return None
+    return PictureTimes(end=max(ends), holes=find_holes(shown, max(ends)), last_picture=max(shown))
 
 
 def _parse_seconds(value: object) -> Optional[float]:
