@@ -4064,7 +4064,9 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   }
 
   /// The per-camera frame requests for `set` at `localSeconds`. Cameras whose clip
-  /// has ended by `localSeconds` are dropped (rendered black).
+  /// has ended by `localSeconds` are dropped (rendered black), and so are clips the
+  /// scan could not read: the preview and the plan show those black, also when the
+  /// file can be read again by now. Such a clip still counts as used.
   private func frameImageRequests(set: ClipSet?, localSeconds: Double) -> [FrameImageRequest] {
     guard let set else { return [] }
     var requests: [FrameImageRequest] = []
@@ -4074,8 +4076,12 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
             let rect = layout.boundsByCamera[camera],
             let url = set.file(for: camera) else { continue }
       if let duration = set.duration(for: camera), localSeconds >= duration + ExportSampleHold.normalEndGrace { continue }
-      requests.append(FrameImageRequest(camera: camera, url: url, seconds: localSeconds, rect: rect))
       usage?.record(url: url, camera: camera, clipStart: set.date)
+      if set.unreadableCameras.contains(camera) {
+        stats.unreadableSources.insert(url)
+        continue
+      }
+      requests.append(FrameImageRequest(camera: camera, url: url, seconds: localSeconds, rect: rect))
     }
     return requests
   }

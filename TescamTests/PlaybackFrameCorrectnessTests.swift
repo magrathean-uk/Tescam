@@ -698,6 +698,11 @@ struct PreviewFrameCacheSettlingTests {
     // Seeking back brings it back: states are per instant, not sticky.
     let again = try await settle(cache, earlier, cameras: [.back])
     #expect(again[.back] == 300)
+    // The clip of the unreadable camera is whole, so it returns with the mark gone.
+    var unmarked = snap; unmarked.seekGeneration = 5; unmarked.unreadableCameras = []
+    let returned = try await settle(cache, unmarked, cameras: [.left])
+    #expect(returned[.left] == 900)
+    #expect(cache.previewState(for: .left, snapshot: unmarked) == .live)
   }
 
   @Test func aMomentInsideALongFrameShowsThatFrameInsteadOfAFailure() async throws {

@@ -332,9 +332,39 @@ struct ExportPlanSummaryTests {
       isReadable: { $0.lastPathComponent != "back.mp4" }
     )
 
-    // Known-unreadable clips are reported by the index, not counted twice.
     #expect(environment.unreadableNow == ["back.mp4"])
     #expect(environment.availableBytes == 42)
+  }
+
+  /// Clips the scan could not read are reported by the index, not counted twice.
+  @Test func probeAsksOnceAndOnlyForFilesThatTheScanCouldRead() {
+    var asked: [String] = []
+    func unreadableNow(_ sets: [ClipSet], _ cameras: Set<Camera>) -> [String] {
+      asked = []
+      return ExportPlanEnvironmentProbe.probe(
+        sets: sets,
+        cameras: cameras,
+        destination: .chosenInSavePanel,
+        destinationFolder: nil,
+        fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: 42),
+        isReadable: { asked.append($0.lastPathComponent); return false }
+      ).unreadableNow
+    }
+    let cameras: Set<Camera> = [.back, .right_repeater]
+    let marked = clipSet(four, unreadable: [.right_repeater])
+
+    #expect(unreadableNow([marked], cameras) == ["back.mp4"])
+    #expect(asked == ["back.mp4"])
+
+    // Both sets name the same files.
+    let repeated = clipSet(four, offset: 60, unreadable: [.right_repeater])
+    #expect(unreadableNow([marked, repeated], cameras) == ["back.mp4"])
+    #expect(asked == ["back.mp4"])
+
+    #expect(unreadableNow([], cameras).isEmpty)
+    #expect(asked.isEmpty)
+    #expect(unreadableNow([marked], []).isEmpty)
+    #expect(asked.isEmpty)
   }
 
   // MARK: Telemetry and evidence options

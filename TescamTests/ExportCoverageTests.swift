@@ -372,6 +372,75 @@ struct ExportCoverageTests {
     try await assertEndpoints(forceCPU: true)
   }
 
+  /// Both clips are whole. The scan could not read one of them, as when it ran out
+  /// of time, and the file can be read again when the export starts.
+  private func assertScanMarkDecides(forceCPU: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let recordings = root.url.appendingPathComponent("recordings", isDirectory: true)
+    try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+    let size = CGSize(width: 160, height: 120)
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    var files: [Camera: URL] = [:]
+    for camera in [Camera.front, .back] {
+      let url = recordings.appendingPathComponent("clip-\(camera.rawValue).mov")
+      try await makeVideo(at: url, duration: 1, size: size, fill: 120)
+      files[camera] = url
+    }
+
+    for marked in [true, false] {
+      let clip = ClipSet(
+        timestamp: "synthetic_0", date: base, duration: 1, files: files,
+        cameraDurations: [.front: 1, .back: 1], naturalSizes: [.front: size, .back: size],
+        unreadableCameras: marked ? [.back] : []
+      )
+      let request = ExportRequest(
+        sets: [clip], outputURL: root.url.appendingPathComponent("marked-\(marked).mp4"), preset: .maxQualityH264,
+        enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 1,
+        trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
+        selectedRangeText: "synthetic", partialClipCount: 0,
+        evidenceFiles: true, evidenceSourceRoots: [recordings]
+      )
+      let controller = NativeExportController.forTests()
+      controller.exportFaults.forceCPUComposite = forceCPU
+      controller.export(request: request)
+      #expect(await waitForTerminalExport(controller, timeout: 90))
+      #expect(controller.currentJob?.phase == .completed)
+      #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+
+      let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
+      #expect(frames.count > 5)
+      for frame in frames {
+        #expect((frame.tiles[.front] ?? 0) > 60, "front at \(frame.time), marked: \(marked)")
+        if marked {
+          #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
+        } else {
+          #expect((frame.tiles[.back] ?? 0) > 60, "back at \(frame.time)")
+        }
+      }
+
+      // The clip stays among the sources either way; only its picture is missing.
+      let data = try Data(contentsOf: EvidenceExporter.manifestURL(for: request.outputURL))
+      let manifest = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      let sources = try #require(manifest["source_clips"] as? [[String: Any]])
+      #expect(sources.compactMap { $0["camera"] as? String } == ["back", "front"])
+      #expect(manifest["cameras_in_movie"] as? [String] == (marked ? ["front"] : ["back", "front"]))
+      let missing = try #require(manifest["missing_footage"] as? [[String: Any]])
+      #expect(missing.compactMap { $0["camera"] as? String } == (marked ? ["back"] : []))
+      #expect(missing.compactMap { $0["reason"] as? String } == (marked ? ["unreadable"] : []))
+      #expect(controller.log.contains("clip-back.mov could not be read; its tile was left black.") == marked)
+    }
+  }
+
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func metalExportKeepsAClipBlackThatTheScanCouldNotRead() async throws {
+    try await assertScanMarkDecides(forceCPU: false)
+  }
+
+  @Test func cpuExportKeepsAClipBlackThatTheScanCouldNotRead() async throws {
+    try await assertScanMarkDecides(forceCPU: true)
+  }
+
   @Test func aLastSampleIsNotHeldForTheLongTimeItStates() {
     var hold = ExportSampleHold()
     hold.recordSample(pts: 0, duration: 0.1)
