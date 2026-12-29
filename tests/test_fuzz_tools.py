@@ -81,6 +81,7 @@ class DifferentialTests(unittest.TestCase):
 
         dump = Path(out).parent / "mp4_dump"
         dump.write_bytes(b"built")
+        dump.chmod(0o755)
         provenance.write_record(dump, "product", provenance.source_digest("mp4_dump", "product"), "test")
         with mock.patch.object(sys, "argv", ["differential.py", str(corpus), "--dump", str(dump), "--out", str(out)]), \
                 mock.patch.object(differential, "run_chunk", chunk):
@@ -229,6 +230,19 @@ class BuildRecordTests(unittest.TestCase):
         replay = self.replay()
         self.assertEqual(replay.returncode, 2, replay.stdout)
         self.assertIn("is missing", replay.stdout)
+
+    def test_a_binary_that_cannot_be_started_is_refused_and_not_reported_as_a_finding(self):
+        self.assertEqual(self.build().returncode, 0)
+        for target in ("mp4_telemetry", "mp4_dump"):
+            (self.bin / target).chmod(0o644)
+        for result in (self.script("bash", "fuzz/smoke.sh"), self.replay()):
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("may not be executed", result.stdout)
+
+    def test_a_binary_that_goes_away_during_the_check_is_refused(self):
+        self.assertEqual(self.build().returncode, 0)
+        with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
+            self.assertIn("cannot be read", self.refusal("mp4_dump"))
 
     def test_a_binary_without_its_own_record_is_refused(self):
         self.assertEqual(self.build().returncode, 0)

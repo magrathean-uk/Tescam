@@ -50,6 +50,12 @@ def check(binary: Path, root: Path = ROOT):
     """(record, None) for a current binary, (None, reason) for any other."""
     if not binary.is_file():
         return None, f"{binary} is missing"
+    if not os.access(binary, os.X_OK):
+        return None, f"{binary} may not be executed"
+    try:
+        content = binary.read_bytes()
+    except OSError:
+        return None, f"{binary} cannot be read"
     try:
         record = json.loads(record_path(binary).read_text(encoding="utf-8"))
         target, variant, source, built = (record[key] for key in ("target", "variant", "source", "binary"))
@@ -57,7 +63,7 @@ def check(binary: Path, root: Path = ROOT):
         return None, f"{binary} has no readable record of what it was built from"
     if variant not in VARIANTS or target != binary.name:
         return None, f"the record of {binary} belongs to another build"
-    if built != hashlib.sha256(binary.read_bytes()).hexdigest():
+    if built != hashlib.sha256(content).hexdigest():
         return None, f"{binary} is not the binary that its record describes"
     if source != source_digest(target, variant, root):
         return None, f"{binary} was built from other sources than this checkout has"
