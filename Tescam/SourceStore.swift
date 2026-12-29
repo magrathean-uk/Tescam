@@ -213,6 +213,12 @@ final class SourceStore {
     unrememberedSources.filter { source in !open.contains { Self.isSamePlace($0, source) } }.map(\.lastPathComponent)
   }
 
+  /// The open sources that the next launch cannot reopen.
+  func unremembered(among open: [URL]) -> [URL] {
+    let unremembered = unrememberedSources
+    return open.filter { url in unremembered.contains { Self.isSamePlace($0, url) } }
+  }
+
   /// What reopening the remembered folders found.
   struct BookmarkRestoration: Equatable {
     var urls: [URL]

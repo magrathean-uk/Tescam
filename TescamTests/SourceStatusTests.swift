@@ -239,6 +239,23 @@ struct RestorationReportTests {
     #expect(mixed.message.contains("Reconnect the drive and try again"))
     #expect(mixed.canTryAgain)
   }
+
+  @Test func theWarningAboutUnsavedAccessStaysBesideAnotherReason() throws {
+    let gone = try #require(RestorationReport.make(restored: ["Rear"], missing: ["Front"], unsavedOpen: ["Rear"]))
+    #expect(gone.title == "Reopened 1 of 2 folders")
+    #expect(gone.message.contains("“Front” was not found."))
+    #expect(gone.message.contains("could not save its access to “Rear”"))
+    #expect(gone.message.contains("the next launch will not reopen it."))
+    #expect(gone.canTryAgain)
+
+    let stopped = try #require(
+      RestorationReport.make(restored: [], missing: ["Front"], unremembered: ["Rear"], cause: .stoppedWhileOpening)
+    )
+    #expect(stopped.title == "The previous folders were not reopened")
+    #expect(stopped.message.contains("while it was opening “Front”"))
+    #expect(stopped.message.contains("“Rear” was not reopened, because Tescam could not save its access."))
+    #expect(stopped.canTryAgain)
+  }
 }
 
 struct ExportAvailabilityTests {
@@ -754,6 +771,67 @@ struct SourceRestorationAndReplacementTests {
     #expect(report.missingNames.isEmpty)
     #expect(report.unrememberedNames == ["rear-drive"])
     #expect(!report.canTryAgain)
+  }
+
+  @Test func theWarningAboutAnOpenFolderSurvivesAnUnpluggedNeighbour() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let unplugged = Unplugged()
+    let (state, _) = makeState(
+      runs, defaults: drives.defaults, key: drives.key, unplugged: unplugged, unsavable: ["rear-drive"]
+    )
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+
+    unplugged.names = ["front-drive"]
+    state.reloadSources()
+    runs.completions[1](.success(index(drives.rear, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.missingNames == ["front-drive"])
+    #expect(state.restorationReport?.unsavedOpenNames == ["rear-drive"])
+
+    // The neighbour is back: both are open, and the next launch still opens only one.
+    unplugged.names = []
+    state.retryRestoration()
+    #expect(runs.urls[2].map(\.lastPathComponent) == ["front-drive", "rear-drive"])
+    runs.completions[2](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.sourceURLs.count == 2)
+    #expect(state.restorationReport?.title == "The next launch will not reopen everything")
+    #expect(state.restorationReport?.unrememberedNames == ["rear-drive"])
+
+    unplugged.names = ["front-drive"]
+    state.reloadSources()
+    runs.completions[3](.success(index(drives.rear, date: 100)))
+    await settle()
+    unplugged.names = []
+    state.reloadSources()
+    runs.completions[4](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.cause == .opening)
+    #expect(state.restorationReport?.unrememberedNames == ["rear-drive"])
+  }
+
+  @Test func afterAStoppedOpeningTheUnsavedFolderIsNamedToo() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, store) = makeState(runs, defaults: drives.defaults, key: drives.key, unsavable: ["rear-drive"])
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    store.beginOpening()   // and the app stops here
+
+    let (relaunched, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    relaunched.restoreLastSourcesAtLaunch()
+    #expect(runs.urls.count == 1)
+    #expect(relaunched.restorationReport?.cause == .stoppedWhileOpening)
+    #expect(relaunched.restorationReport?.missingNames == ["front-drive"])
+    #expect(relaunched.restorationReport?.unrememberedNames == ["rear-drive"])
   }
 
   @Test func anOutdatedBookmarkIsRenewedAndAMissingFolderKeepsItsOwn() throws {

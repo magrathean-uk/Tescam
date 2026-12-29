@@ -233,6 +233,9 @@ nonisolated struct RestorationReport: Equatable {
   /// Folders of the last choice whose access could not be saved. Straight after the
   /// choice (`opening`) they are open; later they are not, and only a new choice helps.
   var unrememberedNames: [String] = []
+  /// With another folder gone (`reopening`): folders that are open now, but whose
+  /// access could not be saved. They are among `restoredNames`.
+  var unsavedOpenNames: [String] = []
   var cause: Cause = .reopening
   /// Set to `onlyEncryptedClips` when the unloaded folders hold encrypted recordings,
   /// so the drive is not at fault.
@@ -241,10 +244,23 @@ nonisolated struct RestorationReport: Equatable {
 
   /// nil when every folder of the last choice came back and can come back next time.
   static func make(
-    restored: [String], missing: [String], unremembered: [String] = [], cause: Cause = .reopening
+    restored: [String], missing: [String], unremembered: [String] = [], unsavedOpen: [String] = [],
+    cause: Cause = .reopening
   ) -> RestorationReport? {
     guard !missing.isEmpty || !unremembered.isEmpty else { return nil }
-    return RestorationReport(restoredNames: restored, missingNames: missing, unrememberedNames: unremembered, cause: cause)
+    return RestorationReport(
+      restoredNames: restored, missingNames: missing, unrememberedNames: unremembered, unsavedOpenNames: unsavedOpen,
+      cause: cause
+    )
+  }
+
+  private static func unsaved(_ names: [String]) -> String {
+    let them = names.count == 1 ? "it" : "them"
+    return "Tescam could not save its access to \(SourceNames.list(names)). You can use \(them) now, but the next launch will not reopen \(them)."
+  }
+
+  private static func notReopened(_ names: [String]) -> String {
+    "\(SourceNames.list(names)) \(names.count == 1 ? "was" : "were") not reopened, because Tescam could not save its access."
   }
 
   var isPartial: Bool { !restoredNames.isEmpty }
@@ -259,6 +275,7 @@ nonisolated struct RestorationReport: Equatable {
       if missingNames.isEmpty { return "The next launch will not reopen everything" }
       return "Opened \(restoredNames.count) of \(total) items"
     case .stoppedWhileOpening:
+      total += unrememberedNames.count
       return total == 1 ? "The previous folder was not reopened" : "The previous folders were not reopened"
     case .reopening:
       total += unrememberedNames.count
@@ -284,13 +301,12 @@ nonisolated struct RestorationReport: Equatable {
         let list = SourceNames.list(missingNames, unnamed: "an item")
         parts.append("\(list) could not be opened. The timeline shows only what was opened. To see everything, open all the items together again.")
       }
-      if !unrememberedNames.isEmpty {
-        let them = unrememberedNames.count == 1 ? "it" : "them"
-        parts.append("Tescam could not save its access to \(SourceNames.list(unrememberedNames)). You can use \(them) now, but the next launch will not reopen \(them).")
-      }
+      if !unrememberedNames.isEmpty { parts.append(Self.unsaved(unrememberedNames)) }
       return parts.map(Self.sentence).joined(separator: " ")
     case .stoppedWhileOpening:
-      return "Tescam stopped while it was opening \(SourceNames.list(missingNames)). Try again, or choose another folder."
+      let stopped = "Tescam stopped while it was opening \(SourceNames.list(missingNames)). Try again, or choose another folder."
+      guard !unrememberedNames.isEmpty else { return stopped }
+      return Self.sentence(Self.notReopened(unrememberedNames)) + " " + stopped + " To see everything, choose all the folders together again."
     case .reopening:
       var parts: [String] = []
       if let encryptedFailure {
@@ -303,10 +319,7 @@ nonisolated struct RestorationReport: Equatable {
         let verb = missingNames.count == 1 ? "was" : "were"
         parts.append("\(SourceNames.list(missingNames)) \(verb) not found.")
       }
-      if !unrememberedNames.isEmpty {
-        let verb = unrememberedNames.count == 1 ? "was" : "were"
-        parts.append("\(SourceNames.list(unrememberedNames)) \(verb) not reopened, because Tescam could not save its access.")
-      }
+      if !unrememberedNames.isEmpty { parts.append(Self.notReopened(unrememberedNames)) }
       if isPartial { parts.append("The timeline shows only what was reopened.") }
       // Checking the drive helps neither against encryption nor without saved access.
       if !missingNames.isEmpty || (!unloadedNames.isEmpty && !unloadedAreEncrypted) {
@@ -316,6 +329,7 @@ nonisolated struct RestorationReport: Equatable {
         let isOnlyOne = restoredNames.isEmpty && missingNames.isEmpty && unloadedNames.isEmpty && unrememberedNames.count == 1
         parts.append(isOnlyOne ? "Choose the folder again." : "To see everything, choose all the folders together again.")
       }
+      if !unsavedOpenNames.isEmpty { parts.append(Self.unsaved(unsavedOpenNames)) }
       return parts.map(Self.sentence).joined(separator: " ")
     }
   }
