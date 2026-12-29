@@ -144,6 +144,108 @@ struct PictureRequestTests {
     #expect(fixture.access.open.isEmpty)
   }
 
+  /// Restoring a bookmark can lead to the same clip by another path.
+  @Test func aReloadThatNamesTheClipByAnotherPathKeepsThePicture() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let folder = root.url.appendingPathComponent("first", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let link = root.url.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+    let name = "minute-front.mp4"
+    try Data("clip".utf8).write(to: folder.appendingPathComponent(name))
+    var offered = 0
+    let state = AppState(sourceStore: SourceStore(startSecurityScopedAccess: { _ in true }, stopSecurityScopedAccess: { _ in }))
+    let request = AppState.PictureRequest(
+      camera: .front, clip: folder.appendingPathComponent(name), seconds: 2, frameRate: 30, duration: 60,
+      clipStart: start, timeZone: .gmt, sources: [folder]
+    )
+    state.clipSets = [ClipSet(timestamp: "minute", date: start, duration: 60, files: [.front: link.appendingPathComponent(name)])]
+    let picture = try picture()
+    state.savePicture(request, reading: { _ in picture }) { _, _, _, done in offered += 1; done() }
+    try await until { !state.isSavingPicture }
+    #expect(offered == 1)
+  }
+
+  /// A scan replaces the recording only when it succeeds. Until then the old one is
+  /// open and its picture is still offered; afterwards it is dropped.
+  @Test(arguments: [false, true])
+  func aReadBesideARunningScanFollowsTheRecordingThatIsOpen(theScanLandsFirst: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let suite = "TescamTests.picture.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let access = Access()
+    let store = SourceStore(
+      userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+      startSecurityScopedAccess: { access.open.append($0.lastPathComponent); return true },
+      stopSecurityScopedAccess: { url in
+        if let index = access.open.firstIndex(of: url.lastPathComponent) { access.open.remove(at: index) }
+      }
+    )
+    var scans: [(Result<ClipIndex, Error>) -> Void] = []
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in scans.append(finish) })
+    defer { state.playback.stop() }
+    func open(_ name: String) throws -> (folder: URL, index: ClipIndex) {
+      let folder = root.url.appendingPathComponent(name, isDirectory: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let clip = folder.appendingPathComponent("minute-front.mp4")
+      try Data("clip".utf8).write(to: clip)
+      let set = ClipSet(timestamp: name, date: start, duration: 60, files: [.front: clip])
+      return (folder, ClipIndex(
+        sets: [set], minDate: start, maxDate: set.endDate, totalDuration: 60, camerasFound: [.front],
+        layoutProfile: .mixedUnknown,
+        duplicateSummary: DuplicateResolutionSummary(duplicateFileCount: 0, duplicateTimestampCount: 0, overlapSeconds: 0)
+      ))
+    }
+    let first = try open("first")
+    let second = try open("second")
+    state.indexSources([first.folder])
+    try #require(scans.count == 1)
+    scans[0](.success(first.index))
+    try await until { !state.isIndexing }
+    #expect(access.open == ["first"])
+
+    let read = SlowRead()
+    let offers = Offers()
+    let picture = try picture()
+    let request = AppState.PictureRequest(
+      camera: .front, clip: try #require(state.clipSets.first?.files[.front]), seconds: 2, frameRate: 30, duration: 60,
+      clipStart: start, timeZone: .gmt, sources: state.sourceURLs
+    )
+    state.savePicture(request, reading: { _ in
+      try await read.wait()
+      return picture
+    }) { _, name, _, done in
+      offers.names.append(name)
+      offers.done.append(done)
+    }
+    try await until { read.isWaiting }
+    state.indexSources([second.folder])
+    try #require(scans.count == 2)
+    #expect(access.open.sorted() == ["first", "first", "second"])   // the open recording, the picture, the scan
+
+    if theScanLandsFirst {
+      scans[1](.success(second.index))
+      try await until { !state.isIndexing }
+      #expect(access.open.sorted() == ["first", "second"])          // the read keeps its own access
+      read.end()
+      try await until { !state.isSavingPicture }
+      #expect(offers.names.isEmpty)
+    } else {
+      read.end()
+      try await until { !state.isSavingPicture }
+      #expect(offers.names.count == 1)
+      scans[1](.success(second.index))
+      try await until { !state.isIndexing }
+      #expect(access.open.sorted() == ["first", "second"])          // the panel is still open
+      offers.done.first?()
+    }
+    #expect(access.open == ["second"])
+    #expect(!state.showError)
+  }
+
   @Test func aFailedReadOfTheOpenRecordingIsReported() async throws {
     let fixture = try fixture()
     try await ask(fixture)

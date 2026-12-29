@@ -1334,9 +1334,14 @@ final class AppState: ObservableObject {
     }
   }
 
-  /// A reload keeps the clips of a recording, so only their absence counts.
+  /// A reload keeps the clips of a recording, so only their absence counts. It can name
+  /// them by another path to the same file, such as `/private/var` for `/var`.
   private func isOpen(_ request: PictureRequest) -> Bool {
-    clipSets.contains { $0.files[request.camera] == request.clip }
+    clipSets.contains { set in
+      guard let clip = set.files[request.camera] else { return false }
+      return clip == request.clip
+        || (clip.lastPathComponent == request.clip.lastPathComponent && SourceStore.isSamePlace(clip, request.clip))
+    }
   }
 
   private func offerPicture(
