@@ -1758,7 +1758,8 @@ struct TescamTests {
     #expect(controller.currentJob?.phase == .completed)
     let samples = try await firstFrameLumaByCamera(
       from: outputURL,
-      tileSize: tileSize
+      tileSize: tileSize,
+      grid: [[.front, .back], [.left_repeater, .right_repeater]]
     )
     for camera in Camera.hw3ClassicOrder {
       let actual = try #require(samples[camera])
@@ -1767,8 +1768,15 @@ struct TescamTests {
     }
   }
 
-  @Test(.enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder."))
-  func nativeExportUsesTwoByThreeCanvasForHw4Composite() async throws {
+  /// The side cameras under both of their names, and a camera without a recording.
+  @Test(
+    .enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder."),
+    arguments: [
+      (Camera.left, Camera.right, nil), (.left_repeater, .right_repeater, nil),
+      (.left_repeater, .right_repeater, .left_pillar)
+    ] as [(Camera, Camera, Camera?)]
+  )
+  func nativeExportUsesTwoByThreeCanvasForHw4Composite(left: Camera, right: Camera, missing: Camera?) async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
 
@@ -1776,17 +1784,15 @@ struct TescamTests {
     let clipDate = try #require(teslaTimestampDate(timestamp))
     let duration: Double = 1.0
     let size = CGSize(width: 1920, height: 1080)
-    let files: [Camera: URL] = [
-      .front: root.url.appendingPathComponent("\(timestamp)-front.mov"),
-      .back: root.url.appendingPathComponent("\(timestamp)-rear.mov"),
-      .left: root.url.appendingPathComponent("\(timestamp)-left.mov"),
-      .right: root.url.appendingPathComponent("\(timestamp)-right.mov"),
-      .left_pillar: root.url.appendingPathComponent("\(timestamp)-left_pillar.mov"),
-      .right_pillar: root.url.appendingPathComponent("\(timestamp)-right_pillar.mov")
-    ]
-
-    for url in files.values {
-      try await makeVideo(at: url, duration: duration, size: size)
+    // The order of the domain contract, row by row.
+    let grid: [[Camera]] = [[.front, .back, left], [right, .left_pillar, .right_pillar]]
+    var signals = MovieCheck.signals(for: grid.flatMap { $0 })
+    if let missing { signals[missing] = 0 }
+    var files: [Camera: URL] = [:]
+    for (camera, level) in signals where camera != missing {
+      let url = root.url.appendingPathComponent("\(timestamp)-\(camera.rawValue).mov")
+      try await makeVideo(at: url, duration: duration, size: size, fill: UInt8(level))
+      files[camera] = url
     }
 
     let outputURL = root.url.appendingPathComponent("hw4_export.mp4")
@@ -1815,7 +1821,8 @@ struct TescamTests {
     let controller = NativeExportController.forTests()
     controller.export(request: request)
 
-    _ = await waitForTerminalExport(controller)
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+    #expect(controller.currentJob?.phase == .completed)
 
     let asset = AVURLAsset(url: outputURL)
     let track = try #require(await asset.loadTracks(withMediaType: .video).first)
@@ -1823,6 +1830,9 @@ struct TescamTests {
 
     #expect(Int(naturalSize.width.rounded()) == 5760)
     #expect(Int(naturalSize.height.rounded()) == 2160)
+
+    let shown = try await firstFrameLumaByCamera(from: outputURL, tileSize: size, grid: grid)
+    #expect(MovieCheck.placeProblems(shown: shown.mapValues { Int($0) }, expected: signals) == [])
   }
 
   @Test(.enabled(if: RealFootage.exportsAtScale, RealFootage.needsScaleExport))
@@ -2077,9 +2087,11 @@ private func exportRequestForPlan(
   )
 }
 
+/// `grid` names the camera that belongs in each cell, row by row.
 private func firstFrameLumaByCamera(
   from url: URL,
-  tileSize: CGSize
+  tileSize: CGSize,
+  grid: [[Camera]]
 ) async throws -> [Camera: UInt8] {
   let asset = AVURLAsset(url: url)
   guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -2113,16 +2125,16 @@ private func firstFrameLumaByCamera(
   let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
   let tileWidth = Int(tileSize.width.rounded())
   let tileHeight = Int(tileSize.height.rounded())
-  guard width == tileWidth * 2, height == tileHeight * 2 else {
-    throw NSError(domain: "TescamTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Unexpected HW3 export canvas"])
+  guard width == tileWidth * (grid.first?.count ?? 0), height == tileHeight * grid.count else {
+    throw NSError(domain: "TescamTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Unexpected export canvas"])
   }
 
-  let centers: [Camera: (x: Int, y: Int)] = [
-    .front: (tileWidth / 2, tileHeight / 2),
-    .back: (tileWidth + tileWidth / 2, tileHeight / 2),
-    .left_repeater: (tileWidth / 2, tileHeight + tileHeight / 2),
-    .right_repeater: (tileWidth + tileWidth / 2, tileHeight + tileHeight / 2)
-  ]
+  var centers: [Camera: (x: Int, y: Int)] = [:]
+  for (row, cameras) in grid.enumerated() {
+    for (column, camera) in cameras.enumerated() {
+      centers[camera] = (column * tileWidth + tileWidth / 2, row * tileHeight + tileHeight / 2)
+    }
+  }
   return Dictionary(uniqueKeysWithValues: centers.map { camera, point in
     let offset = point.y * bytesPerRow + point.x * 4
     let blue = Int(baseAddress.load(fromByteOffset: offset, as: UInt8.self))

@@ -12,9 +12,10 @@ import Testing
 struct ClipPictureReaderTests {
   private let size = CGSize(width: 160, height: 120)
 
-  /// A clip with ten pictures a second, as far as `isThere` wants them.
+  /// A clip with ten pictures a second, as far as `isThere` wants them, each of one grey.
   private func makeClip(
-    at url: URL, seconds: Double, indexFirst: Bool = false, where isThere: (Double) -> Bool = { _ in true }
+    at url: URL, seconds: Double, indexFirst: Bool = false, where isThere: (Double) -> Bool = { _ in true },
+    level: (Double) -> Int = { _ in MovieCheck.healthyLevel }
   ) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     writer.shouldOptimizeForNetworkUse = indexFirst
@@ -33,7 +34,7 @@ struct ClipPictureReaderTests {
       CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
-      memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
+      memset(CVPixelBufferGetBaseAddress(buffer), Int32(level(Double(index) / 10)), CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
       #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 10)))
     }
@@ -43,9 +44,12 @@ struct ClipPictureReaderTests {
     if let error = writer.error { throw error }
   }
 
-  /// Three seconds long, with no pictures from 1 s to 2 s.
+  /// Three seconds long, with no pictures from 1 s to 2 s and brighter ones after it.
   private func makeClipWithHole(at url: URL) async throws {
-    try await makeClip(at: url, seconds: 3) { $0 < 0.95 || $0 > 1.95 }
+    try await makeClip(
+      at: url, seconds: 3, where: { $0 < 0.95 || $0 > 1.95 },
+      level: { $0 < 1.5 ? MovieCheck.levelBeforeHole : MovieCheck.levelAfterHole }
+    )
   }
 
   private func makeReader(_ url: URL) -> ClipPictureReader {
@@ -140,7 +144,7 @@ struct ClipPictureReaderTests {
 
   // MARK: Export
 
-  private func assertHoleIsReported(forceCPU: Bool) async throws {
+  private func assertHoleIsBlackAndReported(forceCPU: Bool) async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let front = root.url.appendingPathComponent("front.mov")
@@ -152,26 +156,30 @@ struct ClipPictureReaderTests {
       timestamp: "hole", date: base, duration: 3, files: [.front: front, .back: back],
       cameraDurations: [.front: 3, .back: 3], naturalSizes: [.front: size, .back: size]
     )
-    let controller = NativeExportController.forTests()
-    controller.exportFaults.forceCPUComposite = forceCPU
-    controller.export(request: ExportRequest(
-      sets: [clip], outputURL: root.url.appendingPathComponent("out.mp4"),
-      preset: .maxQualityH264, enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 3,
-      trimStartDate: base, trimEndDate: base.addingTimeInterval(3), selectedRangeText: "synthetic", partialClipCount: 0
-    ))
-    _ = await waitForTerminalExport(controller)
-    let job = try #require(controller.currentJob)
+    let output = root.url.appendingPathComponent("out.mp4")
+    let export = try TestExport(sets: [clip], cameras: [.front, .back], from: 0, to: 3, output: output)
+    export.controller.exportFaults.forceCPUComposite = forceCPU
+    let job = try await export.run()
     #expect(job.phase == .completed)
+    export.expectPath(forceCPU: forceCPU)
     #expect(job.missingFootage == ["Front: black from 0:01.3 to 0:02.0, its recording has a gap."])
+
+    let cells = try [Camera.front: export.cell(.front), .back: export.cell(.back)]
+    let shown: [MovieCheck.Tiles] = try await MovieReader.pictures(of: output) { picture in
+      (picture.seconds, cells.mapValues { picture.level(Int($0.midX), Int($0.midY)) })
+    }
+    #expect(MovieCheck.problems(in: shown, at: MovieCheck.momentsAroundAHole) == [])
+    let healthy = MovieCheck.grey(MovieCheck.healthyLevel)
+    #expect(shown.allSatisfy { healthy.contains($0.tiles[.back] ?? -1) }, "the back camera has no gap")
   }
 
   @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func aHoleIsBlackAndReportedByTheGraphicsPath() async throws {
-    try await assertHoleIsReported(forceCPU: false)
+    try await assertHoleIsBlackAndReported(forceCPU: false)
   }
 
   @Test func aHoleIsBlackAndReportedByTheProcessorPath() async throws {
-    try await assertHoleIsReported(forceCPU: true)
+    try await assertHoleIsBlackAndReported(forceCPU: true)
   }
 
   // MARK: Preview

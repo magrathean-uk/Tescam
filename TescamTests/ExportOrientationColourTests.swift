@@ -11,7 +11,8 @@ import Testing
 /// Every `marks-*` clip is stored with the inverse of its rotation, mirror or
 /// pixel-aspect metadata, so that applied exactly once it shows the same 480x270
 /// picture: red 60x40 top left, green 20x20 top right, blue 30x20 bottom left,
-/// white 40x10 bottom right, on grey. (`script/make_orientation_samples.py` makes
+/// white 40x10 bottom right, on grey. The six-camera tests add a 60x60 square in the
+/// centre whose colour names the camera. (`script/make_orientation_samples.py` makes
 /// the same clips for the CLI and for the numbers in
 /// docs/architecture/orientation-colour-measurements.md.) Needs ffmpeg; the tests
 /// are disabled without it.
@@ -58,6 +59,12 @@ struct ExportOrientationColourTests {
     + "drawbox=x=0:y=0:w=60:h=40:color=0xff0000:t=fill,drawbox=x=460:y=0:w=20:h=20:color=0x00ff00:t=fill,"
     + "drawbox=x=0:y=250:w=30:h=20:color=0x0000ff:t=fill,drawbox=x=440:y=260:w=40:h=10:color=0xffffff:t=fill"
 
+  /// One colour for each camera, each more than twice the tolerance away from the others.
+  private static let markers: [Camera: [Int]] = [
+    .front: [255, 255, 0], .back: [0, 255, 255], .left: [255, 0, 255],
+    .right: [255, 128, 0], .left_pillar: [0, 128, 255], .right_pillar: [128, 0, 255],
+  ]
+
   private nonisolated static let patchLevels = [0, 16, 32, 64, 128, 192, 219, 235, 255]
   private nonisolated static let patchColours = [
     [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255],
@@ -85,11 +92,12 @@ struct ExportOrientationColourTests {
     return flags
   }
 
-  private nonisolated static func makeMarksClip(_ variant: Variant, in dir: URL) throws -> URL {
+  private nonisolated static func makeMarksClip(_ variant: Variant, marker: [Int]? = nil, in dir: URL) throws -> URL {
     let stored = dir.appendingPathComponent("_stored-\(variant.name).mp4")
     let final = dir.appendingPathComponent("marks-\(variant.name).mp4")
     let vf = "\(variant.storedFilter),scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
-    try ffmpeg(["-f", "lavfi", "-i", marksSource, "-vf", vf] + tagFlags(matrix: "bt709", fullRange: false) + [stored.path])
+    let square = marker.map { ",drawbox=x=210:y=105:w=60:h=60:color=0x\(String(format: "%02x%02x%02x", $0[0], $0[1], $0[2])):t=fill" }
+    try ffmpeg(["-f", "lavfi", "-i", marksSource + (square ?? ""), "-vf", vf] + tagFlags(matrix: "bt709", fullRange: false) + [stored.path])
     try ffmpeg(variant.displayArgs + ["-i", stored.path, "-c", "copy", final.path])
     try? FileManager.default.removeItem(at: stored)
     return final
@@ -107,6 +115,41 @@ struct ExportOrientationColourTests {
     let vf = "format=rgb24,scale=out_color_matrix=\(matrix ?? "bt709"):out_range=\(fullRange ? "pc" : "tv"),format=yuv420p"
     try ffmpeg(["-f", "lavfi", "-i", source, "-vf", vf] + tagFlags(matrix: matrix, fullRange: fullRange) + [url.path])
     return url
+  }
+
+  /// The range the stream states, and its brightness as it is stored, row by row: FFmpeg
+  /// hands out the picture as it was coded, where AVFoundation could convert it.
+  private nonisolated static func storedLuma(of movie: URL, in dir: URL) throws -> (range: String?, width: Int, luma: [UInt8]) {
+    let probe = Process(), answer = Pipe()
+    probe.executableURL = URL(fileURLWithPath: ffmpegPath ?? "").deletingLastPathComponent().appendingPathComponent("ffprobe")
+    probe.arguments = [
+      "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,pix_fmt,color_range",
+      "-of", "default=noprint_wrappers=1", movie.path,
+    ]
+    probe.standardOutput = answer
+    try probe.run()
+    let text = String(decoding: answer.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    probe.waitUntilExit()
+    var fields: [String: String] = [:]
+    for line in text.split(separator: "\n") {
+      let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+      if parts.count == 2 { fields[parts[0]] = parts[1] }
+    }
+    let width = try #require(fields["width"].flatMap { Int($0) }), height = try #require(fields["height"].flatMap { Int($0) })
+    // FFmpeg's older name for a full-range picture is the second one.
+    try #require(["yuv420p", "yuvj420p"].contains(fields["pix_fmt"]), "8-bit 4:2:0")
+    let raw = dir.appendingPathComponent(movie.deletingPathExtension().lastPathComponent + ".yuv")
+    try ffmpeg(["-ss", "0.5", "-i", movie.path, "-frames:v", "1", "-f", "rawvideo", raw.path])
+    let luma = [UInt8](try Data(contentsOf: raw).prefix(width * height))
+    try #require(luma.count == width * height)
+    return (fields["color_range"], width, luma)
+  }
+
+  /// The stored brightness of the grey patches of a patch picture at `origin`.
+  private nonisolated static func greyLuma(_ stored: (range: String?, width: Int, luma: [UInt8]), at origin: CGPoint) -> [Int] {
+    patchLevels.indices.map { index in
+      Int(stored.luma[(Int(origin.y) + index * 20 + 10) * stored.width + Int(origin.x) + 40])
+    }
   }
 
   // MARK: Driving an export and reading it back
@@ -196,15 +239,60 @@ struct ExportOrientationColourTests {
     zip(a, b).allSatisfy { abs($0 - $1) <= tolerance }
   }
 
+  /// The colour at a pixel, counted from the top left.
+  private typealias Pixels = (_ x: Int, _ y: Int) -> [Int]
+
   /// Length of the run of pixels near `colour` starting at (x, y) and stepping by (dx, dy).
-  private func run(_ frame: Frame, from x: Int, _ y: Int, step dx: Int, _ dy: Int, colour: [Int]) -> Int {
+  private func run(_ rgb: Pixels, from x: Int, _ y: Int, step dx: Int, _ dy: Int, colour: [Int]) -> Int {
     var length = 0
     var px = x, py = y
-    while near(frame.rgb(px, py), colour, 60), length < 2000 {
+    while near(rgb(px, py), colour, 60), length < 2000 {
       length += 1
       px += dx; py += dy
     }
     return length
+  }
+
+  /// What is wrong with a six-camera picture. `assignments` are in the order of the
+  /// contract, row by row, so the expected cells do not come from the exporter's plan.
+  private func pictureProblems(cell size: CGSize, _ assignments: [(Camera, String)], in rgb: Pixels) throws -> [String] {
+    var problems: [String] = []
+    for (place, (camera, name)) in assignments.enumerated() {
+      let variant = try #require(Self.variants[name])
+      let tile = CGRect(origin: CGPoint(x: CGFloat(place % 3) * size.width, y: CGFloat(place / 3) * size.height), size: size)
+      let picture = fit(tile, variant.shown)
+      let marker = try #require(Self.markers[camera])
+      let centre = rgb(Int(picture.midX), Int(picture.midY))
+      if !near(centre, marker, 60) { problems.append("\(camera) \(name) marker: \(centre) vs \(marker)") }
+      let inset = 3
+      let points = [
+        (Int(picture.minX) + inset, Int(picture.minY) + inset),
+        (Int(picture.maxX) - inset - 1, Int(picture.minY) + inset),
+        (Int(picture.minX) + inset, Int(picture.maxY) - inset - 1),
+        (Int(picture.maxX) - inset - 1, Int(picture.maxY) - inset - 1),
+      ]
+      for (index, point) in points.enumerated() {
+        let got = rgb(point.0, point.1)
+        if !near(got, variant.corners[index], 60) {
+          problems.append("\(camera) \(name) corner \(index): \(got) vs \(variant.corners[index])")
+        }
+      }
+      // Proportions: the picture keeps its aspect, so the shown size equals the fitted rect.
+      if variant.shown.width > variant.shown.height {
+        let scale = picture.width / 480
+        let across = run(rgb, from: Int(picture.minX) + 1, Int(picture.minY) + 10, step: 1, 0, colour: Self.red)
+        let down = run(rgb, from: Int(picture.minX) + 10, Int(picture.minY) + 1, step: 0, 1, colour: Self.red)
+        if abs(Double(across) - 60 * scale) > 4 { problems.append("\(camera) \(name) red width \(across)") }
+        if abs(Double(down) - 40 * scale) > 4 { problems.append("\(camera) \(name) red height \(down)") }
+      } else {
+        // Portrait picture in a wider cell: the pillar boxes stay black and the picture is as wide as the fit says.
+        let midY = Int(picture.midY)
+        var extent = 0
+        for x in Int(tile.minX)..<Int(tile.maxX) where rgb(x, midY).reduce(0, +) > 120 { extent += 1 }
+        if abs(Double(extent) - picture.width) > 4 { problems.append("\(camera) \(name) picture width \(extent) vs \(picture.width)") }
+      }
+    }
+    return problems
   }
 
   private func assertCells(
@@ -216,44 +304,17 @@ struct ExportOrientationColourTests {
     var shown: [Camera: CGSize] = [:]
     for (camera, name) in assignments {
       let variant = try #require(Self.variants[name])
-      files[camera] = try Self.makeMarksClip(variant, in: dir.url)
+      files[camera] = try Self.makeMarksClip(variant, marker: try #require(Self.markers[camera]), in: dir.url)
       shown[camera] = variant.shown
     }
     let output = dir.url.appendingPathComponent("out.mp4")
     let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
-    // The path that was asked for is the one that composed the frames.
-    #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path", sourceLocation: sourceLocation)
+    controller.expectPath(forceCPU: forceCPU, sourceLocation: sourceLocation)
     let frame = try firstFrame(of: output)
-    for (camera, name) in assignments {
-      let variant = try #require(Self.variants[name])
-      let picture = fit(try cell(plan, camera), variant.shown)
-      let inset = 3
-      let points = [
-        (Int(picture.minX) + inset, Int(picture.minY) + inset),
-        (Int(picture.maxX) - inset - 1, Int(picture.minY) + inset),
-        (Int(picture.minX) + inset, Int(picture.maxY) - inset - 1),
-        (Int(picture.maxX) - inset - 1, Int(picture.maxY) - inset - 1),
-      ]
-      for (index, point) in points.enumerated() {
-        let got = frame.rgb(point.0, point.1)
-        #expect(near(got, variant.corners[index], 60), "\(camera) \(name) corner \(index): \(got) vs \(variant.corners[index])", sourceLocation: sourceLocation)
-      }
-      // Proportions: the picture keeps its aspect, so the shown size equals the fitted rect.
-      if variant.shown.width > variant.shown.height {
-        let scale = picture.width / 480
-        let across = run(frame, from: Int(picture.minX) + 1, Int(picture.minY) + 10, step: 1, 0, colour: Self.red)
-        let down = run(frame, from: Int(picture.minX) + 10, Int(picture.minY) + 1, step: 0, 1, colour: Self.red)
-        #expect(abs(Double(across) - 60 * scale) <= 4, "\(camera) \(name) red width \(across)", sourceLocation: sourceLocation)
-        #expect(abs(Double(down) - 40 * scale) <= 4, "\(camera) \(name) red height \(down)", sourceLocation: sourceLocation)
-      } else {
-        // Portrait picture in a wider cell: the pillar boxes stay black and the picture is as wide as the fit says.
-        let midY = Int(picture.midY)
-        var extent = 0
-        let tile = try cell(plan, camera)
-        for x in Int(tile.minX)..<Int(tile.maxX) where frame.rgb(x, midY).reduce(0, +) > 120 { extent += 1 }
-        #expect(abs(Double(extent) - picture.width) <= 4, "\(camera) \(name) picture width \(extent) vs \(picture.width)", sourceLocation: sourceLocation)
-      }
-    }
+    #expect(CGSize(width: frame.width, height: frame.height) == plan.canvasSize, sourceLocation: sourceLocation)
+    let tile = CGSize(width: frame.width / 3, height: frame.height / 2)
+    let problems = try pictureProblems(cell: tile, assignments, in: frame.rgb)
+    #expect(problems == [], sourceLocation: sourceLocation)
   }
 
   // MARK: Orientation
@@ -285,6 +346,90 @@ struct ExportOrientationColourTests {
   @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
   func cpuExportFitsPortraitAndLandscapePicturesIntoOneGrid() async throws {
     try await assertCells(Self.sixMixed, forceCPU: true)
+  }
+
+  // MARK: The checks themselves
+
+  /// The shown picture as it was before the transform of `variant` was applied to it.
+  private func beforeTransform(_ variant: Variant, size: CGSize, _ shown: @escaping Pixels) -> Pixels {
+    let right = Int(size.width) - 1, bottom = Int(size.height) - 1
+    switch variant.name {
+    case "rot90", "portrait-rot90": return { shown(right - $1, $0) }
+    case "rot270", "portrait-rot270": return { shown($1, bottom - $0) }
+    case "rot180": return { shown(right - $0, bottom - $1) }
+    case "mirror": return { shown(right - $0, $1) }
+    case "rot90-mirror": return { shown(right - $1, bottom - $0) }
+    case "anamorphic": return { shown($0 / 2, $1) }
+    default: return shown
+    }
+  }
+
+  /// A cell with the picture of `camera`: as `variant` shows it, or with its transform
+  /// applied once more.
+  private func drawnCell(_ camera: Camera, _ name: String, twice: Bool = false, size: CGSize) throws -> Pixels {
+    let marker = try #require(Self.markers[camera]), variant = try #require(Self.variants[name])
+    var shown = variant.shown
+    var picture: Pixels = { x, y in
+      if x < 60, y < 40 { return Self.red }
+      if x >= 460, y < 20 { return Self.lime }
+      if x < 30, y >= 250 { return Self.blue }
+      if x >= 440, y >= 260 { return Self.white }
+      return (210..<270).contains(x) && (105..<165).contains(y) ? marker : [128, 128, 128]
+    }
+    if name.hasPrefix("portrait") { picture = beforeTransform(variant, size: CGSize(width: 480, height: 270), picture) }
+    if twice {
+      picture = beforeTransform(variant, size: shown, picture)
+      if name.contains("rot90") || name.contains("rot270") { shown = CGSize(width: shown.height, height: shown.width) }
+      if name == "anamorphic" { shown.width *= 2 }
+    }
+    let place = fit(CGRect(origin: .zero, size: size), shown)
+    let scale = shown.width / place.width
+    return { x, y in
+      guard place.contains(CGPoint(x: x, y: y)) else { return [0, 0, 0] }
+      return picture(Int((CGFloat(x) - place.minX) * scale), Int((CGFloat(y) - place.minY) * scale))
+    }
+  }
+
+  @Test func swappedCamerasAndTransformsAppliedTwiceAreNoticed() throws {
+    for (assignments, size) in [(Self.sixUpright, CGSize(width: 480, height: 270)), (Self.sixMixed, CGSize(width: 480, height: 480))] {
+      func problems(_ cells: [Pixels]) throws -> [String] {
+        try pictureProblems(cell: size, assignments) { x, y in
+          let column = x / Int(size.width), row = y / Int(size.height)
+          return cells[row * 3 + column](x % Int(size.width), y % Int(size.height))
+        }
+      }
+      let cells = try assignments.map { try drawnCell($0.0, $0.1, size: size) }
+      #expect(try problems(cells) == [])
+      for (first, (camera, name)) in assignments.enumerated() {
+        for second in (first + 1)..<6 {
+          var swapped = cells
+          swapped.swapAt(first, second)
+          #expect(try problems(swapped).count >= 2, "\(camera) and \(assignments[second].0) swapped")
+        }
+        guard name != "upright" else { continue }
+        var turned = cells
+        turned[first] = try drawnCell(camera, name, twice: true, size: size)
+        #expect(try !problems(turned).isEmpty, "\(name) applied twice")
+      }
+    }
+  }
+
+  /// Both files are tagged correctly, and a player shows the same colours for both.
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func aFullRangeMovieIsNoticed() throws {
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    let limited = try Self.storedLuma(of: Self.makePatchClip(named: "tv", matrix: "bt709", fullRange: false, in: dir.url), in: dir.url)
+    let full = try Self.storedLuma(of: Self.makePatchClip(named: "pc", matrix: "bt709", fullRange: true, in: dir.url), in: dir.url)
+    func problems(range: String?, _ stored: (range: String?, width: Int, luma: [UInt8])) -> [String] {
+      MovieCheck.rangeProblems(range: range, luma: Self.greyLuma(stored, at: .zero), levels: Self.patchLevels)
+    }
+    #expect(problems(range: limited.range, limited) == [])
+    // The tag and the stored values each give a full-range file away.
+    #expect(full.range == "pc")
+    #expect(problems(range: full.range, limited).count == 1)
+    #expect(problems(range: "tv", full).contains("grey 0 is stored as 0, not 16"))
+    #expect(problems(range: "tv", full).contains("grey 255 is stored as 255, not 235"))
   }
 
   // MARK: Decoder output (shared by preview playback and both export decoders)
@@ -337,7 +482,7 @@ struct ExportOrientationColourTests {
   /// What the export promises (docs/architecture/domain-contract.md, "Orientation and colour"):
   /// limited-range BT.709 SDR, fully tagged; every source converts to it from its own tags and
   /// untagged sources are taken as BT.709. Values are read back as BGRA, within rounding of the
-  /// 4:2:0 conversion.
+  /// 4:2:0 conversion, and the greys also as they are stored.
   private func assertColour(forceCPU: Bool) async throws {
     let dir = try TemporaryDirectory.make()
     defer { try? dir.remove() }
@@ -353,7 +498,7 @@ struct ExportOrientationColourTests {
     }
     let output = dir.url.appendingPathComponent("out.mp4")
     let (plan, controller) = try await export(files: files, shown: shown, to: output, forceCPU: forceCPU)
-    #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "composite path")
+    controller.expectPath(forceCPU: forceCPU)
 
     let keys = try await formatDescriptionKeys(of: output)
     #expect(keys.primaries == kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String)
@@ -361,8 +506,11 @@ struct ExportOrientationColourTests {
     #expect(keys.matrix == kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2 as String)
 
     let frame = try firstFrame(of: output)
+    let stored = try Self.storedLuma(of: output, in: dir.url)
     for (camera, name, _, _) in sources {
       let cellRect = try cell(plan, camera)
+      let luma = Self.greyLuma(stored, at: cellRect.origin)
+      #expect(MovieCheck.rangeProblems(range: stored.range, luma: luma, levels: Self.patchLevels) == [], "\(camera) \(name)")
       for (index, level) in Self.patchLevels.enumerated() {
         let y = Int(cellRect.minY) + index * 20 + 10
         let grey = frame.rgb(Int(cellRect.minX) + 40, y)
