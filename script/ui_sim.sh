@@ -98,16 +98,18 @@ elif [[ -d "$FOOTAGE/SentryClips" ]]; then
 else
   echo "No SentryClips under $FOOTAGE, nothing is copied." >&2
 fi
-# Like the app's indexer: MP4 and MOV in any case, and nothing hidden.
-CLIP_COUNT="$(find "$DEST" -name '.*' -prune -o -type f \( -iname '*.mp4' -o -iname '*.mov' \) -print \
-  | wc -l | tr -d ' ')"
+# The names that the app's indexer reads as recordings (see `regex` in Tescam/Indexer.swift):
+# a time and a camera, MP4 or MOV in any case, and nothing hidden.
+CLIP_NAME='/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-z0-9_-]+\.(mp4|mov)$'
+# grep also prints the count when it is 0, but then ends with an error.
+CLIP_COUNT="$(find "$DEST" -name '.*' -prune -o -type f -print | grep -Eic "$CLIP_NAME" || true)"
 echo "    clips: $CLIP_COUNT  event.json: $(find "$DEST" -name 'event.json' | wc -l | tr -d ' ')"
 
 if [[ -z "$FOOTAGE" && -z "$UI_TEST_MODE" ]]; then
   UI_TEST_MODE="sample"
   echo "    using the deterministic sample timeline because no footage was named"
 elif [[ -n "$FOOTAGE" && "$CLIP_COUNT" == "0" ]] && ! demo_requested; then
-  echo "No MP4 or MOV clips in the first $SAMPLE_EVENTS event(s) under $FOOTAGE/SentryClips." >&2
+  echo "No recordings in the first $SAMPLE_EVENTS event(s) under $FOOTAGE/SentryClips." >&2
   exit 1
 fi
 

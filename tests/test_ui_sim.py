@@ -107,8 +107,16 @@ class SimulatorScriptTests(unittest.TestCase):
         self.assert_launched(self.run_script(), mode="sample")
 
     def test_a_source_without_clips_is_refused(self):
-        source = self.footage("event.json", "._2026-01-02_03-04-05-front.mp4")
-        self.assert_refused(self.run_script(TESCAM_FOOTAGE=source), "No MP4 or MOV clips")
+        for names in (
+            (),
+            ("event.json", "._2026-01-02_03-04-05-front.mp4"),
+            ("event.mp4",),
+            ("holiday.MOV", "2026-01-02_03-04-05.mp4"),
+        ):
+            with self.subTest(names=names):
+                source = self.footage(*names)
+                self.assert_refused(self.run_script(TESCAM_FOOTAGE=source), "No recordings in")
+                shutil.rmtree(source)
 
     def test_a_source_without_sentry_clips_is_refused_before_the_build(self):
         self.assert_refused(self.run_script(TESCAM_FOOTAGE=str(self.root / "missing")), "No SentryClips")
