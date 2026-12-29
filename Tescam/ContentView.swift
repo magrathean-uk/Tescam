@@ -1202,8 +1202,8 @@ private struct IndexingScreen: View {
   }
 }
 
-/// Covers the picture when the graphics hardware gives no preview, so that the black
-/// cells are not taken for missing footage.
+/// In the middle of the picture when the graphics hardware gives no preview, so that the
+/// black cells are not taken for missing footage. It covers only what it needs.
 private struct PreviewUnavailableNotice: View {
   let tryAgain: () -> Void
 
@@ -1219,7 +1219,7 @@ private struct PreviewUnavailableNotice: View {
         .accessibilityIdentifier("retry-preview")
     }
     .padding(TescamTheme.Spacing.m)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .frame(maxWidth: 320)
     .background(TescamTheme.Colors.footage)
     .environment(\.colorScheme, .dark)
     .accessibilityElement(children: .contain)
@@ -1289,6 +1289,11 @@ private struct PreviewPanelCard: View {
 
         if previewIsUnavailable, !state.isDemo {
           PreviewUnavailableNotice { previewAttempt += 1 }
+            // Around the notice the picture's own taps and buttons work as always. On
+            // it a tap does what one on the picture does in full screen.
+            .contentShape(Rectangle())
+            .onTapGesture { onPictureTap?() }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
 
         if state.isDemo {
