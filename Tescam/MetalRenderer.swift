@@ -40,6 +40,14 @@ nonisolated struct PreviewCacheStats: Equatable {
   var largestDecodedWidth = 0
   /// Widest image decoded for a scrub (reduced-size request); 0 if none.
   var largestInteractiveWidth = 0
+  /// Playback readers with a clip open, and those opened ahead for the next clip.
+  /// Cameras that are not drawn count too: they keep theirs.
+  var openReaders = 0
+  var preparedReaders = 0
+  /// The picture each camera last showed, drawn or not. One that is cached as well
+  /// is also in `retainedBytes`, so the two do not add up.
+  var shownTextures = 0
+  var shownBytes = 0
 }
 
 /// Size policy for decoded preview images. During playback and while a scrub is
@@ -779,10 +787,17 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     return displaySizes[camera]
   }
 
-  /// Counters since creation; `pendingJobs` and `retainedBytes` are current.
+  /// Counters since creation; `pendingJobs`, `retainedBytes`, the readers and the shown
+  /// pictures are current. Main thread only, like everything that touches the readers.
   func stats() -> PreviewCacheStats {
+    let open = sequentialDecoders.values.filter { $0.currentURL != nil }.count
+    let prepared = standbyDecoders.values.filter { $0.currentURL != nil }.count
     cacheLock.lock(); defer { cacheLock.unlock() }
     var value = statsValue
+    value.openReaders = open
+    value.preparedReaders = prepared
+    value.shownTextures = shownByCamera.count
+    value.shownBytes = shownByCamera.values.reduce(0) { $0 + Self.textureByteSize($1.frame.texture) }
     value.pendingJobs = wantedByCamera.count + runningByCamera.count
     value.retainedBytes = cachedTextureBytes + inFlightImageBytes
     return value
