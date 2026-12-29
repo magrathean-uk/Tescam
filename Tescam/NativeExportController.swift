@@ -3697,11 +3697,15 @@ nonisolated struct ExportRenderStats: Equatable, Sendable {
   var writerWaitSeconds: Double = 0
   /// Most full-size decoded images held at once by the CPU path.
   var peakRetainedImages = 0
+  /// Clips whose telemetry was read for the panel, and the most of them kept at once.
+  var telemetrySourcesRead = 0
   var peakCachedTelemetrySources = 0
   /// Clips whose telemetry was wanted for the panel and is missing or stops early.
   var telemetryProblems: [TelemetryProblem] = []
-  /// Clip readers of the CPU path that were still open after the last frame.
+  /// Clip readers of the CPU path that were still open after the last frame, and
+  /// the most that were open for one.
   var openCPUDecoders = 0
+  var peakOpenCPUDecoders = 0
   /// A telemetry message version newer than this app knows (the first one met).
   var unknownTelemetryVersion: UInt32?
   var poolWaits = 0
@@ -4132,6 +4136,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       // Export time only moves forward through clips, so earlier timelines are
       // dead weight; keep just the source being drawn.
       telemetryCache = [url: timeline]
+      stats.telemetrySourcesRead += 1
       if stats.unknownTelemetryVersion == nil { stats.unknownTelemetryVersion = timeline.unknownVersion }
       stats.peakCachedTelemetrySources = max(stats.peakCachedTelemetrySources, telemetryCache.count)
       return timeline
@@ -4142,13 +4147,13 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   }
 
   private func images(for requests: [FrameImageRequest], set: ClipSet?, movieSeconds: Double) -> [Camera: CGImage] {
-    guard !requests.isEmpty else { return [:] }
-
-    // Release decoders for clips the render has advanced past.
+    // Release decoders for clips the render has advanced past, also where every
+    // camera has ended and nothing is asked for.
     let activeURLs = Set(requests.map(\.url))
     for url in exportDecoders.keys where !activeURLs.contains(url) {
       exportDecoders.removeValue(forKey: url)?.tearDown()
     }
+    guard !requests.isEmpty else { return [:] }
 
     // Decode each unique clip URL once (cameras in a frame share one time),
     // creating decoders up front so the worker closures never mutate the map.
@@ -4163,6 +4168,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         )
       }
     }
+    stats.peakOpenCPUDecoders = max(stats.peakOpenCPUDecoders, exportDecoders.count)
 
     let group = DispatchGroup()
     let decoded = LockedBox<[URL: CGImage]>([:])
