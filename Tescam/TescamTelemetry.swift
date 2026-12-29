@@ -69,9 +69,13 @@ enum TescamTelemetry {
         return data
     }
 
-    /// Cameras whose picture can appear in the movie: enabled, and recorded in the exported clips.
+    /// Cameras the movie shows, by the rule of `ExportPlan`: recorded in the exported clips, with a cell in their grid,
+    /// and switched on, or all of those when none is switched on. Reads no file.
     static func cameraCount(in request: ExportRequest) -> Int {
-        request.enabledCameras.intersection(request.sets.flatMap { $0.files.keys }).count
+        let recorded = Set(request.sets.flatMap { $0.files.keys })
+        let layout = CameraLayoutPlan.build(
+            requestedProfile: .auto, detectedCameras: recorded, enabledCameras: [], naturalSizes: [:])
+        return CameraControlPlan.make(layout: layout, recorded: recorded, selected: request.enabledCameras).exported.count
     }
 
     /// Before the crash backend, development builds kept MetricKit payloads in Application Support. Nothing reads

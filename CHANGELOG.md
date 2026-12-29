@@ -15,6 +15,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - An H.264 export of such a recording stopped at once on an iPad, which accepts the full size and then refuses the first picture. Tescam now tries one picture first and makes the video as large as the device encodes.
 - A damaged clip that claims to be longer than ten minutes no longer stretches the timeline; its pictures are still shown. The command line already ignored such a length.
 - Tescam could freeze when the answer of the remote switch for statistics was stored at the wrong moment (magrathean-stats 0.5.3).
+- The anonymous usage count of an export gives the number of cameras its video shows. It also counted a camera the layout has no place for, and gave zero when none of the switched-on cameras was recorded.
 
 ### Changed
 
