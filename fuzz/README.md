@@ -37,7 +37,7 @@ Caps: input at most 1 MiB (campaign `max_len` 65536). The parser caps its durati
 ## Layout
 - `Package.swift`, `Sources/mp4_telemetry/Harness.swift`, `Sources/mp4_dump/main.swift`: fuzz-only SwiftPM package; the product
   package is the unchanged `../Packages/TescamTelemetry`.
-- `seedgen.py`: writes `seeds/mp4_telemetry/` (73 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, H.265 clips, every SEI field
+- `seedgen.py`: writes `seeds/mp4_telemetry/` (74 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, an H.264 clip with several slices per picture, H.265 clips, every SEI field
   and edge value, malformed structure), `regressions/mp4_telemetry/` (inputs that crashed the product before the fix) and
   `expected/mp4_telemetry.json`. Deterministic; no real dashcam footage or real telemetry (fictional coordinates). It replaces
   its own files and refuses a folder that holds anything else, so it cannot delete a corpus; `--seeds`, `--regressions` and
