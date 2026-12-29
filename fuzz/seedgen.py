@@ -335,25 +335,6 @@ expected["untimed-with-slices"] = untimed(4)
 expected["untimed-moov-without-avc1"] = untimed(3)
 expected["untimed-empty-moov"] = untimed(3)
 
-# Pictures without a reading keep their time: readings on pictures 0 and 37 of 40, each picture in two slices.
-OTHER_SLICE = b"\x41\x1a\x24\x6c\x42\x13"
-seeds["untimed-gap"] = box(b"mdat", b"".join(
-    (lp(sei_nal(sei_proto(i))) if i in (0, 37) else b"") + lp(IDR if i == 0 else SLICE) + lp(OTHER_SLICE) for i in range(40)))
-expected["untimed-gap"] = [untimed(38)[i] for i in (0, 37)]
-# The unit lengths are as wide as avcC says, with and without times.
-for width in (1, 2):
-    seeds[f"timed-length-size-{width}"] = (
-        FTYP + moov(entries=((4, 1001),), avc_inner=avcc(length_size=width)) + box(b"mdat", mdat_frames(4, length_size=width)))
-    expected[f"timed-length-size-{width}"] = timed(4)
-seeds["untimed-length-size-2"] = (
-    FTYP + moov(timescale=0, avc_inner=avcc(length_size=2)) + box(b"mdat", mdat_frames(4, length_size=2)))
-expected["untimed-length-size-2"] = untimed(4)
-# A whole fragment, then one whose box claims more than the file holds.
-seeds["bad-fragment-after-good"] = (
-    FTYP + moov(entries=()) + box(b"mdat", mdat_frames(2)) + box(b"mdat", mdat_frames(2, first=2))[:-9])
-expected["bad-fragment-after-good"] = untimed(2)
-incomplete.add("bad-fragment-after-good")
-
 # H.265: both sample entries, a short length size, and several slices with other user data between reading and picture.
 seeds["video-h265"] = hevc_mp4(5)
 seeds["video-h265-hev1"] = hevc_mp4(4, entry_kind=b"hev1", length_size=2)
@@ -458,6 +439,25 @@ expected["bad-timescale-one"] = timed(5, ((5, 0xFFFFFFFF),), timescale=1)
 per_frame = tuple((1, 1001 + (i % 3)) for i in range(300))
 seeds["timed-300-frames"] = mp4(300, entries=per_frame)
 expected["timed-300-frames"] = timed(300, per_frame)
+
+# Pictures without a reading keep their time: readings on pictures 0 and 37 of 40, each picture in two slices.
+OTHER_SLICE = b"\x41\x1a\x24\x6c\x42\x13"
+seeds["untimed-gap"] = box(b"mdat", b"".join(
+    (lp(sei_nal(sei_proto(i))) if i in (0, 37) else b"") + lp(IDR if i == 0 else SLICE) + lp(OTHER_SLICE) for i in range(40)))
+expected["untimed-gap"] = [untimed(38)[i] for i in (0, 37)]
+# The unit lengths are as wide as avcC says, with and without times.
+for width in (1, 2):
+    seeds[f"timed-length-size-{width}"] = (
+        FTYP + moov(entries=((4, 1001),), avc_inner=avcc(length_size=width)) + box(b"mdat", mdat_frames(4, length_size=width)))
+    expected[f"timed-length-size-{width}"] = timed(4)
+seeds["untimed-length-size-2"] = (
+    FTYP + moov(timescale=0, avc_inner=avcc(length_size=2)) + box(b"mdat", mdat_frames(4, length_size=2)))
+expected["untimed-length-size-2"] = untimed(4)
+# A whole fragment, then one whose box claims more than the file holds.
+seeds["bad-fragment-after-good"] = (
+    FTYP + moov(entries=()) + box(b"mdat", mdat_frames(2)) + box(b"mdat", mdat_frames(2, first=2))[:-9])
+expected["bad-fragment-after-good"] = untimed(2)
+incomplete.add("bad-fragment-after-good")
 
 # The table of these lists more pictures than the clip has: moov() lists ten, and an stts count can be a lie.
 incomplete |= {
