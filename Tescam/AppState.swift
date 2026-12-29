@@ -2072,7 +2072,7 @@ final class AppState: ObservableObject {
     guard !isDemo else {
       // The demo clips have no files: each shows the same sample readings.
       clearTelemetry()
-      telemetryTimeline = demoTelemetryTimeline()
+      telemetryTimeline = demoTelemetryTimeline(clipSeconds: set?.duration ?? 0)
       return
     }
     guard showsVehicleReadings else {
@@ -2536,10 +2536,10 @@ final class AppState: ObservableObject {
     }
   }
 
-  private func demoTelemetryTimeline() -> TelemetryTimeline {
-    // One sample every half second across the 10 s demo clips, so a seek never
+  private func demoTelemetryTimeline(clipSeconds: Double) -> TelemetryTimeline {
+    // One sample every half second across the whole demo clip, so a seek never
     // lands on a stale sample.
-    TelemetryTimeline(frames: (0...20).map { index in
+    TelemetryTimeline(frames: (0...Int(clipSeconds * 2)).map { index in
       TelemetryFrame(timestampMs: Double(index) * 500, sei: demoTelemetryMetadata())
     })
   }

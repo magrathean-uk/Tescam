@@ -74,6 +74,8 @@ struct TrimStateTests {
     defer { state.playback.stop() }
     #expect(state.totalDuration == 1200)
     #expect(state.currentSeconds == 615)
+    // Far into a long clip, the sample readings are still there.
+    #expect(state.telemetryReading.status == .current)
 
     let choices: [(choose: (AppState) -> Void, start: Double, end: Double)] = [
       ({ $0.setCurrentMinuteRange() }, 600, 660),
