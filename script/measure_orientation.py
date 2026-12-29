@@ -85,11 +85,21 @@ def canvas_report(actual: Tuple[int, int], expected: Tuple[float, ...]) -> bool:
     return False
 
 
+def holds_grid(frame: measure.Frame, canvas: Tuple[float, ...]) -> bool:
+    """Whether every cell is in the picture. In a smaller one there is nothing to measure at some places."""
+    if frame.width >= canvas[0] and frame.height >= canvas[1]:
+        return True
+    print("  not measured: some cells are outside the picture")
+    return False
+
+
 def marks_report(label: str, movie: Path, canvas: Tuple[float, ...], cells: Dict[str, Tuple[float, ...]]) -> bool:
     """Print where the marks are; False when one is misplaced or the picture is not as large as the grid."""
     frame = measure.decode_frame(movie, 0.5)
     print(f"\n{label}: {frame.width}x{frame.height}")
     passed = canvas_report((frame.width, frame.height), canvas)
+    if not holds_grid(frame, canvas):
+        return False
     for camera, name in SIX.items():
         picture = measure.fit_rect(cells[camera], samples.DISPLAY_WIDTH, samples.DISPLAY_HEIGHT)
         results = measure.measure_marks(frame, picture)
@@ -107,6 +117,8 @@ def patch_report(label: str, movie: Path, canvas: Tuple[float, ...], cells: Dict
     width, height, planes = measure.decode_yuv_planes(movie, 0.5)
     print(f"\n{label}: {frame.width}x{frame.height}")
     passed = canvas_report((frame.width, frame.height), canvas)
+    if not holds_grid(frame, canvas):
+        return False
     for camera, name in PATCH.items():
         x, y, w, h = cells[camera]
         grey = measure.patch_values(frame, (x, y, w, h))

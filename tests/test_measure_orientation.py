@@ -79,6 +79,21 @@ class MeasureOrientationTests(unittest.TestCase):
                 self.assertIn(f"BAD canvas {width}x{height}, expected 1440x540", text)
                 self.assertEqual(text.count("BAD"), 1, "the marks themselves are right")
 
+    def test_a_picture_smaller_than_the_grid_fails_without_stopping_the_run(self):
+        passed, text = self.marks(grid(1440, 500))
+        self.assertFalse(passed)
+        self.assertIn("not measured", text)
+        cells = {c: ((i % 3) * 160, (i // 3) * 180, 160, 180) for i, c in enumerate(measure_orientation.PATCH)}
+        small = orientation_measure.Frame(480, 344, b"\x80" * (480 * 344 * 3))
+        output = io.StringIO()
+        with mock.patch.object(measure_orientation.measure, "decode_frame", return_value=small), \
+                mock.patch.object(measure_orientation.measure, "decode_yuv_planes",
+                                  return_value=(480, 344, b"\x80" * (480 * 344 * 3 // 2))), \
+                contextlib.redirect_stdout(output):
+            self.assertFalse(measure_orientation.patch_report(
+                "test", Path("/out/movie.mp4"), measure_orientation.CLI_PATCH_CANVAS, cells))
+        self.assertIn("BAD canvas 480x344, expected 480x360", output.getvalue())
+
     def test_the_canvas_of_a_native_plan_counts(self):
         self.assertTrue(self.marks(grid(1440, 540), (1440.0, 540.0))[0])
         self.assertIn("expected 1920x540", self.marks(grid(1440, 540), (1920.0, 540.0))[1])
