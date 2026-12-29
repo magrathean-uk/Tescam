@@ -105,6 +105,36 @@ final class TescamUITests: XCTestCase {
     }
   }
 
+  /// The 30-second sample gives every range button the same range. In 20 minutes with
+  /// the playhead at 10:15 each has its own, so a button wired to another one shows.
+  @MainActor
+  func testEachQuickRangeButtonSelectsItsOwnRange() throws {
+    let app = launchApp(mode: "long-sample")
+
+    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
+    let start = app.descendants(matching: .any)["timeline-start"]
+    let end = app.descendants(matching: .any)["timeline-end"]
+    expectValue("00:10:15", of: app.descendants(matching: .any)["timeline-playhead"])
+    expectValue("00:00:00", of: start)
+    expectValue("00:20:00", of: end)
+
+    let ranges = [
+      ("range-whole-timeline", 0, 1200),
+      ("range-current-minute", 600, 660),
+      ("range-last-5m", 465, 765),
+      ("range-last-15m", 165, 1065),
+    ]
+    for (identifier, expectedStart, expectedEnd) in ranges {
+      activate(app.descendants(matching: .any)["set-trim-start-at-playhead"])
+      expectValue("00:10:15", of: start)
+      try withDetails(in: app) {
+        activate(app.descendants(matching: .any)[identifier])
+      }
+      expectValue(clockText(expectedStart), of: start)
+      expectValue(clockText(expectedEnd), of: end)
+    }
+  }
+
   @MainActor
   func testTimelineKeyboardAndTimeFieldsAdjustValues() throws {
     let app = launchApp(mode: "sample")

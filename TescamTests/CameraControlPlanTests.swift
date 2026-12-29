@@ -190,19 +190,86 @@ struct CameraControlPlanTests {
     #expect(CameraInspection.headerText(camera: .back, state: .absent) == "Back · No footage")
   }
 
-  @Test func normalizedCellsTileTheWholePicture() throws {
-    for recorded in [four, six] {
-      let layout = CameraLayoutPlan.build(
-        requestedProfile: .auto, detectedCameras: recorded, enabledCameras: recorded, naturalSizes: [:]
-      )
-      var area = 0.0
-      for camera in layout.renderOrder {
-        let rect = try #require(CameraInspection.normalizedCell(for: camera, in: layout))
-        #expect(rect.minX >= 0 && rect.maxX <= 1.0001 && rect.minY >= 0 && rect.maxY <= 1.0001)
-        area += Double(rect.width * rect.height)
+  /// What is wrong with `cells` as a gapless picture of `expected`; empty when nothing is.
+  private func tilingFaults(_ cells: [Camera: CGRect], expected: [Camera: CGRect]) -> Set<String> {
+    let tolerance = 0.0001
+    func area(_ rect: CGRect) -> Double { rect.isNull ? 0 : Double(rect.width * rect.height) }
+    var faults: Set<String> = []
+    if Set(cells.keys) != Set(expected.keys) { faults.insert("cameras") }
+    for (camera, cell) in cells {
+      if cell.minX < -tolerance || cell.minY < -tolerance || cell.maxX > 1 + tolerance || cell.maxY > 1 + tolerance {
+        faults.insert("bounds")
       }
-      #expect(abs(area - 1) < 0.0001)
+      if let place = expected[camera] {
+        let offsets = [cell.minX - place.minX, cell.minY - place.minY, cell.maxX - place.maxX, cell.maxY - place.maxY]
+        if offsets.contains(where: { abs($0) > tolerance }) { faults.insert("position") }
+      }
+      for (other, otherCell) in cells where other != camera && area(cell.intersection(otherCell)) > tolerance {
+        faults.insert("overlap")
+      }
     }
+    if abs(cells.values.map(area).reduce(0, +) - 1) > tolerance { faults.insert("area") }
+    return faults
+  }
+
+  /// The four cells of a 2 by 2 grid whose first column and row take these fractions.
+  private func fourCells(column: CGFloat, row: CGFloat) -> [Camera: CGRect] {
+    [
+      .front: CGRect(x: 0, y: 0, width: column, height: row),
+      .back: CGRect(x: column, y: 0, width: 1 - column, height: row),
+      .left_repeater: CGRect(x: 0, y: row, width: column, height: 1 - row),
+      .right_repeater: CGRect(x: column, y: row, width: 1 - column, height: 1 - row)
+    ]
+  }
+
+  @Test func normalizedCellsTileTheWholePicture() {
+    let third: CGFloat = 1.0 / 3.0
+    let sixCells: [Camera: CGRect] = [
+      .front: CGRect(x: 0, y: 0, width: third, height: 0.5),
+      .back: CGRect(x: third, y: 0, width: third, height: 0.5),
+      .left_repeater: CGRect(x: 2 * third, y: 0, width: third, height: 0.5),
+      .right_repeater: CGRect(x: 0, y: 0.5, width: third, height: 0.5),
+      .left_pillar: CGRect(x: third, y: 0.5, width: third, height: 0.5),
+      .right_pillar: CGRect(x: 2 * third, y: 0.5, width: third, height: 0.5)
+    ]
+    // Columns of 1280 and 960 over rows of 960 and 540.
+    let unevenSizes: [Camera: CGSize] = [
+      .front: CGSize(width: 1280, height: 960),
+      .back: CGSize(width: 640, height: 480),
+      .left_repeater: CGSize(width: 640, height: 480),
+      .right_repeater: CGSize(width: 960, height: 540)
+    ]
+    let cases: [(sizes: [Camera: CGSize], expected: [Camera: CGRect])] = [
+      ([:], fourCells(column: 0.5, row: 0.5)),
+      ([:], sixCells),
+      (unevenSizes, fourCells(column: 1280.0 / 2240.0, row: 960.0 / 1500.0))
+    ]
+    for (sizes, expected) in cases {
+      let recorded = Set(expected.keys)
+      let layout = CameraLayoutPlan.build(
+        requestedProfile: .auto, detectedCameras: recorded, enabledCameras: recorded, naturalSizes: sizes
+      )
+      let cells = layout.renderOrder.reduce(into: [Camera: CGRect]()) { cells, camera in
+        cells[camera] = CameraInspection.normalizedCell(for: camera, in: layout)
+      }
+      #expect(tilingFaults(cells, expected: expected) == [])
+    }
+  }
+
+  @Test func theTilingCheckRefusesDuplicateMisplacedAndMissingCells() {
+    let expected = fourCells(column: 0.5, row: 0.5)
+    // Four times the first cell: inside the picture and of the right total area.
+    let duplicates = expected.mapValues { _ in CGRect(x: 0, y: 0, width: 0.5, height: 0.5) }
+    #expect(tilingFaults(duplicates, expected: expected) == ["overlap", "position"])
+
+    var swapped = expected
+    swapped[.front] = expected[.back]
+    swapped[.back] = expected[.front]
+    #expect(tilingFaults(swapped, expected: expected) == ["position"])
+
+    var incomplete = expected
+    incomplete[.back] = nil
+    #expect(tilingFaults(incomplete, expected: expected) == ["cameras", "area"])
   }
 
   @Test @MainActor func expandingACameraChangesNothingButTheView() {

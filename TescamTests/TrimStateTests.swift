@@ -67,6 +67,27 @@ struct TrimStateTests {
     }
   }
 
+  /// The sample of the quick-range interface test: no two choices give the same range there.
+  @Test func theLongSampleGivesEveryQuickRangeItsOwnResult() {
+    let state = AppState()
+    state.loadLongDemoTimeline()
+    defer { state.playback.stop() }
+    #expect(state.totalDuration == 1200)
+    #expect(state.currentSeconds == 615)
+
+    let choices: [(choose: (AppState) -> Void, start: Double, end: Double)] = [
+      ({ $0.setCurrentMinuteRange() }, 600, 660),
+      ({ $0.setRangeAroundPlayhead(minutes: 5) }, 465, 765),
+      ({ $0.setRangeAroundPlayhead(minutes: 15) }, 165, 1065),
+      ({ $0.setFullRange() }, 0, 1200)
+    ]
+    for (choose, start, end) in choices {
+      choose(state)
+      #expect(state.trimStartSeconds == start)
+      #expect(state.trimEndSeconds == end)
+    }
+  }
+
   @Test func leavingTheForegroundEndsADragThatWasUnderWay() {
     let state = makeState(twoClips)
     state.beginSeek()

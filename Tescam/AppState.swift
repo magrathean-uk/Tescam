@@ -614,13 +614,13 @@ final class AppState: ObservableObject {
     #endif
   }
 
-  func loadDemoTimeline() {
+  func loadDemoTimeline(clipSeconds: Double = 10) {
     guard !exporter.isExporting else { return }
     selectionGeneration += 1
     stopScan()
     errorMessage = ""
     showError = false
-    loadSampleTimeline()
+    loadSampleTimeline(clipSeconds: clipSeconds)
     debug("demo timeline loaded", category: "demo")
   }
 
@@ -2384,6 +2384,9 @@ final class AppState: ObservableObject {
       case "sample":
         loadDemoTimeline()
         return true
+      case "long-sample":
+        loadLongDemoTimeline()
+        return true
       default:
         break
       }
@@ -2406,6 +2409,12 @@ final class AppState: ObservableObject {
     guard !urls.isEmpty else { return false }
     indexSources(urls)
     return true
+  }
+
+  /// A sample of 20 minutes with the playhead at 10:15, where every quick range is a different one.
+  func loadLongDemoTimeline() {
+    loadDemoTimeline(clipSeconds: 400)
+    seekToGlobalTime(615)
   }
 
   private func debugLaunchMode(environment: [String: String], arguments: [String]) -> String? {
@@ -2467,13 +2476,15 @@ final class AppState: ObservableObject {
   }
   #endif
 
-  private func loadSampleTimeline() {
+  private func loadSampleTimeline(clipSeconds: Double) {
     let base = Date()
-    let sampleSets = [
-      ClipSet(timestamp: "sample_1", date: base, duration: 10, files: [:]),
-      ClipSet(timestamp: "sample_2", date: base.addingTimeInterval(60), duration: 10, files: [:]),
-      ClipSet(timestamp: "sample_3", date: base.addingTimeInterval(120), duration: 10, files: [:])
-    ]
+    // 50 seconds without a recording lie between the clips.
+    let sampleSets = (0..<3).map { index in
+      ClipSet(
+        timestamp: "sample_\(index + 1)", date: base.addingTimeInterval(Double(index) * (clipSeconds + 50)),
+        duration: clipSeconds, files: [:]
+      )
+    }
     sourceURLs = []
     isDemo = true
     clipSets = sampleSets

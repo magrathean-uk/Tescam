@@ -27,8 +27,9 @@ struct CaptionTextTests {
       "3 clips are missing a camera",
       "1 camera left out of the export"
     ])
-    let line = report.warningLine ?? ""
-    #expect(!line.contains("G2") && !line.contains("P3") && !line.contains("H1"))
+    // The line the Mac and the mobile app show, whole and in this order.
+    #expect(report.warningLine
+      == "2 gaps with no recording · 3 clips are missing a camera · 1 camera left out of the export")
   }
 
   @Test func singularsAreUsedForOne() {
@@ -59,5 +60,6 @@ struct CaptionTextTests {
   @Test func warningsAndNotesStayInADeterministicOrder() {
     let report = CoverageReport.make(gapCount: 1, incompleteSpanCount: 1, excludedCameraCount: 0, duplicateFileCount: 2)
     #expect(report.items.map(\.severity) == [.warning, .warning, .note])
+    #expect(report.warningLine == "1 gap with no recording · 1 clip is missing a camera")
   }
 }
