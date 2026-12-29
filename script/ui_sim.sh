@@ -16,7 +16,10 @@
 #   TESCAM_SIM        simulator device name (default: "iPad Pro 11-inch (M5)")
 #   TESCAM_FOOTAGE    folder with SentryClips to slice from. There is no default,
 #                     so no recordings are copied unless you name them; without it
-#                     the app opens its sample timeline
+#                     the app opens its sample timeline. A folder without usable
+#                     clips stops the script
+#   TESCAM_UI_TEST_MODE   launch mode of the app: "sample" asks for the sample
+#                     timeline (Demo) even when TESCAM_FOOTAGE is set
 #   TESCAM_SAMPLE_EVENTS  number of SentryClips event folders to copy (default: 2)
 #   TESCAM_SCREENSHOT_SCENE  optional stable scene: 01-overview, 02-playback,
 #                              03-cameras, 04-timeline, or 05-export
@@ -33,6 +36,18 @@ SCREENSHOT_SCENE="${TESCAM_SCREENSHOT_SCENE:-}"
 SHOT="${1:-/tmp/tescam_sim.png}"
 BID="com.magrathean.teslacam"
 SCHEME="Tescam iPad"
+UI_TEST_MODE="${TESCAM_UI_TEST_MODE:-}"
+
+# The app reads the mode without case.
+demo_requested() {
+  [[ "$(printf '%s' "$UI_TEST_MODE" | tr '[:upper:]' '[:lower:]')" == "sample" ]]
+}
+
+# Said before the build, which takes minutes.
+if [[ -n "$FOOTAGE" && ! -d "$FOOTAGE/SentryClips" ]] && ! demo_requested; then
+  echo "No SentryClips under $FOOTAGE. Leave TESCAM_FOOTAGE out to open the sample timeline." >&2
+  exit 1
+fi
 
 # Build env (derived-data path etc.) — same resolution as the native lane.
 resolve_build_env() {
@@ -59,8 +74,9 @@ xcodebuild -project Tescam.xcodeproj -scheme "$SCHEME" -configuration Debug \
   -destination "platform=iOS Simulator,name=$SIM" \
   CODE_SIGNING_ALLOWED=NO build >/dev/null
 
-APP="$(find "$DERIVED/Build/Products" -name "Tescam.app" -path "*iphonesimulator*" | head -1)"
-[[ -n "$APP" ]] || { echo "Could not locate built app under $DERIVED" >&2; exit 1; }
+# The exact product of this build: other configurations may have left theirs beside it.
+APP="$DERIVED/Build/Products/Debug-iphonesimulator/Tescam.app"
+[[ -d "$APP" ]] || { echo "The build left no app at $APP" >&2; exit 1; }
 
 echo "==> Installing $APP"
 xcrun simctl install "$SIM" "$APP" >/dev/null
@@ -82,13 +98,17 @@ elif [[ -d "$FOOTAGE/SentryClips" ]]; then
 else
   echo "No SentryClips under $FOOTAGE, nothing is copied." >&2
 fi
-CLIP_COUNT="$(find "$DEST" -name '*.mp4' | wc -l | tr -d ' ')"
+# Like the app's indexer: MP4 and MOV in any case, and nothing hidden.
+CLIP_COUNT="$(find "$DEST" -name '.*' -prune -o -type f \( -iname '*.mp4' -o -iname '*.mov' \) -print \
+  | wc -l | tr -d ' ')"
 echo "    clips: $CLIP_COUNT  event.json: $(find "$DEST" -name 'event.json' | wc -l | tr -d ' ')"
 
-UI_TEST_MODE="${TESCAM_UI_TEST_MODE:-}"
-if [[ "$CLIP_COUNT" == "0" && -z "$UI_TEST_MODE" ]]; then
+if [[ -z "$FOOTAGE" && -z "$UI_TEST_MODE" ]]; then
   UI_TEST_MODE="sample"
-  echo "    using the deterministic sample timeline because there are no clips"
+  echo "    using the deterministic sample timeline because no footage was named"
+elif [[ -n "$FOOTAGE" && "$CLIP_COUNT" == "0" ]] && ! demo_requested; then
+  echo "No MP4 or MOV clips in the first $SAMPLE_EVENTS event(s) under $FOOTAGE/SentryClips." >&2
+  exit 1
 fi
 
 echo "==> Relaunching with TESCAM_DEBUG_SOURCE=$DEST"
