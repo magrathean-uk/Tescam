@@ -264,6 +264,11 @@ class SwiftForbiddenPatternTests(unittest.TestCase):
 
         self.assertIn("state.openableExports", view("OnboardingScreen"))
         self.assertIn("navigationDestination(isPresented: $showsFinishedVideos)", view("IOSContentView"))
+        self.assertIn(
+            "onChange(of: showsOnboarding) { if !showsOnboarding { showsFinishedVideos = false } }",
+            view("IOSContentView"),
+            "the page must not cover a scan or the workspace",
+        )
         self.assertIn("FinishedVideoRow(state: state, job: $0)", view("FinishedVideosScreen"))
 
 

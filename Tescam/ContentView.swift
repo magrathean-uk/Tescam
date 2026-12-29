@@ -221,10 +221,10 @@ private struct IOSContentView: View {
       // own ignoresSafeArea.
       let hidesNavigationBar = decision.arrangement.isSideColumn || prefersFullScreen
       Group {
-        if state.isIndexing && state.clipSets.isEmpty {
-          IndexingScreen(state: state, scan: state.scanStatus)
-        } else if state.clipSets.isEmpty {
+        if showsOnboarding {
           OnboardingScreen(state: state) { showsFinishedVideos = true }
+        } else if !showsWorkspace {
+          IndexingScreen(state: state, scan: state.scanStatus)
         } else {
           IOSWorkspace(
             state: state,
@@ -249,8 +249,9 @@ private struct IOSContentView: View {
     }
     .background(TescamSceneBackground())
     .navigationDestination(isPresented: $showsFinishedVideos) { FinishedVideosScreen(state: state) }
-    // Footage that opens meanwhile is shown, and its controls list the same videos.
-    .onChange(of: showsWorkspace) { if showsWorkspace { showsFinishedVideos = false } }
+    // The page belongs to the first screen: it never covers a scan, which can be
+    // cancelled, or the footage, whose controls list the same videos.
+    .onChange(of: showsOnboarding) { if !showsOnboarding { showsFinishedVideos = false } }
     .navigationTitle(navigationTitle)
     .navigationSubtitle(navigationSubtitle)
     .navigationBarTitleDisplayMode(.inline)
@@ -258,6 +259,10 @@ private struct IOSContentView: View {
 
   private var showsWorkspace: Bool {
     !state.clipSets.isEmpty
+  }
+
+  private var showsOnboarding: Bool {
+    !showsWorkspace && !state.isIndexing
   }
 
   /// What is open. The source menu beside it shows only a symbol in the bar.
