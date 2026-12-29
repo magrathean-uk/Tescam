@@ -84,6 +84,49 @@ struct MacWorkspaceSizingTests {
     #expect(a.dockFrame.minY >= a.playerFrame.maxY)
   }
 
+  /// A dock with details, one without, and one that scrolls when neither fits.
+  private func dock(_ offered: CGFloat, full: CGFloat = 380, compact: CGFloat = 260) -> CGFloat {
+    [full, compact].first { $0 <= offered } ?? offered
+  }
+
+  private func place(_ width: CGFloat, _ height: CGFloat, aspect: CGFloat) -> MacPlayerSizing.Arrangement {
+    let bounds = CGSize(width: width, height: height)
+    let dockHeight = MacPlayerSizing.dockHeight(bounds: bounds, contentWidth: width, aspect: aspect, spacing: spacing) { dock($0) }
+    return arrange(width, height, aspect: aspect, dock: dockHeight)
+  }
+
+  @Test func theBottomOfTheDockStaysInTheColumnAtEveryHeight() {
+    // Down to what several notices leave in the smallest window, in both grid shapes
+    // and for one expanded camera (as wide as four cameras, or narrower).
+    for aspect in [four, six, 4.0 / 3.0] {
+      for width in [CGFloat(560), 836, 1176] {
+        for height in stride(from: CGFloat(60), through: 900, by: 10) {
+          let a = place(width, height, aspect: aspect)
+          #expect(a.dockFrame.maxY <= height + 0.001, "\(width) x \(height)")
+          #expect(a.playerFrame.minY >= 0)
+          #expect(a.dockFrame.minY >= a.playerFrame.maxY)
+          #expect(a.dockSize.height >= min(MacPlayerSizing.minimumDockHeight, height - spacing) - 0.001)
+        }
+      }
+    }
+  }
+
+  @Test func detailsFoldThenThePictureGivesWayThenTheDockScrolls() {
+    let full = place(900, 380 + 8 + 221, aspect: four)
+    #expect(full.dockSize.height == 380)
+    let folded = place(900, 380 + 8 + 219, aspect: four)
+    #expect(folded.dockSize.height == 260)
+    let squeezed = place(900, 260 + 8 + 120, aspect: four)
+    #expect(squeezed.dockSize.height == 260)
+    #expect(abs(squeezed.player.height - 120) < 0.001)
+    let scrolling = place(900, 260 + 8 + 119, aspect: four)
+    #expect(scrolling.dockSize.height == 259)
+    #expect(abs(scrolling.player.height - 120) < 0.001)
+    let tiny = place(900, 154, aspect: four)
+    #expect(tiny.dockSize.height == MacPlayerSizing.minimumDockHeight)
+    #expect(abs(tiny.player.height - 26) < 0.001)
+  }
+
   // MARK: Window geometry
 
   private let screen = CGRect(x: 0, y: 0, width: 1728, height: 1055)

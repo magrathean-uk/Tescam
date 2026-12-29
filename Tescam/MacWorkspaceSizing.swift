@@ -6,13 +6,17 @@ import CoreGraphics
 /// column and the height the dock leaves after it is measured. One rule, one
 /// place: there is no separate reserve for the dock and no second limit inside the
 /// preview card. The dock is measured by the layout; when it would squeeze the
-/// picture below a usable size its secondary details fold away.
+/// picture below a usable size its secondary details fold away. What still does not
+/// fit scrolls inside the dock, so its last control can always be reached.
 nonisolated enum MacPlayerSizing {
   /// The picture keeps at least this height (or its natural height when smaller)
   /// before the dock's secondary details give way.
   static let minimumPlayerHeight: CGFloat = 220
   /// The picture never shrinks below this while the dock stays reachable.
   static let floorPlayerHeight: CGFloat = 120
+  /// What a scrolling dock keeps in a column too short even for that picture, for
+  /// example under several notices.
+  static let minimumDockHeight: CGFloat = 120
 
   struct Arrangement: Equatable {
     /// Picture size; its origin is `playerOrigin`.
@@ -33,6 +37,21 @@ nonisolated enum MacPlayerSizing {
     return max(0, bounds.height - spacing - wanted)
   }
 
+  /// The height the dock gets. `measure` returns the dock's height for the height it is
+  /// offered: its own when it fits, all of the offer when it has to scroll.
+  static func dockHeight(
+    bounds: CGSize, contentWidth: CGFloat, aspect: CGFloat, spacing: CGFloat, measure: (CGFloat) -> CGFloat
+  ) -> CGFloat {
+    let budget = dockBudget(bounds: bounds, contentWidth: contentWidth, aspect: aspect, spacing: spacing)
+    let wanted = measure(budget)
+    if wanted < budget { return wanted }
+    // The picture gives way down to its floor before the dock scrolls.
+    let room = max(0, bounds.height - spacing)
+    let naturalHeight = aspect > 0 ? contentWidth / aspect : floorPlayerHeight
+    let limit = max(room - min(naturalHeight, floorPlayerHeight), min(room, minimumDockHeight))
+    return min(limit, measure(limit))
+  }
+
   /// Places the picture and the measured dock one under the other with no band
   /// between them. The pair is centred in the column, so any slack is outside it.
   static func arrange(
@@ -44,7 +63,10 @@ nonisolated enum MacPlayerSizing {
   ) -> Arrangement {
     let contentWidth = max(0, min(bounds.width, maxContentWidth))
     var availableHeight = max(0, bounds.height - spacing - dockHeight)
-    if availableHeight < floorPlayerHeight { availableHeight = min(floorPlayerHeight, max(0, bounds.height - spacing)) }
+    if availableHeight < floorPlayerHeight {
+      let floor = min(floorPlayerHeight, bounds.height - spacing - min(dockHeight, minimumDockHeight))
+      availableHeight = max(availableHeight, floor)
+    }
     let player = IOSWorkspaceSizing.fitted(aspect: aspect, in: CGSize(width: contentWidth, height: availableHeight))
     let groupHeight = player.height + spacing + dockHeight
     let top = max(0, (bounds.height - groupHeight) / 2)

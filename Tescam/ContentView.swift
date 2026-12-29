@@ -1697,9 +1697,14 @@ private struct TimelineExportCard: View {
     // The player layout offers this dock the height left after the picture's
     // minimum. Transport, rate, trim, selected duration and Export are in both
     // variants; only the camera, range and vehicle details move behind a button.
+    // Notices or a small screen can leave less than that needs: then it scrolls.
     ViewThatFits(in: .vertical) {
       dock(detailsInline: true)
       dock(detailsInline: false)
+      ScrollView(.vertical) {
+        dock(detailsInline: false)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
     }
     .padding(.vertical, TescamTheme.Spacing.xs)
     .task(id: state.exportPlanKey) { await state.refreshExportPlanAfterSettling() }

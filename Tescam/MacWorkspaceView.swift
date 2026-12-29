@@ -54,7 +54,8 @@ struct MacLoadedWorkspace: View {
 /// shape and the dock's measured height (see `MacPlayerSizing`). The first subview
 /// is the player, the second the dock. The dock is offered the height left after
 /// the picture's minimum, so a dock that offers a compact variant (`ViewThatFits`)
-/// folds its secondary details only when the window is short.
+/// folds its secondary details only when the window is short, and scrolls only when
+/// the picture has given way too.
 struct MacPlayerDockLayout: Layout {
   var aspect: CGFloat
   var maxContentWidth: CGFloat
@@ -67,19 +68,20 @@ struct MacPlayerDockLayout: Layout {
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     guard subviews.count == 2 else { return }
     let contentWidth = min(bounds.width, maxContentWidth)
-    let budget = MacPlayerSizing.dockBudget(
+    let dockHeight = MacPlayerSizing.dockHeight(
       bounds: bounds.size,
       contentWidth: contentWidth,
       aspect: aspect,
       spacing: spacing
-    )
-    let dock = subviews[1].sizeThatFits(ProposedViewSize(width: contentWidth, height: budget))
+    ) { offered in
+      subviews[1].sizeThatFits(ProposedViewSize(width: contentWidth, height: offered)).height
+    }
     let arrangement = MacPlayerSizing.arrange(
       bounds: bounds.size,
       maxContentWidth: maxContentWidth,
       aspect: aspect,
       spacing: spacing,
-      dockHeight: dock.height
+      dockHeight: dockHeight
     )
     subviews[0].place(
       at: CGPoint(x: bounds.minX + arrangement.playerOrigin.x, y: bounds.minY + arrangement.playerOrigin.y),
