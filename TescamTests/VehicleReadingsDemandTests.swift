@@ -66,7 +66,7 @@ struct VehicleReadingsDemandTests {
     expectNoReadings(state)
   }
 
-  @Test func aResizeKeepsTheReadingsWhicheverPanelChangesFirst() {
+  @Test func aResizeEndsWithReadingsWhicheverPanelChangesFirst() {
     let state = makeState(twoMissingClips(), length: 60)
     defer { state.playback.stop() }
     let inline = UUID()
@@ -79,7 +79,9 @@ struct VehicleReadingsDemandTests {
     state.setVehiclePanel(popover, isOnScreen: false)
     #expect(state.telemetryReading.status == .pending)
 
+    // The other order leaves a moment without a panel: the clip is dropped and read again.
     state.setVehiclePanel(inline, isOnScreen: false)
+    expectNoReadings(state)
     state.setVehiclePanel(popover, isOnScreen: true)
     #expect(state.telemetryReading.status == .pending)
 
