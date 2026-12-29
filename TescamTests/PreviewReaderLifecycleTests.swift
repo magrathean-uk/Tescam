@@ -299,7 +299,7 @@ struct PreviewReaderLifecycleTests {
     }
     loader.letGo(refusing: refused)
     for _ in 0..<400 where cache.stats().pendingJobs > 0 { try await Task.sleep(nanoseconds: 25_000_000) }
-    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
 
     #expect(cache.stats().pendingJobs == 0)
     #expect(cache.stats().uploads == 1)                              // the upload did run to its end
