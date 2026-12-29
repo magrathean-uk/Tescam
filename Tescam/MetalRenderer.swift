@@ -891,9 +891,15 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
       statsValue.uploadSeconds += spent
       if Thread.isMainThread { statsValue.mainThreadUploadSeconds += spent }
       inFlightImageBytes -= imageBytes
-      cacheLock.unlock()
+      // Checked and stored under one lock: while the upload ran, the memory may have
+      // been given back, the camera retired or the footage replaced. Nothing would
+      // drop a picture or a failure that arrives after that.
+      guard cancelGeneration[camera, default: 0] == generation, key.loadEpoch == activeEpoch else {
+        cacheLock.unlock()
+        return
+      }
       if let texture {
-        clearDecodeFailure(for: key)
+        failedFrameKeys.removeValue(forKey: key)
         // Stored under its own identity: a late completion can only ever be
         // found by a request for the same recording, file and sample.
         storeCachedFrame(
@@ -902,6 +908,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
         )
         stored = true
       }
+      cacheLock.unlock()
     }
     if case .gap? = answer {
       cacheLock.lock()
@@ -957,11 +964,8 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     return cachedFrames[key]
   }
 
+  /// Caller holds `cacheLock` and has checked that the decode is still wanted.
   private func storeCachedFrame(_ frame: PreviewFrame, for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    // Footage was replaced while this decode ran: its identity is gone.
-    guard key.loadEpoch == activeEpoch else { return }
     if let existing = cachedFrames[key] {
       // A scrub-sized image never replaces the native one of the same sample.
       if existing.isFullQuality && !frame.isFullQuality { return }
@@ -1010,12 +1014,6 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   private func mayDecode(_ key: PreviewFrameKey) -> Bool {
     guard let failedAt = recentDecodeFailure(for: key) else { return true }
     return Date().timeIntervalSince(failedAt) >= failedFrameRetryInterval
-  }
-
-  private func clearDecodeFailure(for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    failedFrameKeys.removeValue(forKey: key)
   }
 }
 
