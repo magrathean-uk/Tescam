@@ -2015,10 +2015,27 @@ final class AppState: ObservableObject {
     seekToGlobalTime(nextStart, exact: true, autoplay: true)
   }
 
+  /// The last picture of the recording, for the camera whose last picture comes latest.
+  private var lastSelectableSeconds: Double {
+    let last = timelineSegment(at: totalDuration)
+    let set = last.clipIndex.flatMap { clipSets[safe: $0] }
+    return PlaybackBoundary.lastSelectable(
+      totalDuration: totalDuration,
+      lastClipStart: last.startSeconds,
+      cameras: set.map { set in
+        set.files.keys.filter { !set.unreadableCameras.contains($0) }.map { camera in
+          PlaybackBoundary.CameraEnd(
+            duration: min(set.cameraDurations[camera] ?? last.duration, last.duration),
+            frameRate: set.cameraFrameRates[camera]
+          )
+        }
+      } ?? []
+    )
+  }
+
   private func seekToGlobalTime(_ time: Double, exact: Bool = true, autoplay: Bool = false) {
     guard !clipSets.isEmpty else { return }
-    let upperBound = max(0, totalDuration - (1.0 / 30.0))
-    let clamped = max(0, min(time, upperBound))
+    let clamped = max(0, min(time, lastSelectableSeconds))
     let segment = timelineSegment(at: clamped)
     guard let clipIndex = segment.clipIndex, clipSets.indices.contains(clipIndex) else { return }
     let isNewRecording = playbackNeedsReload

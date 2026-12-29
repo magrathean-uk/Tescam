@@ -46,6 +46,42 @@ struct PlaybackBoundaryTests {
     #expect(PlaybackBoundary.playStart(currentSeconds: 5, totalDuration: 0) == 0)
   }
 
+  /// The sample of one camera that a position in a clip starting at `start` shows.
+  private func sample(at seconds: Double, start: Double, frameRate: Double) -> Int {
+    PreviewFrameTiming.sampleIndex(at: seconds - start, interval: PreviewFrameTiming.frameInterval(frameRate: frameRate))
+  }
+
+  @Test(arguments: [(25.0, 249), (30.0, 299), (36.027, 359), (60.0, 599), (120.0, 1199)])
+  func theLastSelectablePositionShowsTheLastSample(frameRate: Double, lastSample: Int) {
+    for start in [0.0, 3600, 86_400] {
+      let end = start + 10
+      let last = PlaybackBoundary.lastSelectable(
+        totalDuration: end, lastClipStart: start, cameras: [.init(duration: 10, frameRate: frameRate)]
+      )
+      #expect(sample(at: last, start: start, frameRate: frameRate) == lastSample)
+      #expect(last < end)
+      #expect(last >= end - 1.0 / 30.0)          // never earlier than before
+      #expect(PlaybackBoundary.playStart(currentSeconds: last, totalDuration: end) == 0)
+    }
+  }
+
+  @Test func theCameraWithTheLatestLastSampleDecides() {
+    func last(_ cameras: [PlaybackBoundary.CameraEnd]) -> Double {
+      PlaybackBoundary.lastSelectable(totalDuration: 10, lastClipStart: 0, cameras: cameras)
+    }
+    let mixed = last([.init(duration: 10, frameRate: 30), .init(duration: 10, frameRate: 60), .init(duration: 10, frameRate: 25)])
+    #expect(sample(at: mixed, start: 0, frameRate: 60) == 599)
+    #expect(sample(at: mixed, start: 0, frameRate: 30) == 299)
+    #expect(sample(at: mixed, start: 0, frameRate: 25) == 249)
+    // A fast camera that ends early changes nothing, and neither does broken metadata.
+    let usual = 10 - 1.0 / 30.0
+    #expect(last([.init(duration: 9, frameRate: 60), .init(duration: 10, frameRate: 30)]) == usual)
+    #expect(last([.init(duration: .nan, frameRate: 60), .init(duration: 0, frameRate: 60)]) == usual)
+    #expect(last([.init(duration: 10, frameRate: 100_000)]) == usual)
+    #expect(last([]) == usual)
+    #expect(PlaybackBoundary.lastSelectable(totalDuration: 0, lastClipStart: 0, cameras: []) == 0)
+  }
+
   @Test func presentationCadenceFollowsSourceRateAndSpeedWithinBounds() {
     #expect(PresentationCadence.preferredFPS(sourceFPS: 30, speed: 1) == 30)
     #expect(PresentationCadence.preferredFPS(sourceFPS: 30, speed: 0.25) == 15)   // floor
@@ -102,6 +138,32 @@ struct PlaybackBoundaryTests {
     #expect(state.currentIndex == 0)
     #expect(state.currentSeconds == 0)
     #expect(state.playback.snapshot().itemSeconds < 0.05)
+  }
+
+  @Test func stepsAndDragsToTheEndReachTheLastSampleOfAFastCamera() {
+    let state = makeState()
+    state.clipSets = state.clipSets.map { set in
+      var set = set
+      set.files[.back] = URL(fileURLWithPath: "/tmp/tescam-boundary-back.mp4")
+      set.cameraFrameRates = [.front: 60, .back: 30]
+      return set
+    }
+    state.rebuildTimelineForTesting()
+    let end: [@MainActor (AppState) -> Void] = [
+      { $0.stepPlayback(by: 1000) },
+      { $0.beginSeek(); $0.liveSeek(to: 180); $0.endSeek() },
+    ]
+    for seek in end {
+      state.stepPlayback(by: -90)
+      seek(state)
+      let shown = state.playback.snapshot().itemSeconds
+      #expect(state.currentIndex == 2)
+      #expect(sample(at: shown, start: 0, frameRate: 60) == 3599)
+      #expect(sample(at: shown, start: 0, frameRate: 30) == 1799)
+    }
+    state.togglePlay()
+    defer { state.playback.pause() }
+    #expect(state.currentSeconds == 0)   // Play at the last picture still starts over
   }
 
   @Test func playMidRecordingContinuesFromTheCurrentPosition() {
