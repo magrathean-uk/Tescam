@@ -5,6 +5,9 @@
 #   script/measure_scrub.sh --make <new folder> [clip seconds]
 #
 # The Xcode products folder supplies the compiled packages (build the app once first).
+# Ends with status 1, after the whole report, when the picture after the drag never came,
+# was wrong or lost a camera. HARNESS_SEED chooses another sequence of jumps (default 1),
+# HARNESS_CLIP_SECONDS says how long the clips are (default 120).
 # TESCAM_HARNESS_RENDERER points at another MetalRenderer.swift to compare against.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
