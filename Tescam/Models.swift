@@ -2497,6 +2497,12 @@ nonisolated enum TrimRules {
     return .accepted(start: start, end: end)
   }
 
+  /// Where a range set at the playhead starts. The last picture of a fast camera lies
+  /// less than the shortest range before the end, so the range starts that much earlier.
+  static func startAtPlayhead(_ currentSeconds: Double, totalDuration: Double) -> Double {
+    min(currentSeconds, max(0, totalDuration - minimumDuration))
+  }
+
   enum Handle { case start, end }
 
   /// A handle dragged to `pointerSeconds`. The grab offset keeps the handle

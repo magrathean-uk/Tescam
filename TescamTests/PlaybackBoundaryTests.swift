@@ -65,6 +65,19 @@ struct PlaybackBoundaryTests {
     }
   }
 
+  @Test(arguments: [25.0, 30, 36.027, 60, 120])
+  func theLastSelectablePositionCanStartTheExport(frameRate: Double) {
+    let last = PlaybackBoundary.lastSelectable(
+      totalDuration: 10, lastClipStart: 0, cameras: [.init(duration: 10, frameRate: frameRate)]
+    )
+    let start = TrimRules.startAtPlayhead(last, totalDuration: 10)
+    #expect(TrimRules.validate(start: start, end: 10, totalDuration: 10) == .accepted(start: start, end: 10))
+    #expect(start <= last && start >= 10 - 1.0 / 30.0)
+    // Elsewhere the range starts exactly at the playhead, and one behind its end stays refused.
+    #expect(TrimRules.startAtPlayhead(4.2, totalDuration: 10) == 4.2)
+    #expect(TrimRules.validate(start: start, end: 5, totalDuration: 10) == .rejected(.crossed))
+  }
+
   @Test func theCameraWithTheLatestLastSampleDecides() {
     func last(_ cameras: [PlaybackBoundary.CameraEnd]) -> Double {
       PlaybackBoundary.lastSelectable(totalDuration: 10, lastClipStart: 0, cameras: cameras)
@@ -160,6 +173,10 @@ struct PlaybackBoundaryTests {
       #expect(state.currentIndex == 2)
       #expect(sample(at: shown, start: 0, frameRate: 60) == 3599)
       #expect(sample(at: shown, start: 0, frameRate: 30) == 1799)
+      #expect(state.setTrimStartAtPlayhead())
+      #expect(state.trimEditMessage == nil)
+      #expect(abs(state.trimStartSeconds - (180 - TrimRules.minimumDuration)) < 1e-6 && state.trimEndSeconds == 180)
+      state.setFullRange()
     }
     state.togglePlay()
     defer { state.playback.pause() }

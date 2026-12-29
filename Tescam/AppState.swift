@@ -1044,7 +1044,8 @@ final class AppState: ObservableObject {
   @discardableResult
   func setTrimStartAtPlayhead() -> Bool {
     guard totalDuration > 0 else { return false }
-    return applyTrimEdit(startSeconds: currentSeconds, endSeconds: trimEndSeconds)
+    let start = TrimRules.startAtPlayhead(currentSeconds, totalDuration: totalDuration)
+    return applyTrimEdit(startSeconds: start, endSeconds: trimEndSeconds)
   }
 
   @discardableResult
