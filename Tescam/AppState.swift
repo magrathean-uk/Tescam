@@ -14,6 +14,10 @@ struct TimelineStore {
   private(set) var maxDate: Date?
   private(set) var selectedStart: Date = Date()
   private(set) var selectedEnd: Date = Date()
+  /// The recorded moments under the two trim handles, for what the handles say about
+  /// themselves. Exports and evidence use `trimStartDate` and `trimEndDate`.
+  private(set) var startHandleDate: Date = Date()
+  private(set) var endHandleDate: Date = Date()
   private(set) var trimStartSeconds: Double = 0
   private(set) var trimEndSeconds: Double = 0
   private(set) var isDraggingTrim: Bool = false
@@ -30,6 +34,8 @@ struct TimelineStore {
     maxDate = nil
     selectedStart = Date()
     selectedEnd = Date()
+    startHandleDate = Date()
+    endHandleDate = Date()
     trimStartSeconds = 0
     trimEndSeconds = 0
     isDraggingTrim = false
@@ -97,9 +103,13 @@ struct TimelineStore {
 
     trimStartSeconds = clampedStart
     trimEndSeconds = max(clampedEnd, clampedStart + (1 / 30))
-    let bounds = clockBounds(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
+    let intervals = selectedIntervals
+    let bounds = SelectedClipInterval.clockBounds(of: intervals, sets: clipSets)
     selectedStart = bounds?.start ?? date(forGlobalSeconds: trimStartSeconds)
     selectedEnd = bounds?.end ?? date(forGlobalSeconds: trimEndSeconds)
+    let endpoints = SelectedClipInterval.endpoints(of: intervals, sets: clipSets)
+    startHandleDate = endpoints?.start ?? selectedStart
+    endHandleDate = endpoints?.end ?? selectedEnd
   }
 
   /// Clock bounds are derived from the selected intervals (earliest recorded
@@ -109,10 +119,6 @@ struct TimelineStore {
   var trimStartDate: Date { selectedStart }
 
   var trimEndDate: Date { selectedEnd }
-
-  func clockBounds(startSeconds: Double, endSeconds: Double) -> (start: Date, end: Date)? {
-    SelectedClipInterval.clockBounds(of: selectedIntervals(startSeconds: startSeconds, endSeconds: endSeconds), sets: clipSets)
-  }
 
   var selectedTrimDuration: Double {
     max(0, trimEndSeconds - trimStartSeconds)
@@ -143,6 +149,10 @@ struct TimelineStore {
 
   func globalSeconds(for date: Date) -> Double {
     coverage.globalSeconds(for: date)
+  }
+
+  func dayStarts(calendar: Calendar) -> [(seconds: Double, date: Date)] {
+    coverage.dayStarts(calendar: calendar)
   }
 
   func clipStartOffset(at index: Int) -> Double {
@@ -1768,6 +1778,11 @@ final class AppState: ObservableObject {
     timelineStore.trimEndDate
   }
 
+  /// The recorded clock times under the trim handles, for the readout of a drag.
+  var startHandleClock: String { handleClock(timelineStore.startHandleDate) }
+
+  var endHandleClock: String { handleClock(timelineStore.endHandleDate) }
+
   var selectedTrimDuration: Double {
     timelineStore.selectedTrimDuration
   }
@@ -1968,6 +1983,10 @@ final class AppState: ObservableObject {
 
   func globalSeconds(for date: Date) -> Double {
     timelineStore.globalSeconds(for: date)
+  }
+
+  func dayStarts(calendar: Calendar) -> [(seconds: Double, date: Date)] {
+    timelineStore.dayStarts(calendar: calendar)
   }
 
   private func clipStartOffset(at index: Int) -> Double {

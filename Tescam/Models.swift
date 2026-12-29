@@ -1187,6 +1187,16 @@ nonisolated struct SelectedClipInterval: Equatable, Hashable {
     guard let start, let end else { return nil }
     return (start, end)
   }
+
+  /// The recorded moments at the two ends of a selection: where its first passage
+  /// begins and its last one ends. With overlapping clips these can lie inside
+  /// `clockBounds`, and the end can even come before the start on the clock.
+  static func endpoints(of intervals: [SelectedClipInterval], sets: [ClipSet]) -> (start: Date, end: Date)? {
+    guard let first = intervals.first, let last = intervals.last,
+          let firstSet = sets.first(where: { $0.id == first.clipID }),
+          let lastSet = sets.first(where: { $0.id == last.clipID }) else { return nil }
+    return (firstSet.date.addingTimeInterval(first.localStart), lastSet.date.addingTimeInterval(last.localEnd))
+  }
 }
 
 /// A selected interval bound to its clip set, clamped to the set's duration.
@@ -1439,6 +1449,29 @@ nonisolated struct TimelineCoverageMap {
     )
   }
 
+  /// Where the footage of another calendar day begins, in displayed order. Clips that
+  /// overlap around midnight go back to the earlier day, so a day can come up again.
+  func dayStarts(calendar: Calendar) -> [(seconds: Double, date: Date)] {
+    var result: [(seconds: Double, date: Date)] = []
+    var shownDay: Date?
+    for index in startOffsets.indices {
+      let start = sourceStartDates[index]
+      var date = start
+      while true {
+        let day = calendar.startOfDay(for: date)
+        if day != shownDay {
+          result.append((startOffsets[index] + date.timeIntervalSince(start), date))
+          shownDay = day
+        }
+        // A clip that ends at midnight has no footage of the next day.
+        guard let midnight = calendar.dateInterval(of: .day, for: date)?.end,
+              midnight > date, midnight < sourceEndDates[index] else { break }
+        date = midnight
+      }
+    }
+    return result
+  }
+
   /// Earliest recorded start and latest recorded end, in clock time.
   var clockExtent: (start: Date, end: Date)? {
     guard let start = sourceStartDates.first, let end = sourceEndDates.max() else { return nil }
@@ -1604,6 +1637,15 @@ nonisolated enum ClockText {
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = timeZone
     formatter.dateFormat = withDate ? "yyyy-MM-dd HH:mm:ss" : "HH:mm:ss"
+    return formatter.string(from: date)
+  }
+
+  /// "10 Jun", or "10 Jun 2026" when the recording has footage of two years.
+  static func dayLabel(_ date: Date, timeZone: TimeZone, withYear: Bool) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = withYear ? "d MMM yyyy" : "d MMM"
     return formatter.string(from: date)
   }
 
@@ -2518,6 +2560,25 @@ nonisolated enum TrimRules {
     case .end:
       let earliest = min(totalDuration, anchorStart + minimumDuration)
       return (anchorStart, min(totalDuration, max(target, earliest)))
+    }
+  }
+
+  /// A handle moved by a key press or an accessibility action. Nil when the timeline
+  /// has no room for a frame beside the other handle.
+  static func adjustedRange(
+    _ handle: Handle, start: Double, end: Double, by delta: Double, totalDuration: Double
+  ) -> (start: Double, end: Double)? {
+    switch handle {
+    case .start:
+      guard end >= minimumDuration else { return nil }
+      // Keep addition of the minimum frame below the unchanged end even at
+      // floating-point rounding boundaries.
+      let latestStart = max(0, (end - minimumDuration).nextDown)
+      return (max(0, min(latestStart, start + delta)), end)
+    case .end:
+      let earliestEnd = start + minimumDuration
+      guard earliestEnd <= totalDuration else { return nil }
+      return (start, max(earliestEnd, min(totalDuration, end + delta)))
     }
   }
 
