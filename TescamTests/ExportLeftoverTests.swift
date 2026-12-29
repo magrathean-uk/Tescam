@@ -238,4 +238,46 @@ struct ExportLeftoverTests {
     #expect(!exists(whole) && !exists(manifest) && exists(partial))
     #expect(controller.exportHistory.map(\.id) == [newest.id])
   }
+
+  /// Names that begin alike must neither lend nor lose a companion file: what a result
+  /// lists is shared with it and deleted with it.
+  @Test func everyMovieOfAnEarlierLaunchGetsExactlyItsOwnCompanionFiles() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let results = try folder("results", in: root)
+    // Newest first, with the companion files in the order they are listed in.
+    let expected: [(movie: String, companions: [String])] = [
+      ("a.mp4", ["a.mp4.manifest.json", "a.mp4.mov", "a.mp4.mov.manifest.json", "a.mp4.route.gpx", "a.mp4.telemetry.csv"]),
+      ("a.mp4.mov", ["a.mp4.mov.manifest.json"]),
+      ("a_partial.mp4", ["a_partial.mp4.manifest.json"]),
+      ("a 10.30.mp4", ["a 10.30.mp4.manifest.json"]),
+      ("B.MOV", ["B.MOV.manifest.json"]),
+      ("alone.mov", []),
+    ]
+    let strangers = ["a.mp4x.manifest.json", "a.mp4-manifest.json", "a.manifest.json", "xa.mp4.manifest.json", "notes"]
+    for name in Set(expected.flatMap { [$0.movie] + $0.companions } + strangers) {
+      try movie.write(to: results.appendingPathComponent(name))
+    }
+    for (age, entry) in expected.enumerated() {
+      try FileManager.default.setAttributes(
+        [.modificationDate: Date().addingTimeInterval(-3600 * Double(age + 1))],
+        ofItemAtPath: results.appendingPathComponent(entry.movie).path
+      )
+    }
+
+    let controller = NativeExportController.forTests()
+    controller.restoreTemporaryResults(in: results)
+    #expect(controller.exportHistory.map(\.outputURL.lastPathComponent) == expected.map(\.movie))
+    for (job, entry) in zip(controller.exportHistory, expected) {
+      #expect(job.evidenceFileURLs.map(\.lastPathComponent) == entry.companions, "\(entry.movie)")
+      #expect(job.savedOutputURLs.map(\.lastPathComponent) == [entry.movie] + entry.companions, "\(entry.movie)")
+    }
+
+    let first = try #require(controller.exportHistory.first)
+    #expect(controller.deleteTemporaryResult(first, in: results))
+    let left = Set(try FileManager.default.contentsOfDirectory(atPath: results.path))
+    let others = expected.dropFirst(2).flatMap { [$0.movie] + $0.companions }
+    #expect(left == Set(others + strangers), "only the movie and the files it listed are gone")
+    #expect(controller.exportHistory.map(\.outputURL.lastPathComponent) == expected.dropFirst(2).map(\.movie))
+  }
 }

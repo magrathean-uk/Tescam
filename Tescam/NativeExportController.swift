@@ -1414,10 +1414,28 @@ final class NativeExportController: ObservableObject {
         return (movie, values?.contentModificationDate ?? Date())
       }
       .sorted { $0.date > $1.date }
+    let companions = Self.companions(of: movies.map(\.url), among: files)
     exportHistory += movies.map { movie in
-      let companions = files.filter { $0.lastPathComponent.hasPrefix(movie.url.lastPathComponent + ".") }
-      return Self.earlierResult(movie.url, finishedAt: movie.date, companions: companions.sorted { $0.path < $1.path })
+      let own = companions[movie.url.lastPathComponent, default: []]
+      return Self.earlierResult(movie.url, finishedAt: movie.date, companions: own.sorted { $0.path < $1.path })
     }
+  }
+
+  /// The files named like a movie plus a dot and more, by the name of the movie. Goes
+  /// through `files` once, however many movies there are. A file can belong to two of
+  /// them: `a.mp4.mov.manifest.json` to `a.mp4.mov` and to `a.mp4`.
+  private static func companions(of movies: [URL], among files: [URL]) -> [String: [URL]] {
+    guard !movies.isEmpty else { return [:] }
+    let names = Set(movies.map(\.lastPathComponent))
+    var companions: [String: [URL]] = [:]
+    for file in files {
+      let name = file.lastPathComponent
+      for dot in name.indices where name[dot] == "." {
+        let start = String(name[..<dot])
+        if names.contains(start) { companions[start, default: []].append(file) }
+      }
+    }
+    return companions
   }
 
   /// All that is known of a movie from an earlier launch: its file and its name.
@@ -2039,7 +2057,7 @@ final class NativeExportController: ObservableObject {
     // Before the session settles: quitting may follow at once.
     appendLog("\nDone: \(outputURL.lastPathComponent)\n")
     appendStructuredLogEvent("export_completed", fields: ["output": outputURL.lastPathComponent])
-    updateSession {
+    changeSession {
       // A cancellation request can arrive after the movie or manifest is committed.
       $0.failureReason = evidenceError
       $0.evidenceFileURLs = evidenceFiles
@@ -2112,7 +2130,7 @@ final class NativeExportController: ObservableObject {
       ]
     )
     debug(category == .cancelled ? "cancelled \(message)" : "failed \(message)", category: "export")
-    updateSession {
+    changeSession {
       $0.phase = category == .cancelled ? .cancelled : .failed
       $0.phaseLabel = category == .cancelled ? "Export cancelled" : "Export failed"
       $0.finishedAt = Date()
@@ -2153,7 +2171,7 @@ final class NativeExportController: ObservableObject {
       ]
     )
     debug("\(failure == nil ? "cancelled" : "failed") (partial kept) \(outputURL.lastPathComponent)", category: "export")
-    updateSession {
+    changeSession {
       $0.phase = failure == nil ? .cancelled : .failed
       $0.phaseLabel = failure == nil ? "Export cancelled — partial saved" : "Export failed — partial saved"
       $0.finishedAt = Date()
@@ -2241,6 +2259,14 @@ final class NativeExportController: ObservableObject {
   }
 
   private func updateSession(_ update: (inout MutableExportSession) -> Void) {
+    guard activeSession != nil else { return }
+    changeSession(update)
+    publishCurrentSession()
+  }
+
+  /// Changes the session without telling anyone. An export that ends gives back its
+  /// access to the files first and then publishes its result once.
+  private func changeSession(_ update: (inout MutableExportSession) -> Void) {
     guard var session = activeSession else { return }
     let previousPhase = session.phase
     update(&session)
@@ -2255,7 +2281,6 @@ final class NativeExportController: ObservableObject {
       )
       debug("phase \(previousPhase.rawValue) -> \(session.phase.rawValue)", category: "export")
     }
-    publishCurrentSession()
   }
 
   private func publishCurrentSession() {
