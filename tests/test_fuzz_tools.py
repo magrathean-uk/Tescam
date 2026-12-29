@@ -66,6 +66,8 @@ class ReferenceTests(unittest.TestCase):
                 data = seedgen.seeds.get(name, seedgen.regressions.get(name))
                 frames = py_reference.parse(data)
                 self.assertIsNone(differential.compare_expected(frames, seedgen.COLUMNS, rows))
+                if rows is not None:
+                    self.assertEqual(py_reference.read(data)[1], name not in seedgen.incomplete)
 
 
 class DifferentialTests(unittest.TestCase):

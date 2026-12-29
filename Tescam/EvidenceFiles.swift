@@ -341,9 +341,11 @@ nonisolated struct TelemetryProblem: Equatable {
 
 nonisolated extension TelemetryTimeline {
   /// Whether reading stopped so early that nothing is known about this moment of the clip.
+  /// Without any reading that is true of every moment, also of the first second.
   func stopped(before seconds: Double) -> Bool {
     guard !isComplete else { return false }
-    return (frames.last?.timestampMs ?? 0) / 1000 < seconds - TelemetryReading.staleThresholdSeconds
+    guard let last = frames.last else { return true }
+    return last.timestampMs / 1000 < seconds - TelemetryReading.staleThresholdSeconds
   }
 }
 
