@@ -1168,10 +1168,10 @@ def build_part_command(
 
     A camera is black throughout only when it has no clip, when ``clip_readability``
     says that the clip was unreadable, or when ``nothing_kept``
-    (``clips_without_retained_picture``) names the clip. A clip that disappeared later stays an input, so
-    that its loss is an error and not a black cell. ``untagged`` names the clips
-    without a colour matrix, ``file_starts`` the seconds before a clip's file holds
-    anything, ``clip_holes`` the stretches without pictures.
+    (``clips_without_retained_picture``) names the clip. A clip that disappeared later
+    stays an input, so that its loss is an error and not a black cell. ``untagged``
+    names the clips without a colour matrix, ``file_starts`` the seconds before a
+    clip's file holds anything, ``clip_holes`` the stretches without pictures.
     """
     input_args: List[str] = []
     filter_parts: List[str] = []
