@@ -439,7 +439,7 @@ struct ExportTileScaleTests {
       sets: [clip(sizes)], outputURL: URL(fileURLWithPath: "/tmp/never-written.mp4"),
       preset: .maxQualityHEVC, enabledCameras: Set(sizes.keys), trimStartSeconds: 0, trimEndSeconds: 1,
       trimStartDate: base, trimEndDate: base.addingTimeInterval(1), selectedRangeText: "synthetic", partialClipCount: 0
-    ))
+    ), encoderAccepts: { _, _ in true })
   }
 
   @Test func everyCellIsAtLeastAsLargeAsEverySourceItShows() throws {

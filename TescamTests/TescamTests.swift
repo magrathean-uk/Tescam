@@ -418,7 +418,7 @@ struct TescamTests {
       naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
     )
 
-    let plan = try ExportPlan(request: request)
+    let plan = try ExportPlan(request: request, encoderAccepts: { _, _ in true })
 
     #expect(plan.canvasSize == CGSize(width: 5760, height: 2160))
     #expect(plan.tileSize == size)
@@ -499,7 +499,8 @@ struct TescamTests {
         enabledCameras: cameras,
         files: [.front: URL(fileURLWithPath: "/tmp/front.mov")],
         naturalSizes: [.front: oversized]
-      )
+      ),
+      encoderAccepts: { _, _ in true }
     )
     let preflight = ExportPreflight(fileAccess: StubExportPreflightFileAccess(canWrite: true, availableCapacity: Int64.max))
 
