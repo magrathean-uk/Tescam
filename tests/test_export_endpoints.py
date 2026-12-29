@@ -155,13 +155,17 @@ class ShortStreamTailTests(unittest.TestCase):
             make_clip(front, 4, "25")
             make_clip(back, 3.95, "25")   # 0.05 s short: held to the end
             make_clip(right, 3, "25")     # 1.0 s short: black after 3.25 s
+            self.assertEqual(probe_stream(back)["frames"], 99)  # one less than the movie
             output, layout, collector = self.render(
                 root, {Camera.FRONT: front, Camera.BACK: back, Camera.RIGHT_REPEATER: right},
                 fps=25.0, trim_start=0.0, trim_end=4.0, set_duration=4.0,
             )
             cells = layout.cell_by_camera
-            self.assertAlmostEqual(probe_stream(output)["duration"], 4.0, delta=0.05)
-            for at in (3.5, 3.9):
+            stream = probe_stream(output)
+            self.assertAlmostEqual(stream["duration"], 4.0, delta=0.05)
+            self.assertEqual(stream["frames"], 100)
+            # Seeking to 3.95 s gives the last frame, number 99 at 3.96 s: the only held one.
+            for at in (3.5, 3.9, 3.95):
                 self.assertGreater(tile_brightness(output, at, cells[Camera.BACK]), 40, f"back held at {at}")
             self.assertGreater(tile_brightness(output, 3.15, cells[Camera.RIGHT_REPEATER]), 40, "right held inside grace")
             for at in (3.5, 3.9):

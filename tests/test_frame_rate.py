@@ -152,15 +152,16 @@ class RealTimestampTests(unittest.TestCase):
                 front = root / f"f{index}.mp4"
                 self.make(front, "30000/1001", 1.0)
                 clips.append({Camera.FRONT: front})
-                parts.append(1.0)
+                parts.append(0.99)
             resolved, times = self.render(root, clips, parts)
             self.assertEqual(resolved.fps, 29.97)
             self.assertAlmostEqual(times[0], 0.0, places=3)
-            # 12 one-second parts at 29.97 fps: the movie follows the selected
-            # total to within a frame instead of adding a frame per part.
+            self.assertTrue(all(earlier < later for earlier, later in zip(times, times[1:])), times)
+            # A part of 0.99 s is 29.67 frames long. The movie follows the selected
+            # total of 11.88 s; rounding every part up would give 360 frames.
             total = times[-1] + 1 / resolved.fps
-            self.assertLessEqual(abs(total - 12.0), 1.0 / resolved.fps)
-            self.assertEqual(len(times), round(12.0 * resolved.fps))
+            self.assertLessEqual(abs(total - 11.88), 1.0 / resolved.fps)
+            self.assertEqual(len(times), 356)
 
     def test_mixed_rates_use_the_highest_and_keep_duration(self):
         with TemporaryDirectory() as temp:
