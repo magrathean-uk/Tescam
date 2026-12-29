@@ -2063,6 +2063,7 @@ private struct ClipInformationPanel: View {
   /// The panel keeps this height and scrolls inside it.
   let height: CGFloat
   @State private var showsAllJumps = false
+  @State private var panelID = UUID()
 
   var body: some View {
     GroupBox {
@@ -2073,6 +2074,9 @@ private struct ClipInformationPanel: View {
     } label: {
       Label("Coverage and vehicle", systemImage: "info.circle")
     }
+    // Closing the popover leaves the Vehicle section open but unseen: no clip is read for it then.
+    .onAppear { state.setVehiclePanel(panelID, isOnScreen: true) }
+    .onDisappear { state.setVehiclePanel(panelID, isOnScreen: false) }
   }
 
   private var content: some View {
