@@ -255,7 +255,7 @@ final class TescamUITests: XCTestCase {
     expectValue("00:00:20", of: app.descendants(matching: .any)["timeline-end"])
     try capture(app, named: "04-timeline")
 
-    try clickExpectingNewValue(app.radioButtons["H.264"])
+    chooseCodec("H.264", in: app)
     try capture(app, named: "05-export")
   }
 

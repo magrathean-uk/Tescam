@@ -18,10 +18,7 @@ final class WorkspaceControlsUITests: XCTestCase {
     try checkRangesAndTrim(in: app)
 
     XCTAssertFalse(app.descendants(matching: .any)["codec-menu"].exists)
-    for (codec, other) in [("H.264", "H.265"), ("H.265", "H.264")] {
-      use(app.radioButtons[codec])
-      waitUntil("\(codec) is chosen") { text(app.radioButtons[codec]) == "1" && text(app.radioButtons[other]) == "0" }
-    }
+    for codec in ["H.264", "H.265"] { chooseCodec(codec, in: app) }
     checkSwitches(in: app)
     checkDemoCannotExport(in: app)
   }
@@ -37,12 +34,8 @@ final class WorkspaceControlsUITests: XCTestCase {
     try checkRangesAndTrim(in: app)
 
     XCTAssertFalse(app.radioButtons["H.264"].exists)
-    let menu = app.descendants(matching: .any)["codec-menu"]
-    for codec in ["H.264", "H.265"] {
-      use(menu)
-      use(app.menuItems[codec])
-      waitUntil("\(codec) is chosen") { text(menu) == codec }
-    }
+    XCTAssertTrue(app.descendants(matching: .any)["codec-menu"].isEnabled)
+    for codec in ["H.264", "H.265"] { chooseCodec(codec, in: app) }
     checkSwitches(in: app)
     checkDemoCannotExport(in: app)
   }
@@ -59,11 +52,11 @@ final class WorkspaceControlsUITests: XCTestCase {
       XCTAssertTrue(elements[identifier].isEnabled, identifier)
     }
     let start = elements["timeline-start"], end = elements["timeline-end"]
-    waitUntil("the whole sample is selected") { text(start) == "00:00:00" && text(end) == "00:00:30" }
+    waitUntil("the whole sample is selected") { shownValue(of: start) == "00:00:00" && shownValue(of: end) == "00:00:30" }
     use(elements["step-forward-5"])
     for identifier in ["range-whole-timeline", "range-current-minute", "range-last-5m", "range-last-15m"] {
       use(elements["set-trim-start-at-playhead"])
-      waitUntil("the range starts at the playhead") { text(start) == "00:00:05" }
+      waitUntil("the range starts at the playhead") { shownValue(of: start) == "00:00:05" }
 
       let details = elements["dock-details"]
       let isFolded = details.exists
@@ -76,7 +69,7 @@ final class WorkspaceControlsUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
         waitUntil("the details are closed") { !app.popovers.firstMatch.exists }
       }
-      waitUntil("\(identifier) selects the whole sample") { text(start) == "00:00:00" && text(end) == "00:00:30" }
+      waitUntil("\(identifier) selects the whole sample") { shownValue(of: start) == "00:00:00" && shownValue(of: end) == "00:00:30" }
     }
   }
 
@@ -87,21 +80,26 @@ final class WorkspaceControlsUITests: XCTestCase {
     let telemetry = elements["engrave-telemetry-toggle"], evidence = elements["evidence-files-toggle"]
     let route = elements["evidence-telemetry-toggle"]
     for element in [telemetry, evidence] { XCTAssertTrue(element.waitForExistence(timeout: 5), "missing: \(element)") }
-    let telemetryBefore = text(telemetry), evidenceBefore = text(evidence), routeBefore = route.exists
+    let telemetryBefore = shownValue(of: telemetry), evidenceBefore = shownValue(of: evidence), routeBefore = route.exists
+    // Also after a failure in between, which ends the test at once.
+    addTeardownBlock { @MainActor in
+      for (element, before) in [(evidence, evidenceBefore), (telemetry, telemetryBefore)]
+      where element.exists && shownValue(of: element) != before { element.click() }
+    }
 
     use(telemetry)
-    waitUntil("the telemetry switch changes") { text(telemetry) != telemetryBefore }
-    XCTAssertEqual(text(evidence), evidenceBefore)
+    waitUntil("the telemetry switch changes") { shownValue(of: telemetry) != telemetryBefore }
+    XCTAssertEqual(shownValue(of: evidence), evidenceBefore)
     use(evidence)
-    waitUntil("the evidence switch changes") { text(evidence) != evidenceBefore }
-    XCTAssertNotEqual(text(telemetry), telemetryBefore)
+    waitUntil("the evidence switch changes") { shownValue(of: evidence) != evidenceBefore }
+    XCTAssertNotEqual(shownValue(of: telemetry), telemetryBefore)
     // The route option belongs to the evidence files and shows only with them.
     waitUntil("the route option follows the evidence files") { route.exists != routeBefore }
 
     use(evidence)
-    waitUntil("the evidence switch is back") { text(evidence) == evidenceBefore && route.exists == routeBefore }
+    waitUntil("the evidence switch is back") { shownValue(of: evidence) == evidenceBefore && route.exists == routeBefore }
     use(telemetry)
-    waitUntil("the telemetry switch is back") { text(telemetry) == telemetryBefore }
+    waitUntil("the telemetry switch is back") { shownValue(of: telemetry) == telemetryBefore }
   }
 
   @MainActor
@@ -147,19 +145,6 @@ final class WorkspaceControlsUITests: XCTestCase {
     XCTAssertTrue(element.waitForExistence(timeout: 5), "missing: \(element)", file: file, line: line)
     XCTAssertTrue(element.isEnabled, "disabled: \(element)", file: file, line: line)
     element.click()
-  }
-
-  /// Gives the interface up to five seconds to get there.
-  @MainActor
-  private func waitUntil(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ isTrue: () -> Bool) {
-    let deadline = Date().addingTimeInterval(5)
-    while !isTrue(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
-    XCTAssertTrue(isTrue(), what, file: file, line: line)
-  }
-
-  @MainActor
-  private func text(_ element: XCUIElement) -> String {
-    element.value.map { "\($0)" } ?? "nil"
   }
 }
 #endif

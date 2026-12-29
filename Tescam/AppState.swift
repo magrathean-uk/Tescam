@@ -288,6 +288,9 @@ struct ExportStore {
 }
 
 final class AppState: ObservableObject {
+  /// Whether an interface test started the app. It leaves nothing behind that the next start uses.
+  static var isInterfaceTest: Bool { ProcessInfo.processInfo.environment[DebugEnvironment.uiTestMode] != nil }
+
   private enum DebugEnvironment {
     static let source = "TESCAM_DEBUG_SOURCE"
     static let exportDirectory = "TESCAM_DEBUG_EXPORT_DIR"
@@ -1109,7 +1112,7 @@ final class AppState: ObservableObject {
     debug("export open save panel: \(selectedRangeDescription)", category: "export")
 
 #if DEBUG
-    let isAutomatedTest = ProcessInfo.processInfo.environment[DebugEnvironment.uiTestMode] != nil
+    let isAutomatedTest = Self.isInterfaceTest
     if isAutomatedTest, let debugOutputURL = debugOutputURL() {
       exportRange(to: debugOutputURL)
       return
