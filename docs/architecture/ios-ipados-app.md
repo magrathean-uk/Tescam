@@ -168,6 +168,9 @@ them.
 An opened camera has **Save picture…**. It writes the frame that is on screen as a PNG at its full
 recorded size, with the recorded time and the camera in the name, to a place the user chooses.
 
+When the system refuses the graphics objects of the preview, which can happen when memory is short, the
+picture area says **Preview unavailable** and offers **Try Again**. An export does not depend on it.
+
 The Demo has no footage: its tiles are placeholders, in the same grid, with the same names, and they
 open in the same way.
 

@@ -1467,6 +1467,69 @@ nonisolated struct PausedMipLedger {
   mutating func removeAll(for camera: Camera) { keys[camera] = nil }
 }
 
+/// The Metal objects that every draw of the preview needs. The system can refuse any of
+/// them, above all when memory is short. Then there is no preview, and the view says so.
+struct PreviewResources {
+  nonisolated enum Part: CaseIterable, Sendable {
+    case commandQueue, shaders, pipeline, sampler, trilinearSampler, vertexBuffer, blackTexture
+  }
+
+  let commandQueue: MTLCommandQueue
+  let pipeline: MTLRenderPipelineState
+  let sampler: MTLSamplerState
+  let trilinearSampler: MTLSamplerState
+  let vertexBuffer: MTLBuffer
+  let blackTexture: MTLTexture
+
+  /// `refused` is a part that a test takes away.
+  init?(device: MTLDevice, pixelFormat: MTLPixelFormat, refused: Part? = nil) {
+    func made<Value>(_ part: Part, _ make: () -> Value?) -> Value? { part == refused ? nil : make() }
+
+    guard let commandQueue = made(.commandQueue, { device.makeCommandQueue() }),
+          let library = made(.shaders, { MetalShaderLibrary.load(device: device) }),
+          let vertexFunction = library.makeFunction(name: "vertex_main"),
+          let fragmentFunction = library.makeFunction(name: "fragment_main") else { return nil }
+    let pipelineDesc = MTLRenderPipelineDescriptor()
+    pipelineDesc.vertexFunction = vertexFunction
+    pipelineDesc.fragmentFunction = fragmentFunction
+    pipelineDesc.colorAttachments[0].pixelFormat = pixelFormat
+
+    let samplerDesc = MTLSamplerDescriptor()
+    samplerDesc.minFilter = .linear
+    samplerDesc.magFilter = .linear
+    samplerDesc.sAddressMode = .clampToEdge
+    samplerDesc.tAddressMode = .clampToEdge
+    guard let pipeline = made(.pipeline, { try? device.makeRenderPipelineState(descriptor: pipelineDesc) }),
+          let sampler = made(.sampler, { device.makeSamplerState(descriptor: samplerDesc) }) else { return nil }
+    samplerDesc.mipFilter = .linear
+
+    let quad: [Float] = [
+      -1, -1, 0, 1,
+       1, -1, 1, 1,
+      -1,  1, 0, 0,
+       1, -1, 1, 1,
+       1,  1, 1, 0,
+      -1,  1, 0, 0
+    ]
+    let blackDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+    blackDesc.usage = [.shaderRead]
+    guard let trilinearSampler = made(.trilinearSampler, { device.makeSamplerState(descriptor: samplerDesc) }),
+          let vertexBuffer = made(.vertexBuffer, {
+            device.makeBuffer(bytes: quad, length: quad.count * MemoryLayout<Float>.size, options: [])
+          }),
+          let blackTexture = made(.blackTexture, { device.makeTexture(descriptor: blackDesc) }) else { return nil }
+    var blackPixel: [UInt8] = [0, 0, 0, 255]
+    blackTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &blackPixel, bytesPerRow: 4)
+
+    self.commandQueue = commandQueue
+    self.pipeline = pipeline
+    self.sampler = sampler
+    self.trilinearSampler = trilinearSampler
+    self.vertexBuffer = vertexBuffer
+    self.blackTexture = blackTexture
+  }
+}
+
 final class MetalRenderer: NSObject, MTKViewDelegate {
   private let device: MTLDevice
   private let commandQueue: MTLCommandQueue
@@ -1575,57 +1638,23 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     }
   }
 
-  init?(mtkView: MTKView, frameCache: PreviewFrameCaching? = nil) {
-    guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+  /// nil when the preview cannot be set up now. A later attempt can succeed.
+  init?(mtkView: MTKView, frameCache: PreviewFrameCaching? = nil, refused: PreviewResources.Part? = nil) {
+    guard let device = MTLCreateSystemDefaultDevice(),
+          let resources = PreviewResources(device: device, pixelFormat: .bgra8Unorm, refused: refused) else { return nil }
     self.device = device
     self.view = mtkView
-    guard let queue = device.makeCommandQueue() else { return nil }
-    self.commandQueue = queue
+    commandQueue = resources.commandQueue
+    pipeline = resources.pipeline
+    sampler = resources.sampler
+    trilinearSampler = resources.trilinearSampler
+    vertexBuffer = resources.vertexBuffer
+    blackTexture = resources.blackTexture
     self.frameCache = frameCache ?? PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: device)
 
     mtkView.device = device
     mtkView.colorPixelFormat = .bgra8Unorm
     mtkView.framebufferOnly = false
-
-    guard let lib = MetalShaderLibrary.load(device: device),
-          let vertexFunc = lib.makeFunction(name: "vertex_main"),
-          let fragFunc = lib.makeFunction(name: "fragment_main") else { return nil }
-
-    let pipelineDesc = MTLRenderPipelineDescriptor()
-    pipelineDesc.vertexFunction = vertexFunc
-    pipelineDesc.fragmentFunction = fragFunc
-    pipelineDesc.colorAttachments[0].pixelFormat = mtkView.colorPixelFormat
-
-    do {
-      pipeline = try device.makeRenderPipelineState(descriptor: pipelineDesc)
-    } catch {
-      return nil
-    }
-
-    let samplerDesc = MTLSamplerDescriptor()
-    samplerDesc.minFilter = .linear
-    samplerDesc.magFilter = .linear
-    samplerDesc.sAddressMode = .clampToEdge
-    samplerDesc.tAddressMode = .clampToEdge
-    sampler = device.makeSamplerState(descriptor: samplerDesc)!
-    samplerDesc.mipFilter = .linear
-    trilinearSampler = device.makeSamplerState(descriptor: samplerDesc)!
-
-    let quad: [Float] = [
-      -1, -1, 0, 1,
-       1, -1, 1, 1,
-      -1,  1, 0, 0,
-       1, -1, 1, 1,
-       1,  1, 1, 0,
-      -1,  1, 0, 0
-    ]
-    vertexBuffer = device.makeBuffer(bytes: quad, length: quad.count * MemoryLayout<Float>.size, options: [])!
-
-    let blackDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
-    blackDesc.usage = [.shaderRead]
-    blackTexture = device.makeTexture(descriptor: blackDesc)!
-    var blackPixel: [UInt8] = [0, 0, 0, 255]
-    blackTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &blackPixel, bytesPerRow: 4)
 
     super.init()
     #if os(iOS)

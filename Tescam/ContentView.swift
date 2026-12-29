@@ -1202,6 +1202,31 @@ private struct IndexingScreen: View {
   }
 }
 
+/// Covers the picture when the graphics hardware gives no preview, so that the black
+/// cells are not taken for missing footage.
+private struct PreviewUnavailableNotice: View {
+  let tryAgain: () -> Void
+
+  var body: some View {
+    VStack(spacing: TescamTheme.Spacing.s) {
+      Text("Preview unavailable")
+        .font(.headline)
+      Text("This device could not set up the video preview. The recordings are not affected.")
+        .font(.callout)
+        .multilineTextAlignment(.center)
+      Button("Try Again", action: tryAgain)
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("retry-preview")
+    }
+    .padding(TescamTheme.Spacing.m)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(TescamTheme.Colors.footage)
+    .environment(\.colorScheme, .dark)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("preview-unavailable")
+  }
+}
+
 private struct PreviewPanelCard: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
@@ -1216,6 +1241,9 @@ private struct PreviewPanelCard: View {
   var showsCaptions = true
   /// Takes the tap on the picture instead of opening or closing a camera.
   var onPictureTap: (() -> Void)?
+  @State private var previewIsUnavailable = false
+  /// A new number makes a new preview view, which sets itself up again.
+  @State private var previewAttempt = 0
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1244,8 +1272,13 @@ private struct PreviewPanelCard: View {
                   previewLayoutMode: state.inspectedCamera == nil ? .grid : .focus,
                   focusedCamera: state.inspectedCamera,
                   naturalSizes: state.currentPreviewNaturalSizes,
-                  suspendForExport: state.exporter.isExporting
+                  suspendForExport: state.exporter.isExporting,
+                  onSetUp: { isAvailable in
+                    previewIsUnavailable = !isAvailable
+                    if !isAvailable { state.debugLog.record("the preview could not be set up", category: "preview") }
+                  }
                 )
+                .id(previewAttempt)
               }
             }
             .growing(from: zoomOrigin, whenChanged: state.inspectedCamera)
@@ -1253,6 +1286,10 @@ private struct PreviewPanelCard: View {
           )
 
         cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
+
+        if previewIsUnavailable, !state.isDemo {
+          PreviewUnavailableNotice { previewAttempt += 1 }
+        }
 
         if state.isDemo {
           // "All cameras" has the trailing corner while one camera is open.

@@ -12,6 +12,8 @@ struct MetalPlayerView: NSViewRepresentable {
   var naturalSizes: [Camera: CGSize] = [:]
   /// A modal export owns the machine: the preview stops drawing until it ends.
   var suspendForExport = false
+  /// Says, once per view, whether the preview could be set up.
+  var onSetUp: (_ isAvailable: Bool) -> Void = { _ in }
   @Environment(\.scenePhase) private var scenePhase
 
   func makeCoordinator() -> Coordinator {
@@ -34,6 +36,9 @@ struct MetalPlayerView: NSViewRepresentable {
       renderer.handle(.visible(view.isReallyVisible))
       renderer.handle(.contentChanged)
     }
+    // The state of a view may not change while the view is being made.
+    let isAvailable = context.coordinator.renderer != nil
+    DispatchQueue.main.async { [onSetUp] in onSetUp(isAvailable) }
 
     return view
   }
