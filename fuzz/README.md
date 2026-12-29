@@ -47,8 +47,8 @@ Caps: input at most 1 MiB (campaign `max_len` 65536). The parser caps its durati
 - `patches/`: product fixes that are not merged yet; none at present.
 
 ## Build and run
-On Linux with Swift 6.4 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its twin), from the
-root of the repository:
+On Linux with Python 3 and Swift 6.4 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its
+twin), from the root of the repository:
 ```
 export FZ=<output folder>          # build products, logs and crash files
 bash fuzz/build.sh

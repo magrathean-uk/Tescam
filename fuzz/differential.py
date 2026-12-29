@@ -140,7 +140,7 @@ def main() -> int:
     if reason:
         print(f"differential: {reason}: run fuzz/build.sh", file=sys.stderr)
         return 2
-    print(f"differential: {args.dump}, {build['variant']} build, sources {build['source'][:12]}")
+    print(f"differential: {args.dump}, {build['variant']} build, sources {build['source'][:12]}", file=sys.stderr)
     expected = load_expected(args.expected)
     out = Path(args.out)
     (out / "files").mkdir(parents=True, exist_ok=True)
