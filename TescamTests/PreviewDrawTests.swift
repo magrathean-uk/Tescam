@@ -132,6 +132,42 @@ struct PreviewDrawTests {
     #expect(held == nil)
   }
 
+  /// Counts how often the renderer asks for a draw.
+  private final class AskedView: MTKView {
+    var asked = 0
+    override var needsDisplay: Bool {
+      get { super.needsDisplay }
+      set {
+        if newValue { asked += 1 }
+        super.needsDisplay = newValue
+      }
+    }
+  }
+
+  @Test func aFailedDrawIsAskedForAgainAndNotForEver() async throws {
+    let view = AskedView(frame: CGRect(x: 0, y: 0, width: 160, height: 120), device: nil)
+    let renderer = try #require(MetalRenderer(mtkView: view))
+    renderer.drawFault = .drawable
+    renderer.handle(.contentChanged)
+    view.asked = 0
+    renderer.draw(in: view)
+    #expect(view.asked == 0, "not at once")
+    for _ in 0..<100 where view.asked == 0 { try await Task.sleep(nanoseconds: 20_000_000) }
+    #expect(view.asked >= 1)
+
+    // Every attempt fails: about four seconds later nothing asks any more.
+    let start = Date()
+    var last = Date(), seen = view.asked
+    while Date().timeIntervalSince(last) < 1.6, Date().timeIntervalSince(start) < 20 {
+      renderer.draw(in: view)
+      try await Task.sleep(nanoseconds: 20_000_000)
+      if view.asked != seen { seen = view.asked; last = Date() }
+    }
+    #expect(Date().timeIntervalSince(start) < 15, "the attempts end")
+    renderer.handle(.contentChanged)
+    #expect(view.asked > seen, "the next picture is asked for at once")
+  }
+
   // MARK: Where
 
   /// Dark, with a white mark in every corner but the lower right one.

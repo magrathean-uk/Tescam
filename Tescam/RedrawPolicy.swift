@@ -76,21 +76,32 @@ nonisolated struct DrawRetries: Equatable {
   static let limit = 8
 
   private(set) var isPending = false
+  /// Names the attempt that is on its way; an older one that arrives late is ignored.
+  private(set) var number = 0
   private var used = 0
 
   /// The pause before the next attempt, or nil when one is already on its way or no more are left.
   mutating func next() -> TimeInterval? {
     guard !isPending, used < Self.limit else { return nil }
     isPending = true
+    number += 1
     used += 1
     return min(1, 0.03 * pow(2, Double(used - 1)))
   }
 
-  /// The pause is over.
-  mutating func begin() { isPending = false }
+  /// The pause of attempt `number` is over. False when a refresh came in between.
+  mutating func begin(_ number: Int) -> Bool {
+    guard isPending, number == self.number else { return false }
+    isPending = false
+    return true
+  }
 
-  /// Something new is to be shown.
-  mutating func refresh() { used = 0 }
+  /// Something new is to be shown: it is drawn now, and does not wait for the long
+  /// pause of an older failure.
+  mutating func refresh() {
+    isPending = false
+    used = 0
+  }
 }
 
 /// How often a playing view asks to draw. No rate is promised: the display and

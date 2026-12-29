@@ -1590,9 +1590,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   private func deferDraw(in view: MTKView) {
     drawCounters.deferred += 1
     guard redrawPolicy.mode == .onDemand, let pause = retries.next() else { return }
+    let number = retries.number
     DispatchQueue.main.asyncAfter(deadline: .now() + pause) { [weak self, weak view] in
-      guard let self, let view else { return }
-      self.retries.begin()
+      guard let self, let view, self.retries.begin(number) else { return }
       if self.redrawPolicy.mode == .onDemand { self.requestDraw(view) }
     }
   }

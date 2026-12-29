@@ -106,7 +106,8 @@ struct RedrawPolicyTests {
     while let pause = retries.next(), pauses.count < 100 {
       #expect(retries.isPending && retries.next() == nil, "one at a time")
       pauses.append(pause)
-      retries.begin()
+      let began = retries.begin(retries.number)
+      #expect(began)
     }
     #expect(pauses.count == DrawRetries.limit)
     #expect(pauses.first == 0.03 && pauses == pauses.sorted() && pauses.last == 1)
@@ -115,6 +116,20 @@ struct RedrawPolicyTests {
 
     retries.refresh()
     #expect(retries.next() == 0.03, "a new picture is worth new attempts")
+  }
+
+  @Test func aNewPictureDoesNotWaitForTheLongPauseOfAnOlderFailure() {
+    var retries = DrawRetries()
+    for _ in 1..<DrawRetries.limit { _ = retries.next(); _ = retries.begin(retries.number) }
+    #expect(retries.next() == 1)
+    let old = retries.number
+    retries.refresh()
+    #expect(retries.next() == 0.03)
+    // The old pause ends while the new one runs: it draws nothing and frees no place.
+    let oldBegan = retries.begin(old)
+    #expect(!oldBegan && retries.isPending)
+    let newBegan = retries.begin(retries.number)
+    #expect(newBegan && !retries.isPending)
   }
 }
 
