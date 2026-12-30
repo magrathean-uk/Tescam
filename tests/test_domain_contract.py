@@ -251,8 +251,7 @@ class _LoggingRunner:
 
     def run(self, args, cwd=None):
         command = list(args)
-        if "concat" in command:
-            Path(command[-1]).write_bytes(b"movie")
+        Path(command[-1]).write_bytes(b"movie" if "concat" in command else b"part")
         return self.logged.pop(0)
 
 

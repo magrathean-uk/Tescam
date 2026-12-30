@@ -209,6 +209,10 @@ class EventReasonTests(unittest.TestCase):
 
 
 class RunOutcomeTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("tempfile.tempdir", str(self.scratch)))
+
     def setup_source(self, root: Path) -> Path:
         source = root / "clips"
         source.mkdir()
@@ -322,7 +326,9 @@ class RunOutcomeTests(unittest.TestCase):
             self.assertIn("ERROR: ffmpeg exploded", err)
             self.assertIn("Status: failed; no output was published.", err)
             self.assertIn(f"Existing output left unchanged: {final}", err)
-            self.assertIn("Work directory removed", err)
+            record, = self.scratch.glob("tescam_cli_*/run_*/finished.json")
+            self.assertIn(str(record.parent.parent), err)
+            self.assertTrue(json.loads(record.read_text())["parts"])
             self.assertNotIn("Done:", out)
             self.assertEqual(final.read_bytes(), b"old")
             self.assertEqual(self.leftovers(root), ["clips", "out.mp4"])

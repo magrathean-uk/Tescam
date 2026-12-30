@@ -541,20 +541,28 @@ def space_lines(
     return lines
 
 
-def _require_space(workdir: Path, output_folder: Path, sizes: Sequence[int], done: float, left: float) -> None:
-    """Stop when the parts so far show that the rest or the joined movie cannot fit.
+def _require_space(workdir: Path, output_folder: Path, rendered: int, done: float, left: float) -> None:
+    """Stop when the parts so far show that the rest or the joined movie cannot fit."""
+    problem = _lacks_space(workdir, output_folder, rendered, done, left)
+    if problem is not None:
+        raise RuntimeError(problem)
+
+
+def _lacks_space(
+    workdir: Path, output_folder: Path, rendered: int, done: float, left: float
+) -> Optional[str]:
+    """What to say when the rest or the joined movie cannot fit, else ``None``.
 
     ``done`` and ``left`` are seconds of the movie. The rest counts only four fifths
     of the average, because a later scene can be simpler.
     """
     space = disk_space(workdir, output_folder)
     if space is None or done <= 0:
-        return
-    rendered = sum(sizes)
+        return None
     rest = 0.8 * rendered * left / done
     if space.is_enough(rest, rendered + rest):
-        return
-    raise RuntimeError(
+        return None
+    return (
         f"There is not enough free space to finish: the movie will take about {_size_text(rendered + rest)} and "
         f"needs that once more for its parts. {_size_text(space.work_free)} is free in {workdir} and "
         f"{_size_text(space.output_free)} in {output_folder}. Free some space, or choose other places with "
@@ -731,7 +739,9 @@ def compose(
         _record_finished_parts(finished, key)
     emit_render_event(reporter, RenderConcatStarted())
     part_sizes = [_size_of(path) for path in finished.paths]
-    _require_space(plan.workdir, target.parent, part_sizes, done=1.0, left=0.0)
+    if not all(part_sizes):
+        raise RuntimeError("A finished part is missing, empty or unreadable. Nothing was published.")
+    _require_space(plan.workdir, target.parent, sum(part_sizes), done=1.0, left=0.0)
 
     # A saved run can be joined again. Give each attempt its own list.
     with NamedTemporaryFile(
@@ -864,6 +874,10 @@ def _render_parts(
     finished = _FinishedParts(run_dir, [], [], [], [])
     seconds = [item.trim_end - item.trim_start for item in plan.selected_sets]
     decoded_ends: Dict[Path, float] = {}
+    # Only failed size reads need another look. Recheck all parts before
+    # refusing a render for lack of space and again before joining them.
+    rendered = 0
+    unmeasured: set[Path] = set()
 
     def report_gaps(gaps: List[CoverageGap]) -> None:
         if gaps:
@@ -949,9 +963,21 @@ def _render_parts(
             )
         finished.frames.append(frames)
         finished.paths.append(part_path)
+        size = _size_of(part_path)
+        rendered += size
+        if not size:
+            unmeasured.add(part_path)
         if index < len(seconds):
-            sizes = [_size_of(path) for path in finished.paths]
-            _require_space(plan.workdir, output_folder, sizes, done=sum(seconds[:index]), left=sum(seconds[index:]))
+            for path in unmeasured.copy():
+                if size := _size_of(path):
+                    rendered += size
+                    unmeasured.remove(path)
+            done, left = sum(seconds[:index]), sum(seconds[index:])
+            if _lacks_space(plan.workdir, output_folder, rendered, done, left) is not None:
+                sizes = {path: _size_of(path) for path in finished.paths}
+                rendered = sum(sizes.values())
+                unmeasured = {path for path, size in sizes.items() if not size}
+                _require_space(plan.workdir, output_folder, rendered, done, left)
 
     if decoded_ends:
         # The first list of gaps trusted each clip's index. Report what changes with

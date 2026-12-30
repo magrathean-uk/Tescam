@@ -78,8 +78,7 @@ class FakeRunner:
         is_concat = "-f" in command and "concat" in command
         self.before_run(command, is_concat)
         self.commands.append((command, cwd))
-        if is_concat:
-            Path(command[-1]).write_bytes(b"fake")
+        Path(command[-1]).write_bytes(b"fake")
 
     def before_run(self, command, is_concat):
         """For subclasses. An exception from here leaves the command out of ``commands``."""
