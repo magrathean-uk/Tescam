@@ -1010,11 +1010,15 @@ nonisolated enum EvidenceExporter {
   static func csvURL(for output: URL) -> URL { companion(output, "telemetry.csv") }
   static func gpxURL(for output: URL) -> URL { companion(output, "gpx") }
 
-  /// Refuse the entire requested family before rendering, including dangling symlinks.
-  static func checkAvailable(for output: URL, includeTelemetry: Bool) throws {
+  static func companionURLs(for output: URL, includeTelemetry: Bool) -> [URL] {
     var urls = [manifestURL(for: output)]
     if includeTelemetry { urls += [csvURL(for: output), gpxURL(for: output)] }
-    for url in urls {
+    return urls
+  }
+
+  /// Refuse the entire requested family before rendering, including dangling symlinks.
+  static func checkAvailable(for output: URL, includeTelemetry: Bool) throws {
+    for url in companionURLs(for: output, includeTelemetry: includeTelemetry) {
       var info = stat()
       if lstat(url.path, &info) == 0 || errno != ENOENT {
         throw EvidenceError.writeFailed(file: url.lastPathComponent, detail: "Destination already exists or cannot be inspected. Choose another name.")

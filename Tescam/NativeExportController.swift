@@ -1427,20 +1427,31 @@ final class NativeExportController: ObservableObject {
   /// Offers the finished movies of earlier launches again. Unfinished ones are in
   /// hidden folders and do not count.
   func restoreTemporaryResults(in folder: URL = NativeExportController.temporaryResultsFolder) {
-    let files = (try? fm.contentsOfDirectory(
-      at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
-    )) ?? []
+    let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+    guard let files = try? fm.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+    ) else { return }
     let known = Set(exportHistory.map(\.outputURL.lastPathComponent))
-    let movies = files
-      .filter { ["mp4", "mov"].contains($0.pathExtension.lowercased()) && !known.contains($0.lastPathComponent) }
-      .map { movie -> (url: URL, date: Date) in
-        let values = try? movie.resourceValues(forKeys: [.contentModificationDateKey])
-        return (movie, values?.contentModificationDate ?? Date())
-      }
-      .sorted { $0.date > $1.date }
+    let movies = files.compactMap { file -> (url: URL, date: Date)? in
+      guard ["mp4", "mov"].contains(file.pathExtension.lowercased()),
+            !known.contains(file.lastPathComponent),
+            let values = try? file.resourceValues(forKeys: keys),
+            values.isRegularFile == true, values.isSymbolicLink == false else { return nil }
+      return (file, values.contentModificationDate ?? .distantPast)
+    }.sorted { $0.date > $1.date }
+
+    guard !movies.isEmpty else { return }
+    // Use the same three names as the evidence writer, including the movie extension.
+    let byName = Dictionary(files.map { ($0.lastPathComponent, $0) }, uniquingKeysWith: { first, _ in first })
     exportHistory += movies.map { movie in
-      let companions = files.filter { $0.lastPathComponent.hasPrefix(movie.url.lastPathComponent + ".") }
-      return Self.earlierResult(movie.url, finishedAt: movie.date, companions: companions.sorted { $0.path < $1.path })
+      let companions = EvidenceExporter.companionURLs(for: movie.url, includeTelemetry: true)
+        .compactMap { byName[$0.lastPathComponent] }
+        .filter {
+          let values = try? $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+          return values?.isRegularFile == true && values?.isSymbolicLink == false
+        }
+        .sorted { $0.path < $1.path }
+      return Self.earlierResult(movie.url, finishedAt: movie.date, companions: companions)
     }
   }
 
@@ -1472,7 +1483,7 @@ final class NativeExportController: ObservableObject {
   ) -> Bool {
     guard job.isTerminal else { return false }
     let files = job.savedOutputURLs.filter { SourceStore.isSamePlace($0.deletingLastPathComponent(), folder) }
-    for file in files { try? fm.removeItem(at: file) }
+    for file in files { _ = unlink(file.path) }
     exportHistory = ExportHistoryPolicy.updated(
       history: exportHistory, adding: Optional<ExportJobSnapshot>.none, savedFiles: { $0.savedOutputURLs }
     )
@@ -2084,7 +2095,7 @@ final class NativeExportController: ObservableObject {
     // Before the session settles: quitting may follow at once.
     appendLog("\nDone: \(outputURL.lastPathComponent)\n")
     appendStructuredLogEvent("export_completed", fields: ["output": outputURL.lastPathComponent])
-    updateSession {
+    changeSession {
       // A cancellation request can arrive after the movie or manifest is committed.
       $0.failureReason = evidenceError
       $0.evidenceFileURLs = evidenceFiles
@@ -2157,7 +2168,7 @@ final class NativeExportController: ObservableObject {
       ]
     )
     debug(category == .cancelled ? "cancelled \(message)" : "failed \(message)", category: "export")
-    updateSession {
+    changeSession {
       $0.phase = category == .cancelled ? .cancelled : .failed
       $0.phaseLabel = category == .cancelled ? "Export cancelled" : "Export failed"
       $0.finishedAt = Date()
@@ -2198,7 +2209,7 @@ final class NativeExportController: ObservableObject {
       ]
     )
     debug("\(failure == nil ? "cancelled" : "failed") (partial kept) \(outputURL.lastPathComponent)", category: "export")
-    updateSession {
+    changeSession {
       $0.phase = failure == nil ? .cancelled : .failed
       $0.phaseLabel = failure == nil ? "Export cancelled — partial saved" : "Export failed — partial saved"
       $0.finishedAt = Date()
@@ -2286,6 +2297,14 @@ final class NativeExportController: ObservableObject {
   }
 
   private func updateSession(_ update: (inout MutableExportSession) -> Void) {
+    guard activeSession != nil else { return }
+    changeSession(update)
+    publishCurrentSession()
+  }
+
+  /// Changes the session without telling anyone. An export that ends gives back its
+  /// access to the files first and then publishes its result once.
+  private func changeSession(_ update: (inout MutableExportSession) -> Void) {
     guard var session = activeSession else { return }
     let previousPhase = session.phase
     update(&session)
@@ -2300,7 +2319,6 @@ final class NativeExportController: ObservableObject {
       )
       debug("phase \(previousPhase.rawValue) -> \(session.phase.rawValue)", category: "export")
     }
-    publishCurrentSession()
   }
 
   private func publishCurrentSession() {
