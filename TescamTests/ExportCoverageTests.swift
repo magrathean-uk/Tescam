@@ -70,7 +70,16 @@ struct ExportCoverageTests {
       let first, trim: Double
       let black: Bool
     }
-    struct Fixture: Decodable { let starts: [Start] }
+    struct Spacing: Decodable {
+      let name: String
+      let pictures: [Double]
+      let end: Double
+      let black: [[Double]]
+    }
+    struct Fixture: Decodable {
+      let starts: [Start]
+      let spacing: [Spacing]
+    }
     let url = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("fixtures/domain/picture_coverage.json")
@@ -82,6 +91,23 @@ struct ExportCoverageTests {
     // Only the first picture can be shown early to fill a small offset.
     hold.recordSample(pts: 0.2, duration: 0.03)
     #expect(!hold.mayShow(pts: 0.23, at: 0.1))
+    for item in fixture.spacing {
+      var samples = ExportSampleHold()
+      let steps = zip(item.pictures, item.pictures.dropFirst()).map { $1 - $0 }
+      samples.usualInterval = ExportSampleHold.pictureLength(steps: steps)
+      var black: [[Double]] = []
+      for (index, pts) in item.pictures.enumerated() {
+        let last = index == item.pictures.count - 1
+        let next = last ? item.end : item.pictures[index + 1]
+        samples.recordSample(pts: pts, duration: next - pts)
+        if last { samples.markEnded(failed: false) } else { samples.nextPTS = next }
+        if let start = samples.coverageEnd, start < next {
+          #expect(samples.covers(start - 0.001) && !samples.covers(start))
+          black.append([(start * 1000).rounded() / 1000, next])
+        }
+      }
+      #expect(black == item.black, "\(item.name)")
+    }
   }
 
   @Test func theLogGivesTheEndOfTheClipAndThePlaceInTheMovie() {

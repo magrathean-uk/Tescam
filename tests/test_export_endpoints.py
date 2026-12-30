@@ -218,6 +218,50 @@ class ShortStreamTailTests(unittest.TestCase):
                         tile_brightness(output, at, cells[camera]), 36 + 4 * frame, delta=1.5, msg=f"{camera} at {at}"
                     )
 
+    def test_sparse_pictures_do_not_hold_a_stale_one(self):
+        # (pictures kept of 50 at 10 fps, seconds that show frame n, black seconds)
+        cases = {
+            "two": ("eq(n,0)+eq(n,40)", {0.0: 0, 0.2: 0, 4.0: 40, 4.2: 40}, (0.5, 2.0, 3.8, 4.6)),
+            "three": ("lt(n,2)+eq(n,40)", {0.0: 0, 0.1: 1, 0.4: 1, 4.0: 40, 4.3: 40}, (0.6, 2.0, 3.8, 4.6)),
+            "even": ("eq(n,0)+eq(n,20)+eq(n,40)", {0.0: 0, 0.2: 0, 2.0: 20, 4.0: 40}, (0.6, 1.8, 2.6, 3.8, 4.6)),
+            "four": ("lt(n,2)+eq(n,20)+eq(n,40)", {0.1: 1, 2.0: 20, 2.3: 20, 4.0: 40}, (0.6, 1.8, 2.6, 3.8, 4.6)),
+            "hole first": ("eq(n,0)+eq(n,30)+eq(n,31)", {0.0: 0, 0.3: 0, 3.0: 30, 3.4: 31}, (0.6, 2.0, 2.8, 3.7)),
+        }
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            make_numbered_clip(front)
+            for name, (kept, shown, black) in cases.items():
+                make_numbered_clip(back, kept)
+                output, layout, collector = self.render(
+                    root, {Camera.FRONT: front, Camera.BACK: back},
+                    fps=10.0, trim_start=0.0, trim_end=5.0, set_duration=5.0,
+                )
+                stream, cells = probe_stream(output), layout.cell_by_camera
+                self.assertEqual((stream["frames"], round(stream["duration"], 1)), (50, 5.0), name)
+
+                values = {camera: frame_brightness(output, cells[camera]) for camera in (Camera.FRONT, Camera.BACK)}
+
+                def brightness(camera, second):
+                    return values[camera][round(second * 10)]
+
+                for second, frame in shown.items():
+                    with self.subTest(name, shown=second):
+                        self.assertAlmostEqual(brightness(Camera.BACK, second), 36 + 4 * frame, delta=1.5)
+                for second in black:
+                    with self.subTest(name, black=second):
+                        self.assertLess(brightness(Camera.BACK, second), 25)
+                        self.assertAlmostEqual(
+                            brightness(Camera.FRONT, second), 36 + 4 * round(second * 10), delta=1.5
+                        )
+                reported = [
+                    gap for event in collector.events if isinstance(event, RenderCoverageGaps)
+                    for gap in event.gaps if gap.camera == Camera.BACK
+                ]
+                for second in black:
+                    self.assertTrue(any(gap.start < second < gap.end for gap in reported), f"{name}: {second}")
+                output.unlink()
+
     def test_trim_between_two_frames_does_not_start_black(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -398,6 +442,14 @@ class HoleListTests(unittest.TestCase):
             file, = Path(temp).iterdir()
             self.assertEqual(moved, ["ffmpeg", "-filter_complex_script", str(file), "out.mp4"])
             self.assertEqual(file.read_text(encoding="utf-8"), command[2])
+
+    def test_sparse_and_uneven_picture_holds_match_the_app(self):
+        fixture = Path(__file__).resolve().parents[1] / "fixtures" / "domain" / "picture_coverage.json"
+        for case in json.loads(fixture.read_text())["spacing"]:
+            with self.subTest(case["name"]):
+                holes = find_holes(case["pictures"], case["end"])
+                spans = [[round(hole.black_from, 3), min(hole.resumes, case["end"])] for hole in holes]
+                self.assertEqual(spans, case["black"])
 
 
 class CoverageGapTests(unittest.TestCase):

@@ -568,6 +568,27 @@ def probe_frame_count(
     return _declared_pictures(_read_file(ffprobe, media_path, "stream=nb_frames", timeout_seconds)[0])
 
 
+# How long a picture lasts when nothing shows it: the slowest accepted export rate,
+# as ``ExportSampleHold.fallbackInterval`` in the app.
+FALLBACK_PICTURE_SECONDS = 1.0 / 12.0
+# A longer time between two pictures is never the usual one, however often it comes.
+# Up to the same second, the time between two clips is no gap either.
+LONGEST_USUAL_PICTURE_SECONDS = 1.0
+
+
+def _usual_picture_length(steps: Sequence[float]) -> float:
+    """How long a picture of a clip normally lasts, from the times between its pictures.
+
+    Holes are among ``steps`` and can be most of them when a clip holds few pictures.
+    """
+    usual = [
+        min(step, LONGEST_USUAL_PICTURE_SECONDS)
+        for step in steps if 0 < step <= LONGEST_USUAL_PICTURE_SECONDS + 0.001
+    ]
+    # The lower middle one: the mean of a normal step and a hole is neither.
+    return statistics.median_low(usual) if usual else FALLBACK_PICTURE_SECONDS
+
+
 def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, ...]:
     """Where a clip has no picture for longer than the grace.
 
@@ -582,14 +603,14 @@ def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, .
         return ()
     steps = [later - earlier for earlier, later in zip(times, times[1:])]
     # The declared length of the picture in front of a hole often covers the hole.
-    held = (statistics.median(steps) if steps else 0.0) + NORMAL_END_GRACE_SECONDS
+    held = _usual_picture_length(steps) + NORMAL_END_GRACE_SECONDS
     holes: List[PictureHole] = []
     if times[0] > NORMAL_END_GRACE_SECONDS + 0.001:
         holes.append(PictureHole(-1.0, 0.0, times[0]))
     for earlier, later in zip(times, times[1:]):
         if later - earlier > held + 0.001:
             holes.append(PictureHole(earlier, earlier + held, later))
-    if end - times[-1] > held + 0.001:
+    if end - times[-1] > min(held, LONGEST_USUAL_PICTURE_SECONDS) + 0.001:
         holes.append(PictureHole(times[-1], times[-1] + held, math.inf))
     return tuple(holes)
 

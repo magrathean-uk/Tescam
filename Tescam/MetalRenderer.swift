@@ -1044,7 +1044,8 @@ actor PreviewImageGeneratorBox {
   nonisolated(unsafe) private let generator: AVAssetImageGenerator
   private let asset: AVAsset
   private var native: CGSize??
-  private var known: (firstPictureStart: Double, usualInterval: Double, trackEnd: Double)?
+  private var known: (firstPictureStart: Double, trackEnd: Double)?
+  private var measuredInterval: Double?
 
   /// Size of the images this asset yields (after the track transform).
   private func nativeSize() async -> CGSize? {
@@ -1068,17 +1069,16 @@ actor PreviewImageGeneratorBox {
     generator.requestedTimeToleranceAfter = .zero
   }
 
-  /// When the clip's first picture comes, how long its pictures usually last, and where
-  /// they end; sound can make the file longer than that.
-  private func timing() async -> (firstPictureStart: Double, usualInterval: Double, trackEnd: Double) {
+  /// Sound can make the file longer than its pictures.
+  private func timing() async -> (firstPictureStart: Double, trackEnd: Double) {
     if let known { return known }
     let found = await ExportVideoTrack.find(in: asset)
     var trackEnd = Double.infinity
-    if let track = try? await asset.loadTracks(withMediaType: .video).first,
+    if let track = found?.track,
        let range = try? await track.load(.timeRange), range.end.isNumeric {
       trackEnd = range.end.seconds
     }
-    let timing = (found?.firstPictureStart ?? 0, found?.usualInterval ?? 0, trackEnd)
+    let timing = (found?.firstPictureStart ?? 0, trackEnd)
     known = timing
     return timing
   }
@@ -1099,7 +1099,7 @@ actor PreviewImageGeneratorBox {
   /// first one a little early, or a gap where the last one has run out. Nil when it
   /// cannot be decoded.
   func image(at seconds: Double, interval: Double, maximumSize: CGSize) async -> PreviewImageAnswer? {
-    let (start, usualInterval, trackEnd) = await timing()
+    let (start, trackEnd) = await timing()
     let startsLater = seconds < start
     if startsLater, start > ExportSampleHold.normalEndGrace { return .gap }
     // Within the grace after the end the last picture is held, as in an export.
@@ -1112,10 +1112,15 @@ actor PreviewImageGeneratorBox {
     generator.maximumSize = bound
     guard let result = try? await generator.image(at: time), result.actualTime.isValid else { return nil }
     let actual = result.actualTime.seconds
+    if time.seconds - actual > ExportSampleHold.normalEndGrace {
+      if measuredInterval == nil, let track = try? await asset.loadTracks(withMediaType: .video).first {
+        measuredInterval = ExportVideoTrack.pictureLength(of: track)
+      }
+      let length = measuredInterval ?? ExportSampleHold.fallbackInterval
+      if time.seconds >= actual + length + ExportSampleHold.normalEndGrace { return .gap }
+    }
     if !PreviewFrameTiming.decodedFrameMatches(actual: actual, requested: time.seconds, interval: interval) {
       guard await sampleLasts(from: result.actualTime, until: time) else { return nil }
-      let lasts = max(interval, usualInterval, ExportSampleHold.fallbackInterval) + ExportSampleHold.normalEndGrace
-      if time.seconds >= actual + lasts { return .gap }
     }
     return .picture(result.image, time: startsLater ? seconds : actual, recordedAt: actual, reduced: bound != .zero)
   }

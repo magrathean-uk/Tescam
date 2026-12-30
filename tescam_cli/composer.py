@@ -775,7 +775,7 @@ def compose(
 # Written into the folder of a run once all its parts are complete, and removed when
 # the movie is published. So it marks parts that only have to be joined.
 FINISHED_RECORD = "finished.json"
-FINISHED_RECORD_VERSION = 2
+FINISHED_RECORD_VERSION = 3
 
 
 @dataclass(frozen=True)

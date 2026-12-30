@@ -2845,6 +2845,7 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
   private let settings: [String: Any]
   private let bound: CGSize
   private let leadIn: Double
+  private var videoTrack: AVAssetTrack?
   private var reader: AVAssetReader?
   private var output: AVAssetReaderOutput?
   private var pending: CMSampleBuffer?
@@ -2883,13 +2884,15 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
     guard let (track, pictureStart, usualInterval) = ExportVideoTrack.load(from: asset),
           let newReader = try? AVAssetReader(asset: asset) else { return }
     firstPictureStart = pictureStart
-    hold.usualInterval = usualInterval
     // Upright pictures whatever the track's transform: orientation is applied once, here.
     let (newOutput, reduced) = PreviewOrientation.makeReaderOutput(track: track, settings: settings, bound: bound)
     newOutput.alwaysCopiesSampleData = false
     guard newReader.canAdd(newOutput) else { return }
     newReader.add(newOutput)
-    let begin = seconds - leadIn
+    // A trim can start on the last picture of a slow clip. Start far enough
+    // back to see that picture even if the reader would skip a partial sample.
+    let slow = (usualInterval ?? 0) > ExportSampleHold.normalEndGrace
+    let begin = seconds - (slow ? max(leadIn, ExportSampleHold.maximumHold) : leadIn)
     if begin > 0.05 {
       newReader.timeRange = CMTimeRange(
         start: CMTime(seconds: begin, preferredTimescale: 600),
@@ -2900,6 +2903,7 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
       failure = newReader.error?.localizedDescription
       return
     }
+    videoTrack = track
     reader = newReader
     output = newOutput
     isReduced = reduced
@@ -2907,7 +2911,16 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
 
   func close() {
     reader?.cancelReading()
+    videoTrack = nil
     reader = nil; output = nil; pending = nil
+  }
+
+  /// Only a possible hole needs a pass over the sample times. Do it once for
+  /// this reader, without decoding any pictures or trusting the stated rate.
+  private func measureSpacing(ifGap interval: Double?) {
+    guard hold.usualInterval == nil, let videoTrack, let interval,
+          interval > ExportSampleHold.normalEndGrace else { return }
+    hold.usualInterval = ExportVideoTrack.pictureLength(of: videoTrack)
   }
 
   /// The next picture on the way to `target`, or nil when there is no newer one for
@@ -2916,6 +2929,7 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
     guard let reader, let output, hold.ending == .none else { return nil }
     while true {
       guard let sample = pending ?? output.copyNextSampleBuffer() else {
+        measureSpacing(ifGap: hold.interval)
         hold.markEnded(failed: reader.status != .completed)
         failure = reader.error?.localizedDescription
         return nil
@@ -2928,6 +2942,7 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
             hold.lastPTS != nil || pts >= firstPictureStart - 0.001 else { continue }
       guard hold.mayShow(pts: pts, at: target, slack: slack) else {
         pending = sample // a later picture; the next call looks at it again
+        if let last = hold.lastPTS { measureSpacing(ifGap: pts - last) }
         hold.nextPTS = pts
         return nil
       }
@@ -3130,6 +3145,23 @@ nonisolated enum ExportVideoTrack {
     let rate = Double((try? await track.load(.nominalFrameRate)) ?? 0)
     return (track, leading.isFinite ? leading : 0, rate > 0 ? 1 / rate : nil)
   }
+
+  /// A cursor reads the timing table in display order, including samples on
+  /// either side of a trim. Bound the work even on a damaged table.
+  static func pictureLength(of track: AVAssetTrack) -> Double {
+    guard let cursor = track.makeSampleCursor(presentationTimeStamp: .zero) else {
+      return ExportSampleHold.fallbackInterval
+    }
+    var previous = cursor.presentationTimeStamp.seconds
+    var steps: [Double] = []
+    for _ in 0..<(600 * 240) {
+      guard cursor.stepInPresentationOrder(byCount: 1) == 1 else { break }
+      let current = cursor.presentationTimeStamp.seconds
+      steps.append(current - previous)
+      previous = current
+    }
+    return ExportSampleHold.pictureLength(steps: steps)
+  }
 }
 
 /// When a decoded sample may stay on screen. While a clip is being read, the
@@ -3149,14 +3181,23 @@ nonisolated struct ExportSampleHold {
   /// ordinary hold, so per-camera duration differences of tens of milliseconds
   /// never show a black frame. Past it the cell is black and the interval is reported.
   static let normalEndGrace = 0.25
+  static let longestInterval = 1.0
+  static let maximumHold = longestInterval + normalEndGrace
+
+  /// The lower middle spacing of distinct pictures. A long gap must never
+  /// become the usual spacing, even when there are more gaps than short steps.
+  static func pictureLength(steps: [Double]) -> Double {
+    let usual = steps.filter { $0 > 0 && $0 <= longestInterval + 0.001 }.sorted()
+    guard !usual.isEmpty else { return fallbackInterval }
+    return min(usual[(usual.count - 1) / 2], longestInterval)
+  }
 
   private(set) var lastPTS: Double?
   private(set) var interval: Double?
   /// Time between the last two samples.
   private var spacing: Double?
   private(set) var ending: Ending = .none
-  /// How long a picture of this clip lasts on average, for as long as there are no
-  /// two samples to measure.
+  /// Measured from the whole track when the reader encounters a possible hole.
   var usualInterval: Double?
   /// The sample after the last one, once it has been read.
   var nextPTS: Double?
@@ -3174,7 +3215,7 @@ nonisolated struct ExportSampleHold {
     } else if let lastPTS, pts > lastPTS {
       interval = pts - lastPTS
     }
-    if let lastPTS, pts > lastPTS { spacing = pts - lastPTS }
+    if let lastPTS, pts > lastPTS, pts - lastPTS <= Self.longestInterval { spacing = pts - lastPTS }
     lastPTS = pts
     nextPTS = nil
   }
@@ -3187,7 +3228,16 @@ nonisolated struct ExportSampleHold {
   /// length for it, above all before a hole or in a damaged clip. It lasts no longer
   /// than a picture normally does in this clip.
   private var lastLength: Double {
-    let longest = (spacing ?? usualInterval).map { max($0, Self.fallbackInterval) } ?? .infinity
+    if ending != .none, let interval, interval <= Self.normalEndGrace { return interval }
+    if let usualInterval {
+      if ending == .none { return usualInterval }
+      // Keep a real end that differs a little from the usual length.
+      if let interval, interval <= min(usualInterval + Self.normalEndGrace, Self.longestInterval) + 0.001 {
+        return min(interval, Self.longestInterval)
+      }
+      return usualInterval
+    }
+    let longest = spacing.map { max($0, Self.fallbackInterval) } ?? Self.fallbackInterval
     return min(interval ?? Self.fallbackInterval, longest)
   }
 

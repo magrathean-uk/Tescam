@@ -280,11 +280,11 @@ struct ClipPictureReaderTests {
 
   /// Where the tile is black, saving the picture must not hand out the one before the gap.
   private func assertSavedPictures(
-    of url: URL, duration: Double, _ moments: [(seconds: Double, recordedAt: Double?)]
+    of url: URL, duration: Double, frameRate: Double = 10, _ moments: [(seconds: Double, recordedAt: Double?)]
   ) async throws {
     for moment in moments {
       do {
-        let saved = try await CameraPicture.read(from: url, at: moment.seconds, frameRate: 10, duration: duration)
+        let saved = try await CameraPicture.read(from: url, at: moment.seconds, frameRate: frameRate, duration: duration)
         let expected = try #require(moment.recordedAt, "a picture of \(saved.seconds) at \(moment.seconds)")
         #expect(abs(saved.seconds - expected) < 0.01, "at \(moment.seconds)")
         #expect(saved.image.width == Int(size.width) && saved.image.height == Int(size.height))
@@ -303,6 +303,22 @@ struct ClipPictureReaderTests {
     try await assertSavedPictures(of: url, duration: 3, [
       (0.52, 0.5), (0.95, 0.9), (1.15, 0.9), (1.45, nil), (1.6, nil), (1.85, nil), (2.02, 2), (2.95, 2.9)
     ])
+
+    let sparse = root.url.appendingPathComponent("sparse.mov")
+    try await makeClip(at: sparse, seconds: 4.1) { [0, 0.1, 2, 4].contains($0) }
+    let moments: [(Double, Double?)] = [(0.35, 0.1), (0.75, nil), (2.15, 2), (2.55, nil), (3.65, nil), (4.01, 4)]
+    try await assertSavedPictures(of: sparse, duration: 4.1, frameRate: 1, moments)
+    let continuous = makeReader(sparse)
+    defer { continuous.close() }
+    _ = continuous.newest(for: 0)
+    for (time, picture) in moments {
+      let trimmed = makeReader(sparse)
+      defer { trimmed.close() }
+      for reader in [continuous, trimmed] {
+        _ = reader.newest(for: time)
+        #expect(reader.loss(at: time) == (picture == nil ? .hole : nil), "at \(time)")
+      }
+    }
   }
 
   @Test func theFirstPictureIsSavedOnlyFromTheMomentItIsShown() async throws {

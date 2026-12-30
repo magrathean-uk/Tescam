@@ -42,7 +42,9 @@ nonisolated enum PreviewFrameTiming {
     guard let frameRate, frameRate.isFinite, plausibleFrameRates.contains(frameRate) else {
       return 1.0 / defaultFrameRate
     }
-    return 1.0 / frameRate
+    // A sparse clip's average rate can put a picture and the gap after it
+    // under the same cache key. Keep the ordinary preview clock in that case.
+    return 1.0 / (frameRate < 4 ? defaultFrameRate : frameRate)
   }
 
   /// Index of the sample whose display interval covers `seconds`.

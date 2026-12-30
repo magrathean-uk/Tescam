@@ -1,5 +1,5 @@
 {
-  "description": "The first picture can fill a small offset at the start of the clip. A trim leaves a known gap black up to the first picture.",
+  "description": "The first picture can fill a small offset at the start of the clip. A trim leaves a known gap black up to the first picture. Times and the exclusive ends of black spans are in clip seconds, rounded to milliseconds.",
   "schema_version": 1,
   "starts": [
     {"first": 0.2, "trim": 0, "black": false},
@@ -8,5 +8,24 @@
     {"first": 0.6, "trim": 0.4, "black": true},
     {"first": 0.6, "trim": 0.55, "black": true},
     {"first": 0.6, "trim": 0.6, "black": false}
+  ],
+  "spacing": [
+    {"name":"two distant pictures", "pictures":[0, 3.96], "end":4, "black":[[0.333, 3.96]]},
+    {"name":"a close pair then a hole", "pictures":[0, 0.04, 3.96], "end":4, "black":[[0.33, 3.96]]},
+    {"name":"a hole then a close pair", "pictures":[0, 3.92, 3.96], "end":4, "black":[[0.29, 3.92]]},
+    {"name":"a lone picture between holes", "pictures":[0, 0.04, 2, 3.96], "end":4, "black":[[0.33, 2], [2.29, 3.96]]},
+    {"name":"a pair between holes", "pictures":[0, 2, 2.04, 3.96], "end":4, "black":[[0.29, 2], [2.33, 3.96]]},
+    {"name":"regular two second gaps", "pictures":[0, 2, 4], "end":4.1, "black":[[0.333, 2], [2.333, 4]]},
+    {"name":"regular very long gaps", "pictures":[0, 30, 59.9], "end":60, "black":[[0.333, 30], [30.333, 59.9]]},
+    {"name":"more long gaps than pictures close together", "pictures":[0, 0.04, 6, 12, 18, 24, 30, 36, 42, 48, 54], "end":54.04, "black":[[0.33, 6], [6.29, 12], [12.29, 18], [18.29, 24], [24.29, 30], [30.29, 36], [36.29, 42], [42.29, 48], [48.29, 54]]},
+    {"name":"shorter than a second", "pictures":[0, 0.04, 0.94], "end":0.98, "black":[[0.33, 0.94]]},
+    {"name":"an overstated last duration", "pictures":[0, 0.04, 3.96], "end":8, "black":[[0.33, 3.96], [4.25, 8]]},
+    {"name":"a single long sample", "pictures":[0], "end":5, "black":[[0.333, 5]]},
+    {"name":"two frames a second", "pictures":[0, 0.5], "end":1, "black":[]},
+    {"name":"uneven", "pictures":[0, 0.03, 0.08, 0.12, 0.22, 0.24, 0.44, 0.48], "end":0.52, "black":[]},
+    {"name":"coincident pictures", "pictures":[0, 0, 0.04, 0.08], "end":0.12, "black":[]},
+    {"name":"slow uneven", "pictures":[0, 1, 1.8, 2.8, 3.9], "end":4.9, "black":[]},
+    {"name":"slow with one early picture", "pictures":[0, 1, 2, 3, 3.04, 4.04, 5.04, 6.04], "end":7.04, "black":[]},
+    {"name":"a hole in a slow clip", "pictures":[0, 1, 2, 3, 6, 7], "end":8, "black":[[4.25, 6]]}
   ]
 }
