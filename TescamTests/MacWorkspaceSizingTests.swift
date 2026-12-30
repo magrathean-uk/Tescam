@@ -68,10 +68,22 @@ struct MacWorkspaceSizingTests {
   }
 
   @Test func theDockStaysReachableWhenItIsTallerThanTheBudget() {
-    let a = arrange(900, 400, aspect: four, dock: 380)
-    #expect(a.player.height >= 0)
-    #expect(a.player.height <= MacPlayerSizing.floorPlayerHeight + 0.001)
-    #expect(a.dockFrame.minY >= a.playerFrame.maxY)
+    // The original 900 by 400 case overflowed by 108 points. A short screen with
+    // several notices can leave even less space in both grids and the expanded view.
+    for aspect in [four, six, 4.0 / 3.0] {
+      for width in [CGFloat(560), 900, 1176] {
+        for height in [CGFloat(60), 160, 247, 248, 387, 400, 508, 608, 900] {
+          let size = CGSize(width: width, height: height)
+          let dock = MacPlayerSizing.dockHeight(bounds: size, contentWidth: width, aspect: aspect, spacing: spacing) { _ in 380 }
+          let a = arrange(width, height, aspect: aspect, dock: dock)
+          #expect(a.playerFrame.minY >= 0 && a.player.height >= 0)
+          #expect(a.dockFrame.minY >= a.playerFrame.maxY)
+          #expect(a.dockFrame.maxY <= height + 0.001, "\(width) x \(height)")
+          #expect(a.dockSize.height >= min(MacPlayerSizing.minimumDockHeight, height - spacing) - 0.001)
+          if height == 400 { #expect(a.player.height <= MacPlayerSizing.floorPlayerHeight + 0.001) }
+        }
+      }
+    }
   }
 
   // MARK: Window geometry
