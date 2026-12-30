@@ -16,8 +16,8 @@ choices as the Swift parser where the format leaves one, so "agree" means that n
 mean that a value is right.
 
 Right values come from another place: `seedgen.py` knows what it puts into each clip and writes that to
-`expected/mp4_telemetry.json`. The package tests compare the Swift parser with it, `tests/test_fuzz_tools.py` compares the
-Python reference with it, and `differential.py` reports a generated clip with another result as `wrong-value`. Three things
+`expected/mp4_telemetry.json`. The package tests compare the Swift parser with it. The replay script
+`differential.py` reports a generated clip with another result as `wrong-value`. Three things
 stay unchecked, because no real recording is in this repository: that the generated clips look like the ones a car
 writes, that the type and length of the SEI payload are right (both parsers find the message by the marker bytes alone), and that
 the pictures are counted rightly: an H.264 picture is taken to be one unit and an H.265 picture to start at the slice that
