@@ -104,30 +104,26 @@ class RealMovieTests(unittest.TestCase):
         self.assertEqual(previous.read_bytes(), b"the previous movie")
         self.assertEqual(list(self.root.glob(".*")), [])
 
-    def test_a_part_with_only_black_cells_has_every_planned_frame(self):
-        # 1.5 s to 4 s at 25 fps begin on half a frame: 63 frames are planned for the first part.
+    def test_black_parts_have_every_planned_frame(self):
         missing = self.root / "missing.mp4"
-        plan = _front_and_back_plan(
-            self.root, [(missing, missing), (self.good, self.good)], 4.0,
-            ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
-        )
-        plan.selected_sets[0] = replace(plan.selected_sets[0], trim_start=1.5)
-        with redirect_stderr(StringIO()):
-            compose(plan)
-        self.assertEqual(MediaProbe().frame_count(Path(FFPROBE), self.root / "out.mp4"), 163)
-
-    def test_a_black_part_has_the_frame_that_begins_just_before_its_end(self):
-        # 14.4 and 50.2 frames make 65 in all, so the second part gets 51 of them.
-        missing = self.root / "missing.mp4"
-        plan = _front_and_back_plan(
-            self.root, [(self.good, self.good), (missing, missing)], 4.0,
-            ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
-        )
-        plan.selected_sets[0] = replace(plan.selected_sets[0], trim_end=0.576)
-        plan.selected_sets[1] = replace(plan.selected_sets[1], trim_end=2.008)
-        with redirect_stderr(StringIO()):
-            compose(plan)
-        self.assertEqual(MediaProbe().frame_count(Path(FFPROBE), self.root / "out.mp4"), 65)
+        black, good = (missing, missing), (self.good, self.good)
+        for clips, first_trim, second_trim, frames in (
+            # Starting halfway through a frame leaves 63 frames in the black opening.
+            ((black, good), {"trim_start": 1.5}, {}, 163),
+            # 14.4 and 50.2 frames give 65 in all, including a final black frame.
+            ((good, black), {"trim_end": 0.576}, {"trim_end": 2.008}, 65),
+        ):
+            with self.subTest(frames=frames):
+                folder = self.root / str(frames)
+                folder.mkdir()
+                plan = _front_and_back_plan(
+                    folder, clips, 4.0, ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
+                )
+                first, second = plan.selected_sets
+                plan.selected_sets[:] = [replace(first, **first_trim), replace(second, **second_trim)]
+                with redirect_stderr(StringIO()):
+                    compose(plan)
+                self.assertEqual(MediaProbe().frame_count(Path(FFPROBE), folder / "out.mp4"), frames)
 
     def test_a_part_one_frame_short_stops_the_run_and_keeps_the_previous_movie(self):
         class LosesAFrame(FfmpegRunner):
