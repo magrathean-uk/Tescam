@@ -6,15 +6,17 @@ import Testing
 /// screen awake and stops by itself before its background time runs out.
 @MainActor
 struct OriginalsCopyLifetimeTests {
-  /// Stands for the idle timer of the device.
+  /// Stands for the idle timer of the device. The screen it hands out must not own it.
   @MainActor private final class Device {
     var isIdleTimerDisabled = false
     private(set) lazy var screen = ScreenAwake(
-      isDisabled: { self.isIdleTimerDisabled }, setDisabled: { self.isIdleTimerDisabled = $0 }
+      isDisabled: { [weak self] in self?.isIdleTimerDisabled ?? false },
+      setDisabled: { [weak self] in self?.isIdleTimerDisabled = $0 }
     )
   }
 
-  /// Stands for the background time the system gives.
+  /// Stands for the background time the system gives. Like the system, it lets go
+  /// of the expiry handler once the time is given back.
   @MainActor private final class System {
     var secondsLeft: TimeInterval = 100
     var begun = 0
@@ -22,9 +24,19 @@ struct OriginalsCopyLifetimeTests {
     var expire: (@MainActor @Sendable () -> Void)?
     var atEnd: () -> Void = {}
     private(set) lazy var watch = BackgroundTimeWatch(
-      begin: { self.begun += 1; self.expire = $0; return true },
-      end: { self.ended += 1; self.atEnd() },
-      remaining: { self.secondsLeft },
+      begin: { [weak self] expired in
+        guard let self else { return false }
+        self.begun += 1
+        self.expire = expired
+        return true
+      },
+      end: { [weak self] in
+        guard let self else { return }
+        self.ended += 1
+        self.expire = nil
+        self.atEnd()
+      },
+      remaining: { [weak self] in self?.secondsLeft ?? 0 },
       interval: .milliseconds(5)
     )
   }
@@ -44,6 +56,40 @@ struct OriginalsCopyLifetimeTests {
     var folders: [String] {
       (try? FileManager.default.contentsOfDirectory(atPath: destination.path)) ?? []
     }
+  }
+
+  /// Sees whether the doubles and the state of a drive outlive its test.
+  @MainActor private struct Survivors {
+    private weak var device: Device?
+    private weak var system: System?
+    private weak var state: AppState?
+
+    init(of drive: Drive) {
+      device = drive.device
+      system = drive.system
+      state = drive.state
+    }
+
+    var names: [String] {
+      [device.map { _ in "device" }, system.map { _ in "system" }, state.map { _ in "state" }].compactMap { $0 }
+    }
+  }
+
+  /// Runs `body` with a drive of its own, and expects nothing of it to stay in memory.
+  private func withDrive(_ body: @MainActor (Drive) async throws -> Void) async throws {
+    let survivors = try await survivors(of: body)
+    // The thread of the copy and the watch may need a moment to let go.
+    let deadline = Date().addingTimeInterval(20)
+    while !survivors.names.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(survivors.names.isEmpty)
+  }
+
+  /// Apart from `withDrive`, so that the drive itself is gone when this returns.
+  private func survivors(of body: @MainActor (Drive) async throws -> Void) async throws -> Survivors {
+    let drive = try drive()
+    defer { try? drive.root.remove() }
+    try await body(drive)
+    return Survivors(of: drive)
   }
 
   private func drive() throws -> Drive {
@@ -119,35 +165,37 @@ struct OriginalsCopyLifetimeTests {
   }
 
   @Test func theScreenStaysAwakeUntilTheCopyIsDone() async throws {
-    let drive = try drive()
-    defer { try? drive.root.remove() }
-    try await startHeldCopy(drive)
-    #expect(drive.device.isIdleTimerDisabled)
-    drive.release.value = true
-    try await until { !drive.state.isCopyingOriginals }
-    #expect(!drive.device.isIdleTimerDisabled)
-    #expect(message(drive)?.isComplete == true)
+    try await withDrive { drive in
+      try await startHeldCopy(drive)
+      #expect(drive.device.isIdleTimerDisabled)
+      drive.release.value = true
+      try await until { !drive.state.isCopyingOriginals }
+      #expect(!drive.device.isIdleTimerDisabled)
+      #expect(message(drive)?.isComplete == true)
+    }
   }
 
   @Test func theScreenMaySleepAgainAfterAFailureAndAfterACancel() async throws {
-    let failing = try drive()
-    defer { try? failing.root.remove() }
-    let missing = failing.clips[2]
-    try await startHeldCopy(failing) { try? FileManager.default.removeItem(at: missing) }
-    #expect(failing.device.isIdleTimerDisabled)
-    failing.release.value = true
-    try await until { !failing.state.isCopyingOriginals }
-    #expect(message(failing)?.isComplete == false)
-    #expect(!failing.device.isIdleTimerDisabled)
+    try await withDrive { failing in
+      let missing = failing.clips[2]
+      try await startHeldCopy(failing) { try? FileManager.default.removeItem(at: missing) }
+      #expect(failing.device.isIdleTimerDisabled)
+      failing.release.value = true
+      try await until { !failing.state.isCopyingOriginals }
+      #expect(message(failing)?.isComplete == false)
+      #expect(!failing.device.isIdleTimerDisabled)
+    }
 
-    let cancelled = try drive()
-    defer { try? cancelled.root.remove() }
-    try await startHeldCopy(cancelled)
-    #expect(cancelled.device.isIdleTimerDisabled)
-    cancelled.state.cancelCopyingOriginals()
-    try await until { !cancelled.state.isCopyingOriginals }
-    #expect(cancelled.state.originalsCopy == nil)
-    #expect(!cancelled.device.isIdleTimerDisabled)
+    try await withDrive { cancelled in
+      try await startHeldCopy(cancelled)
+      #expect(cancelled.device.isIdleTimerDisabled)
+      cancelled.state.cancelCopyingOriginals()
+      try await until { !cancelled.state.isCopyingOriginals }
+      #expect(cancelled.state.originalsCopy == nil)
+      #expect(!cancelled.device.isIdleTimerDisabled)
+      #expect(cancelled.folders.isEmpty)
+      try expectUntouched(cancelled)
+    }
   }
 
   @Test func littleBackgroundTimeStopsTheCopyAndSaysWhy() async throws {
@@ -171,23 +219,25 @@ struct OriginalsCopyLifetimeTests {
   }
 
   @Test func theExpiredTimeIsGivenBackOnlyOnceTheFolderIsGone() async throws {
-    let drive = try drive()
-    defer { try? drive.root.remove() }
-    try await startHeldCopy(drive)
-    drive.state.sceneMoved(toBackground: true)
-    var leftAtEnd: [String]?
-    drive.system.atEnd = { leftAtEnd = drive.folders }
-    // On a busy computer the thread of the copy may get its turn late.
-    drive.state.copySettleLimit = 20
-    let expire = try #require(drive.system.expire)
-    expire()
-    // Already at the return of the handler, after which the app may be suspended.
-    #expect(drive.system.ended == 1)
-    #expect(leftAtEnd == [])
-    try await until { !drive.state.isCopyingOriginals }
-    #expect(message(drive)?.text.contains("Tescam was not on the screen") == true)
-    #expect(drive.system.ended == 1)
-    try expectUntouched(drive)
+    try await withDrive { drive in
+      try await startHeldCopy(drive)
+      drive.state.sceneMoved(toBackground: true)
+      // Not the drive itself, which holds the system that holds this closure.
+      let destination = drive.destination
+      var leftAtEnd: [String]?
+      drive.system.atEnd = { leftAtEnd = try? FileManager.default.contentsOfDirectory(atPath: destination.path) }
+      // On a busy computer the thread of the copy may get its turn late.
+      drive.state.copySettleLimit = 20
+      let expire = try #require(drive.system.expire)
+      expire()
+      // Already at the return of the handler, after which the app may be suspended.
+      #expect(drive.system.ended == 1)
+      #expect(leftAtEnd == [])
+      try await until { !drive.state.isCopyingOriginals }
+      #expect(message(drive)?.text.contains("Tescam was not on the screen") == true)
+      #expect(drive.system.ended == 1)
+      try expectUntouched(drive)
+    }
   }
 
   @Test func comingBackInTimeLetsTheCopyFinish() async throws {
