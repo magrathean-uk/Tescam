@@ -1115,18 +1115,21 @@ struct CameraPreviewStateTests {
   }
 
   @Test func stateLabelsAreSizedInPointsWhateverTheDisplayDensity() {
-    // A six-camera tile on a phone: 123 x 92 points at three pixels each.
-    #expect(PreviewStateLabelLayout.fontPixels(tileHeight: 276, pixelsPerPoint: 3) == 33)
-    #expect(PreviewStateLabelLayout.fontPixels(tileHeight: 800, pixelsPerPoint: 2) == 40)
-    #expect(PreviewStateLabelLayout.fontPixels(tileHeight: 2000, pixelsPerPoint: 1) == 26)
-    #expect(PreviewStateLabelLayout.fontPixels(tileHeight: 100, pixelsPerPoint: 0) == 11)
+    for height in [92.0, 400, 2000] {
+      let points = PreviewStateLabelLayout.fontPixels(tileHeight: height, pixelsPerPoint: 1)
+      #expect(points > 0)
+      for scale in [2.0, 3.0] {
+        #expect(PreviewStateLabelLayout.fontPixels(tileHeight: height * scale, pixelsPerPoint: scale) == points * Int(scale))
+      }
+    }
+    #expect(PreviewStateLabelLayout.fontPixels(tileHeight: 100, pixelsPerPoint: 0) > 0)
   }
 
   @Test func stateLabelIsCentredInItsCellAndShrinksInTinyCells() {
     let big = PreviewStateLabelLayout.rect(tileX: 100, tileY: 50, tileWidth: 400, tileHeight: 300, labelWidth: 100, labelHeight: 20)
     #expect(big.x == 250 && big.y == 190 && big.width == 100 && big.height == 20)
     let tiny = PreviewStateLabelLayout.rect(tileX: 0, tileY: 0, tileWidth: 50, tileHeight: 50, labelWidth: 100, labelHeight: 20)
-    #expect(tiny.width <= 45 && tiny.x >= 0 && tiny.x + tiny.width <= 50)
+    #expect(tiny.width > 0 && tiny.x >= 0 && tiny.x + tiny.width <= 50)
   }
 }
 

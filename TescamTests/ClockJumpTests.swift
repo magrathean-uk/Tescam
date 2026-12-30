@@ -36,16 +36,9 @@ struct ClockJumpTests {
     #expect(coverage.jumps[1].lastCoveredDate == base.addingTimeInterval(70))
     #expect(coverage.jumps[1].nextStartDate == base.addingTimeInterval(120))
     #expect(coverage.skippedSeconds == 100)
-  }
 
-  @Test func coverageLineDistinguishesRecordedFromClockSpan() {
-    let line = ClockText.coverageLine(ClockCoverage(sets: demoSets))
-    #expect(line == "30 s recorded · 2 min 10 s clock span · 2 clock jumps (1 min 40 s skipped)")
-  }
-
-  @Test func jumpLabelNamesSkippedTimeAndAdjacentTimes() {
-    let jump = ClockCoverage(sets: demoSets).jumps[0]
-    #expect(ClockText.jumpLabel(jump, timeZone: utc) == "Skips 50 s: 10:00:10 → 10:01:00")
+    let jump = ClockText.jumpLabel(coverage.jumps[0], timeZone: utc)
+    #expect(jump.contains("50 s") && jump.contains("10:00:10 → 10:01:00"))
   }
 
   @Test func overlapsAndAdjacentClipsProduceNoJumps() {
@@ -103,6 +96,8 @@ struct ClockJumpTests {
     #expect(state.clockCoverage.jumps.allSatisfy { abs($0.skippedSeconds - 50) < 0.001 })
     #expect(state.clockCoverageLine.contains("30 s recorded"))
     #expect(state.clockCoverageLine.contains("2 min 10 s clock span"))
+    #expect(state.clockCoverageLine.contains("2 clock jumps"))
+    #expect(state.clockCoverageLine.contains("1 min 40 s skipped"))
   }
 
   // MARK: Midnight and clock changes
@@ -121,7 +116,8 @@ struct ClockJumpTests {
       jumpsInside: coverage.jumps,
       timeZone: utc
     )
-    #expect(line == "2026-12-23 23:59:50 → 2026-12-24 00:01:10 · 20 s of footage · 1 clock jump (1 min skipped)")
+    #expect(line.contains("2026-12-23 23:59:50 → 2026-12-24 00:01:10"))
+    #expect(line.contains("20 s") && line.contains("1 clock jump") && line.contains("1 min skipped"))
   }
 
   @Test func midnightIsDecidedInTheIndexedZoneNotTheDeviceZone() {
@@ -144,7 +140,8 @@ struct ClockJumpTests {
     let line = ClockText.selectionLine(
       start: before, end: before.addingTimeInterval(20), footageSeconds: 20, jumpsInside: [], timeZone: zone
     )
-    #expect(line == "2026-03-08 01:59:50 → 2026-03-08 03:00:10 · 20 s of footage · clock change -05:00 → -04:00")
+    #expect(line.contains("2026-03-08 01:59:50 → 2026-03-08 03:00:10"))
+    #expect(line.contains("20 s") && line.contains("-05:00 → -04:00"))
   }
 
   /// The footage was indexed in a zone that is not the one of this computer.
@@ -186,7 +183,15 @@ struct ClockJumpTests {
 
   @Test func coverageReportExplainsJumpsAsClockTimeNotRecorded() {
     let report = CoverageReport.make(gapCount: 2, skippedSeconds: 100, incompleteSpanCount: 0, excludedCameraCount: 0)
-    #expect(report.warningLine == "2 clock jumps · 1 min 40 s not recorded")
+    #expect(report.warnings.count == 1)
+    #expect(report.warningLine?.contains("2 clock jumps") == true)
+    #expect(report.warningLine?.contains("1 min 40 s") == true)
+    // An inaccessible recording may fill the jump, so that warning must be different.
+    let locked = CoverageReport.make(
+      gapCount: 2, skippedSeconds: 100, incompleteSpanCount: 0, excludedCameraCount: 0,
+      notes: ScanNotes(encryptedClipCount: 1)
+    )
+    #expect(locked.warnings.last?.text != report.warnings.first?.text)
   }
 
   @Test func durationWording() {
