@@ -898,8 +898,9 @@ nonisolated struct ExportPlanSummary: Equatable {
       ))
     }
 
-    let blankSpans = Self.blankSpanLines(plan: plan)
-    let unreadable = Self.unreadableCameras(plan: plan)
+    let gaps = Self.gaps(plan: plan)
+    let blankSpans = Self.blankSpanLines(gaps, cameraOrder: plan.cameraOrder)
+    let unreadable = Self.unreadableCameras(gaps)
 
     let overlay = plan.overlayOptions
     if overlay.telemetryHUD {
@@ -1028,15 +1029,14 @@ nonisolated struct ExportPlanSummary: Equatable {
     return provider.coverageGaps(cameras: plan.cameraOrder.filter { plan.enabledCameras.contains($0) })
   }
 
-  private static func unreadableCameras(plan: ExportPlan) -> [Camera] {
-    let cameras = Set(gaps(plan: plan).filter { $0.reason == .unreadable }.map(\.camera))
+  private static func unreadableCameras(_ gaps: [ExportCoverageGap]) -> [Camera] {
+    let cameras = Set(gaps.filter { $0.reason == .unreadable }.map(\.camera))
     return Camera.mixedOrder.filter { cameras.contains($0) }
   }
 
   /// One line per exported camera that goes black: total, then each span and its cause.
-  static func blankSpanLines(plan: ExportPlan) -> [String] {
-    let all = gaps(plan: plan)
-    return plan.cameraOrder.compactMap { camera in
+  private static func blankSpanLines(_ all: [ExportCoverageGap], cameraOrder: [Camera]) -> [String] {
+    cameraOrder.compactMap { camera in
       let mine = all.filter { $0.camera == camera }.sorted { $0.start < $1.start }
       guard !mine.isEmpty else { return nil }
       let total = mine.reduce(0) { $0 + ($1.end - $1.start) }
