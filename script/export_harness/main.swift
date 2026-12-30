@@ -1,17 +1,27 @@
 import AVFoundation
+import CoreMedia
+import CoreVideo
 import Foundation
 
 // Standalone driver for the real NativeExportController (measurement only, never shipped).
-// usage: export_harness export <out.mp4> <metal|cpu> <preset> <seconds> cam=path ...
+// usage: export_harness export <new out.mp4> <metal|cpu> <preset> <seconds> cam=path ...
+// Never replaces or deletes a file: an earlier measurement at <out.mp4> stops the run.
+
+/// Whether anything has this name, also a link that leads nowhere.
+func isTaken(_ url: URL) -> Bool {
+  (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+}
+
 @MainActor func readerProbe(_ path: String) async -> Int32 {
   let asset = AVURLAsset(url: URL(fileURLWithPath: path))
   guard let track = try? await asset.loadTracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { return 1 }
   let out = PreviewOrientation.makeReaderOutput(track: track, settings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]).output
   reader.add(out); reader.startReading()
   guard let s = out.copyNextSampleBuffer(), let pb = CMSampleBufferGetImageBuffer(s) else { print("no frame"); return 1 }
-  CVPixelBufferLockBaseAddress(pb, .readOnly)
+  guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return 1 }
+  defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
   let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb)
-  let base = CVPixelBufferGetBaseAddress(pb)!
+  guard w >= 4, h >= 4, let base = CVPixelBufferGetBaseAddress(pb) else { return 1 }
   func px(_ x: Int, _ y: Int) -> String {
     let p = base.advanced(by: y * bpr + x * 4).assumingMemoryBound(to: UInt8.self)
     return "\(p[2]),\(p[1]),\(p[0])"
@@ -25,6 +35,10 @@ import Foundation
   if args.count == 2, args[0] == "reader" { return await readerProbe(args[1]) }
   guard args.count >= 6, args[0] == "export" else { print("usage"); return 2 }
   let out = URL(fileURLWithPath: args[1])
+  guard !isTaken(out) else {
+    FileHandle.standardError.write(Data("\(out.path) exists already and was left alone. Give the movie a new name.\n".utf8))
+    return 2
+  }
   let forceCPU = args[2] == "cpu"
   let preset = ExportPreset(rawValue: args[3]) ?? .maxQualityHEVC
   let seconds = Double(args[4]) ?? 1
@@ -45,7 +59,6 @@ import Foundation
   let base = Date(timeIntervalSince1970: 1_775_650_200)
   let clip = ClipSet(timestamp: "synthetic_0", date: base, duration: 2, files: files,
                      cameraDurations: files.mapValues { _ in 2.0 }, naturalSizes: sizes)
-  try? FileManager.default.removeItem(at: out)
   let request = ExportRequest(
     sets: [clip], outputURL: out, preset: preset,
     enabledCameras: Set(files.keys), trimStartSeconds: 0, trimEndSeconds: seconds,
@@ -61,7 +74,12 @@ import Foundation
     }
     print("PLAN {\"canvas\":[\(plan.canvasSize.width),\(plan.canvasSize.height)],\"cells\":{\(cells.joined(separator: ","))}}")
   }
-  let controller = NativeExportController()
+  // A measurement must not replace the user's export log.
+  let log = FileManager.default.temporaryDirectory.appendingPathComponent("tescam-measure-\(UUID().uuidString).log")
+  let controller = NativeExportController(logFileURL: log)
+  defer {
+    if controller.currentJob?.isTerminal == true { try? FileManager.default.removeItem(at: log) }
+  }
   controller.exportFaults.forceCPUComposite = forceCPU
   controller.export(request: request)
   let deadline = Date().addingTimeInterval(120)
