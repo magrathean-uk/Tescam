@@ -15,6 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Dict, List
 import unittest
+from unittest.mock import patch
 
 from tescam_cli.composer import (
     CoverageGap,
@@ -23,7 +24,14 @@ from tescam_cli.composer import (
     coverage_gaps,
     compose,
 )
-from tescam_cli.ffmpeg_tools import MediaProbe
+from tescam_cli.ffmpeg_tools import (
+    MAX_INLINE_GRAPH_CHARACTERS,
+    FfmpegRunner,
+    MediaProbe,
+    find_holes,
+    graph_file_option,
+    with_graph_in_file,
+)
 from tescam_cli.layouts import build_camera_layout_plan
 from tescam_cli.models import (
     Camera,
@@ -224,6 +232,172 @@ class ShortStreamTailTests(unittest.TestCase):
             self.assertAlmostEqual(tile_brightness(output, 0.0, cell), 36 + 4 * 21, delta=1.5)
             # 1.02 s into the movie is 3.05 s in the clip: frame 30.
             self.assertAlmostEqual(tile_brightness(output, 1.02, cell), 36 + 4 * 30, delta=1.5)
+
+
+def make_white_clip(path: Path, seconds: int, frames_kept: str = "1", group: int = 250) -> None:
+    """White at 10 fps; frames can be left out. A new group of ``group`` frames decodes by itself."""
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+            "-i", f"color=white:size=64x48:rate=10:duration={seconds}", "-vf", f"select='{frames_kept}'",
+            "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", str(group),
+            "-pix_fmt", "yuv420p", str(path),
+        ],
+        check=True,
+    )
+
+
+def damage_frames(path: Path, first: int, count: int) -> None:
+    """Make stored frames undecodable; the file still lists them with their times."""
+    listed = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "packet=pos,size", "-of", "csv=p=0", str(path)],
+        check=True, capture_output=True, text=True,
+    ).stdout.split()
+    data = bytearray(path.read_bytes())
+    for line in listed[first:first + count]:
+        size, position = (int(value) for value in line.strip(",").split(","))
+        data[position + 4:position + size] = b"\xff" * (size - 4)
+    path.write_bytes(data)
+
+
+def frame_brightness(movie: Path, cell) -> List[float]:
+    """Mean brightness of one cell in every frame of the movie."""
+    out = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(movie),
+            "-vf", f"crop={cell.width}:{cell.height}:{cell.x}:{cell.y},signalstats,metadata=print:file=-",
+            "-f", "null", "-",
+        ],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return [float(value) for value in re.findall(r"YAVG=([0-9.]+)", out)]
+
+
+class RecordingRunner(FfmpegRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.commands: List[List[str]] = []
+
+    def run(self, args, cwd=None):
+        self.commands.append(list(args))
+        return super().run(args, cwd)
+
+
+# Three pictures at the start of every second. The last of them is held for 0.1 s and the
+# grace of 0.25 s, so each second is black from 0.55 s on.
+BURSTS = "lt(mod(n,10),3)"
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe required")
+class ManyHolesTests(unittest.TestCase):
+    """However many holes a clip has, the movie shows every picture between them."""
+
+    render = ShortStreamTailTests.render
+
+    def assert_bursts(self, shown: List[float], first_second: int, full_seconds: int = 0) -> None:
+        for frame, value in enumerate(shown):
+            second, rest = first_second + frame // 10, frame % 10
+            # Rounding decides about the frames at both ends of a hole.
+            if rest in (5, 9) and second >= full_seconds:
+                continue
+            is_shown = second < full_seconds or rest < 5
+            self.assertTrue(value > 200 if is_shown else value < 25, f"frame {frame}: {value}")
+
+    def test_pictures_between_holes_stay_in_the_movie(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front = root / "front.mp4"
+            make_white_clip(front, 102)
+            for gaps, full in ((99, 2), (100, 1), (101, 0)):
+                back = root / f"back{gaps}.mp4"
+                make_white_clip(back, 102, f"lt(n,{full * 10})+{BURSTS}")
+                for trim_start in (0, 99):
+                    with self.subTest(gaps=gaps, trim_start=trim_start):
+                        output, layout, collector = self.render(
+                            root, {Camera.FRONT: front, Camera.BACK: back}, fps=10.0,
+                            trim_start=trim_start, trim_end=102, set_duration=102.0,
+                        )
+                        shown = frame_brightness(output, layout.cell_by_camera[Camera.BACK])
+                        self.assertEqual(len(shown), (102 - trim_start) * 10)
+                        self.assert_bursts(shown, trim_start, full)
+                        self.assertGreater(min(frame_brightness(output, layout.cell_by_camera[Camera.FRONT])), 200)
+                        reported = [
+                            gap for event in collector.events if isinstance(event, RenderCoverageGaps)
+                            for gap in event.gaps if gap.camera == Camera.BACK
+                        ]
+                        # The clip ends after its last burst, which is one gap more.
+                        self.assertEqual(len(reported), gaps + 1 if trim_start == 0 else 3)
+                        self.assertLess(max(gap.end - gap.start for gap in reported), 0.75)
+                        output.unlink()
+
+    def test_pictures_that_do_not_decode_leave_the_others_between_the_holes(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            front, back = root / "front.mp4", root / "back.mp4"
+            make_white_clip(front, 102)
+            make_white_clip(back, 102, BURSTS, group=3)
+            damage_frames(back, first=100 * 3, count=3)  # the pictures of second 100
+            runner = RecordingRunner()
+            with patch("tescam_cli.composer.FfmpegRunner", return_value=runner):
+                output, layout, collector = self.render(
+                    root, {Camera.FRONT: front, Camera.BACK: back}, fps=10.0,
+                    trim_start=0, trim_end=102, set_duration=102.0,
+                )
+            self.assertEqual(sum("concat" not in command for command in runner.commands), 2)  # rendered once more
+            shown = frame_brightness(output, layout.cell_by_camera[Camera.BACK])
+            self.assertEqual(len(shown), 1020)
+            self.assert_bursts(shown[:1000], 0)
+            self.assertLess(max(shown[1000:1009]), 25)
+            self.assert_bursts(shown[1010:], 101)
+            last = [event for event in collector.events if isinstance(event, RenderCoverageGaps)][-1]
+            self.assertEqual(
+                [(gap.camera, round(gap.start, 2), round(gap.end, 2)) for gap in last.gaps], [(Camera.BACK, 99.55, 101.0)]
+            )
+
+    def test_a_graph_too_long_for_a_command_line_goes_into_a_file(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            clips = {
+                camera: root / f"{camera.value}.mp4"
+                for camera in (Camera.FRONT, Camera.BACK, Camera.LEFT_REPEATER, Camera.RIGHT_REPEATER)
+            }
+            make_white_clip(clips[Camera.FRONT], 200, BURSTS)
+            for path in list(clips.values())[1:]:
+                shutil.copy(clips[Camera.FRONT], path)
+            runner = RecordingRunner()
+            with patch("tescam_cli.composer.FfmpegRunner", return_value=runner):
+                output, layout, _ = self.render(root, clips, fps=10.0, trim_start=0, trim_end=200, set_duration=200.0)
+            self.assertNotIn("-filter_complex", runner.commands[0])
+            self.assertLess(sum(len(part) + 3 for part in runner.commands[0]), 32_767)
+            for camera in clips:
+                values = frame_brightness(output, layout.cell_by_camera[camera])
+                self.assertEqual(len(values), 2000)
+                self.assert_bursts(values, 0)
+
+
+class HoleListTests(unittest.TestCase):
+    def test_every_hole_is_kept_by_itself(self):
+        for count in (99, 100, 101, 1500):
+            shown = [second + frame / 25 for second in range(count + 1) for frame in range(5)]
+            holes = find_holes(shown)
+            self.assertEqual(len(holes), count)
+            self.assertEqual([hole.resumes for hole in holes], [float(second) for second in range(1, count + 1)])
+
+    def test_the_option_follows_the_release(self):
+        for version, option in (
+            ("6.1.1-3ubuntu5", "-filter_complex_script"), ("n6.1", "-filter_complex_script"),
+            ("7.0", "-/filter_complex"), ("n7.1.5", "-/filter_complex"), ("8.0.1-full_build", "-/filter_complex"),
+            ("N-118193-g5f38c82536", "-/filter_complex"), ("2026-01-05-git-1", "-/filter_complex"), (None, "-/filter_complex"),
+        ):
+            self.assertEqual(graph_file_option(version), option, version)
+
+    def test_a_version_that_comes_late_still_counts(self):
+        command = ["ffmpeg", "-filter_complex", "x" * (MAX_INLINE_GRAPH_CHARACTERS + 1), "out.mp4"]
+        with TemporaryDirectory() as temp, patch("tescam_cli.ffmpeg_tools.ffmpeg_version", side_effect=[None, "6.1"]):
+            moved = with_graph_in_file(command, Path(temp))
+            file, = Path(temp).iterdir()
+            self.assertEqual(moved, ["ffmpeg", "-filter_complex_script", str(file), "out.mp4"])
+            self.assertEqual(file.read_text(encoding="utf-8"), command[2])
 
 
 class CoverageGapTests(unittest.TestCase):

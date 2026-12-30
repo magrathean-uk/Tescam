@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- The command line covered good pictures with black after the hundredth gap in one clip, and FFmpeg could refuse a clip with fewer. Every picture between two gaps is now in the movie.
 - A long export is no longer lost when the drive fills up or the device stops the encoder. What was written up to about ten seconds before is kept as a partial video; an export that fails in its first seconds still leaves nothing.
 - An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late.
 - iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.

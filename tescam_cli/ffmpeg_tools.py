@@ -7,9 +7,10 @@ import platform
 import re
 import statistics
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .concat_safety import ffconcat_path as ffconcat_path
@@ -44,8 +45,6 @@ CLIP_INPUT_ARGS = ("-f", "mov", "-protocol_whitelist", "file")
 # it the cell is black and the interval is reported. Truncated streams follow
 # the same rule from where decoding stopped, and so does a hole inside a clip.
 NORMAL_END_GRACE_SECONDS = 0.25
-# Holes of one clip that are kept apart. Every one lengthens FFmpeg's command.
-MAX_HOLES_PER_CLIP = 100
 
 
 class ToolResolutionError(RuntimeError):
@@ -56,6 +55,10 @@ class ToolResolutionError(RuntimeError):
 # ffmpeg/ffprobe stderr is regularly hundreds of lines; only the tail is
 # actionable on a real failure.
 FFMPEG_ERROR_STDERR_TAIL_LINES = 40
+
+# Longest filter graph that goes on the command line. Windows takes 32,767 characters
+# for the whole line, the paths of the clips included.
+MAX_INLINE_GRAPH_CHARACTERS = 20_000
 
 
 class FfmpegRuntimeError(RuntimeError):
@@ -568,6 +571,8 @@ def probe_frame_count(
 def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, ...]:
     """Where a clip has no picture for longer than the grace.
 
+    Every hole is kept by itself: the pictures between two holes belong in the movie.
+
     ``shown`` holds the time of every picture and ``end`` when the last one ends as
     the file says, both in seconds from the clip's start. The last picture can claim
     any length, and FFmpeg would show it that long.
@@ -586,10 +591,6 @@ def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, .
             holes.append(PictureHole(earlier, earlier + held, later))
     if end - times[-1] > held + 0.001:
         holes.append(PictureHole(times[-1], times[-1] + held, math.inf))
-    if len(holes) > MAX_HOLES_PER_CLIP:
-        kept = holes[: MAX_HOLES_PER_CLIP - 1]
-        rest = holes[MAX_HOLES_PER_CLIP - 1]
-        holes = kept + [replace(rest, resumes=holes[-1].resumes)]
     return tuple(holes)
 
 
@@ -862,12 +863,46 @@ def _delivery_encoder(
     )
 
 
+def ffmpeg_version(ffmpeg: Path) -> Optional[str]:
+    """The version FFmpeg reports for itself, or ``None`` when it does not say."""
+    try:
+        result = run_limited_process([str(ffmpeg), "-version"], timeout_seconds=15.0, stdout_limit_bytes=16_384)
+    except (OSError, LimitedProcessTimeout):
+        return None
+    match = re.match(r"ffmpeg version (\S+)", result.stdout)
+    return match.group(1) if match else None
+
+
+def graph_file_option(version: Optional[str]) -> str:
+    """The option that reads a filter graph from a file.
+
+    FFmpeg 7.0 brought ``-/option file`` and deprecated the older name. A development
+    build has no release number; it counts as new.
+    """
+    match = re.match(r"n?(\d+)\.", version or "")
+    return "-filter_complex_script" if match and int(match.group(1)) < 7 else "-/filter_complex"
+
+
+def with_graph_in_file(command: Sequence[str], folder: Path) -> List[str]:
+    """Put a long graph in a fresh file in the private parts folder, including on a retry."""
+    graph = extract_filter_complex(command)
+    if graph is None or len(graph) <= MAX_INLINE_GRAPH_CHARACTERS:
+        return list(command)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, suffix=".filter", delete=False) as file:
+        file.write(graph)
+    at = list(command).index("-filter_complex")
+    ffmpeg = Path(command[0])
+    # A busy computer often answers the second time, and the wrong option ends the render.
+    option = graph_file_option(ffmpeg_version(ffmpeg) or ffmpeg_version(ffmpeg))
+    return [*command[:at], option, file.name, *command[at + 2:]]
+
+
 def extract_filter_complex(args: Sequence[str]) -> Optional[str]:
     """Return the value of the first ``-filter_complex`` argument, if any.
 
     ffmpeg accepts both ``-filter_complex GRAPH`` and the long form
     ``-filter_complex_script PATH``; only the inline form is extracted
-    here because that's what the CLI emits.
+    here before a long graph is moved into a file.
     """
     items = list(args)
     for index, token in enumerate(items[:-1]):

@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import math
 import os
-import re
 import shlex
 import shutil
 import sys
@@ -49,7 +48,9 @@ from .composer import (
 from .domain_contract import dry_run_manifest, path_for_manifest, write_manifest_json
 from .events import CamEvent, scan_events
 from .frame_rate import ResolvedFrameRate
-from .ffmpeg_tools import FfmpegRunner, FfmpegRuntimeError, MediaProbe, ToolResolutionError, resolve_tools
+from .ffmpeg_tools import (
+    FfmpegRunner, FfmpegRuntimeError, MediaProbe, ToolResolutionError, ffmpeg_version, resolve_tools,
+)
 from .layouts import PROFILE_LABELS, build_camera_layout_plan, fill_missing_dimensions
 from .models import (
     Camera,
@@ -65,7 +66,7 @@ from .models import (
 )
 from .plan_report import FileState, plan_lines, progress_text, reason_cell, scan_note_lines, unfinished_lines
 from .probe_cache import RunProbeCache
-from .process_tools import LimitedProcessTimeout, run_limited_process, termination_as_interrupt
+from .process_tools import termination_as_interrupt
 from .scanner import (
     ENCRYPTED_WAYS_OUT,
     CopyLengths,
@@ -319,16 +320,6 @@ class RunPlanBuilder:
                 raise RuntimeError("The clocks were put forward over this whole range, so no recording can have its times.")
             raise RuntimeError("End time must be after start time.")
         return start or clip_sets[0].start_time, end or clock.wall(last), windows
-
-
-def ffmpeg_version(ffmpeg: Path) -> Optional[str]:
-    """The version FFmpeg reports for itself, or ``None`` when it does not say."""
-    try:
-        result = run_limited_process([str(ffmpeg), "-version"], timeout_seconds=15.0, stdout_limit_bytes=16_384)
-    except (OSError, LimitedProcessTimeout):
-        return None
-    match = re.match(r"ffmpeg version (\S+)", result.stdout)
-    return match.group(1) if match else None
 
 
 class CliPresenter:
