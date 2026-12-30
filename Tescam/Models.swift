@@ -239,8 +239,8 @@ nonisolated struct CameraLayoutPlan {
     let kind = layoutKind(requestedProfile: requestedProfile, cameras: available)
     let expected = expectedCameras(for: kind, present: available)
     let sizes = filledSizes(for: expected, naturalSizes: naturalSizes)
-    var columns = columnWidths(kind: kind, cameras: expected, sizes: sizes)
-    var rows = rowHeights(kind: kind, cameras: expected, sizes: sizes)
+    var columns = columnWidths(kind: kind, cameras: expected, sizes: sizes).map(evenLength)
+    var rows = rowHeights(kind: kind, cameras: expected, sizes: sizes).map(evenLength)
     var fullCanvas: CGSize?
     let canvas = CGSize(width: columns.reduce(0, +), height: rows.reduce(0, +))
     if let maximumSide, let scaled = scaleDown(canvas, to: maximumSide) {
@@ -359,6 +359,12 @@ nonisolated struct CameraLayoutPlan {
     return (0..<rows).map { row in
       heights.enumerated().filter { $0.offset / count == row }.map(\.element).max() ?? 960
     }
+  }
+
+  /// The even whole size that holds `length`: 4:2:0 video has one colour sample
+  /// per two pixels. The CLI rounds a displayed size the same way, half to even.
+  private static func evenLength(_ length: CGFloat) -> CGFloat {
+    (length.rounded(.toNearestOrEven) / 2).rounded(.up) * 2
   }
 
   /// Turns a column width or row height into its size on the scaled canvas,

@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- A recording whose picture shows with an odd width or height gets a cell of the next even size. The command line stopped without a movie on one; Tescam and the command line plan the same size.
 - The command line stops at an empty `--start` or `--end`; it used to take the option as left out and export more than was asked for.
 - An export that is blocked before it starts has a log of its own. Its lines used to be added to the log of the export before it.
 - When every original clip was copied but the new folder could not be renamed, Tescam said that nothing was copied. It now names the folder that holds the checked copies.

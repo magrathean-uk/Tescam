@@ -121,6 +121,11 @@ def fill_missing_dimensions(
 
 
 
+def _even(length: int) -> int:
+    """The even size that holds ``length``: 4:2:0 video has one colour sample per two pixels."""
+    return length + length % 2
+
+
 def _fit_to_encoder(widths: List[int], heights: List[int]) -> Tuple[List[int], List[int]]:
     """Scales the columns and rows by one factor, to even sizes, when a side is too long."""
     longest = max(sum(widths), sum(heights))
@@ -150,6 +155,8 @@ def build_layout(layout: LayoutKind, dimensions_by_camera: Dict[Camera, Dimensio
             row_heights[row] = max(row_heights[row], dims.height)
             col_widths[col] = max(col_widths[col], dims.width)
 
+    col_widths = [_even(width) for width in col_widths]
+    row_heights = [_even(height) for height in row_heights]
     full_canvas = Dimensions(width=sum(col_widths), height=sum(row_heights))
     col_widths, row_heights = _fit_to_encoder(col_widths, row_heights)
     canvas = Dimensions(width=sum(col_widths), height=sum(row_heights))

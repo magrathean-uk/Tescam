@@ -120,6 +120,79 @@ class OrientationColourCliTests(unittest.TestCase):
             results = measure.measure_marks(frame, cell)
             self.assertTrue(all(r.ok(4) for r in results), measure.report(results))
 
+    def _make_odd(self, name, source, stored, pixel_shape, turn="upright", matrix="bt709"):
+        """A clip of ``source`` whose pixel shape makes its displayed width or height odd.
+
+        ``stored`` is the size in the file, before the turn that the clip's metadata asks for.
+        """
+        turned, display_args = samples.ORIENTATIONS[turn]
+        plain = self.clips / f"_{name}.mp4"
+        width, height = stored
+        samples._run([
+            "-f", "lavfi", "-i", source,
+            "-vf", f"{turned},format=rgb24,scale={width}:{height},setsar={pixel_shape},"
+                   f"scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p",
+            "-pix_fmt", "yuv420p", *samples._encode_flags(matrix, False), str(plain),
+        ])
+        samples._run([*display_args, "-i", str(plain), "-c", "copy", str(self.clips / f"{name}.mp4")])
+        plain.unlink()
+        return f"{name}.mp4"
+
+    def _assert_black(self, frame, cell):
+        x, y, width, height = cell
+        for column in (x + 2, x + width // 2, x + width - 3):
+            for row in (y + 2, y + height // 2, y + height - 3):
+                self.assertLessEqual(max(frame.pixel(column, row)), 4, (column, row))
+
+    @unittest.skipUnless(_have_x265(), "libx265 required")
+    def test_six_cameras_of_odd_displayed_sizes_render_in_even_cells(self):
+        marks = samples.marks_source(2)
+        clips = {  # camera: (stored size, pixel shape, turn, displayed size)
+            "front": ((136, 322), "4/3", "rot90", (322, 181)),
+            "back": ((242, 180), "4/3", "mirror", (323, 180)),
+            "left": ((322, 136), "3/4", "rot180", (322, 181)),
+            "right": ((136, 322), "4/3", "rot90-mirror", (322, 181)),
+            "right_pillar": ((180, 242), "3/4", "rot270", (323, 180)),
+        }
+        files = {}
+        for camera, (stored, shape, turn, shown) in clips.items():
+            files[camera] = self._make_odd(f"odd-{turn}", marks, stored, shape, turn)
+            size = probe_dimensions(Path(shutil.which("ffprobe")), self.clips / files[camera])
+            self.assertEqual((size.width, size.height), shown, camera)
+        output = self._render(files, "sixcam", "odd-six")
+        # The largest displayed size is 323x181.
+        self.assertEqual(measure.probe_size(output), (3 * 324, 2 * 182))
+        frame = measure.decode_frame(output, 0.3)
+        for index, camera in enumerate(["front", "back", "left", "right", "left_pillar", "right_pillar"]):
+            cell = ((index % 3) * 324, (index // 3) * 182, 324, 182)
+            with self.subTest(camera=camera):
+                if camera == "left_pillar":
+                    self._assert_black(frame, cell)
+                    continue
+                results = measure.measure_marks(frame, measure.fit_rect(cell, *clips[camera][3]))
+                self.assertTrue(all(r.ok(4) for r in results), measure.report(results))
+
+    @unittest.skipUnless(_have_x265(), "libx265 required")
+    def test_four_cameras_of_odd_displayed_sizes_keep_order_shape_and_colour(self):
+        marks = samples.marks_source(2)
+        files = {
+            "front": self._make_odd("odd-tall", marks, (322, 136), "3/4"),  # shown as 322x181
+            "back": self._make_odd("odd-patch", samples.patch_source(2), (122, 180), "4/3", matrix="smpte170m"),  # 163x180
+            "left_repeater": self._make_odd("odd-wide", marks, (202, 114), "4/3"),  # 269x114
+        }
+        output = self._render(files, "legacy4", "odd-four")
+        # The missing Right Repeater takes the largest known size, 322x181.
+        self.assertEqual(measure.probe_size(output), (322 + 322, 182 + 182))
+        frame = measure.decode_frame(output, 0.3)
+        for cell, shown in (((0, 0, 322, 182), (322, 181)), ((0, 182, 322, 182), (269, 114))):
+            results = measure.measure_marks(frame, measure.fit_rect(cell, *shown))
+            self.assertTrue(all(r.ok(4) for r in results), measure.report(results))
+        patch = measure.fit_rect((322, 0, 322, 182), 163, 180)
+        for colours, limit in ((False, 6), (True, 8)):
+            for expected, got in measure.patch_values(frame, patch, colours):
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(expected, got)), limit, f"{expected} -> {got}")
+        self._assert_black(frame, (322, 182, 322, 182))
+
     @unittest.skipUnless(_have_x265(), "libx265 required")
     def test_output_is_labelled_bt709_limited_and_values_follow_the_policy(self):
         files = {"front": "patch-709-tv.mp4", "back": "patch-601-tv.mp4", "left": "patch-709-pc.mp4", "right": "patch-untagged.mp4"}
