@@ -649,12 +649,16 @@ final class AppState: ObservableObject {
   }
 
   func loadDemoTimeline() {
+    loadDemoTimeline(clipSeconds: 10)
+  }
+
+  private func loadDemoTimeline(clipSeconds: Double) {
     guard !exporter.isExporting else { return }
     selectionGeneration += 1
     stopScan()
     errorMessage = ""
     showError = false
-    loadSampleTimeline()
+    loadSampleTimeline(clipSeconds: clipSeconds)
     debug("demo timeline loaded", category: "demo")
   }
 
@@ -2249,7 +2253,7 @@ final class AppState: ObservableObject {
     guard !isDemo else {
       // The demo clips have no files: each shows the same sample readings.
       clearTelemetry()
-      telemetryTimeline = demoTelemetryTimeline()
+      telemetryTimeline = demoTelemetryTimeline(clipSeconds: set?.duration ?? 0)
       return
     }
     guard needsVehicleReadings else {
@@ -2584,6 +2588,9 @@ final class AppState: ObservableObject {
       case "sample":
         loadDemoTimeline()
         return true
+      case "long-sample":
+        loadLongDemoTimeline()
+        return true
       default:
         break
       }
@@ -2606,6 +2613,12 @@ final class AppState: ObservableObject {
     guard !urls.isEmpty else { return false }
     indexSources(urls)
     return true
+  }
+
+  /// A sample of 20 minutes with the playhead at 10:15, where every quick range is a different one.
+  func loadLongDemoTimeline() {
+    loadDemoTimeline(clipSeconds: 400)
+    seekToGlobalTime(615)
   }
 
   private func debugLaunchMode(environment: [String: String], arguments: [String]) -> String? {
@@ -2667,13 +2680,15 @@ final class AppState: ObservableObject {
   }
   #endif
 
-  private func loadSampleTimeline() {
+  private func loadSampleTimeline(clipSeconds: Double) {
     let base = Date()
-    let sampleSets = [
-      ClipSet(timestamp: "sample_1", date: base, duration: 10, files: [:]),
-      ClipSet(timestamp: "sample_2", date: base.addingTimeInterval(60), duration: 10, files: [:]),
-      ClipSet(timestamp: "sample_3", date: base.addingTimeInterval(120), duration: 10, files: [:])
-    ]
+    // 50 seconds without a recording lie between the clips.
+    let sampleSets = (0..<3).map { index in
+      ClipSet(
+        timestamp: "sample_\(index + 1)", date: base.addingTimeInterval(Double(index) * (clipSeconds + 50)),
+        duration: clipSeconds, files: [:]
+      )
+    }
     sourceURLs = []
     isDemo = true
     clipSets = sampleSets
@@ -2723,10 +2738,10 @@ final class AppState: ObservableObject {
     }
   }
 
-  private func demoTelemetryTimeline() -> TelemetryTimeline {
-    // One sample every half second across the 10 s demo clips, so a seek never
+  private func demoTelemetryTimeline(clipSeconds: Double) -> TelemetryTimeline {
+    // One sample every half second across the whole demo clip, so a seek never
     // lands on a stale sample.
-    TelemetryTimeline(frames: (0...20).map { index in
+    TelemetryTimeline(frames: (0...Int(clipSeconds * 2)).map { index in
       TelemetryFrame(timestampMs: Double(index) * 500, sei: demoTelemetryMetadata())
     })
   }

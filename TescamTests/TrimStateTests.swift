@@ -147,5 +147,10 @@ struct TrimStateTests {
     state.liveSeek(to: 15)
     state.endSeek()
     #expect(state.telemetryReading.status == .current)
+    #if DEBUG
+    state.loadLongDemoTimeline()
+    #expect(state.currentSeconds == 615)
+    #expect(state.telemetryReading.status == .current)
+    #endif
   }
 }

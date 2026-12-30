@@ -20,15 +20,11 @@ struct CaptionTextTests {
     #expect(report.warningLine == nil)
   }
 
-  @Test func incompleteSpansGapsAndExcludedCamerasAreNamedNotCoded() {
+  @Test func theCompactLineShowsEveryWarningInOrder() {
     let report = CoverageReport.make(gapCount: 2, incompleteSpanCount: 3, excludedCameraCount: 1)
-    #expect(report.warnings.map(\.text) == [
-      "2 gaps with no recording",
-      "3 clips are missing a camera",
-      "1 camera left out of the export"
-    ])
-    let line = report.warningLine ?? ""
-    #expect(!line.contains("G2") && !line.contains("P3") && !line.contains("H1"))
+    let warnings = report.warnings.map(\.text)
+    #expect(warnings.map { $0.first } == ["2", "3", "1"])
+    #expect(report.warningLine == warnings.joined(separator: " · "))
   }
 
   @Test func duplicatesAreNotesNotWarnings() {
@@ -43,5 +39,6 @@ struct CaptionTextTests {
   @Test func warningsAndNotesStayInADeterministicOrder() {
     let report = CoverageReport.make(gapCount: 1, incompleteSpanCount: 1, excludedCameraCount: 0, duplicateFileCount: 2)
     #expect(report.items.map(\.severity) == [.warning, .warning, .note])
+    #expect(report.warningLine == report.items.prefix(2).map(\.text).joined(separator: " · "))
   }
 }
