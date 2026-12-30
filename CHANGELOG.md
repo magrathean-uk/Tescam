@@ -6,6 +6,8 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- The timeline of a recording shorter than one second ends where the footage ends, so a range can no longer be dragged past it.
+- Where recordings overlap, each end of the export range shows its own clock time while it is dragged, and the timeline names the right day around midnight.
 - On the Mac, closing the details popover with its Vehicle section open stops reading the telemetry of the clips that follow. It is read again when the popover opens.
 - On iPhone and iPad, videos and partial videos of an earlier launch can be opened, shared and deleted from the first screen; they were listed only once a recording or the Demo was open.
 - A folder name with a line break, or with a comma or quotation mark followed by a combining accent, no longer splits a row or adds a column in the telemetry CSV.

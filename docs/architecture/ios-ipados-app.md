@@ -84,10 +84,13 @@ Both platforms use the same views (`TimelinePanel`, `RangePresets`, `TrimTimeFie
   track itself and can be grabbed up to 32 points outside the selection (16 on the Mac). A tap on the
   track moves the playhead.
 - The track shows events as dots, clock jumps as notched lines and each change of day as a thin line.
-  Under it are **recorded clock times**, with the date where the footage has several days. Positions
-  counted from the start are in the In and Out fields and beside the playhead.
+  Under it are **recorded clock times**, with the date where the footage has several days. Both follow
+  the footage in the order it is shown, so clips that overlap at midnight go back to the earlier date.
+  Positions counted from the start are in the In and Out fields and beside the playhead.
 - A drag **slows down** as the pointer moves away from the track: half speed from 40 points, a quarter
   from 90, a tenth from 140. The label above the track gives the clock time, the position and the length.
+  The clock time is the moment under that handle; an export and its evidence files keep the earliest and the
+  latest moment of the selection, which differ from it where clips overlap.
 - Recordings longer than 20 seconds have a **zoom** slider, down to ten seconds across the track. A bar
   beside it shows and moves the part on the track, which also follows the playhead.
 - The range buttons select the whole timeline, the minute at the playhead, or 5 or 15 minutes around it.

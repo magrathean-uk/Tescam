@@ -428,6 +428,12 @@ nonisolated struct TimelineWindow: Equatable {
   /// The shortest stretch the track can show: fine enough to place a mark on a frame.
   static let shortestLength = 10.0
 
+  /// The length that the controls of a timeline work with. An empty timeline has none,
+  /// so it stands in as one second; footage keeps its own, however short.
+  static func controlLength(of totalDuration: Double) -> Double {
+    totalDuration > 0 ? totalDuration : 1
+  }
+
   static func maximumZoom(total: Double) -> Double { max(1, total / shortestLength) }
 
   var isZoomed: Bool { zoom > 1 }
@@ -494,29 +500,57 @@ nonisolated struct FineDrag: Equatable {
 nonisolated struct TimelineDayChange: Equatable {
   let seconds: Double
   let label: String
+
+  /// The labels that fit under the part of the timeline shown: the day at its left edge
+  /// and each day that begins further right. Of two without room for both, the first
+  /// gives way when it only names the left edge, or when the other day has room for its
+  /// label: footage must not read as the day of a short stretch before it.
+  static func labels(
+    for days: [TimelineDayChange], geometry: TrimTrackGeometry, labelWidth: Double
+  ) -> [(label: String, x: Double)] {
+    var shown: [(label: String, x: Double)] = []
+    if let first = days.last(where: { $0.seconds <= geometry.windowStart }) {
+      shown.append((first.label, geometry.inset))
+    }
+    for (index, day) in days.enumerated() where day.seconds > geometry.windowStart && geometry.shows(seconds: day.seconds) {
+      let start = geometry.x(forSeconds: day.seconds)
+      let x = min(start, max(0, geometry.totalWidth - labelWidth))
+      if let last = shown.last, x - last.x < labelWidth {
+        let end = geometry.x(forSeconds: days[safe: index + 1]?.seconds ?? geometry.windowEnd)
+        guard shown.count == 1 || end - start >= labelWidth else { continue }
+        shown.removeLast()
+      }
+      // The same day again, because the label between the two gave way.
+      if shown.last?.label != day.label { shown.append((day.label, x)) }
+    }
+    return shown
+  }
 }
 
 extension AppState {
-  /// The first day of the timeline and every change of day after it; empty when it
-  /// was all recorded on one day.
+  /// The first day of the timeline and every change of day after it, in the order of
+  /// the footage; empty when it was all recorded on one day.
   func timelineDays() -> [TimelineDayChange] {
-    guard let start = clockCoverage.start, let end = clockCoverage.end,
-          ClockText.spansDays(start, end, timeZone: indexTimeZone) else { return [] }
+    guard clockSpansDays else { return [] }
+    return dayStarts(calendar: indexCalendar).map { TimelineDayChange(seconds: $0.seconds, label: dayLabel($0.date)) }
+  }
+
+  /// "14:32:05", with the day before it when the recording has several. The day is
+  /// that of `date` itself: an end at midnight belongs to the day that begins there.
+  func handleClock(_ date: Date) -> String {
+    let time = ClockText.timeOfDay(date, timeZone: indexTimeZone)
+    return clockSpansDays ? "\(dayLabel(date)) \(time)" : time
+  }
+
+  private var clockSpansDays: Bool {
+    guard let start = clockCoverage.start, let end = clockCoverage.end else { return false }
+    return ClockText.spansDays(start, end, timeZone: indexTimeZone)
+  }
+
+  private func dayLabel(_ date: Date) -> String {
     let calendar = indexCalendar
-    let sameYear = calendar.component(.year, from: start) == calendar.component(.year, from: end)
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = indexTimeZone
-    formatter.dateFormat = sameYear ? "d MMM" : "d MMM yyyy"
-    let firstDay = calendar.startOfDay(for: start)
-    let laterDays = Set(clipSets.flatMap { [calendar.startOfDay(for: $0.date), calendar.startOfDay(for: $0.endDate)] })
-      .filter { $0 > firstDay }
-      .sorted()
-    return [TimelineDayChange(seconds: 0, label: formatter.string(from: start))] + laterDays.compactMap { midnight in
-      let seconds = globalSeconds(for: midnight)
-      guard seconds > 0, seconds < totalDuration else { return nil }
-      return TimelineDayChange(seconds: seconds, label: formatter.string(from: date(forGlobalSeconds: seconds)))
-    }
+    let years = [clockCoverage.start, clockCoverage.end].compactMap { $0 }.map { calendar.component(.year, from: $0) }
+    return ClockText.dayLabel(date, timeZone: indexTimeZone, withYear: Set(years).count > 1)
   }
 }
 

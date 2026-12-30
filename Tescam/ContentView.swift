@@ -933,7 +933,7 @@ private struct FullScreenPosition: View {
   var body: some View {
     HStack(spacing: TescamTheme.Spacing.s) {
       Text(formatHMS(playbackUI.currentSeconds))
-      Slider(value: position, in: 0...max(state.totalDuration, 1)) { editing in
+      Slider(value: position, in: 0...TimelineWindow.controlLength(of: state.totalDuration)) { editing in
         isScrubbing = editing
         if editing { state.beginSeek() } else { state.endSeek() }
       }
@@ -3006,7 +3006,7 @@ private struct TimelinePanel: View {
   #endif
 
   var body: some View {
-    let total = max(state.totalDuration, 1)
+    let total = TimelineWindow.controlLength(of: state.totalDuration)
     let maximumZoom = TimelineWindow.maximumZoom(total: total)
     VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
       TimelineTrack(state: state, playbackUI: playbackUI, window: $window, days: days)
@@ -3025,7 +3025,8 @@ private struct TimelinePanel: View {
       }
     }
     .onAppear { days = state.timelineDays() }
-    .onChange(of: state.clockCoverage) { days = state.timelineDays() }
+    .onChange(of: state.clipSetsRevision) { days = state.timelineDays() }
+    .onChange(of: state.indexTimeZone) { days = state.timelineDays() }
   }
 
   /// Every step doubles the zoom, so a long drive is as easy to enlarge as a short one.
@@ -3140,7 +3141,7 @@ private struct TimelineTrack: View {
   let days: [TimelineDayChange]
 
   var body: some View {
-    let total = max(state.totalDuration, 1)
+    let total = TimelineWindow.controlLength(of: state.totalDuration)
     TimelineSelectionTrack(
       currentSeconds: playbackUI.currentSeconds,
       selectedStartSeconds: state.trimStartSeconds,
@@ -3150,8 +3151,8 @@ private struct TimelineTrack: View {
       days: days,
       window: window,
       totalDuration: total,
-      startClock: { clock(state.trimStartDate, at: state.trimStartSeconds) },
-      endClock: { clock(state.trimEndDate, at: state.trimEndSeconds.nextDown) },
+      startClock: { state.startHandleClock },
+      endClock: { state.endHandleClock },
       onSeekStart: {
         state.moveTimeEntry(to: nil)
         state.beginSeek()
@@ -3175,13 +3176,6 @@ private struct TimelineTrack: View {
       next.follow(from: old, to: new, total: total)
       if next != window { window = next }
     }
-  }
-
-  /// "14:32:05", with the day before it when the recording has several.
-  private func clock(_ date: Date, at seconds: Double) -> String {
-    let time = ClockText.timeOfDay(date, timeZone: state.indexTimeZone)
-    guard let day = days.last(where: { $0.seconds <= seconds }) else { return time }
-    return "\(day.label) \(time)"
   }
 }
 
@@ -3431,21 +3425,16 @@ private struct TimelineSelectionTrack: View {
   }
 
   private func adjustHandle(_ kind: AccessibleControl, by seconds: Double) {
-    let minimumRange = 1.0 / 30.0
+    let handle: TrimRules.Handle
     switch kind {
-    case .start:
-      guard selectedEndSeconds >= minimumRange else { return }
-      // Keep addition of the minimum frame below the unchanged end even at
-      // floating-point rounding boundaries.
-      let latestStart = max(0, (selectedEndSeconds - minimumRange).nextDown)
-      onAdjustRange(max(0, min(latestStart, selectedStartSeconds + seconds)), selectedEndSeconds)
-    case .end:
-      let earliestEnd = selectedStartSeconds + minimumRange
-      guard earliestEnd <= totalDuration else { return }
-      onAdjustRange(selectedStartSeconds, max(earliestEnd, min(totalDuration, selectedEndSeconds + seconds)))
-    case .playhead:
-      break
+    case .start: handle = .start
+    case .end: handle = .end
+    case .playhead: return
     }
+    guard let range = TrimRules.adjustedRange(
+      handle, start: selectedStartSeconds, end: selectedEndSeconds, by: seconds, totalDuration: totalDuration
+    ) else { return }
+    onAdjustRange(range.start, range.end)
   }
 
   private var rangeAdjustmentHint: String {
@@ -3647,12 +3636,15 @@ private struct TimelineRuler: View {
             alignment: index == 0 ? .leading : (index == intervals ? .trailing : .center)
           )
         }
-        ForEach(Array(shownDays(geometry).enumerated()), id: \.offset) { _, day in
+        ForEach(
+          Array(TimelineDayChange.labels(for: days, geometry: geometry, labelWidth: Double(labelWidth)).enumerated()),
+          id: \.offset
+        ) { _, day in
           Text(day.label)
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .fixedSize()
-            .offset(x: day.x, y: 18)
+            .offset(x: CGFloat(day.x), y: 18)
         }
       }
     }
@@ -3676,23 +3668,5 @@ private struct TimelineRuler: View {
         .frame(width: labelWidth, alignment: alignment)
         .offset(x: left, y: 4)
     }
-  }
-
-  /// The day at the left edge and each day that begins further right. A label without
-  /// room gives way to the one that marks a change of day.
-  private func shownDays(_ geometry: TrimTrackGeometry) -> [(label: String, x: CGFloat)] {
-    var shown: [(label: String, x: CGFloat)] = []
-    if let first = days.last(where: { $0.seconds <= geometry.windowStart }) {
-      shown.append((first.label, CGFloat(geometry.inset)))
-    }
-    for day in days where day.seconds > geometry.windowStart && geometry.shows(seconds: day.seconds) {
-      let x = min(CGFloat(geometry.x(forSeconds: day.seconds)), CGFloat(geometry.totalWidth) - labelWidth)
-      if let last = shown.last, x - last.x < labelWidth {
-        guard shown.count == 1 else { continue }
-        shown.removeLast()
-      }
-      shown.append((day.label, x))
-    }
-    return shown
   }
 }
