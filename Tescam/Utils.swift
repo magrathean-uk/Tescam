@@ -213,7 +213,9 @@ nonisolated struct TypedClockTime: Equatable {
       let parts = words[0].split(separator: "-", omittingEmptySubsequences: false).map { Int($0) }
       guard parts.count == 3, let year = parts[0], let month = parts[1], let date = parts[2], year > 1900 else { return nil }
       let components = DateComponents(year: year, month: month, day: date)
-      guard components.isValidDate(in: Calendar(identifier: .gregorian)) else { return nil }
+      var utc = Calendar(identifier: .gregorian)
+      utc.timeZone = .gmt
+      guard components.isValidDate(in: utc) else { return nil }
       day = components
     }
     let parts = last.split(separator: ":", omittingEmptySubsequences: false)
@@ -229,21 +231,24 @@ nonisolated struct TypedClockTime: Equatable {
     }
   }
 
-  /// This time on `day`, or on the day that was typed with it.
-  func date(on day: Date, calendar: Calendar) -> Date? {
+  /// The moments at which the clock showed this time on `day`, or on the day that was
+  /// typed with it, in order. Two when the clocks went back over it, and none when they
+  /// went forward over it.
+  func dates(on day: Date, calendar: Calendar) -> [Date] {
     var components = self.day ?? calendar.dateComponents([.year, .month, .day], from: day)
     components.hour = hour
     components.minute = minute
-    return calendar.date(from: components)?.addingTimeInterval(seconds)
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = .gmt
+    guard let reading = utc.date(from: components) else { return [] }
+    // The offsets in force before and after any clock change near this reading.
+    let offsets = Set([-86_400.0, 86_400].map { calendar.timeZone.secondsFromGMT(for: reading.addingTimeInterval($0)) })
+    return offsets
+      .map { (offset: $0, date: reading.addingTimeInterval(-Double($0))) }
+      .filter { calendar.timeZone.secondsFromGMT(for: $0.date) == $0.offset }
+      .map { $0.date.addingTimeInterval(seconds) }
+      .sorted()
   }
-}
-
-/// Where a clock time is on the timeline, which leaves out unrecorded time.
-nonisolated enum RecordedMoment: Equatable {
-  case recorded(seconds: Double)
-  /// Nothing was recorded then; the next recording starts at `seconds`, at `start`.
-  case beforeRecording(seconds: Double, start: Date)
-  case afterLastRecording(end: Date)
 }
 
 /// The text of the In and Out fields. Both view trees show it and `AppState` applies
@@ -280,6 +285,14 @@ final class TrimTimeEntry: ObservableObject {
       seconds[field] = value
       restore(field)
     }
+  }
+
+  /// Forgets what was typed and takes the cursor away: it was meant for a recording
+  /// that is no longer open, even when the new one has the same bounds.
+  func reset() {
+    activeField = nil
+    texts = [:]
+    seconds = [:]
   }
 
   func restore(_ field: Field) {
@@ -332,16 +345,6 @@ extension AppState {
     return calendar
   }
 
-  func recordedMoment(at date: Date) -> RecordedMoment? {
-    guard let start = clockCoverage.start, let end = clockCoverage.end else { return nil }
-    if date < start { return .beforeRecording(seconds: 0, start: start) }
-    if date > end { return .afterLastRecording(end: end) }
-    if let jump = clockCoverage.jumps.first(where: { $0.lastCoveredDate < date && date < $0.nextStartDate }) {
-      return .beforeRecording(seconds: jump.timelineSeconds, start: jump.nextStartDate)
-    }
-    return .recorded(seconds: globalSeconds(for: date))
-  }
-
   /// The position that a typed time means: counted from the start, or, with a date or
   /// past the end of the timeline, the recorded clock time. Nil when it means none;
   /// `trimEditMessage` then says why.
@@ -353,26 +356,43 @@ extension AppState {
       return position
     }
     let calendar = indexCalendar
-    var dates: [Date] = []
-    var day = calendar.startOfDay(for: start)
-    while day <= end {
-      if let date = clock.date(on: day, calendar: calendar) { dates.append(date) }
-      guard clock.day == nil, let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
-      day = next
+    let days: [[Date]]
+    if clock.day != nil || calendar.isDate(start, inSameDayAs: end) {
+      days = [clock.dates(on: start, calendar: calendar)]
+    } else {
+      // Only days represented by the loaded clips can match. Years can be missing.
+      let covered = dayStarts(calendar: calendar, includeEnds: true).map { calendar.startOfDay(for: $0.date) }
+      days = Set(covered).sorted().map { clock.dates(on: $0, calendar: calendar) }
     }
-    let recorded = dates.compactMap { date -> (date: Date, seconds: Double)? in
-      if case .recorded(let seconds)? = recordedMoment(at: date) { return (date, seconds) }
-      return nil
-    }
-    if recorded.count == 1 { return recorded[0].seconds }
+    let recorded = days.map { dates in
+      dates.compactMap { date -> (date: Date, seconds: Double)? in
+        if case .recorded(let seconds)? = recordedMoment(at: date) { return (date, seconds) }
+        return nil
+      }
+    }.filter { !$0.isEmpty }
     if let first = recorded.first {
-      let example = ClockText.timeOfDay(first.date, timeZone: indexTimeZone, withDate: true)
-      trimEditMessage = "This time was recorded on several days. Add the date, for example \(example)."
+      if recorded.count > 1 {
+        let example = ClockText.timeOfDay(first[0].date, timeZone: indexTimeZone, withDate: true)
+        trimEditMessage = "This time was recorded on several days. Add the date, for example \(example)."
+        return nil
+      }
+      // The date does not tell two passes apart, but the place on the timeline does. One
+      // place is left where the first pass was recorded until this time and the second from it.
+      let positions = first.map { formatPreciseHMS($0.seconds) }
+      if Set(positions).count == 1 { return first[0].seconds }
+      trimEditMessage = "This time was recorded twice when the clocks went back. Enter "
+        + positions.joined(separator: " or ") + "."
       return nil
     }
     // A plain time outside the recording is more likely a position past the end.
-    if let position, dates.count != 1 || dates[0] < start || dates[0] > end { return position }
-    trimEditMessage = dates.first.flatMap(unrecordedMessage) ?? TrimRejection.notANumber.message
+    let dates = days.count == 1 ? days[0] : []
+    let inside = dates.first { $0 >= start && $0 <= end }
+    let wasSkipped = days.count == 1 && dates.isEmpty
+      && (clock.day != nil || indexTimeZone.secondsFromGMT(for: start) != indexTimeZone.secondsFromGMT(for: end))
+    if let position, inside == nil, !wasSkipped { return position }
+    trimEditMessage = wasSkipped
+      ? "The clock never showed this time: it was skipped when the clocks went forward. Choose an earlier or later time."
+      : (inside ?? dates.first).flatMap(unrecordedMessage) ?? TrimRejection.notANumber.message
     return nil
   }
 
@@ -380,16 +400,22 @@ extension AppState {
   /// when it was recorded.
   func unrecordedMessage(at date: Date) -> String? {
     let moment = recordedMoment(at: date)
-    func text(_ other: Date) -> String {
-      let withDate = ClockText.spansDays(clockCoverage.start ?? other, clockCoverage.end ?? other, timeZone: indexTimeZone)
+    func text(_ time: Date, beside other: Date) -> String {
+      let withDate = ClockText.spansDays(clockCoverage.start ?? time, clockCoverage.end ?? time, timeZone: indexTimeZone)
         || ClockText.spansDays(date, other, timeZone: indexTimeZone)
-      return ClockText.timeOfDay(other, timeZone: indexTimeZone, withDate: withDate)
+      func whole(_ time: Date) -> String { ClockText.timeOfDay(time, timeZone: indexTimeZone, withDate: withDate) }
+      // Less than a second apart, whole seconds could read the same: add the hundredths.
+      guard abs(date.timeIntervalSince(other)) < 1 else { return whole(time) }
+      let hundredths = (time.timeIntervalSinceReferenceDate * 100).rounded()
+      let second = (hundredths / 100).rounded(.down)
+      let fraction = formatPreciseHMS(hundredths / 100 - second).dropFirst("00:00:00".count)
+      return whole(Date(timeIntervalSinceReferenceDate: second)) + fraction
     }
     switch moment {
     case .beforeRecording(_, let start)?:
-      return "Nothing was recorded at \(text(date)). The next recording starts at \(text(start))."
+      return "Nothing was recorded at \(text(date, beside: start)). The next recording starts at \(text(start, beside: start))."
     case .afterLastRecording(let end)?:
-      return "Nothing was recorded at \(text(date)). The last recording ends at \(text(end))."
+      return "Nothing was recorded at \(text(date, beside: end)). The last recording ends at \(text(end, beside: end))."
     case .recorded?, nil:
       return nil
     }

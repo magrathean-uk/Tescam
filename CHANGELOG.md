@@ -6,6 +6,9 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- A typed clock time in a gap of a second or less between two clips is refused, like in a longer gap; it moved the range to other footage.
+- A clock time typed for the hour that comes twice in autumn finds the pass that was recorded. When both were, Tescam says so and gives the two positions; a time that the clocks skipped in spring is refused.
+- A time typed in the In or Out field and not applied yet no longer carries over to the next recording that is opened.
 - Pausing sets the clock, the vehicle readings and the In and Out buttons to the picture on screen; they could be several frames behind it, most of all at 4x. iPhone and iPad also save that position when Tescam leaves the screen.
 - After a reload, the event list shows a picture that was replaced or repaired in the same folder; it could keep the earlier one, or none.
 - For small videos, the export controls showed the engraved telemetry panel less tall than it is drawn; the diagram and the stated size now match the video.

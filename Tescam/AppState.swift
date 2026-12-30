@@ -145,8 +145,12 @@ struct TimelineStore {
     coverage.globalSeconds(for: date)
   }
 
-  func dayStarts(calendar: Calendar) -> [(seconds: Double, date: Date)] {
-    coverage.dayStarts(calendar: calendar)
+  func dayStarts(calendar: Calendar, includeEnds: Bool = false) -> [(seconds: Double, date: Date)] {
+    coverage.dayStarts(calendar: calendar, includeEnds: includeEnds)
+  }
+
+  func recordedMoment(at date: Date) -> RecordedMoment? {
+    coverage.recordedMoment(at: date)
   }
 
   func clipStartOffset(at index: Int) -> Double {
@@ -2039,8 +2043,9 @@ final class AppState: ObservableObject {
     updateOverlayAndTelemetry(globalSeconds: global, clipIndex: currentSegmentClipIndex, localSeconds: local)
   }
 
-  /// Loads `clipSets` with the whole recording selected.
+  /// Adopting a recording selects its full range and clears the old drafts.
   private func rebuildTimeline() {
+    timeEntry.reset()
     guard !clipSets.isEmpty else {
       timelineStore.clear()
       publishTimeline()
@@ -2095,8 +2100,12 @@ final class AppState: ObservableObject {
     timelineStore.globalSeconds(for: date)
   }
 
-  func dayStarts(calendar: Calendar) -> [(seconds: Double, date: Date)] {
-    timelineStore.dayStarts(calendar: calendar)
+  func dayStarts(calendar: Calendar, includeEnds: Bool = false) -> [(seconds: Double, date: Date)] {
+    timelineStore.dayStarts(calendar: calendar, includeEnds: includeEnds)
+  }
+
+  func recordedMoment(at date: Date) -> RecordedMoment? {
+    timelineStore.recordedMoment(at: date)
   }
 
   private func clipStartOffset(at index: Int) -> Double {

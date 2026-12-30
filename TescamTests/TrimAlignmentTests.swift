@@ -151,8 +151,8 @@ struct TrimAlignmentTests {
 
     // 2. Typed range.
     var typed = twoMinuteStore()
-    typed.applyTrimEdit(startSeconds: parseHMS("0:12")!, endSeconds: 120)
-    typed.applyTrimEdit(startSeconds: 12, endSeconds: parseHMS("00:00:18")!)
+    #expect(typed.applyTrimEdit(startSeconds: parseHMS("0:12")!, endSeconds: 120) == .accepted(start: 12, end: 120))
+    #expect(typed.applyTrimEdit(startSeconds: typed.trimStartSeconds, endSeconds: parseHMS("00:00:18")!) == .accepted(start: 12, end: 18))
 
     // 3. Set at playhead: start at 12 s, then end at 18 s.
     var playhead = twoMinuteStore()

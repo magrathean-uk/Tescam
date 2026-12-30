@@ -1227,6 +1227,14 @@ nonisolated struct ResolvedClipInterval {
   }
 }
 
+/// Where a clock time is on the timeline, which leaves out unrecorded time.
+nonisolated enum RecordedMoment: Equatable {
+  case recorded(seconds: Double)
+  /// Nothing was recorded then; the next recording starts at `seconds`, at `start`.
+  case beforeRecording(seconds: Double, start: Date)
+  case afterLastRecording(end: Date)
+}
+
 /// Lays the recorded clips end to end in clock order: unrecorded time takes no
 /// place on the timeline, so every position belongs to a clip.
 nonisolated struct TimelineCoverageMap {
@@ -1319,21 +1327,35 @@ nonisolated struct TimelineCoverageMap {
   }
 
   func globalSeconds(for date: Date) -> Double {
-    guard !sourceStartDates.isEmpty else { return 0 }
-    if date <= sourceStartDates[0] {
-      return 0
+    switch recordedMoment(at: date, acceptRoundedEnd: false) {
+    case .recorded(let seconds)?, .beforeRecording(let seconds, _)?: return seconds
+    case .afterLastRecording?, nil: return totalDuration
     }
+  }
+
+  /// A typed clock time needs the actual recorded intervals. The clock jump labels
+  /// omit short gaps. An exact match has priority over a displayed, rounded end.
+  func recordedMoment(at date: Date, acceptRoundedEnd: Bool = true) -> RecordedMoment? {
+    var roundedEnd: Double?
+    var lastEnd: Date?
     for index in sourceStartDates.indices {
-      if date >= sourceStartDates[index], date <= sourceEndDates[index] {
-        return max(0, min(totalDuration, startOffsets[index] + date.timeIntervalSince(sourceStartDates[index])))
+      if date < sourceStartDates[index] {
+        if let roundedEnd { return .recorded(seconds: roundedEnd) }
+        return .beforeRecording(seconds: startOffsets[index], start: sourceStartDates[index])
       }
-      if index + 1 < sourceStartDates.count,
-         date > sourceEndDates[index],
-         date < sourceStartDates[index + 1] {
-        return startOffsets[index + 1]
+      let end = sourceEndDates[index]
+      if date <= end {
+        let local = date.timeIntervalSince(sourceStartDates[index])
+        return .recorded(seconds: min(endOffsets[index], startOffsets[index] + local))
       }
+      if acceptRoundedEnd, date.timeIntervalSince(end) <= TrimRules.displayRounding + 1e-6,
+         abs((end.timeIntervalSinceReferenceDate * 100).rounded() / 100 - date.timeIntervalSinceReferenceDate) < 1e-6 {
+        roundedEnd = endOffsets[index]
+      }
+      if end > (lastEnd ?? .distantPast) { lastEnd = end }
     }
-    return totalDuration
+    if let roundedEnd { return .recorded(seconds: roundedEnd) }
+    return lastEnd.map { .afterLastRecording(end: $0) }
   }
 
   func clipStartOffset(at index: Int) -> Double {
@@ -1430,7 +1452,7 @@ nonisolated struct TimelineCoverageMap {
 
   /// Where the footage of another calendar day begins, in displayed order. Clips that
   /// overlap around midnight go back to the earlier day, so a day can come up again.
-  func dayStarts(calendar: Calendar) -> [(seconds: Double, date: Date)] {
+  func dayStarts(calendar: Calendar, includeEnds: Bool = false) -> [(seconds: Double, date: Date)] {
     var result: [(seconds: Double, date: Date)] = []
     var shownDay: Date?
     for index in startOffsets.indices {
@@ -1442,9 +1464,9 @@ nonisolated struct TimelineCoverageMap {
           result.append((startOffsets[index] + date.timeIntervalSince(start), date))
           shownDay = day
         }
-        // A clip that ends at midnight has no footage of the next day.
-        guard let midnight = calendar.dateInterval(of: .day, for: date)?.end,
-              midnight > date, midnight < sourceEndDates[index] else { break }
+        // An end at midnight is valid for a typed edit. It adds no label to the ruler.
+        guard let midnight = calendar.dateInterval(of: .day, for: date)?.end, midnight > date,
+              midnight < sourceEndDates[index] || (includeEnds && midnight == sourceEndDates[index]) else { break }
         date = midnight
       }
     }
