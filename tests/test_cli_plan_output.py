@@ -144,8 +144,11 @@ class UnreadableAndShortClipTests(unittest.TestCase):
             for camera in ["front", "back", "left_repeater"]:
                 make_clip(Path(root), "2026-01-01_00-00-00", camera)
             code, out, err = run_cli([root, "--dry-run", "--profile", "legacy4"], probe=self.Probe())
-            _, manifest, _ = run_cli([root, "--dry-run-json", "--profile", "legacy4"], probe=self.Probe())
+            json_code, manifest, json_err = run_cli(
+                [root, "--dry-run-json", "--profile", "legacy4"], probe=self.Probe()
+            )
         self.assertEqual(code, 0, err)
+        self.assertEqual(json_code, 0, json_err)
         self.assertIn("Cameras: included front, left_repeater\n", out)
         self.assertIn("missing right_repeater (their cells render black)", out)
         self.assertIn("unreadable back (1 clip(s)) (their cells render black)", out)
@@ -154,14 +157,12 @@ class UnreadableAndShortClipTests(unittest.TestCase):
         self.assertIn("black from 0:20.3 to 1:00.0.", out)
         coverage = json.loads(manifest)["coverage"]
         self.assertEqual(coverage["unreadable_clips"], ["2026-01-01_00-00-00-back.mp4"])
-        self.assertEqual(
-            {(item["camera"], item["reason"], item["start"], item["end"]) for item in coverage["black_intervals"]},
-            {
-                ("back", "unreadable", 0.0, 60.0),
-                ("right_repeater", "absent", 0.0, 60.0),
-                ("left_repeater", "ended", 20.25, 60.0),
-            },
-        )
+        clip = "2026-01-01_00-00-00"
+        self.assertEqual(coverage["black_intervals"], [
+            {"camera": "back", "reason": "unreadable", "start": 0.0, "end": 60.0, "clip": clip},
+            {"camera": "right_repeater", "reason": "absent", "start": 0.0, "end": 60.0, "clip": clip},
+            {"camera": "left_repeater", "reason": "ended", "start": 20.25, "end": 60.0, "clip": clip},
+        ])
 
 
 class EventReasonTests(unittest.TestCase):
@@ -218,14 +219,10 @@ class RunOutcomeTests(unittest.TestCase):
     @staticmethod
     def runner(on_concat=None, on_part=None):
         class Runner(FakeRunner):
-            def run(self, args, cwd=None):
-                command = list(args)
-                is_concat = "-f" in command and "concat" in command
-                if is_concat and on_concat is not None:
-                    on_concat(command)
-                if not is_concat and on_part is not None:
-                    on_part(command)
-                super().run(args, cwd)
+            def before_run(self, command, is_concat):
+                callback = on_concat if is_concat else on_part
+                if callback is not None:
+                    callback(command)
 
         return lambda *a, **k: Runner()
 

@@ -28,6 +28,45 @@ nonisolated enum TestVideoEncoder {
   static let hasHardware = exists(kCMVideoCodecType_HEVC, hardware: true) && exists(kCMVideoCodecType_H264, hardware: true)
 }
 
+/// The settings themselves. No encoder is opened, so this runs on a virtual Mac as well.
+struct MovieEncoderSettingsTests {
+  private typealias Platform = MovieEncoderSettings.Platform
+
+  private func settings(_ preset: ExportPreset, on platform: Platform, software: Bool) -> [String: Any] {
+    MovieEncoderSettings.output(
+      size: CGSize(width: 640, height: 480), preset: preset, frameRate: 24, allowSoftwareEncoder: software,
+      platform: platform
+    )
+  }
+
+  @Test(arguments: [ExportPreset.maxQualityHEVC, .maxQualityH264])
+  func onlyAMacWithoutTheFallbackMustEncodeInHardware(preset: ExportPreset) {
+    let hardware = [
+      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
+      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true
+    ]
+    for platform in Platform.allCases {
+      for software in [false, true] {
+        let expected = platform == .mac && !software ? hardware : nil
+        let settings = settings(preset, on: platform, software: software)
+        #expect(settings["AVVideoEncoderSpecification"] == nil)
+        #expect(settings[AVVideoEncoderSpecificationKey] as? [String: Bool] == expected, "\(platform), \(software)")
+        #expect((settings[AVVideoEncoderSpecificationKey] == nil) == (expected == nil), "\(platform), \(software)")
+        // The size check before an export opens its encoder with the same answer.
+        let checked = MovieEncoderSettings.specification(on: platform, allowSoftwareEncoder: software)
+        #expect(checked as? [String: Bool] == expected, "\(platform), \(software)")
+        let codec: AVVideoCodecType = preset == .maxQualityH264 ? .h264 : .hevc
+        #expect(settings[AVVideoCodecKey] as? String == codec.rawValue)
+      }
+    }
+  }
+
+  @Test func theAppItselfAsksForHardwareOnAMac() {
+    #expect(Platform.current == .mac)
+    #expect(!ExportFaultInjection().allowSoftwareEncoder)
+  }
+}
+
 /// The two codecs the app offers, from the selection to the finished .mp4 file.
 @MainActor
 struct ExportCodecTests {

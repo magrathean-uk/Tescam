@@ -4308,6 +4308,66 @@ nonisolated struct EngravedClock {
   }
 }
 
+/// What the movie writer asks of the video encoder. It opens no encoder, so the tests
+/// can read the settings of every platform on any Mac.
+nonisolated enum MovieEncoderSettings {
+  nonisolated enum Platform: CaseIterable {
+    case mac, mobile, simulator
+
+    static var current: Platform {
+      #if os(macOS)
+      return .mac
+      #elseif targetEnvironment(simulator)
+      return .simulator
+      #else
+      return .mobile
+      #endif
+    }
+  }
+
+  /// A Mac must encode in hardware: without one of these encoders the export fails instead
+  /// of falling back to a slow one. An iPhone or iPad chooses its encoder by itself.
+  static func specification(on platform: Platform, allowSoftwareEncoder: Bool) -> [String: Any]? {
+    guard platform == .mac, !allowSoftwareEncoder else { return nil }
+    return [
+      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
+      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true
+    ]
+  }
+
+  static func output(
+    size: CGSize, preset: ExportPreset, frameRate: Double, allowSoftwareEncoder: Bool, platform: Platform = .current
+  ) -> [String: Any] {
+    let codec: AVVideoCodecType
+    switch preset {
+    case .maxQualityHEVC: codec = .hevc
+    case .maxQualityH264: codec = .h264
+    }
+
+    var settings: [String: Any] = [
+      AVVideoCodecKey: codec.rawValue,
+      AVVideoWidthKey: Int(size.width.rounded(.up)),
+      AVVideoHeightKey: Int(size.height.rounded(.up)),
+      // Tag the output as Rec.709 SDR. The composited frames are sRGB-ish BGRA;
+      // without explicit color properties the stream is untagged
+      // and players guess, producing washed-out or oversaturated playback.
+      AVVideoColorPropertiesKey: [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+      ],
+      AVVideoCompressionPropertiesKey: preset.nativeCompressionProperties(for: size, frameRate: frameRate)
+    ]
+    // The SDK has this key for the Mac only.
+    #if os(macOS)
+    if let specification = Self.specification(on: platform, allowSoftwareEncoder: allowSoftwareEncoder) {
+      settings[AVVideoEncoderSpecificationKey] = specification
+    }
+    #endif
+    return settings
+  }
+}
+
 /// Not locked: only the export thread uses it.
 nonisolated private final class NativeMovieWriter {
   private let writer: AVAssetWriter
@@ -4332,32 +4392,9 @@ nonisolated private final class NativeMovieWriter {
     writer.movieFragmentInterval = CMTime(seconds: Self.pieceSeconds, preferredTimescale: 600)
     writer.initialMovieFragmentInterval = CMTime(seconds: Self.firstPieceSeconds, preferredTimescale: 600)
 
-    let codec: AVVideoCodecType
-    switch preset {
-    case .maxQualityHEVC: codec = .hevc
-    case .maxQualityH264: codec = .h264
-    }
-
-    var settings: [String: Any] = [
-      AVVideoCodecKey: codec.rawValue,
-      AVVideoWidthKey: Int(size.width.rounded(.up)),
-      AVVideoHeightKey: Int(size.height.rounded(.up)),
-      // Tag the output as Rec.709 SDR. The composited frames are sRGB-ish BGRA;
-      // without explicit color properties the stream is untagged
-      // and players guess, producing washed-out or oversaturated playback.
-      AVVideoColorPropertiesKey: [
-        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
-      ],
-      AVVideoCompressionPropertiesKey: preset.nativeCompressionProperties(for: size, frameRate: frameRate)
-    ]
-    #if os(macOS)
-    if !allowSoftwareEncoder {
-      settings[AVVideoEncoderSpecificationKey] = Self.hardwareEncoderSpecification()
-    }
-    #endif
-
+    let settings = MovieEncoderSettings.output(
+      size: size, preset: preset, frameRate: frameRate, allowSoftwareEncoder: allowSoftwareEncoder
+    )
     input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
     input.expectsMediaDataInRealTime = false
 
@@ -4380,16 +4417,12 @@ nonisolated private final class NativeMovieWriter {
 
   /// Whether the encoder this writer would use takes a picture of this size.
   static func canEncode(_ preset: ExportPreset, width: Int32, height: Int32) -> Bool {
-    #if os(macOS)
-    let specification = hardwareEncoderSpecification() as CFDictionary
-    #else
-    let specification: CFDictionary? = nil
-    #endif
+    let specification = MovieEncoderSettings.specification(on: .current, allowSoftwareEncoder: false)
     var created: VTCompressionSession?
     let status = VTCompressionSessionCreate(
       allocator: nil, width: width, height: height,
       codecType: preset == .maxQualityH264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC,
-      encoderSpecification: specification, imageBufferAttributes: nil, compressedDataAllocator: nil,
+      encoderSpecification: specification as CFDictionary?, imageBufferAttributes: nil, compressedDataAllocator: nil,
       outputCallback: nil, refcon: nil, compressionSessionOut: &created
     )
     guard status == noErr, let session = created else { return false }
@@ -4409,16 +4442,6 @@ nonisolated private final class NativeMovieWriter {
     }
     guard sent == noErr else { return false }
     return VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) == noErr && isEncoded.value
-  }
-
-  private static func hardwareEncoderSpecification() -> [String: Any] {
-    var specification: [String: Any] = [
-      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true
-    ]
-    #if !targetEnvironment(simulator)
-    specification[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String] = true
-    #endif
-    return specification
   }
 
   func start() throws {
