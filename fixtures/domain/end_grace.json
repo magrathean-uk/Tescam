@@ -8,6 +8,7 @@
     {"name": "0.05_short_is_held", "set_duration": 10.0, "camera_duration": 9.95, "trim_start": 0.0, "trim_end": 10.0, "black_from": null},
     {"name": "exactly_grace_short_is_held", "set_duration": 10.0, "camera_duration": 9.75, "trim_start": 0.0, "trim_end": 10.0, "black_from": null},
     {"name": "1.0_short_is_black_after_grace", "set_duration": 10.0, "camera_duration": 9.0, "trim_start": 0.0, "trim_end": 10.0, "black_from": 9.25},
+    {"name": "last_sample_rounded_up_by_one_ulp", "set_duration": 9.0, "camera_duration": 7.700000000000001, "trim_start": 7.0, "trim_end": 9.0, "black_from": 7.95},
     {"name": "trim_inside_camera_coverage", "set_duration": 10.0, "camera_duration": 6.0, "trim_start": 2.0, "trim_end": 5.0, "black_from": null},
     {"name": "trim_straddles_grace_end", "set_duration": 10.0, "camera_duration": 6.0, "trim_start": 4.0, "trim_end": 9.0, "black_from": 6.25},
     {"name": "trim_after_camera_end", "set_duration": 10.0, "camera_duration": 6.0, "trim_start": 7.0, "trim_end": 9.0, "black_from": 7.0},

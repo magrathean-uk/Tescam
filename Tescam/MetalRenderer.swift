@@ -612,7 +612,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
       streamEnd: endedAt
     )
     if state == .live, snapshot.isPlaying, let failure, failure.path == url.path, failure.generation == snapshot.seekGeneration,
-       seconds >= failure.at + CameraPreviewState.normalEndGrace {
+       ExportSampleHold.reaches(seconds, end: failure.at + CameraPreviewState.normalEndGrace) {
       return .failed
     }
     return state == .live && isInHole ? .gap : state
@@ -1127,7 +1127,8 @@ actor PreviewImageGeneratorBox {
     let startsLater = seconds < start
     if startsLater, start > ExportSampleHold.normalEndGrace { return .gap }
     // Within the grace after the end the last picture is held, as in an export.
-    let isHeldPastTheEnd = seconds >= trackEnd && seconds < trackEnd + ExportSampleHold.normalEndGrace
+    let isHeldPastTheEnd = seconds >= trackEnd
+      && !ExportSampleHold.reaches(seconds, end: trackEnd + ExportSampleHold.normalEndGrace)
     let covered = isHeldPastTheEnd ? max(start, trackEnd - interval / 2) : seconds
     let time = CMTime(seconds: startsLater ? start + interval / 2 : covered, preferredTimescale: 6000)
     let bound = maximumSize == .zero
@@ -1141,7 +1142,7 @@ actor PreviewImageGeneratorBox {
         measuredInterval = ExportVideoTrack.pictureLength(of: track)
       }
       let length = measuredInterval ?? ExportSampleHold.fallbackInterval
-      if time.seconds >= actual + length + ExportSampleHold.normalEndGrace { return .gap }
+      if ExportSampleHold.reaches(time.seconds, end: actual + length + ExportSampleHold.normalEndGrace) { return .gap }
     }
     if !PreviewFrameTiming.decodedFrameMatches(actual: actual, requested: time.seconds, interval: interval) {
       guard await sampleLasts(from: result.actualTime, until: time) else { return nil }

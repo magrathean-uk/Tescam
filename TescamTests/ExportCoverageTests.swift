@@ -259,6 +259,10 @@ struct ExportCoverageTests {
         in: clip, cameras: [.back], localStart: item.trimStart, localEnd: item.trimEnd, renderStart: 0
       )
       if let blackFrom = item.blackFrom {
+        let preview = CameraPreviewState.resolve(
+          hasFile: true, isUnreadable: false, seconds: blackFrom, duration: item.setDuration, streamEnd: item.cameraDuration
+        )
+        #expect(preview == .ended, "\(item.name): preview")
         #expect(gaps.count == 1, "\(item.name)")
         #expect(abs((gaps.first?.start ?? -1) - (blackFrom - item.trimStart)) < 1e-9, "\(item.name): start")
         #expect(abs((gaps.first?.end ?? -1) - (item.trimEnd - item.trimStart)) < 1e-9, "\(item.name): end")

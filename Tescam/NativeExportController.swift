@@ -3364,6 +3364,13 @@ nonisolated struct ExportSampleHold {
   static let longestInterval = 1.0
   static let maximumHold = longestInterval + normalEndGrace
 
+  /// Whether `target` has reached the exclusive `end`.
+  static func reaches(_ target: Double, end: Double) -> Bool {
+    if target >= end { return true }
+    // An inferred length such as 7.65 - 7.6 can round an end just above the moment it stands for.
+    return target.isFinite && end.isFinite && end - target <= 4 * end.ulp
+  }
+
   /// The lower middle spacing of distinct pictures. A long gap must never
   /// become the usual spacing, even when there are more gaps than short steps.
   static func pictureLength(steps: [Double]) -> Double {
@@ -3443,7 +3450,7 @@ nonisolated struct ExportSampleHold {
   func covers(_ target: Double) -> Bool {
     guard lastPTS != nil else { return false }
     guard let end = coverageEnd else { return true }
-    return target < end
+    return target < end && !Self.reaches(target, end: end)
   }
 
   func loss(at target: Double) -> ExportSourceLoss? {
@@ -4422,7 +4429,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       guard enabledCameras.contains(camera),
             let rect = layout.boundsByCamera[camera],
             let url = set.file(for: camera) else { continue }
-      if let duration = set.duration(for: camera), localSeconds >= duration + ExportSampleHold.normalEndGrace { continue }
+      if let duration = set.duration(for: camera),
+         ExportSampleHold.reaches(localSeconds, end: duration + ExportSampleHold.normalEndGrace) { continue }
       usage?.record(url: url, camera: camera, clipStart: set.date)
       if set.unreadableCameras.contains(camera) {
         stats.unreadableSources.insert(url)

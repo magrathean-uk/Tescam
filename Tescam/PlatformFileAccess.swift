@@ -301,7 +301,8 @@ nonisolated enum CameraPicture {
     let generator = PreviewImageGeneratorBox(asset: SourceAsset.open(clip))
     // The sample asked for lies inside the file. Whether the last picture is still held
     // depends on the time itself, because sound can go on after the video.
-    if let videoEnd = await generator.videoEnd(), seconds >= videoEnd + ExportSampleHold.normalEndGrace {
+    if let videoEnd = await generator.videoEnd(),
+       ExportSampleHold.reaches(seconds, end: videoEnd + ExportSampleHold.normalEndGrace) {
       throw Problem.noPicture
     }
     switch await generator.image(at: wanted, interval: interval, maximumSize: .zero) {

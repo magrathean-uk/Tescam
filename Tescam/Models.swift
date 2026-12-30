@@ -141,8 +141,8 @@ nonisolated enum CameraPreviewState: Equatable {
   ) -> CameraPreviewState {
     guard hasFile else { return .absent }
     if isUnreadable { return .unreadable }
-    if let duration, duration.isFinite, seconds >= duration + normalEndGrace { return .ended }
-    if let streamEnd, seconds >= streamEnd + normalEndGrace { return .ended }
+    if let duration, duration.isFinite, ExportSampleHold.reaches(seconds, end: duration + normalEndGrace) { return .ended }
+    if let streamEnd, ExportSampleHold.reaches(seconds, end: streamEnd + normalEndGrace) { return .ended }
     return .live
   }
 }

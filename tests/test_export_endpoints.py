@@ -214,6 +214,7 @@ class ShortStreamTailTests(unittest.TestCase):
             "at the last picture": (2.04, "25", 0.29),
             "between the last picture and the end": (2.002, "24000/1001", 0.252),
             "at the end": (2.0, "25", 0.25),
+            "grace ends exactly on an output frame": (1.95, "20", 0.20),
             "inside the grace": (1.9, "20", 0.15),
             "at the end of the grace": (1.75, "20", 0.0),
             "beyond the grace": (1.5, "25", 0.0),
