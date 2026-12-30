@@ -1547,10 +1547,9 @@ final class NativeExportController: ObservableObject {
       // Evidence files: fingerprint the source clips before anything is read for
       // the video, so the manifest describes the clips the export started from.
       // A clip that cannot be read is named in the sheet at once; cancel stops now.
-      let usage = EvidenceSourceUsage()
       var evidence: EvidenceRun?
       if plan.evidenceFiles {
-        evidence = EvidenceRun(usage: usage, prepared: prepareEvidence(plan))
+        evidence = EvidenceRun(usage: EvidenceSourceUsage(), prepared: prepareEvidence(plan))
         if cancelRequested { throw ExportError.cancelled }
       }
 
@@ -1616,7 +1615,7 @@ final class NativeExportController: ObservableObject {
         enabledCameras: plan.enabledCameras,
         overlayOptions: plan.overlayOptions,
         timeZone: plan.evidenceTimeZone,
-        usage: usage
+        usage: evidence?.usage
       )
       composer.faults = seams.faults
       composer.onPoolGrowth = { cap in
