@@ -22,6 +22,9 @@ from .models import Camera, EncoderPlan, LayoutSpec, ScanResult, SelectedSet
 # a second, so anything shorter is rounding, not missing footage.
 GAP_TOLERANCE_SECONDS = 1.0
 
+# Searching this many paths costs less than hashing every clip of the selection.
+FEW_UNREADABLE_CLIPS = 8
+
 # What the CLI does not do. The native app burns telemetry overlays; the CLI
 # never reads SEI telemetry.
 OVERLAY_NOTE = "none. The speed, GPS and autopilot overlay is one of the native-app features."
@@ -114,10 +117,12 @@ def camera_coverage(
 ) -> CameraCoverage:
     counts = {camera: 0 for camera in layout.cameras}
     unreadable = {camera: 0 for camera in layout.cameras}
+    many = len(unreadable_clips) > FEW_UNREADABLE_CLIPS
+    unreadable_paths = frozenset(unreadable_clips) if many else unreadable_clips
     for item in selected_sets:
         for camera, path in item.clip_set.files.items():
             if camera in counts and path.exists():
-                (unreadable if path in unreadable_clips else counts)[camera] += 1
+                (unreadable if path in unreadable_paths else counts)[camera] += 1
     included = [(camera, counts[camera]) for camera in layout.cameras if counts[camera] > 0]
     missing = [camera for camera in layout.cameras if counts[camera] == 0 and unreadable[camera] == 0]
     return CameraCoverage(

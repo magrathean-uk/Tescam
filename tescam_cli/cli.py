@@ -46,7 +46,7 @@ from .composer import (
     space_lines,
     unreadable_clips,
 )
-from .domain_contract import dry_run_manifest, path_for_manifest, write_manifest_json
+from .domain_contract import ManifestRoot, dry_run_manifest, path_for_manifest, write_manifest_json
 from .events import CamEvent, scan_events
 from .frame_rate import ResolvedFrameRate
 from .ffmpeg_tools import (
@@ -176,6 +176,7 @@ class RunPlan:
         )
 
     def dry_run_manifest(self) -> dict:
+        root = ManifestRoot(self.source_dir)
         manifest = dry_run_manifest(
             source_dir=self.source_dir,
             output_file=self.output_file,
@@ -192,11 +193,12 @@ class RunPlan:
             fps=self.fps,
             encoder_label=self.encoder.label,
             frame_rate=self.frame_rate,
+            root=root,
         )
         # Additive, like "frame_rate". Consumers of schema 1 may ignore both.
         manifest["tools"] = {"tescam_cli": __version__, "ffmpeg": self.ffmpeg_version}
         manifest["coverage"] = {
-            "unreadable_clips": [path_for_manifest(path, self.source_dir) for path in self.unreadable_clips],
+            "unreadable_clips": [path_for_manifest(path, root) for path in self.unreadable_clips],
             "black_intervals": [
                 {
                     "camera": gap.camera.value,
