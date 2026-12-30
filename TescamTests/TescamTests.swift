@@ -388,7 +388,7 @@ struct TescamTests {
       naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
     )
 
-    let plan = try ExportPlan(request: request)
+    let plan = try ExportPlan(request: request, encoderAccepts: { _, _ in true })
 
     #expect(plan.canvasSize == CGSize(width: 5760, height: 2160))
     #expect(plan.tileSize == size)
@@ -469,7 +469,8 @@ struct TescamTests {
         enabledCameras: cameras,
         files: [.front: URL(fileURLWithPath: "/tmp/front.mov")],
         naturalSizes: [.front: oversized]
-      )
+      ),
+      encoderAccepts: { _, _ in true }
     )
     let preflight = ExportPreflight(fileAccess: StubExportPreflightFileAccess(canWrite: true, availableCapacity: Int64.max))
 
@@ -1746,10 +1747,12 @@ struct TescamTests {
     let track = try #require(await asset.loadTracks(withMediaType: .video).first)
     let naturalSize = try await track.load(.naturalSize)
 
-    #expect(Int(naturalSize.width.rounded()) == 5760)
-    #expect(Int(naturalSize.height.rounded()) == 2160)
-
-    let shown = try await firstFrameLumaByCamera(from: outputURL, tileSize: size, grid: grid)
+    // An encoder that takes less gets the same grid scaled down.
+    let plan = try ExportPlan(request: request)
+    #expect((plan.fullCanvasSize ?? plan.canvasSize) == CGSize(width: 5760, height: 2160))
+    #expect(naturalSize == plan.canvasSize)
+    let tile = CGSize(width: naturalSize.width / 3, height: naturalSize.height / 2)
+    let shown = try await firstFrameLumaByCamera(from: outputURL, tileSize: tile, grid: grid)
     #expect(MovieCheck.placeProblems(shown: shown.mapValues { Int($0) }, expected: signals) == [])
   }
 

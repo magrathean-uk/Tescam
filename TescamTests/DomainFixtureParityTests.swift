@@ -352,7 +352,7 @@ struct DomainFixtureParityTests {
         selectedRangeText: "range",
         partialClipCount: 0
       ))
-      let plan = try ExportPlan(request: request)
+      let plan = try ExportPlan(request: request, encoderAccepts: { _, _ in true })
       #expect((plan.useSixCam ? "6up" : "4up") == item.kind, "\(item.name)")
       #expect([Double(plan.canvasSize.width), Double(plan.canvasSize.height)] == item.canvas, "\(item.name)")
       var cells: [String: [Double]] = [:]

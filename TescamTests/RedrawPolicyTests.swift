@@ -240,7 +240,7 @@ struct SwitchedOffCameraCanvasTests {
       enabledCameras: enabled, trimStartSeconds: 0, trimEndSeconds: 10,
       trimStartDate: start, trimEndDate: start.addingTimeInterval(10),
       selectedRangeText: "mixed", partialClipCount: 0
-    )).canvasSize
+    ), encoderAccepts: { _, _ in true }).canvasSize
   }
 
   @Test func switchingCamerasOffNeverEnlargesTheCanvas() throws {

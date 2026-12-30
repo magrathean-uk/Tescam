@@ -41,13 +41,16 @@ struct ExportPlanSummaryTests {
     let plan: ExportPlan
   }
 
+  /// Without `encoderAccepts` every size is taken, so a fixed layout does not
+  /// depend on the encoder of the computer that runs the test.
   private func build(
     sets: [ClipSet],
     enabled: Set<Camera>? = nil,
     preset: ExportPreset = .maxQualityHEVC,
     overlay: ExportOverlayOptions = ExportOverlayOptions(),
     evidence: Bool = false,
-    evidenceTelemetry: Bool = false
+    evidenceTelemetry: Bool = false,
+    encoderAccepts: (ExportPreset, CGSize) -> Bool = { _, _ in true }
   ) throws -> Built {
     let detected = Set(sets.flatMap { $0.files.keys })
     let selected = enabled ?? detected
@@ -67,18 +70,18 @@ struct ExportPlanSummaryTests {
       evidenceFiles: evidence,
       evidenceTelemetry: evidenceTelemetry
     )
-    return Built(plan: try ExportPlan(request: request))
+    return Built(plan: try ExportPlan(request: request, encoderAccepts: encoderAccepts))
   }
 
+  /// The codec is named after the preset of the plan, as the app does it.
   private func summary(
     _ built: Built,
-    codec: String = "H.265",
     environment: ExportPlanEnvironment = ExportPlanEnvironment(destination: .chosenInSavePanel, availableBytes: .max)
   ) -> ExportPlanSummary {
     ExportPlanSummary.make(
       plan: built.plan,
       timeZone: utc,
-      codecLabel: codec,
+      codecLabel: built.plan.preset == .maxQualityH264 ? "H.264" : "H.265",
       environment: environment
     )
   }
@@ -104,11 +107,11 @@ struct ExportPlanSummaryTests {
   }
 
   @Test func sixCameraPlanUsesThreeByTwoGrid() throws {
-    let built = try build(sets: [clipSet(six, duration: 20)])
-    let plan = summary(built, codec: "H.264")
+    let built = try build(sets: [clipSet(six, duration: 20)], preset: .maxQualityH264)
+    let plan = summary(built)
 
     #expect(value(plan, "Output") == "3840 × 1920 px · 3 × 2 grid · H.264 · .mp4")
-    #expect(plan.headline.hasSuffix("6 of 6 cameras"))
+    #expect(plan.headline.contains("H.264") && plan.headline.contains("6 of 6"))
     #expect(plan.isClean)
   }
 
@@ -135,15 +138,16 @@ struct ExportPlanSummaryTests {
   }
 
   @Test func switchedOffUnrecordedAndOmittedCamerasEachGetTheirOwnReason() throws {
-    // A 4-camera layout (auto) with a recorded Left Pillar that has no cell would be six-up,
-    // so use the classic order: Back switched off, Right Repeater never recorded.
-    let recorded: [Camera] = [.front, .back, .left_repeater]
-    let built = try build(sets: [clipSet(recorded)], enabled: [.front, .left_repeater])
+    // Four cells: Back is switched off, Right Repeater was never recorded, and
+    // Left has no cell because Left Repeater takes the one on that side.
+    let recorded: [Camera] = [.front, .back, .left_repeater, .left]
+    let built = try build(sets: [clipSet(recorded)], enabled: [.front, .left_repeater, .left])
     let plan = summary(built)
 
     #expect(value(plan, "Cameras") == "Front, Left Repeater")
-    #expect(value(plan, "Switched off")?.contains("Back") == true)
-    #expect(value(plan, "No recording")?.contains("Right Repeater") == true)
+    #expect(value(plan, "Switched off")?.hasPrefix("Back:") == true)
+    #expect(value(plan, "No recording")?.hasPrefix("Right Repeater:") == true)
+    #expect(value(plan, "Left out")?.hasPrefix("Left:") == true)
     #expect(plan.headline.hasSuffix("2 of 4 cameras"))
   }
 
@@ -245,6 +249,76 @@ struct ExportPlanSummaryTests {
     #expect(preflight.canExport)
   }
 
+  @Test func aSizeThatTheEncoderRefusesIsScaledDownAndThePlanWarns() throws {
+    let sizes = Dictionary(uniqueKeysWithValues: six.map {
+      ($0, $0 == .front ? CGSize(width: 2896, height: 1876) : CGSize(width: 1448, height: 938))
+    })
+    for (preset, codec) in [(ExportPreset.maxQualityHEVC, "H.265"), (.maxQualityH264, "H.264")] {
+      let built = try build(
+        sets: [clipSet(six, sizes: sizes)], preset: preset, encoderAccepts: { max($1.width, $1.height) <= 4096 }
+      )
+      let plan = summary(built)
+      let scaled = try #require(value(plan, "Scaled down"))
+      #expect(scaled.contains("8688 × 3752") && scaled.contains(codec))
+
+      #expect(built.plan.canvasSize == CGSize(width: 4092, height: 1768))
+      #expect(value(plan, "Output")?.contains("4092 × 1768") == true)
+      #expect(value(plan, "Cameras") == six.map(\.displayName).joined(separator: ", "))
+      let preflight = ExportPreflight(fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: .max)).summary(for: built.plan)
+      #expect(preflight.canExport)
+      #expect(preflight.warnings.contains { $0.message.contains("8688 × 3752") && $0.message.contains(codec) })
+    }
+  }
+
+  @Test(arguments: [
+    (CGSize(width: 2896, height: 1876), CGSize(width: 4096, height: 2652)),
+    (CGSize(width: 1876, height: 2896), CGSize(width: 2652, height: 4096))
+  ])
+  func aLimitedEncoderKeepsEveryCameraInItsCellAndUpright(picture: CGSize, canvas: CGSize) throws {
+    let sets = [clipSet(four, sizes: Dictionary(uniqueKeysWithValues: four.map { ($0, picture) }))]
+    let plan = try build(sets: sets, encoderAccepts: { max($1.width, $1.height) <= 4096 }).plan
+
+    #expect(plan.canvasSize == canvas)
+    #expect(plan.fullCanvasSize == CGSize(width: picture.width * 2, height: picture.height * 2))
+    #expect(plan.cameraOrder == four)
+    // Counted from the lower left corner.
+    let cell = CGSize(width: canvas.width / 2, height: canvas.height / 2)
+    #expect(plan.boundsByCamera == [
+      .front: CGRect(origin: CGPoint(x: 0, y: cell.height), size: cell),
+      .back: CGRect(origin: CGPoint(x: cell.width, y: cell.height), size: cell),
+      .left_repeater: CGRect(origin: .zero, size: cell),
+      .right_repeater: CGRect(origin: CGPoint(x: cell.width, y: 0), size: cell)
+    ])
+  }
+
+  /// The encoder of this computer decides the size here. Whatever it answers, the
+  /// plan takes the first size it accepts and keeps the grid. The full canvas is
+  /// above the limit of the preset, so it is scaled down everywhere.
+  @Test(arguments: [ExportPreset.maxQualityHEVC, .maxQualityH264])
+  func theGridFollowsTheAnswerOfTheRealEncoder(preset: ExportPreset) throws {
+    let picture = CGSize(width: 2896, height: 1876)
+    let sets = [clipSet(six, sizes: Dictionary(uniqueKeysWithValues: six.map { ($0, picture) }))]
+    var refused: [CGSize] = []
+    var accepted: [CGSize] = []
+    let plan = try build(sets: sets, preset: preset, encoderAccepts: { preset, size in
+      let isAccepted = VideoEncoderCheck.accepts(preset, size)
+      if isAccepted { accepted.append(size) } else { refused.append(size) }
+      return isAccepted
+    }).plan
+
+    #expect(accepted == [plan.canvasSize])
+    #expect(refused.allSatisfy { $0.width > plan.canvasSize.width })
+    #expect(max(plan.canvasSize.width, plan.canvasSize.height) <= 8192)
+    #expect(plan.fullCanvasSize == CGSize(width: 8688, height: 3752))
+    #expect(plan.cameraOrder == six)
+    let cell = CGSize(width: plan.canvasSize.width / 3, height: plan.canvasSize.height / 2)
+    #expect(abs(cell.width / cell.height - picture.width / picture.height) < 0.01)
+    for (index, camera) in six.enumerated() {
+      let corner = CGPoint(x: CGFloat(index % 3) * cell.width, y: index < 3 ? cell.height : 0)
+      #expect(plan.boundsByCamera[camera] == CGRect(origin: corner, size: cell), "\(camera)")
+    }
+  }
+
   // MARK: Overlapping recordings
 
   @Test func overlappingRecordingsWarnThatTheClockGoesBack() throws {
@@ -268,8 +342,8 @@ struct ExportPlanSummaryTests {
     let built = try build(sets: [clipSet(four, duration: 60)], preset: .maxQualityH264)
     let low: Int64 = 1100 * 1024 * 1024
 
-    let phone = summary(built, codec: "H.264", environment: ExportPlanEnvironment(destination: .temporaryStorage, availableBytes: low))
-    let mac = summary(built, codec: "H.264", environment: ExportPlanEnvironment(destination: .chosenInSavePanel, availableBytes: low))
+    let phone = summary(built, environment: ExportPlanEnvironment(destination: .temporaryStorage, availableBytes: low))
+    let mac = summary(built, environment: ExportPlanEnvironment(destination: .chosenInSavePanel, availableBytes: low))
 
     let phoneNotice = try #require(phone.notices.first { $0.kind == .destinationFull })
     #expect(phoneNotice.severity == .blocking)
@@ -402,25 +476,40 @@ struct ExportPlanSummaryTests {
 
   // MARK: Settings recalculate
 
-  @Test func changingSettingsChangesThePlanAndItsKey() throws {
+  @Test @MainActor func changingSettingsChangesThePlanAndItsKey() throws {
     let sets = [clipSet(four, duration: 30)]
-    let before = summary(try build(sets: sets), codec: "H.265")
-    let fewer = summary(try build(sets: sets, enabled: [.front, .back]), codec: "H.264")
+    // One setting at a time, so that each has to be heeded on its own.
+    let before = summary(try build(sets: sets))
+    let otherCodec = summary(try build(sets: sets, preset: .maxQualityH264))
+    let fewer = summary(try build(sets: sets, enabled: [.front, .back]))
 
-    #expect(before.headline != fewer.headline)
-    #expect(fewer.headline.contains("H.264") && fewer.headline.hasSuffix("2 of 4 cameras"))
+    #expect(before.headline.contains("H.265") && before.headline.contains("4 of 4"))
+    #expect(otherCodec.headline.contains("H.264") && otherCodec.headline.contains("4 of 4"))
+    #expect(fewer.headline.contains("H.265") && fewer.headline.contains("2 of 4"))
 
-    let key = ExportPlanKey(
-      clipSetsRevision: 1, trimStartSeconds: 0, trimEndSeconds: 30, cameras: Set(four),
-      preset: .maxQualityHEVC, overlay: ExportOverlayOptions(), evidence: false
-    )
-    var moved = key
-    moved.trimEndSeconds = 20
-    var switched = key
-    switched.preset = .maxQualityH264
+    let state = AppState()
+    defer { state.shutdownForTermination() }
+    state.clipSets = sets
+    state.camerasDetected = four
+    state.selectedExportCameras = Set(four)
+    state.rebuildTimelineForTesting()
+    state.exportPreset = .maxQualityHEVC
+    let key = state.exportPlanKey
+
+    state.exportPreset = .maxQualityH264
+    #expect(state.exportPlanKey != key)
+    state.exportPreset = .maxQualityHEVC
+    #expect(state.exportPlanKey == key)
+    state.toggleExportCamera(.back, isEnabled: false)
+    #expect(state.exportPlanKey.cameras == Set(four).subtracting([.back]))
+    #expect(state.exportPlanKey != key)
+    state.toggleExportCamera(.back, isEnabled: true)
+    #expect(state.exportPlanKey == key)
+    #expect(state.applyTrimEdit(startSeconds: 0, endSeconds: 20))
+    #expect(state.exportPlanKey != key)
     var evidence = key
-    evidence.evidence = true
-    #expect(key != moved && key != switched && key != evidence)
+    evidence.evidence.toggle()
+    #expect(key != evidence)
   }
 
   @Test func requiredSpaceFollowsTheBitRateOfTheCanvas() {
