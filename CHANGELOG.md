@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- A clip that could not be read when the source was opened stays black in the exported video, as in the preview and in the plan. When its file could be read again by then, the export showed it.
 - An export cannot replace any file in the folder of a source that was opened after the export was prepared, nor can its retry or the renaming of its partial video.
 - A typed clock time in a gap of a second or less between two clips is refused, like in a longer gap; it moved the range to other footage.
 - A clock time typed for the hour that comes twice in autumn finds the pass that was recorded. When both were, Tescam says so and gives the two positions; a time that the clocks skipped in spring is refused.

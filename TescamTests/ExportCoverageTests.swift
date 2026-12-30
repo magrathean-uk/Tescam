@@ -400,12 +400,14 @@ struct ExportCoverageTests {
       defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
       guard let base = CVPixelBufferGetBaseAddress(pixels) else { continue }
       let height = CVPixelBufferGetHeight(pixels)
+      let width = CVPixelBufferGetWidth(pixels)
       let bytesPerRow = CVPixelBufferGetBytesPerRow(pixels)
       var tiles: [Camera: Int] = [:]
       for camera in plan.cameraOrder {
         guard let rect = plan.boundsByCamera[camera] else { continue }
         let x = Int(rect.midX.rounded())
         let y = height - Int(rect.midY.rounded())
+        try #require((0..<width).contains(x) && (0..<height).contains(y))
         let offset = y * bytesPerRow + x * 4
         let blue = Int(base.load(fromByteOffset: offset, as: UInt8.self))
         let green = Int(base.load(fromByteOffset: offset + 1, as: UInt8.self))
@@ -414,6 +416,7 @@ struct ExportCoverageTests {
       }
       frames.append((CMSampleBufferGetPresentationTimeStamp(sample).seconds, tiles))
     }
+    #expect(reader.status == .completed)
     return frames
   }
 
@@ -545,6 +548,76 @@ struct ExportCoverageTests {
 
   @Test func cpuExportReportsEveryBlackFrameOfASlightlyShortCamera() async throws {
     try await assertEveryBlackFrameIsReported(forceCPU: true)
+  }
+
+  /// Both clips are whole. The scan could not read one of them, as when it ran out
+  /// of time, and the file can be read again when the export starts.
+  private func assertScanMarkDecides(forceCPU: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let recordings = root.url.appendingPathComponent("recordings", isDirectory: true)
+    try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+    let size = CGSize(width: 160, height: 120)
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    var files: [Camera: URL] = [:]
+    for camera in [Camera.front, .back] {
+      let url = recordings.appendingPathComponent("clip-\(camera.rawValue).mov")
+      try await TestVideoCopies.write(at: url, duration: 1, size: size, fill: camera == .front ? 110 : 190,
+                                      framesPerSecond: 20)
+      files[camera] = url
+    }
+
+    for marked in [true, false] {
+      let clip = ClipSet(
+        timestamp: "synthetic_0", date: base, duration: 1, files: files,
+        cameraDurations: [.front: 1, .back: 1], naturalSizes: [.front: size, .back: size],
+        cameraFrameRates: [.front: 20, .back: 20], unreadableCameras: marked ? [.back] : []
+      )
+      let request = ExportRequest(
+        sets: [clip], outputURL: root.url.appendingPathComponent("marked-\(marked).mp4"), preset: .maxQualityH264,
+        enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 1,
+        trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
+        selectedRangeText: "synthetic", partialClipCount: 0,
+        evidenceFiles: true, evidenceSourceRoots: [recordings]
+      )
+      let controller = NativeExportController.forTests()
+      controller.exportFaults.forceCPUComposite = forceCPU
+      controller.export(request: request)
+      #expect(await waitForTerminalExport(controller, timeout: 90))
+      #expect(controller.currentJob?.phase == .completed)
+      #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+
+      let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
+      #expect(frames.count == 20)
+      for frame in frames {
+        #expect((80...140).contains(frame.tiles[.front] ?? 0), "front at \(frame.time), marked: \(marked)")
+        if marked {
+          #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
+        } else {
+          #expect((160...220).contains(frame.tiles[.back] ?? 0), "back at \(frame.time)")
+        }
+      }
+
+      // The clip stays among the sources either way; only its picture is missing.
+      let data = try Data(contentsOf: EvidenceExporter.manifestURL(for: request.outputURL))
+      let manifest = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      let sources = try #require(manifest["source_clips"] as? [[String: Any]])
+      #expect(sources.compactMap { $0["camera"] as? String } == ["back", "front"])
+      #expect(manifest["cameras_in_movie"] as? [String] == (marked ? ["front"] : ["back", "front"]))
+      let missing = try #require(manifest["missing_footage"] as? [[String: Any]])
+      #expect(missing.compactMap { $0["camera"] as? String } == (marked ? ["back"] : []))
+      #expect(missing.compactMap { $0["reason"] as? String } == (marked ? ["unreadable"] : []))
+      #expect(controller.log.contains("Warning: clip-back.mov") == marked)
+    }
+  }
+
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func metalExportKeepsAClipBlackThatTheScanCouldNotRead() async throws {
+    try await assertScanMarkDecides(forceCPU: false)
+  }
+
+  @Test func cpuExportKeepsAClipBlackThatTheScanCouldNotRead() async throws {
+    try await assertScanMarkDecides(forceCPU: true)
   }
 
   @Test func aLastSampleIsNotHeldForTheLongTimeItStates() {

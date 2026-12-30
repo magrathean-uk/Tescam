@@ -328,20 +328,26 @@ struct ExportPlanSummaryTests {
     #expect(plan.warningLine?.contains("1 more") == true)
   }
 
-  @Test func probeNamesFilesThatCannotBeOpenedAndReadsCapacity() throws {
-    let sets = [clipSet(four, unreadable: [.right_repeater])]
-    let environment = ExportPlanEnvironmentProbe.probe(
-      sets: sets,
-      cameras: Set(four),
-      destination: .chosenInSavePanel,
-      destinationFolder: URL(fileURLWithPath: "/tmp"),
-      fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: 42),
-      isReadable: { $0.lastPathComponent != "back.mp4" }
-    )
-
-    // Known-unreadable clips are reported by the index, not counted twice.
-    #expect(environment.unreadableNow == ["back.mp4"])
-    #expect(environment.availableBytes == 42)
+  @Test func probeNamesFilesThatCannotBeOpenedAndReadsCapacity() {
+    let marked = clipSet(four, unreadable: [.right_repeater])
+    let repeated = clipSet(four, offset: 60, unreadable: [.right_repeater])
+    let cameras = Set(four)
+    let cases: [([ClipSet], Set<Camera>)] = [([marked], cameras), ([marked, repeated], cameras), ([], cameras), ([marked], [])]
+    for (sets, enabled) in cases {
+      var asked: [String] = []
+      let environment = ExportPlanEnvironmentProbe.probe(
+        sets: sets, cameras: enabled, destination: .chosenInSavePanel, destinationFolder: URL(fileURLWithPath: "/tmp"),
+        fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: 42),
+        isReadable: {
+          asked.append($0.lastPathComponent)
+          return !["back.mp4", "right_repeater.mp4"].contains($0.lastPathComponent)
+        }
+      )
+      let hasInput = !sets.isEmpty && !enabled.isEmpty
+      #expect(asked.sorted() == (hasInput ? ["back.mp4", "front.mp4", "left_repeater.mp4"] : []))
+      #expect(environment.unreadableNow == (hasInput ? ["back.mp4"] : []))
+      #expect(environment.availableBytes == 42)
+    }
   }
 
   // MARK: Telemetry and evidence options

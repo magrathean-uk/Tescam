@@ -353,8 +353,7 @@ struct PreviewTextureLifetimeTests {
 
 /// 12 white/black 16 px blocks along the top edge encode the frame number
 /// (plus `offset`) in binary, so a decoded texture says which sample it shows.
-/// The block after them is white in every frame of the back camera and black in
-/// the front one's, so it also says which of the two it comes from.
+/// The next two blocks distinguish the back and left cameras from the front one.
 private enum FrameNumberedClip {
   static let bits = 12
 
@@ -379,7 +378,10 @@ private enum FrameNumberedClip {
     for bit in 0..<bits {
       filters.append("drawbox=x=\(bit * 16):y=0:w=16:h=16:color=white:t=fill:enable='bitand(n+\(offset)\\,\(1 << bit))'")
     }
-    if camera == .back { filters.append("drawbox=x=\(bits * 16):y=0:w=16:h=16:color=white:t=fill") }
+    if camera != .front {
+      let block = camera == .back ? bits : bits + 1
+      filters.append("drawbox=x=\(block * 16):y=0:w=16:h=16:color=white:t=fill")
+    }
     // The frame before the missing one is then shown for two intervals.
     if let missing { filters.append("select='not(eq(n\\,\(missing)))'") }
     let process = Process()
@@ -412,7 +414,8 @@ private enum FrameNumberedClip {
 
   /// The camera whose clip the picture comes from, whatever its moment.
   static func camera(of texture: MTLTexture) -> Camera {
-    litBlocks(of: texture, count: bits + 1)[bits] ? .back : .front
+    let marks = litBlocks(of: texture, count: bits + 2)
+    return marks[bits] ? .back : (marks[bits + 1] ? .left : .front)
   }
 
   private static func litBlocks(of texture: MTLTexture, count: Int) -> [Bool] {
@@ -863,7 +866,9 @@ struct PreviewFrameCacheSettlingTests {
     defer { try? fixture.dir.remove() }
     let backClip = try #require(fixture.back)
     let cache = try requireCache()
-    var snap = snapshot(epoch: 1, generation: 1, seconds: 30, files: [.front: fixture.front, .back: backClip, .left: backClip])
+    let left = fixture.dir.url.appendingPathComponent("left.mp4")
+    try #require(try FrameNumberedClip.make(at: left, camera: .left, seconds: 45, offset: 0))
+    var snap = snapshot(epoch: 1, generation: 1, seconds: 30, files: [.front: fixture.front, .back: backClip, .left: left])
     snap.cameraDurations[.back] = 20          // shorter than the set
     snap.unreadableCameras = [.left]
     let cameras: [Camera] = [.front, .back, .left, .right]
@@ -891,6 +896,11 @@ struct PreviewFrameCacheSettlingTests {
     // Seeking back brings it back: states are per instant, not sticky.
     let again = try await settle(cache, earlier, cameras: [.back])
     #expect(again[.back] == 300)
+    // The clip of the unreadable camera is whole, so it returns with the mark gone.
+    var unmarked = snap; unmarked.seekGeneration = 5; unmarked.unreadableCameras = []
+    let returned = try await settle(cache, unmarked, cameras: [.left])
+    #expect(returned[.left] == 900)
+    #expect(cache.previewState(for: .left, snapshot: unmarked) == .live)
   }
 
   @Test func aMomentInsideALongFrameShowsThatFrameInsteadOfAFailure() async throws {
