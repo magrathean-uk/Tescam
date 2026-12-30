@@ -1851,8 +1851,7 @@ private struct TimelineExportCard: View {
           Text(state.evidenceTimeZoneNote)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+            .fixedSize(horizontal: false, vertical: true)
             .help(state.evidenceTimeZoneNote)
         }
       }

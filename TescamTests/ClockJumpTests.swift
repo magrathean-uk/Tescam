@@ -171,6 +171,7 @@ struct ClockJumpTests {
     await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
 
     #expect(state.indexTimeZone == zone)
+    #expect(state.evidenceTimeZoneNote.contains(zone.identifier))
     func clock(_ date: Date, _ zone: TimeZone) -> String {
       TelemetryClock.formatter("yyyy-MM-dd HH:mm:ss", timeZone: zone).string(from: date)
     }

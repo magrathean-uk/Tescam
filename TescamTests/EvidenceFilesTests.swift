@@ -217,7 +217,7 @@ struct EvidenceFilesTests {
     #expect(differing.first?.0.contains("exported_at") == true)
   }
 
-  @Test func scanTimeZoneSurvivesExportInDifferentZone() throws {
+  @Test func scanTimeZoneSurvivesExportInDifferentZone() async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let clip = root.url.appendingPathComponent("2026-07-01_12-00-00-front.mp4")
@@ -275,6 +275,25 @@ struct EvidenceFilesTests {
     #expect(EvidenceFormat.offsetText(for: boundary.timeZone, at: last.date) == "+01:00")
     #expect(EvidenceFormat.rangeDescription(start: first.date, end: last.date, timeZone: boundary.timeZone)
       == "2026-03-29 00:59:59  ->  2026-03-29 02:00:00")
+
+    // A clip inside the skipped hour changes the interpretation of the whole range.
+    let skipped = root.url.appendingPathComponent("2026-03-29_01-30-00-front.mp4")
+    try makeMp4WithTeslaSei(metadata: sei).write(to: skipped)
+    let fixed = try ClipIndexer.index(inputURLs: [before, skipped, after], timeZone: london)
+    let suite = "TescamTests.zoneNote.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = SourceStore(userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [])
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in finish(.success(fixed)) })
+    defer { state.shutdownForTermination() }
+    state.indexSources([root.url])
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    #expect(state.scanNotes.skippedTimeCount == 1)
+    #expect(state.indexTimeZone != london)
+    #expect(state.evidenceTimeZoneNote.contains("UTC+00:00"))
+    #expect(!state.evidenceTimeZoneNote.contains(state.indexTimeZone.identifier))
+    let end = try #require(fixed.sets.last).date
+    #expect(state.indexTimeZone.secondsFromGMT(for: end) == 0)
   }
 
   @Test func csvAndGpxFromSamples() throws {

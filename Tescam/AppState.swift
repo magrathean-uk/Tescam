@@ -404,7 +404,9 @@ final class AppState: ObservableObject {
 
   /// Shown with the evidence options: clip names hold no time zone.
   var evidenceTimeZoneNote: String {
-    "Times assume \(EvidenceFormat.zoneText(indexTimeZone, at: trimStartDate)), this device's time zone when the footage was opened."
+    EvidenceFormat.assumedZoneNote(
+      indexTimeZone, at: trimStartDate, isFixedOffset: scanNotes.skippedTimeCount > 0
+    )
   }
 
   let playback = MultiCamPlaybackController()

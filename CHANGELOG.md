@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- The note about the time zone of evidence files says when all times use one fixed offset, because a clip is named with an hour that the clock change skipped. It named the device's time zone, which those times do not follow.
 - The command line keeps the last picture for the remainder of its quarter-second hold when a range starts just after the camera ends. The video now matches the plan.
 - The preview turns a camera that ended early black at the same moment as the export.
 - When a camera stops up to a quarter of a second before the end its file states, the export result, the log and the evidence manifest now name its black frames; they were left out.
