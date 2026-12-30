@@ -106,9 +106,9 @@ struct EngravedTelemetryTests {
   }
 
   /// Two grey seconds at 10 frames per second. Every picture carries the reading of its second.
-  private func makeRecording(at url: URL, in folder: URL) async throws {
+  func makeRecording(at url: URL, in folder: URL) async throws {
     let silent = folder.appendingPathComponent("silent.mov")
-    try await makeVideo(at: silent, duration: 2, size: size, fill: 90, everyFrameIsKey: true)
+    try await TestVideoCopies.write(at: silent, duration: 2, size: size, fill: 90, everyFrameIsKey: true)
     let asset = AVURLAsset(url: silent)
     let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
     let format = try #require(try await track.load(.formatDescriptions).first)

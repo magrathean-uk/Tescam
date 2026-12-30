@@ -356,16 +356,18 @@ final class AppState: ObservableObject {
   )
   /// What the last scan left out or could not be sure about.
   @Published private(set) var scanNotes = ScanNotes()
-  /// Whether the vehicle readings are on screen. Clips are read for them only
-  /// then; an export reads its own telemetry.
+  /// Whether the Vehicle section is open. Remembered while the details around it
+  /// are hidden, so that they come back as they were left.
   @Published var showsVehicleReadings = false {
     didSet {
-      guard showsVehicleReadings != oldValue, !isDemo else { return }
-      let set = currentSegmentClipIndex.flatMap { clipSets.indices.contains($0) ? clipSets[$0] : nil }
-      loadTelemetry(for: set)
-      refreshTelemetryOverlay()
+      if showsVehicleReadings != oldValue, !vehiclePanelsOnScreen.isEmpty { vehicleReadingsDemandChanged() }
     }
   }
+  /// The details panels on screen. A resize can show the next one before the last has gone.
+  private var vehiclePanelsOnScreen: Set<UUID> = []
+  /// Whether the vehicle readings are on screen. Clips are read for them only
+  /// then; an export reads its own telemetry.
+  private var needsVehicleReadings: Bool { showsVehicleReadings && !vehiclePanelsOnScreen.isEmpty }
   @Published var eventSummaries: [TescamEventSummary] = [] {
     didSet { eventsRevision &+= 1 }
   }
@@ -2181,6 +2183,20 @@ final class AppState: ObservableObject {
     }
   }
 
+  /// A panel with the Vehicle section came on screen or left it, for example with its popover.
+  func setVehiclePanel(_ id: UUID, isOnScreen: Bool) {
+    let neededReadings = needsVehicleReadings
+    if isOnScreen { vehiclePanelsOnScreen.insert(id) } else { vehiclePanelsOnScreen.remove(id) }
+    if needsVehicleReadings != neededReadings { vehicleReadingsDemandChanged() }
+  }
+
+  /// Reads the current clip for the readings that came on screen, or drops what was read for them.
+  private func vehicleReadingsDemandChanged() {
+    guard !isDemo else { return }
+    loadTelemetry(for: currentSegmentClipIndex.flatMap { clipSets[safe: $0] })
+    refreshTelemetryOverlay()
+  }
+
   private func clearTelemetry() {
     telemetryTask?.cancel()
     telemetryLoadToken &+= 1
@@ -2199,7 +2215,7 @@ final class AppState: ObservableObject {
       telemetryTimeline = demoTelemetryTimeline()
       return
     }
-    guard showsVehicleReadings else {
+    guard needsVehicleReadings else {
       clearTelemetry()
       // Nothing of the clip is read here, only its first picture.
       if set != nil { finishOpening(of: telemetryLoadToken) }

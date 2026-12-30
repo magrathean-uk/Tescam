@@ -2057,21 +2057,25 @@ enum TestVideoCopies {
     let height: CGFloat
     let fill: UInt8?
     let fps: Int
+    let everyFrameIsKey: Bool
   }
 
   private static var clips: [Clip: Task<Data, Error>] = [:]
 
   static func write(
-    at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil, framesPerSecond: Int = 10
+    at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil,
+    framesPerSecond: Int = 10, everyFrameIsKey: Bool = false
   ) async throws {
-    let clip = Clip(duration: duration, width: size.width, height: size.height, fill: fill, fps: framesPerSecond)
+    let clip = Clip(duration: duration, width: size.width, height: size.height, fill: fill,
+                    fps: framesPerSecond, everyFrameIsKey: everyFrameIsKey)
     if let existing = clips[clip] {
       let bytes = try await existing.value
       try bytes.write(to: url, options: .withoutOverwriting)
       return
     }
     let encoding = Task {
-      try await makeVideo(at: url, duration: duration, size: size, fill: fill, framesPerSecond: framesPerSecond)
+      try await makeVideo(at: url, duration: duration, size: size, fill: fill,
+                          framesPerSecond: framesPerSecond, everyFrameIsKey: everyFrameIsKey)
       return try Data(contentsOf: url)
     }
     clips[clip] = encoding
