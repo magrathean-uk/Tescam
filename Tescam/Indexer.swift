@@ -547,9 +547,20 @@ final class ClipIndexer {
           loaded.videoEnd = timeRange.end
           if frameRate > 0, Double(frameRate) < ExportFrameRate.minimum,
              let timing = ExportVideoTrack.pictureTiming(of: track) {
-            let declared = loaded.duration.seconds
-            let end = ClipLengthRule.endIncludingLastPicture(declared: declared, last: timing.last, usual: timing.usual)
-            if end > declared { loaded.duration = CMTime(seconds: end, preferredTimescale: 600_000) }
+            // Without a usable mapping the declared length stands.
+            let edits = ((try? await track.load(.segments)) ?? []).lazy.map { segment in
+              let mapping = segment.timeMapping
+              return ClipLengthRule.Edit(
+                isEmpty: segment.isEmpty,
+                mediaStart: mapping.source.start.seconds, mediaSeconds: mapping.source.duration.seconds,
+                clipStart: mapping.target.start.seconds, clipSeconds: mapping.target.duration.seconds
+              )
+            }
+            if let last = ClipLengthRule.clipTime(ofMedia: timing.last, edits: edits) {
+              let declared = loaded.duration.seconds
+              let end = ClipLengthRule.endIncludingLastPicture(declared: declared, last: last, usual: timing.usual)
+              if end > declared { loaded.duration = CMTime(seconds: end, preferredTimescale: 600_000) }
+            }
           }
           loaded.naturalSize = PreviewOrientation.displayedSize(natural: naturalSize, transform: preferredTransform)
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil

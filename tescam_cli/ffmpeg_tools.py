@@ -142,7 +142,8 @@ class MediaProbe:
         metadata = self._metadata(ffprobe, media_path)
         duration = _duration_of(metadata)
         # Sparse clips with reordered samples can report the decoding
-        # duration even when a picture is presented later.
+        # duration even when a picture is presented later. ffprobe's pts_time
+        # is presentation time with the edit list applied, so it needs no mapping.
         rate = _fps_of(metadata)
         if duration is not None and rate is not None and rate < MIN_EXPORT_FPS:
             times = self._stored(ffprobe, media_path)

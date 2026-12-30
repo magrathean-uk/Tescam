@@ -78,6 +78,8 @@ struct ExportCoverageTests {
     }
     struct Reordered: Decodable {
       let declared, last, usual, end: Double
+      /// Set where the cursor's time differs from the clip's: `last` is the mapped one.
+      let media_last, media_start, clip_start: Double?
     }
     struct Fixture: Decodable {
       let starts: [Start]
@@ -96,7 +98,24 @@ struct ExportCoverageTests {
     hold.recordSample(pts: 0.2, duration: 0.03)
     #expect(!hold.mayShow(pts: 0.23, at: 0.1))
     for item in fixture.reordered {
-      let end = ClipLengthRule.endIncludingLastPicture(declared: item.declared, last: item.last, usual: item.usual)
+      var last = item.last
+      if let media = item.media_last, let origin = item.media_start, let start = item.clip_start {
+        let length = item.declared - start
+        let edit = ClipLengthRule.Edit(
+          isEmpty: false, mediaStart: origin, mediaSeconds: length, clipStart: start, clipSeconds: length
+        )
+        let empty = ClipLengthRule.Edit(isEmpty: true, mediaStart: 0, mediaSeconds: 0, clipStart: 0, clipSeconds: start)
+        let retimed = ClipLengthRule.Edit(
+          isEmpty: false, mediaStart: origin, mediaSeconds: length * 2, clipStart: start, clipSeconds: length
+        )
+        last = ClipLengthRule.clipTime(ofMedia: media, edits: start > 0 ? [empty, edit] : [edit]) ?? -1
+        #expect(abs(last - item.last) < 0.000001)
+        let invalid: [[ClipLengthRule.Edit]] = [[], [empty], [edit, edit], [edit, empty], [retimed]]
+        for unusable in invalid {
+          #expect(ClipLengthRule.clipTime(ofMedia: media, edits: unusable) == nil)
+        }
+      }
+      let end = ClipLengthRule.endIncludingLastPicture(declared: item.declared, last: last, usual: item.usual)
       #expect(abs(end - item.end) < 0.000001)
     }
     for item in fixture.spacing {

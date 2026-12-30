@@ -1,5 +1,5 @@
 {
-  "description": "The first picture can fill a small offset at the start of the clip. A trim leaves a known gap black up to the first picture. Times and the exclusive ends of black spans are in clip seconds. The spacing cases round black spans to milliseconds.",
+  "description": "The first picture can fill a small offset at the start of the clip. A trim leaves a known gap black up to the first picture. Times and the exclusive ends of black spans are in clip seconds. Only media_last and media_start are on the media clock. The spacing cases round black spans to milliseconds.",
   "schema_version": 1,
   "starts": [
     {"first": 0.2, "trim": 0, "black": false},
@@ -15,7 +15,9 @@
   "reordered": [
     {"declared": 2.2, "last": 4.0, "usual": 0.1, "end": 4.1},
     {"declared": 4.1, "last": 4.0, "usual": 0.5, "end": 4.1},
-    {"declared": 4.1, "last": 600.0, "usual": 0.5, "end": 4.1}
+    {"declared": 4.1, "last": 600.0, "usual": 0.5, "end": 4.1},
+    {"declared": 12.0, "last": 11.8, "usual": 0.2, "end": 12.0, "media_last": 12.2, "media_start": 0.4, "clip_start": 0},
+    {"declared": 12.8, "last": 12.8, "usual": 0.2, "end": 13.0, "media_last": 12.2, "media_start": 0.4, "clip_start": 1.0}
   ],
   "spacing": [
     {"name":"two distant pictures", "pictures":[0, 3.96], "end":4, "black":[[0.333, 3.96]]},
