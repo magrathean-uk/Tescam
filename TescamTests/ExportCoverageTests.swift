@@ -76,9 +76,13 @@ struct ExportCoverageTests {
       let end: Double
       let black: [[Double]]
     }
+    struct Reordered: Decodable {
+      let declared, last, usual, end: Double
+    }
     struct Fixture: Decodable {
       let starts: [Start]
       let spacing: [Spacing]
+      let reordered: [Reordered]
     }
     let url = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent()
@@ -91,6 +95,10 @@ struct ExportCoverageTests {
     // Only the first picture can be shown early to fill a small offset.
     hold.recordSample(pts: 0.2, duration: 0.03)
     #expect(!hold.mayShow(pts: 0.23, at: 0.1))
+    for item in fixture.reordered {
+      let end = ClipLengthRule.endIncludingLastPicture(declared: item.declared, last: item.last, usual: item.usual)
+      #expect(abs(end - item.end) < 0.000001)
+    }
     for item in fixture.spacing {
       var samples = ExportSampleHold()
       let steps = zip(item.pictures, item.pictures.dropFirst()).map { $1 - $0 }
@@ -203,8 +211,8 @@ struct ExportCoverageTests {
   }
 
   @Test func healthyCamerasProduceNoGaps() {
-    let clip = set("a", duration: 10, cameras: [.front: 10, .back: 9.9])
-    let gaps = ExportCoverageGap.gaps(in: clip, cameras: [.front, .back], localStart: 0, localEnd: 10, renderStart: 0)
+    let clip = set("a", duration: 10, cameras: [.front: 10, .back: 9.9, .right: nil])
+    let gaps = ExportCoverageGap.gaps(in: clip, cameras: [.front, .back, .right], localStart: 0, localEnd: 10, renderStart: 0)
     #expect(gaps.isEmpty)
   }
 
@@ -458,6 +466,85 @@ struct ExportCoverageTests {
 
   @Test func cpuExportBlacksOutShortAndTruncatedCameras() async throws {
     try await assertEndpoints(forceCPU: true)
+  }
+
+  /// The index gives front 8 s, but its pictures can end a little earlier. The result, the
+  /// log and the evidence manifest must name every black frame, also when the missing part
+  /// is no longer than the grace.
+  private func assertEveryBlackFrameIsReported(forceCPU: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let recordings = root.url.appendingPathComponent("recordings", isDirectory: true)
+    try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+    let size = CGSize(width: 160, height: 120)
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    let trimStart = 7.0
+    let back = recordings.appendingPathComponent("back.mov")
+    try await TestVideoCopies.write(at: back, duration: 9, size: size, fill: 120, framesPerSecond: 20)
+
+    for end in [7.70, 7.75, 8.0] {
+      let front = recordings.appendingPathComponent("front-\(end).mov")
+      try await TestVideoCopies.write(at: front, duration: end, size: size, fill: 120, framesPerSecond: 20)
+      // In the longer set the plan already reports front from 8.25 s on. The movie runs at
+      // the 20 fps of the clips and rounds its length up to a whole frame.
+      for (setDuration, frameCount) in [(8.125, 23), (9.0, 40)] {
+        let name = "end \(end), set \(setDuration)"
+        let clip = ClipSet(
+          timestamp: "short", date: base, duration: setDuration, files: [.front: front, .back: back],
+          cameraDurations: [.front: 8, .back: setDuration], naturalSizes: [.front: size, .back: size],
+          cameraFrameRates: [.front: 20, .back: 20]
+        )
+        let request = ExportRequest(
+          sets: [clip], outputURL: root.url.appendingPathComponent("out-\(end)-\(setDuration).mp4"),
+          preset: .maxQualityH264, enabledCameras: [.front, .back],
+          trimStartSeconds: trimStart, trimEndSeconds: setDuration,
+          trimStartDate: base.addingTimeInterval(trimStart), trimEndDate: base.addingTimeInterval(setDuration),
+          selectedRangeText: "synthetic", partialClipCount: 0,
+          evidenceFiles: true, evidenceSourceRoots: [recordings]
+        )
+        let controller = NativeExportController.forTests()
+        controller.exportFaults.forceCPUComposite = forceCPU
+        controller.export(request: request)
+        _ = await waitForTerminalExport(controller, timeout: 90)
+        let job = try #require(controller.currentJob)
+        #expect(job.phase == .completed, "\(name)")
+        #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "\(name)")
+
+        let manifestURL = EvidenceExporter.manifestURL(for: request.outputURL)
+        let manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        let missing = try #require(manifest["missing_footage"] as? [[String: Any]])
+        #expect(missing.allSatisfy { $0["camera"] as? String == "front" && $0["reason"] as? String == "ended" }, "\(name)")
+        let reported = try missing.map { gap in
+          (start: try #require(gap["start_seconds"] as? Double), end: try #require(gap["end_seconds"] as? Double))
+        }
+
+        let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
+        #expect(frames.count == frameCount, "\(name)")
+        #expect(frames.allSatisfy { ($0.tiles[.back] ?? 0) > 60 }, "\(name)")
+        let blackFrom = end + ExportSampleHold.normalEndGrace - trimStart
+        for frame in frames {
+          let isBlack = (frame.tiles[.front] ?? 255) < 30
+          let isReported = reported.contains { frame.time >= $0.start - 0.002 && frame.time < $0.end - 0.002 }
+          #expect(isBlack == isReported, "\(name): frame at \(frame.time)")
+          #expect(isBlack == (frame.time >= blackFrom - 0.000001), "\(name): frame at \(frame.time)")
+        }
+
+        // What only the render found is in the result and in the log; what was planned is not repeated.
+        let foundWhileRendering = end < 8
+        #expect(job.missingFootage.count == (foundWhileRendering ? 1 : 0), "\(name)")
+        #expect(controller.log.contains("short ended at 7.") == foundWhileRendering, "\(name)")
+        #expect(controller.log.contains("0:01.3 to 0:02.0") == (setDuration == 9), "\(name)")
+      }
+    }
+  }
+
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func metalExportReportsEveryBlackFrameOfASlightlyShortCamera() async throws {
+    try await assertEveryBlackFrameIsReported(forceCPU: false)
+  }
+
+  @Test func cpuExportReportsEveryBlackFrameOfASlightlyShortCamera() async throws {
+    try await assertEveryBlackFrameIsReported(forceCPU: true)
   }
 
   @Test func aLastSampleIsNotHeldForTheLongTimeItStates() {

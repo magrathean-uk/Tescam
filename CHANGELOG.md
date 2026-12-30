@@ -6,6 +6,9 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- The command line keeps the last picture for the remainder of its quarter-second hold when a range starts just after the camera ends. The video now matches the plan.
+- The preview turns a camera that ended early black at the same moment as the export.
+- When a camera stops up to a quarter of a second before the end its file states, the export result, the log and the evidence manifest now name its black frames; they were left out.
 - Tescam and the command line no longer take long gaps for the usual time between pictures in a sparse recording. An old picture stays for at most 1.25 s, and in an ordinary clip for about 0.3 s, before the camera turns black.
 - A recording whose picture shows with an odd width or height gets a cell of the next even size. The command line stopped without a movie on one; Tescam and the command line plan the same size.
 - The command line stops at an empty `--start` or `--end`; it used to take the option as left out and export more than was asked for.

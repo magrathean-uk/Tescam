@@ -532,6 +532,12 @@ final class ClipIndexer {
             .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange
           )
           loaded.videoEnd = timeRange.end
+          if frameRate > 0, Double(frameRate) < ExportFrameRate.minimum,
+             let timing = ExportVideoTrack.pictureTiming(of: track) {
+            let declared = loaded.duration.seconds
+            let end = ClipLengthRule.endIncludingLastPicture(declared: declared, last: timing.last, usual: timing.usual)
+            if end > declared { loaded.duration = CMTime(seconds: end, preferredTimescale: 600_000) }
+          }
           let transformed = naturalSize.applying(preferredTransform)
           loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil

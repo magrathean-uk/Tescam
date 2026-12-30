@@ -14,6 +14,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .concat_safety import ffconcat_path as ffconcat_path
+from .frame_rate import MIN_EXPORT_FPS
 from .models import Dimensions, EncoderPlan
 from .probe_cache import RunProbeCache
 from .process_tools import LimitedProcessTimeout, executable_regular_file, run_limited_process
@@ -123,6 +124,7 @@ class PictureTimes:
     end: Optional[float]
     holes: Tuple[PictureHole, ...] = ()
     lost: bool = False  # fewer pictures than declared
+    usual: float = 0.0  # usual interval for the last stored picture
 
 
 class MediaProbe:
@@ -137,7 +139,16 @@ class MediaProbe:
         self.ffprobe_timeout_seconds = ffprobe_timeout_seconds
 
     def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:
-        return _duration_of(self._metadata(ffprobe, media_path))
+        metadata = self._metadata(ffprobe, media_path)
+        duration = _duration_of(metadata)
+        # Sparse clips with reordered samples can report the decoding
+        # duration even when a picture is presented later.
+        rate = _fps_of(metadata)
+        if duration is not None and rate is not None and rate < MIN_EXPORT_FPS:
+            times = self._stored(ffprobe, media_path)
+            if times is not None and times.end is not None and times.end >= duration:
+                return _end_with_late_picture(duration, times.end, times.usual)
+        return duration
 
     def file_start(self, ffprobe: Path, media_path: Path) -> float:
         return _late_start_of(self._metadata(ffprobe, media_path))
@@ -589,6 +600,11 @@ def _usual_picture_length(steps: Sequence[float]) -> float:
     return statistics.median_low(usual) if usual else FALLBACK_PICTURE_SECONDS
 
 
+def _end_with_late_picture(declared: float, last: float, usual: float) -> float:
+    end = last + usual
+    return end if declared <= last and end <= MAX_CLIP_SECONDS else declared
+
+
 def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, ...]:
     """Where a clip has no picture for longer than the grace.
 
@@ -648,10 +664,14 @@ def probe_stored_pictures(
     if ends and not lost:
         # After a loss only decoding tells where the pictures stop.
         ends.append(_picture_start_of(payload) + (_parse_seconds(_video_stream(payload).get("duration")) or 0.0))
+    last = max(shown) if shown else None
+    declared = _duration_of(payload)
+    usual = 0.0
+    if last is not None and declared is not None and last >= declared:
+        ordered = sorted(shown)
+        usual = _usual_picture_length([b - a for a, b in zip(ordered, ordered[1:])])
     return PictureTimes(
-        end=max(shown) if shown else None,
-        holes=find_holes(shown, max(ends)) if ends else (),
-        lost=lost,
+        end=last, holes=find_holes(shown, max(ends)) if ends else (), lost=lost, usual=usual,
     )
 
 

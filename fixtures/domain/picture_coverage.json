@@ -9,6 +9,11 @@
     {"first": 0.6, "trim": 0.55, "black": true},
     {"first": 0.6, "trim": 0.6, "black": false}
   ],
+  "reordered": [
+    {"declared": 2.2, "last": 4.0, "usual": 0.1, "end": 4.1},
+    {"declared": 4.1, "last": 4.0, "usual": 0.5, "end": 4.1},
+    {"declared": 4.1, "last": 600.0, "usual": 0.5, "end": 4.1}
+  ],
   "spacing": [
     {"name":"two distant pictures", "pictures":[0, 3.96], "end":4, "black":[[0.333, 3.96]]},
     {"name":"a close pair then a hole", "pictures":[0, 0.04, 3.96], "end":4, "black":[[0.33, 3.96]]},

@@ -22,6 +22,7 @@ from .concat_safety import ffconcat_path, validate_ffconcat_path
 from .ffmpeg_tools import (
     CLIP_INPUT_ARGS,
     DEFAULT_DURATION_SECONDS,
+    LONGEST_USUAL_PICTURE_SECONDS,
     MAX_CLIP_SECONDS,
     MAX_CLIP_SIDE_PIXELS,
     NORMAL_END_GRACE_SECONDS,
@@ -32,7 +33,7 @@ from .ffmpeg_tools import (
     render_log_args,
     with_graph_in_file,
 )
-from .frame_rate import MIN_EXPORT_FPS, ResolvedFrameRate, resolve_export_fps
+from .frame_rate import ResolvedFrameRate, resolve_export_fps
 from .models import Camera, ClipSet, ComposePlan, Dimensions, MIXED_CAMERA_ORDER, OutputConflictPolicy, SelectedSet
 from .process_tools import ProcessGroup
 from .safe_output import WORKDIR_PREFIX, atomic_output_target, check_destination
@@ -132,7 +133,7 @@ RenderEvent = Union[
 
 # Short-stream tail policy (#13). Every camera of a part is held to exactly the
 # part's duration: while its clip has frames they are shown, and from the
-# moment the clip ends (or when it never started) the cell is black. A camera
+# moment its grace ends (or when it never started) the cell is black. A camera
 # that ends early must never freeze on its last frame, because xstack and
 # overlay both repeat the last frame of a finished input by default. The black
 # background below is a ``color`` source of the part duration; the clip is
@@ -140,13 +141,7 @@ RenderEvent = Union[
 
 # A black stretch found in a clip is not reported again when one that is already
 # known covers it and starts at most this many seconds later.
-COVERAGE_TOLERANCE_SECONDS = 0.25
-
-# A trim rarely starts exactly on a frame. The first frame after the trim start is
-# shown from the start when it comes within one frame interval of the slowest
-# accepted rate; otherwise the cell would flash black. A later first frame means a
-# hole in the recording and stays at its own time.
-TRIM_START_SNAP_SECONDS = 1.0 / MIN_EXPORT_FPS
+COVERAGE_TOLERANCE_SECONDS = 0.001
 
 # A passage of a clip set that is not longer than this is left out of the selection.
 SHORTEST_PASSAGE_SECONDS = 0.001
@@ -218,9 +213,7 @@ def hole_intervals(selected: SelectedSet, holes: Iterable[PictureHole]) -> List[
     """Where holes of a clip leave its cell black, in seconds from the part's start, and why."""
     intervals: List[Tuple[float, float, str]] = []
     for hole in holes:
-        # A trim that starts after the last picture has nothing to hold.
-        black_from = hole.black_from if hole.last_picture >= selected.trim_start else selected.trim_start
-        start = max(0.0, black_from - selected.trim_start)
+        start = max(0.0, hole.black_from - selected.trim_start)
         end = min(hole.resumes, selected.trim_end) - selected.trim_start
         # A trim cannot turn the end of a known gap into an ordinary frame offset.
         if end - start > 0.001:
@@ -789,7 +782,7 @@ def compose(
 # Written into the folder of a run once all its parts are complete, and removed when
 # the movie is published. So it marks parts that only have to be joined.
 FINISHED_RECORD = "finished.json"
-FINISHED_RECORD_VERSION = 3
+FINISHED_RECORD_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -901,10 +894,13 @@ def _render_parts(
         known_holes = hole_gaps(selected, plan.layout.cameras, holes, offset)
         report_gaps([gap for gap in known_holes if not _already_reported(gap, reported_gaps)])
 
+        ends_in_part = {p: decoded_ends.get(p, clip_durations.get(p)) for p in clips_in_use}
+
         def render() -> List[str]:
             command = build_part_command(
                 plan, selected, part_path, clip_readability,
                 frame_count=frame_counts[index - 1], untagged=untagged, file_starts=file_starts, clip_holes=holes,
+                clip_durations=ends_in_part,
             )
             command = with_graph_in_file(command, parts_dir)
             meter.start_part(index)
@@ -951,8 +947,14 @@ def _render_parts(
                 gap for gap in hole_gaps(selected, plan.layout.cameras, holes, offset)
                 if gap not in same and not _already_reported(gap, known_holes)
             ]
-            if not new_holes:
+            earlier_end = any(
+                end + NORMAL_END_GRACE_SECONDS < selected.trim_end
+                and (ends_in_part.get(p) is None or end < ends_in_part[p] - 0.001)
+                for p, end in ends.items()
+            )
+            if not new_holes and not earlier_end:
                 break
+            ends_in_part.update(ends)
             known_holes.extend(new_holes)
             report_gaps(new_holes)
             logged_errors = render()
@@ -1200,6 +1202,7 @@ def build_part_command(
     untagged: Collection[Path] = (),
     file_starts: Optional[Dict[Path, float]] = None,
     clip_holes: Optional[Dict[Path, Sequence[PictureHole]]] = None,
+    clip_durations: Optional[Dict[Path, Optional[float]]] = None,
 ) -> List[str]:
     """FFmpeg command for one part.
 
@@ -1207,7 +1210,8 @@ def build_part_command(
     the clip was unreadable. A clip that disappeared later stays an input, so
     that its loss is an error and not a black cell. ``untagged`` names the clips
     without a colour matrix, ``file_starts`` the seconds before a clip's file holds
-    anything, ``clip_holes`` the stretches without pictures.
+    anything, ``clip_holes`` the stretches without pictures, and ``clip_durations``
+    the end of each camera on the original clock.
     """
     input_args: List[str] = []
     filter_parts: List[str] = []
@@ -1219,7 +1223,12 @@ def build_part_command(
     length = max(part_end, 1.0 / plan.fps)
     is_short = length > part_end
     trim_end = _fmt_float(selected.trim_start + length)
-    cut_from = _fmt_float(max(0.0, selected.trim_start - NORMAL_END_GRACE_SECONDS)) if is_short else trim_start
+    # Resample from before the cut so that the picture on screen at the cut
+    # survives, even when it is the last one. Trim the extra whole output
+    # frames after padding. No later picture moves relative to the cut.
+    lead = min(selected.trim_start, LONGEST_USUAL_PICTURE_SECONDS + NORMAL_END_GRACE_SECONDS)
+    lead_frames = math.ceil(lead * plan.fps)
+    cut_from = _fmt_float(max(0.0, selected.trim_start - lead_frames / plan.fps))
 
     for input_index, camera in enumerate(plan.layout.cameras):
         clip_path = selected.clip_set.files.get(camera)
@@ -1269,18 +1278,21 @@ def build_part_command(
                 (start, end if end >= part_end else end - 0.5 / plan.fps)
                 for start, end, _ in hole_intervals(selected, (clip_holes or {}).get(clip_path, ()))
             ])
-            # Short-stream tail policy (see the top of this file). The clip is
-            # laid over a black source of exactly the part duration and is
-            # dropped (not repeated) when it ends. ``fps`` first, so every
-            # camera runs at the part rate whatever its own rate. Times count from
-            # the trim start, not from the first frame found, so a camera with a
-            # hole there stays in step (see TRIM_START_SNAP_SECONDS). The first picture
-            # fills the time before it, which is black where that is a hole.
+            # Cover a partial output frame as well. The overlay enforces
+            # the exact exclusive end on the original clock.
+            duration = (clip_durations or {}).get(clip_path)
+            enabled = [f"1-({holes})"] if holes else []
+            padding = NORMAL_END_GRACE_SECONDS
+            if duration is not None:
+                until = duration + NORMAL_END_GRACE_SECONDS - selected.trim_start
+                if until < length:
+                    enabled.append(f"lt(t,{_fmt_float(max(0, until))})")
+                padding += 1.0 / plan.fps
             filter_parts.append(
                 "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p,{colour}[bg{i}];"
                 "[{i}:v]trim=start={cut}:end={te},"
-                "setpts='if(eq(N,0)*{after}lt(T-{ts},{snap}),0,PTS-{ts}/TB)',fps={fps}:start_time=0{round},"
-                "tpad=stop_mode=clone:stop_duration={grace},{fit}[raw{i}];"
+                "setpts=PTS-({ts}-{lead}/{fps})/TB,fps={fps}:start_time=0{round},"
+                "tpad=stop_mode=clone:stop_duration={grace},trim=start_frame={lead},setpts=PTS-STARTPTS,{fit}[raw{i}];"
                 "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0{shown},setsar=1[{label}]".format(
                     w=cell.width,
                     h=cell.height,
@@ -1290,13 +1302,12 @@ def build_part_command(
                     ts=trim_start,
                     te=trim_end,
                     cut=cut_from,
-                    after=f"gte(T,{trim_start})*" if is_short else "",
+                    lead=lead_frames,
                     round=":round=up" if is_short else "",
-                    snap=_fmt_float(TRIM_START_SNAP_SECONDS),
                     fit=fit,
                     colour=OUTPUT_COLOUR_LABEL,
-                    grace=_fmt_float(NORMAL_END_GRACE_SECONDS),
-                    shown=f":enable='1-({holes})'" if holes else "",
+                    grace=_fmt_float(padding),
+                    shown=":enable='" + "*".join(f"({term})" for term in enabled) + "'" if enabled else "",
                     label=label,
                 )
             )

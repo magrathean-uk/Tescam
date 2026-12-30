@@ -307,13 +307,15 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
                     path.write_bytes(b"clip")
             collector = _EventCollector()
             stderr = StringIO()
+            runner = _LoggingRunner(logged)
             with redirect_stderr(stderr):
                 compose(_front_and_back_plan(
                     root, clips, 60.0,
                     media_probe=_DecodeCheckProbe({clips[1][0]: 60.0, clips[1][1]: back_end}),
-                    ffmpeg_runner=_LoggingRunner(logged),
+                    ffmpeg_runner=runner,
                     render_reporter=collector,
                 ))
+        self.assertFalse(runner.logged)
         return collector.events, stderr.getvalue()
 
     def test_logged_errors_name_the_part_and_report_where_decoding_stopped(self):
@@ -326,7 +328,9 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
         }
         for name, (back_end, expected) in cases.items():
             with self.subTest(name):
-                events, stderr = self.render(back_end, [[], [self.PARTIAL_FILE], []])
+                # Only a newly discovered loss calls for a second render.
+                retry = [[]] if expected else []
+                events, stderr = self.render(back_end, [[], [self.PARTIAL_FILE], *retry, []])
                 reported = [gap for event in events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
                 self.assertEqual(reported, expected)
                 self.assertIsInstance(events[-1], RenderConcatStarted)
@@ -363,23 +367,27 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
         self.assertEqual(run_command([sys.executable, "-c", script, ""]), [])
 
     def test_gap_that_only_moves_by_rounding_is_reported_once(self):
-        # The index says the clip ends at 30 s, its last picture ends at 29.96 s.
-        probe = _DecodeCheckProbe({})
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             front, back = root / "front.mp4", root / "back.mp4"
             for path in (front, back):
                 path.write_bytes(b"clip")
-            probe.duration = lambda _ffprobe, path: 30.0 if path == back else 60.0
-            probe.decoded_end = lambda _ffprobe, path: 29.96 if path == back else 60.0
-            collector = _EventCollector()
-            with redirect_stderr(StringIO()):
-                compose(_front_and_back_plan(
-                    root, [(front, back)], 60.0, media_probe=probe,
-                    ffmpeg_runner=_LoggingRunner([[self.PARTIAL_FILE], []]), render_reporter=collector,
-                ))
-        reported = [gap for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
-        self.assertEqual(reported, [CoverageGap(Camera.BACK, "2026-01-01_00-00-00", 30.25, 60.0, "ended")])
+            # A whole missing picture moves the warning. Rounding to a millisecond does not.
+            for end, starts in ((29.9996, [30.25]), (29.96, [30.25, 30.21])):
+                probe = _DecodeCheckProbe({back: end, front: 60.0})
+                probe.duration = lambda _ffprobe, path: 30.0 if path == back else 60.0
+                collector = _EventCollector()
+                runner = _LoggingRunner([[self.PARTIAL_FILE]] + [[] for _ in starts])
+                with redirect_stderr(StringIO()):
+                    compose(_front_and_back_plan(
+                        root, [(front, back)], 60.0, media_probe=probe,
+                        ffmpeg_runner=runner, render_reporter=collector,
+                    ))
+                self.assertFalse(runner.logged)
+                reported = [gap for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
+                self.assertEqual(reported, [
+                    CoverageGap(Camera.BACK, "2026-01-01_00-00-00", start, 60.0, "ended") for start in starts
+                ])
 
     def test_quiet_log_levels_still_let_errors_through(self):
         expected = {
@@ -423,6 +431,9 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
                     root, [(front, back)], 4.0, ffmpeg=Path(shutil.which("ffmpeg")), ffprobe=ffprobe,
                     media_probe=probe, render_reporter=collector,
                 ))
+            from tests.test_export_endpoints import frame_brightness
+            values = frame_brightness(root / "out.mp4", CellSpec(64, 48, 64, 0))
+            self.assertEqual([v > 25 for v in values], [n / 25 < stopped + 0.25 - 1e-6 for n in range(100)])
             # The movie is published at its full length and nothing is left beside it.
             self.assertAlmostEqual(MediaProbe().duration(ffprobe, root / "out.mp4"), 4.0, delta=0.05)
             self.assertEqual(MediaProbe().dimensions(ffprobe, root / "out.mp4"), Dimensions(128, 48))

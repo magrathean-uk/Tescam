@@ -87,7 +87,7 @@ struct ClipPictureReaderTests {
     defer { trimmed.close() }
     _ = trimmed.newest(for: 1.6)
     #expect(trimmed.loss(at: 1.6) == .hole)
-    let next = try #require(trimmed.newest(for: 2.05))
+    let next = try #require(trimmed.newest(for: 2.03))
     #expect(abs(next.shownFrom - 2) < 0.01)
   }
 

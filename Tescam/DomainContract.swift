@@ -85,6 +85,12 @@ nonisolated enum ClipLengthRule {
   /// Only the length is not believed: its pictures can be good footage.
   static let maxClipSeconds = 600.0
 
+  /// A sparse file can declare the end in decoding order and show a picture later.
+  static func endIncludingLastPicture(declared: Double, last: Double, usual: Double) -> Double {
+    let end = last + usual
+    return declared > 0 && declared <= last && end <= maxClipSeconds ? end : declared
+  }
+
   /// `declaredSeconds` is the length of the file, not finite when it declares none;
   /// `videoSeconds` is the end of its pictures and `naturalSize` nil without a video track.
   static func probe(
