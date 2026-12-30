@@ -1601,16 +1601,24 @@ struct TescamTests {
     #expect(cancelledController.currentJob?.failureReason == "Export cancelled. No partial video was saved.")
     #expect(try Data(contentsOf: outputURL) == collision)
 
-    // A failure before the first frame must remove only its private staging output.
+    // Let the writer start, then put the other file back before failing.
+    try FileManager.default.removeItem(at: outputURL)
+    let injected = "Injected failure after writer startup"
     let failingController = NativeExportController.forTests()
     failingController.exportTestHook = { stage in
       if stage == "afterWriter" {
-        throw NSError(domain: "TescamTests", code: 1)
+        try collision.write(to: outputURL, options: .withoutOverwriting)
+        throw NSError(domain: "TescamTests", code: 1, userInfo: [NSLocalizedDescriptionKey: injected])
       }
     }
     failingController.export(request: request)
     #expect(await waitForTerminalExport(failingController))
-    #expect(failingController.currentJob?.phase == .failed)
+    let failed = try #require(failingController.currentJob)
+    #expect(failed.phase == .failed)
+    #expect(failed.failureReason == injected)
+    #expect(failed.savedOutputURLs.isEmpty)
+    #expect(failed.presentation.detail.contains(injected))
+    #expect(failed.presentation.detail.contains("No video"))
     #expect(try Data(contentsOf: outputURL) == collision)
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
   }
