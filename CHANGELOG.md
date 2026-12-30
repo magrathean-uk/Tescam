@@ -32,6 +32,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - After Save to Files, Tescam compares the size of the saved video with its own copy before it deletes that one, and keeps it when they differ.
 - The command line stopped with an error, or left a frame out, when the range touched a clip for less than about half a frame. Such a clip now gives its one frame.
 - Exports of six-camera recordings from newer cars use less than half the memory for their frames, and an H.265 video is made smaller when the device cannot encode the full size.
+- A picture that was still being read when another recording was opened no longer asks where to save it, and no longer fails without a reason.
 - An H.264 export of such a recording stopped at once on an iPad, which accepts the full size and then refuses the first picture. Tescam now tries one picture first and makes the video as large as the device encodes.
 - On macOS and Linux, the command line can join its parts in a work folder with a backslash in its name; it stopped after the last part.
 - A damaged clip that claims to be longer than ten minutes no longer stretches the timeline; its pictures are still shown. The command line already ignored such a length.
