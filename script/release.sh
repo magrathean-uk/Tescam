@@ -91,17 +91,7 @@ archive() {
   echo "release: ready to upload from $OUT/mac and $OUT/ios"
 }
 
-finish() {
-  [[ -f "$OUT/commit" ]] || fail "$OUT holds no complete archive"
-  [[ "$(cat "$OUT/commit")" == "$COMMIT" ]] || fail "$OUT was archived from another commit than $COMMIT"
-  script/upload-dsyms.sh tescam "$OUT/mac.xcarchive"
-  script/upload-dsyms.sh tescam "$OUT/ios.xcarchive"
-  if ! git rev-parse --quiet --verify "refs/tags/$VERSION" >/dev/null; then
-    git tag -a "$VERSION" -m "Tescam $VERSION (build $BUILD)" "$COMMIT"
-  fi
-  [[ "$(git rev-parse "refs/tags/$VERSION^{commit}")" == "$COMMIT" ]] || fail "the tag $VERSION already names another commit"
-  echo "release: symbols sent, tag $VERSION created. Publish it with: git push origin refs/tags/$VERSION"
-}
+source script/release-finish.bash
 
 COMMIT="$(git rev-parse HEAD)"
 VERSION="$(setting MARKETING_VERSION)"
