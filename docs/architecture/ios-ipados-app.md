@@ -65,6 +65,11 @@ Positions are stored as a clip and a time inside it. A position whose clip is go
 the whole recording is selected. A folder that the user chooses starts with the whole recording and
 all cameras; the codec and the telemetry switch stay as they are on screen.
 
+When the system cannot save access to a folder, the current review can still use it.
+The app keeps its path in local preferences with the source bookmarks so it can name the
+folder on the next launch. Choose all the folders together again to restore access. Try Again
+checks for missing bookmarked drives and keeps open folders available.
+
 The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorkspaceMetrics` /
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
 screen were **deleted**. Do not reintroduce a horizontally-scrolling control row: it pushed the

@@ -824,12 +824,23 @@ final class AppState: ObservableObject {
           case .choice:
             self.rememberLastSources(normalizedSources)
             self.sourcesAreIncomplete = false
-            self.restorationReport = RestorationReport.make(restored: openedNames, missing: missingNames, cause: .opening)
+            self.restorationReport = RestorationReport.make(
+              restored: openedNames, missing: missingNames,
+              unremembered: self.sourceStore.unrememberedNames(), cause: .opening
+            )
           case .reload, .restoration:
             self.sourcesAreIncomplete = !missingNames.isEmpty
-            // A reload cannot bring back what never opened, so that notice stays.
-            if !missingNames.isEmpty || self.restorationReport?.cause != .opening {
-              self.restorationReport = RestorationReport.make(restored: openedNames, missing: missingNames)
+            let unremembered = self.sourceStore.unrememberedNames(besides: normalizedSources)
+            let unsavedOpen = self.sourceStore.unremembered(among: normalizedSources).map(\.lastPathComponent)
+            if !missingNames.isEmpty || !unremembered.isEmpty {
+              self.restorationReport = RestorationReport.make(
+                restored: openedNames, missing: missingNames, unremembered: unremembered, unsavedOpen: unsavedOpen
+              )
+            } else if self.restorationReport?.cause != .opening {
+              // A reload cannot bring back what never opened, so an `opening` notice stays.
+              self.restorationReport = RestorationReport.make(
+                restored: openedNames, missing: [], unremembered: unsavedOpen, cause: .opening
+              )
             }
           }
           if missingNames.isEmpty, self.scanRunner == nil {
@@ -874,6 +885,7 @@ final class AppState: ObservableObject {
             // Nobody asked for this scan just now: the start screen says what became of it.
             self.restorationReport = RestorationReport(
               restoredNames: [], missingNames: missingNames, unloadedNames: names,
+              unrememberedNames: self.sourceStore.unrememberedNames(),
               encryptedFailure: SourceFailure(error).encryptedOnly
             )
           } else {
@@ -906,7 +918,10 @@ final class AppState: ObservableObject {
       reportSourceError(SourceFailure.disappeared.message(names: sourceURLs.map(\.lastPathComponent)))
       return
     }
-    startScan(survey.found, purpose: .reload, missingNames: missingNames + survey.missingNames)
+    // Trying again cannot find an unremembered folder, so it is not named as one to reconnect.
+    let unremembered = Set(sourceStore.unremembered(among: survey.missing))
+    let reconnect = survey.missing.filter { !unremembered.contains($0) }.map(\.lastPathComponent)
+    startScan(survey.found, purpose: .reload, missingNames: missingNames + reconnect)
   }
 
   func togglePlay() {
@@ -2190,6 +2205,10 @@ final class AppState: ObservableObject {
 
   private func rememberLastSources(_ urls: [URL]) {
     sourceStore.rememberBookmarks(for: urls)
+    let unremembered = sourceStore.unrememberedNames().count
+    if unremembered > 0 {
+      debug("could not save the access to \(unremembered) of \(urls.count) source(s)", category: "index")
+    }
   }
 
   private func restoreBookmarks() -> SourceStore.BookmarkRestoration {
@@ -2213,9 +2232,11 @@ final class AppState: ObservableObject {
   /// it did so last time: then it only offers them.
   func restoreLastSourcesAtLaunch() {
     let restoration = restoreBookmarks()
-    if sourceStore.stoppedWhileOpening {
-      let names = restoration.urls.map(\.lastPathComponent) + restoration.missingNames
-      restorationReport = RestorationReport.make(restored: [], missing: names, cause: .stoppedWhileOpening)
+    let names = restoration.urls.map(\.lastPathComponent) + restoration.missingNames
+    if sourceStore.stoppedWhileOpening, !names.isEmpty {
+      restorationReport = RestorationReport.make(
+        restored: [], missing: names, unremembered: sourceStore.unrememberedNames(), cause: .stoppedWhileOpening
+      )
       debug("the last opening did not finish; folders not reopened", category: "index")
       return
     }
@@ -2226,7 +2247,11 @@ final class AppState: ObservableObject {
     let survey = sourceStore.survey(restoration.urls)
     let missingNames = restoration.missingNames + survey.missingNames
     guard !survey.found.isEmpty else {
-      if clipSets.isEmpty || isDemo { restorationReport = RestorationReport.make(restored: [], missing: missingNames) }
+      if clipSets.isEmpty || isDemo {
+        restorationReport = RestorationReport.make(
+          restored: [], missing: missingNames, unremembered: sourceStore.unrememberedNames()
+        )
+      }
       return
     }
     guard reserveSourceSelection() != nil else { return }
@@ -2244,11 +2269,17 @@ final class AppState: ObservableObject {
     if !clipSets.isEmpty, !sourceURLs.isEmpty, nothingCameBack {
       // With an open folder gone too, the present notice still says what is loaded.
       if restoration.urls.count == sourceURLs.count {
-        restorationReport = RestorationReport.make(restored: restoration.urls.map(\.lastPathComponent), missing: restoration.missingNames)
+        restorationReport = RestorationReport.make(
+          restored: restoration.urls.map(\.lastPathComponent), missing: restoration.missingNames,
+          unremembered: sourceStore.unrememberedNames(besides: sourceURLs)
+        )
       }
       return
     }
-    reopen(restoration)
+    // No bookmark leads back to an unremembered folder, so one that is open stays open.
+    var all = restoration
+    if !isDemo { all.urls += sourceStore.survey(sourceStore.unremembered(among: sourceURLs)).found }
+    reopen(all)
   }
 
   func dismissRestorationReport() {

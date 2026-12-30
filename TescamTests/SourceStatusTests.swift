@@ -250,10 +250,14 @@ struct SourceRestorationAndReplacementTests {
   }
 
   private func makeState(
-    _ runs: Runs, defaults: UserDefaults, key: String, unplugged: Unplugged = Unplugged()
+    _ runs: Runs, defaults: UserDefaults, key: String, unplugged: Unplugged = Unplugged(), unsavable: Set<String> = []
   ) -> (AppState, SourceStore) {
     let store = SourceStore(
       bookmarkKey: key, userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+      createBookmark: { url in
+        if unsavable.contains(url.lastPathComponent) { throw CocoaError(.fileReadNoPermission) }
+        return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+      },
       fileExists: { path in
         !unplugged.names.contains((path as NSString).lastPathComponent) && FileManager.default.fileExists(atPath: path)
       }
@@ -609,6 +613,173 @@ struct SourceRestorationAndReplacementTests {
     #expect(report.message.contains("An item, “third”, “gone”"))
     #expect(!report.canTryAgain)
     #expect(drives.remembered?.count == 1)
+  }
+
+  @Test func aFolderWhoseAccessCannotBeSavedIsNamedNowAndAfterARelaunch() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, store) = makeState(runs, defaults: drives.defaults, key: drives.key, unsavable: ["rear-drive"])
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(!state.showError)                          // the review is not interrupted
+    #expect(state.sourceURLs.count == 2)
+    #expect(state.restorationReport?.unrememberedNames == ["rear-drive"])
+    #expect(state.restorationReport?.cause == .opening)
+    #expect(drives.remembered?.count == 1)
+
+    // A reload opens both again, and the notice stays.
+    state.reloadSources()
+    #expect(runs.urls[1].count == 2)
+    runs.completions[1](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.cause == .opening)
+    #expect(state.restorationReport?.unrememberedNames == ["rear-drive"])
+
+    // A saved cut for both drives cannot be used for a different set of sources.
+    _ = state.applyTrimEdit(startSeconds: 3, endSeconds: 20)
+    state.leaveForeground()
+    #expect(store.savedSession?.rangeStart?.seconds == 3)
+    #expect(store.savedSession?.rangeEnd?.seconds == 20)
+
+    // The next launch opens one folder and does not pass it off as everything.
+    let (relaunched, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    defer { relaunched.playback.stop() }
+    relaunched.retryRestoration()
+    #expect(runs.urls[2].map(\.lastPathComponent) == ["front-drive"])
+    runs.completions[2](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(relaunched.trimStartSeconds == 0)
+    #expect(relaunched.trimEndSeconds == 60)
+    #expect(relaunched.restorationReport?.restoredNames == ["front-drive"])
+    #expect(relaunched.restorationReport?.canTryAgain == false)
+    #expect(relaunched.restorationReport?.unrememberedNames == ["rear-drive"])
+    #expect(relaunched.restorationReport?.missingNames == [])
+
+    // Renewing an outdated bookmark changes nothing about the other folder.
+    _ = SourceStore(
+      bookmarkKey: drives.key, userDefaults: drives.defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+      resolveBookmark: { _ in (drives.front, true) }
+    ).restoreBookmarks()
+    #expect(store.unrememberedNames() == ["rear-drive"])
+
+    // Choosing both again, now with success, ends it.
+    relaunched.indexSources([drives.front, drives.rear])
+    runs.completions[3](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(relaunched.restorationReport == nil)
+    #expect(store.unrememberedNames().isEmpty)
+    #expect(store.savedSession == nil)
+    #expect(drives.remembered?.count == 2)
+  }
+
+  @Test func whenNoAccessCouldBeSavedTheStartScreenSaysSo() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, _) = makeState(
+      runs, defaults: drives.defaults, key: drives.key, unsavable: ["front-drive", "rear-drive"]
+    )
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.unrememberedNames == ["front-drive", "rear-drive"])
+    #expect(drives.remembered?.isEmpty == true)
+
+    let (relaunched, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    relaunched.restoreLastSourcesAtLaunch()
+    #expect(runs.urls.count == 1)
+    #expect(relaunched.clipSets.isEmpty)
+    #expect(relaunched.restorationReport?.unrememberedNames == ["front-drive", "rear-drive"])
+    #expect(relaunched.restorationReport?.canTryAgain == false)
+  }
+
+  @Test func reloadDoesNotAskForTheDriveOfAFolderItCannotFindAgain() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let unplugged = Unplugged()
+    let (state, _) = makeState(
+      runs, defaults: drives.defaults, key: drives.key, unplugged: unplugged, unsavable: ["rear-drive"]
+    )
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    unplugged.names = ["rear-drive"]
+    state.reloadSources()
+    runs.completions[1](.success(index(drives.front, date: 100)))
+    await settle()
+    let report = try #require(state.restorationReport)
+    #expect(report.cause == .reopening)
+    #expect(report.missingNames.isEmpty)
+    #expect(report.unrememberedNames == ["rear-drive"])
+    #expect(!report.canTryAgain)
+  }
+
+  @Test func theWarningAboutAnOpenFolderSurvivesAnUnpluggedNeighbour() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let unplugged = Unplugged()
+    let (state, _) = makeState(
+      runs, defaults: drives.defaults, key: drives.key, unplugged: unplugged, unsavable: ["rear-drive"]
+    )
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+
+    unplugged.names = ["front-drive"]
+    state.reloadSources()
+    runs.completions[1](.success(index(drives.rear, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.missingNames == ["front-drive"])
+    #expect(state.restorationReport?.unsavedOpenNames == ["rear-drive"])
+    #expect(state.restorationReport?.canTryAgain == true)
+
+    // The neighbour is back: both are open, and the next launch still opens only one.
+    unplugged.names = []
+    state.retryRestoration()
+    #expect(runs.urls[2].map(\.lastPathComponent) == ["front-drive", "rear-drive"])
+    runs.completions[2](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.sourceURLs.count == 2)
+    #expect(state.restorationReport?.cause == .opening)
+    #expect(state.restorationReport?.unrememberedNames == ["rear-drive"])
+
+    unplugged.names = ["front-drive"]
+    state.reloadSources()
+    runs.completions[3](.success(index(drives.rear, date: 100)))
+    await settle()
+    unplugged.names = []
+    state.reloadSources()
+    runs.completions[4](.success(index(drives.front, date: 100)))
+    await settle()
+    #expect(state.restorationReport?.cause == .opening)
+    #expect(state.restorationReport?.unrememberedNames == ["rear-drive"])
+  }
+
+  @Test func afterAStoppedOpeningTheUnsavedFolderIsNamedToo() async throws {
+    let drives = try twoRememberedDrives()
+    defer { drives.remove() }
+    let runs = Runs()
+    let (state, store) = makeState(runs, defaults: drives.defaults, key: drives.key, unsavable: ["rear-drive"])
+    defer { state.playback.stop() }
+    state.indexSources([drives.front, drives.rear])
+    runs.completions[0](.success(index(drives.front, date: 100)))
+    await settle()
+    store.beginOpening()   // and the app stops here
+
+    let (relaunched, _) = makeState(runs, defaults: drives.defaults, key: drives.key)
+    relaunched.restoreLastSourcesAtLaunch()
+    #expect(runs.urls.count == 1)
+    #expect(relaunched.restorationReport?.cause == .stoppedWhileOpening)
+    #expect(relaunched.restorationReport?.missingNames == ["front-drive"])
+    #expect(relaunched.restorationReport?.unrememberedNames == ["rear-drive"])
   }
 
   @Test func anOutdatedBookmarkIsRenewedAndAMissingFolderKeepsItsOwn() throws {

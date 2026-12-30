@@ -15,9 +15,10 @@ final class SourceStore {
   private let bookmarkKey: String
   private let openingKey: String
   private let sessionKey: String
+  private let unrememberedKey: String
   private let userDefaults: UserDefaults
   private let fileExists: (String) -> Bool
-  private let bookmarkCreationOptions: URL.BookmarkCreationOptions
+  private let createBookmark: BookmarkCreator
   private let resolveBookmark: BookmarkResolver
   private let startSecurityScopedAccess: (URL) -> Bool
   private let stopSecurityScopedAccess: (URL) -> Void
@@ -25,6 +26,7 @@ final class SourceStore {
 
   /// Turns a stored bookmark into its folder, and says whether the bookmark is outdated.
   typealias BookmarkResolver = (Data) throws -> (url: URL, isStale: Bool)
+  typealias BookmarkCreator = (URL) throws -> Data
 
   init(
     bookmarkKey: String = SourceStore.defaultBookmarkKey,
@@ -32,6 +34,7 @@ final class SourceStore {
     fileManager: FileManager = .default,
     bookmarkCreationOptions: URL.BookmarkCreationOptions = PlatformFileAccess.bookmarkCreationOptions,
     bookmarkResolutionOptions: URL.BookmarkResolutionOptions = PlatformFileAccess.bookmarkResolutionOptions,
+    createBookmark: BookmarkCreator? = nil,
     resolveBookmark: BookmarkResolver? = nil,
     fileExists: ((String) -> Bool)? = nil,
     startSecurityScopedAccess: @escaping (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
@@ -40,7 +43,9 @@ final class SourceStore {
     self.bookmarkKey = bookmarkKey
     self.userDefaults = userDefaults
     self.fileExists = fileExists ?? { fileManager.fileExists(atPath: $0) }
-    self.bookmarkCreationOptions = bookmarkCreationOptions
+    self.createBookmark = createBookmark ?? {
+      try $0.bookmarkData(options: bookmarkCreationOptions, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
     self.resolveBookmark = resolveBookmark ?? { bookmark in
       var isStale = false
       let url = try URL(
@@ -55,6 +60,7 @@ final class SourceStore {
     self.stopSecurityScopedAccess = stopSecurityScopedAccess
     openingKey = bookmarkKey + ".opening"
     sessionKey = bookmarkKey + ".session"
+    unrememberedKey = bookmarkKey + ".unremembered"
     stoppedWhileOpening = userDefaults.bool(forKey: bookmarkKey + ".opening")
   }
 
@@ -66,7 +72,8 @@ final class SourceStore {
   /// Which of the wanted sources are there, and the names of those that are not.
   struct Survey: Equatable {
     var found: [URL] = []
-    var missingNames: [String] = []
+    var missing: [URL] = []
+    var missingNames: [String] { missing.map(\.lastPathComponent) }
   }
 
   /// `normalize` with the names of the missing entries.
@@ -81,7 +88,7 @@ final class SourceStore {
       if withSecurityScopedAccess(for: u, { fileExists(u.path) }) {
         survey.found.append(u)
       } else {
-        survey.missingNames.append(u.lastPathComponent)
+        survey.missing.append(u)
       }
     }
     return survey
@@ -174,18 +181,43 @@ final class SourceStore {
   }
 
   /// Persists security-scoped bookmarks for the supplied URLs so they can be
-  /// re-resolved on the next launch.
+  /// re-resolved on the next launch. A source without a bookmark is noted in
+  /// `unrememberedSources`, so the next launch does not pass the others off as everything.
   func rememberBookmarks(for urls: [URL]) {
-    let bookmarks = urls.compactMap { url -> Data? in
-      try? url.bookmarkData(
-        options: bookmarkCreationOptions,
-        includingResourceValuesForKeys: nil,
-        relativeTo: nil
-      )
+    var bookmarks: [Data] = []
+    var unremembered: [String] = []
+    for url in urls {
+      if let bookmark = try? createBookmark(url) {
+        bookmarks.append(bookmark)
+      } else {
+        unremembered.append(url.path)
+      }
     }
     userDefaults.set(bookmarks, forKey: bookmarkKey)
+    if unremembered.isEmpty {
+      userDefaults.removeObject(forKey: unrememberedKey)
+    } else {
+      userDefaults.set(unremembered, forKey: unrememberedKey)
+    }
     // A new choice starts with the whole recording.
     savedSession = nil
+  }
+
+  /// The sources of the last choice that got no bookmark. They say what is missing;
+  /// after a relaunch only a new choice can open them.
+  var unrememberedSources: [URL] {
+    (userDefaults.stringArray(forKey: unrememberedKey) ?? []).map { URL(fileURLWithPath: $0, isDirectory: false) }
+  }
+
+  /// The names of the unremembered sources that are not among the open ones.
+  func unrememberedNames(besides open: [URL] = []) -> [String] {
+    unrememberedSources.filter { source in !open.contains { Self.isSamePlace($0, source) } }.map(\.lastPathComponent)
+  }
+
+  /// The open sources that the next launch cannot reopen.
+  func unremembered(among open: [URL]) -> [URL] {
+    let unremembered = unrememberedSources
+    return open.filter { url in unremembered.contains { Self.isSamePlace($0, url) } }
   }
 
   /// What reopening the remembered folders found.
@@ -239,11 +271,7 @@ final class SourceStore {
       }
       // A sandboxed app may only bookmark a folder while it has access to it.
       let refreshed = withSecurityScopedAccess(for: url) {
-        try? url.bookmarkData(
-          options: bookmarkCreationOptions,
-          includingResourceValuesForKeys: nil,
-          relativeTo: nil
-        )
+        try? createBookmark(url)
       }
       if let refreshed {
         persisted.append(refreshed)
