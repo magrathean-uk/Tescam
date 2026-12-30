@@ -198,10 +198,12 @@ struct DomainFixtureParityTests {
   private func scan(_ item: Case, at root: URL) throws -> ClipIndex {
     var probes: [String: ClipAssetProbe] = [:]
     for file in item.files {
-      var probe = ClipLengthRule.probe(
-        declaredSeconds: file.duration ?? 60, naturalSize: CGSize(width: 1280, height: 960), frameRate: 36.027
+      let readable = file.readable ?? true
+      let probe = ClipLengthRule.probe(
+        declaredSeconds: file.duration ?? 60,
+        naturalSize: readable ? CGSize(width: 1280, height: 960) : nil,
+        frameRate: readable ? 36.027 : nil
       )
-      probe.isReadable = file.readable ?? true
       probes[root.appendingPathComponent(file.path).standardizedFileURL.path] = probe
     }
     let answers = probes
@@ -215,6 +217,14 @@ struct DomainFixtureParityTests {
   @Test func scansMatch() throws {
     try forEachCase { item, root in
       let index = try scan(item, at: root)
+      let unreadable = Set(item.files.filter { $0.readable == false }.map {
+        root.appendingPathComponent($0.path).standardizedFileURL.path
+      })
+      for set in index.sets {
+        for (camera, file) in set.files {
+          #expect(set.unreadableCameras.contains(camera) == unreadable.contains(file.standardizedFileURL.path))
+        }
+      }
       let manifest = index.domainScanManifest(relativeTo: root)
       let actual = Scan(
         clipSetCount: manifest.clipSetCount,
