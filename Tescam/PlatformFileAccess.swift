@@ -270,17 +270,6 @@ enum PlatformFileAccess {
     return (try? fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
   }
 
-  // MARK: Activate app
-
-  #if os(macOS)
-  static func activateApp() {
-    NSApp.activate(ignoringOtherApps: true)
-  }
-  #else
-  static func activateApp() {
-    // No-op on iPad; app is always active when in foreground.
-  }
-  #endif
 }
 
 // MARK: - Camera picture

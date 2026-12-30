@@ -603,7 +603,6 @@ final class AppState: ObservableObject {
   func chooseFolder() {
     guard !exporter.isExporting else { return }
     #if os(macOS)
-    PlatformFileAccess.activateApp()
     PlatformFileAccess.chooseFolder(
       directoryURL: sourceURLs.first?.deletingLastPathComponent() ?? rootURL
     ) { [weak self] urls in
