@@ -1,7 +1,9 @@
 """The command line never publishes a movie that silently lacks footage."""
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import errno
+import json
 from io import StringIO
 import os
 from pathlib import Path
@@ -11,10 +13,12 @@ import unittest
 from unittest.mock import patch
 
 from tests.test_cli import FakeMediaProbe, FakeRunner
+from tescam_cli import composer
 from tescam_cli.cli import main
-from tescam_cli.composer import _concurrent_probe, probe_dimensions_for_selection
+from tescam_cli.composer import _concurrent_probe, has_finished_parts, probe_dimensions_for_selection
 from tescam_cli.ffmpeg_tools import (
     FfmpegRuntimeError,
+    PictureHole,
     ToolResolutionError,
     probe_has_video_stream,
     resolve_tools,
@@ -122,6 +126,81 @@ class LostFootageTests(unittest.TestCase):
             self.assertEqual(runner.commands, [])
 
 
+class RepeatedRenderTests(unittest.TestCase):
+    """A part that showed a still picture for a while is rendered again, and that render counts."""
+
+    ERROR = "[error] Error while decoding: invalid data"
+
+    def render(self, answers, lost):
+        """Renders three parts. ``answers`` holds what each FFmpeg call for a part logs or raises.
+
+        Each lost clip has one gap that is only visible when decoded.
+        """
+        examined = []
+
+        class Probe(FakeMediaProbe):
+            def lost_pictures(self, _ffprobe, path):
+                return path.name in lost
+
+            def decoded_end(self, _ffprobe, path):
+                examined.append(path.name)
+                return 60.0
+
+            def decoded_holes(self, _ffprobe, path):
+                return (PictureHole(9.0, 9.25, 20.0),) if path.name in lost else ()
+
+        class Runner(PartRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                if "concat" in args:
+                    return []
+                answer = answers[self.parts - 1] if self.parts <= len(answers) else []
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source, clips = make_source(root)
+            before = [clip.read_bytes() for clip in clips]
+            runner = Runner()
+            code, out, err = run_main([str(source), "-o", str(root / "out.mp4")], runner, Probe())
+            self.assertEqual([clip.read_bytes() for clip in clips], before)
+            self.assertEqual((root / "out.mp4").exists(), code == 0)
+        # No clip is decoded twice for one part, so the renders cannot go on for ever.
+        self.assertEqual(len(examined), len(set(examined)))
+        return code, out, err, runner
+
+    FRONT, BACK = "2026-01-01_00-00-00-front.mp4", "2026-01-01_00-00-00-back.mp4"
+
+    def test_errors_of_the_second_render_are_reported(self):
+        code, out, err, runner = self.render([[], [self.ERROR]], lost=[self.FRONT])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(runner.parts, 4)
+        self.assertEqual(err.count(self.ERROR), 1)
+        self.assertIn("part 1/3", err)
+        self.assertIn("2026-01-01_00-00-00", err)
+        self.assertIn("rendered again", err)
+
+    def test_a_clean_second_render_adds_no_warning(self):
+        code, _out, err, runner = self.render([[], []], lost=[self.FRONT])
+        self.assertEqual((code, runner.parts), (0, 4), err)
+        self.assertNotIn("logged errors", err)
+        # Errors of the first render are still reported, once.
+        code, _out, err, runner = self.render([[self.ERROR], []], lost=[self.FRONT])
+        self.assertEqual((code, runner.parts), (0, 4), err)
+        self.assertEqual(err.count("logged errors"), 1)
+        self.assertNotIn("rendered again", err)
+
+    def test_a_second_render_that_fails_stops_the_run(self):
+        code, out, err, runner = self.render(
+            [[], FfmpegRuntimeError("ffmpeg/ffprobe exited with code 1", exit_code=1)], lost=[self.FRONT]
+        )
+        self.assertEqual((code, runner.parts), (1, 2))
+        self.assertIn("exited with code 1", err)
+        self.assertNotIn("Done", out)
+
+
 class WorkDirectoryTests(unittest.TestCase):
     def test_runs_that_share_a_work_directory_use_separate_folders(self):
         with TemporaryDirectory() as temp_dir:
@@ -158,6 +237,27 @@ class PartWritingRunner(PartRunner):
             Path(args[-1]).write_bytes(b"p" * 100)
 
 
+class JoiningRunner(PartWritingRunner):
+    """Gives every part its own content and joins what the list for FFmpeg names."""
+
+    PARTS = [bytes([number]) * 100 for number in (1, 2, 3)]
+
+    def __init__(self, join_works=True):
+        super().__init__(join_works)
+        self.joins = 0
+
+    def run(self, args, cwd=None):
+        if "concat" in args:
+            self.joins += 1
+        super().run(args, cwd)
+        if "concat" not in args:
+            Path(args[-1]).write_bytes(self.PARTS[self.parts - 1])
+            return
+        listed = Path(args[args.index("-i") + 1]).read_text(encoding="utf-8").splitlines()
+        parts = [Path(line[len("file '"):-1]) for line in listed]
+        Path(args[-1]).write_bytes(b"".join(part.read_bytes() for part in parts))
+
+
 class LastStepTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -173,26 +273,101 @@ class LastStepTests(unittest.TestCase):
     def run_with(self, runner, *extra):
         return run_main([str(self.source), "-o", str(self.root / "out.mp4"), *extra], runner)
 
-    def test_a_failed_join_keeps_the_parts_and_a_repeated_run_only_joins(self):
-        code, _out, err = self.run_with(PartWritingRunner(join_works=False))
-        self.assertEqual(code, 1)
+    def test_finished_parts_are_not_joined_after_a_clip_changed(self):
+        self.assertEqual(self.run_with(PartWritingRunner(join_works=False))[0], 1)
         workdir, = self.temporary.iterdir()
-        self.assertIn(f"Work directory kept: {workdir}", err)
-        self.assertIn("--workdir", err)
-
-        runner = PartWritingRunner(join_works=False)
-        code, out, _err = self.run_with(runner, "--workdir", str(workdir))
-        self.assertEqual((code, runner.parts), (1, 0))
-        self.assertIn("Using the finished parts", out)
-
+        self.assertTrue(has_finished_parts(workdir))
         self.clips[0].write_bytes(b"another recording")
         runner = PartWritingRunner()
         code, _out, err = self.run_with(runner, "--workdir", str(workdir))
         self.assertEqual((code, runner.parts), (0, 3), err)
 
+    def test_a_failed_join_keeps_the_parts_and_a_repeated_run_only_joins(self):
+        movie = self.root / "out.mp4"
+        runner = JoiningRunner(join_works=False)
+        code, _out, err = self.run_with(runner)
+        self.assertEqual((code, runner.parts, runner.joins), (1, 3, 1), err)
+        self.assertIn("no space for the movie", err)
+        workdir, = self.temporary.iterdir()
+        self.assertIn(f"Work directory kept: {workdir}", err)
+        self.assertIn("--workdir", err)
+
+        for join_works in (False, True):
+            with self.subTest(join_works=join_works):
+                self.assertTrue(has_finished_parts(workdir))
+                self.assertFalse(movie.exists())
+                runner = JoiningRunner(join_works)
+                code, out, err = self.run_with(runner, "--workdir", str(workdir))
+                self.assertEqual((code, runner.parts, runner.joins), (0 if join_works else 1, 0, 1), err)
+                self.assertEqual("no space for the movie" in err, not join_works, err)
+                self.assertIn("Using the finished parts", out)
+        self.assertEqual(movie.read_bytes(), b"".join(JoiningRunner.PARTS))
+        self.assertFalse(has_finished_parts(workdir))
+
         runner = PartWritingRunner()
         self.run_with(runner, "--workdir", str(workdir))
         self.assertEqual(runner.parts, 3)  # the published movie ended the reuse
+
+    def count_frames(self, part=None, movie=None, runner=None, extra=()):
+        """Run with these answers to how many frames a part and the joined movie hold. The plan is 1500 a part."""
+        class Probe(FakeMediaProbe):
+            def frame_count(self, _ffprobe, path):
+                if path.parent.name != "parts":
+                    return movie
+                return next(part) if hasattr(part, "__next__") else part
+
+            def decoded_end(self, _ffprobe, _path):
+                return 60.0
+
+        runner = runner or PartWritingRunner()
+        code, _out, err = run_main([str(self.source), "-o", str(self.root / "out.mp4"), *extra], runner, Probe())
+        return code, runner.parts, err
+
+    def test_the_plan_decides_whether_the_movie_is_complete(self):
+        class LogsErrors(PartWritingRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                return ["something is wrong"]
+
+        for part, movie, runner, code, parts, text in (
+            (1500, 4500, None, 0, 3, ""),
+            (1499, 4497, None, 1, 1, "it has 1499 of 1500 frames"),  # the join only repeats what the parts lack
+            (None, 4497, None, 1, 3, "it has 4497 of 4500 frames"),
+            (None, 4500, LogsErrors(), 0, 3, "logged errors"),
+            (None, None, None, 0, 3, ""),
+            (None, None, LogsErrors(), 1, 3, "the result could not be checked"),
+        ):
+            with self.subTest(part=part, movie=movie, logs=runner is not None):
+                result = self.count_frames(part, movie, runner)
+                self.assertEqual(result[:2], (code, parts), result[2])
+                if text:
+                    self.assertIn(text, result[2])
+
+        previous = set(self.temporary.iterdir())
+        code, parts, err = self.count_frames(iter([1500, 1499]))
+        self.assertEqual((code, parts), (1, 2), err)
+        folder, = set(self.temporary.iterdir()) - previous
+        first, = folder.glob("run_*/parts/000001_*")
+        self.assertEqual(first.read_bytes(), b"p" * 100)
+        self.assertIn(str(first.parents[2]), err)
+        self.assertFalse((first.parents[1] / "finished.json").exists())
+
+    def test_a_short_movie_with_an_uncounted_part_is_rendered_again(self):
+        folder = self.root / "work"
+        extra = ("--workdir", str(folder))
+        self.assertEqual(self.count_frames(None, 4499, extra=extra)[:2], (1, 3))
+        self.assertEqual(self.count_frames(1500, 4500, extra=extra)[:2], (0, 3))
+
+    def test_a_short_part_of_an_earlier_run_is_not_reused(self):
+        self.assertEqual(self.count_frames(1500, 4400)[0], 1)
+        workdir, = self.temporary.iterdir()
+        record, = workdir.glob("run_*/finished.json")
+        kept = json.loads(record.read_text(encoding="ascii"))
+        extra = ("--workdir", str(workdir))
+        self.assertEqual(self.count_frames(1500, 4400, extra=extra)[:2], (1, 0))
+        kept["parts"][0]["frames"] = 1499
+        record.write_text(json.dumps(kept), encoding="ascii")
+        self.assertEqual(self.count_frames(1500, 4500, extra=extra)[:2], (0, 3))
 
     def test_an_interrupted_render_still_removes_its_parts(self):
         def stop(part):
@@ -213,6 +388,65 @@ class LastStepTests(unittest.TestCase):
                 self.assertEqual(runner.parts, parts)
                 self.assertEqual(code, 0 if parts == 3 else 1)
                 self.assertEqual("not enough free space" in err, parts == 1)
+
+    def space_checks(self, runner, free=10_000_000, size_of=None):
+        """Runs an export and notes each size that is read and each check of the space."""
+        read, checked = [], []
+        usage = namedtuple("usage", "total used free")
+
+        def noted_size(path):
+            read.append((runner.parts, int(path.name[:6])))
+            return size_of(path, len(read)) if size_of else (path.stat().st_size if path.exists() else 0)
+
+        check = composer._lacks_space
+
+        def noted_check(workdir, output, rendered, done, left):
+            checked.append((rendered, done, left))
+            return check(workdir, output, rendered, done, left)
+
+        with patch("tescam_cli.composer._size_of", noted_size), \
+             patch("tescam_cli.composer._lacks_space", noted_check), \
+             patch("tescam_cli.composer.shutil.disk_usage", return_value=usage(free, 0, free)):
+            code, _out, err = self.run_with(runner)
+        return code, err, read, checked
+
+    def test_the_space_check_reads_the_size_of_every_finished_part_once(self):
+        class Growing(PartWritingRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                if "concat" not in args:
+                    Path(args[-1]).write_bytes(b"p" * 100 * self.parts)
+
+        code, err, read, checked = self.space_checks(Growing())
+        self.assertEqual(code, 0, err)
+        # The numbers of the earlier parts are kept, and the free space is checked after each one.
+        self.assertEqual(checked, [(100, 60, 120), (300, 120, 60), (600, 1.0, 0.0)])
+        # Once while rendering, then all of them for the record and for the check before the join.
+        self.assertEqual(read, [(1, 1), (2, 2), (3, 3), *[(3, part) for part in (1, 2, 3)] * 2])
+
+    def test_a_size_that_could_not_be_read_is_read_again(self):
+        code, err, read, checked = self.space_checks(
+            PartWritingRunner(), size_of=lambda path, reads: 0 if reads == 1 else 100
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual([size for size, _done, _left in checked], [100, 200, 300])
+
+    def test_a_part_that_vanished_is_not_reported_as_a_lack_of_space(self):
+        class Vanishing(PartWritingRunner):
+            def run(self, args, cwd=None):
+                super().run(args, cwd)
+                if "concat" not in args:
+                    Path(args[-1]).write_bytes(b"p" * {1: 100, 2: 200, 3: 50}[self.parts])
+                if self.parts == 2 and "concat" not in args:
+                    for part in Path(args[-1]).parent.glob("000001*"):
+                        part.unlink()
+
+        # Room for the rest and the movie without the lost part, but not with it.
+        code, err, read, checked = self.space_checks(Vanishing(), free=450)
+        self.assertEqual(code, 1, err)
+        self.assertNotIn("not enough free space", err)
+        self.assertFalse((self.root / "out.mp4").exists())
+        self.assertEqual([size for size, _done, _left in checked[:3]], [100, 300, 200])
 
     def test_a_destination_that_cannot_take_a_file_stops_the_run_before_the_first_part(self):
         runner = PartWritingRunner()
@@ -281,21 +515,46 @@ class InterruptedPlanningTests(unittest.TestCase):
     def test_queued_probes_never_start_after_an_interrupt(self):
         release = Event()
         self.addCleanup(release.set)
-        started = []
+        started, timed_out, pools, futures = [], [], [], []
+        running = Event()
+
+        class ObservedPool(ThreadPoolExecutor):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                pools.append(self)
+
+            def submit(self, *args, **kwargs):
+                futures.append(super().submit(*args, **kwargs))
+                return futures[-1]
 
         def interrupted():
+            if not running.wait(5):
+                self.fail("no probe started")
             raise KeyboardInterrupt
 
         def blocked(index):
             started.append(index)
-            release.wait(10)
+            running.set()
+            if not release.wait(5):
+                timed_out.append(index)
+                release.set()  # the others need not wait as well
 
         jobs = [(-1, interrupted)] + [(index, (lambda i=index: blocked(i))) for index in range(20)]
-        with self.assertRaises(KeyboardInterrupt):
+        with patch("tescam_cli.composer.ThreadPoolExecutor", ObservedPool), self.assertRaises(KeyboardInterrupt):
             _concurrent_probe(jobs, max_workers=2)
-        self.assertFalse(release.is_set())
+        # The workers are still blocked here, so whatever is not cancelled now would run later.
+        kept = [index for index, future in enumerate(futures[1:]) if not future.cancelled()]
+        self.assertEqual(timed_out, [], "the interrupt waited for a running probe")
+        self.assertEqual(len(futures), len(jobs))
+        self.assertLessEqual(len(kept), 2)
         release.set()
-        self.assertLessEqual(len(started), 2)
+        pool, = pools
+        pool.shutdown()  # returns when nothing is left to run
+        # An already running future can meet the process group's cancellation
+        # check just before it would have called the probe.
+        self.assertIn(0, started)
+        self.assertTrue(set(started) <= set(kept))
+        self.assertTrue(all(future.done() for future in futures))
 
 
 class ToolSearchTests(unittest.TestCase):

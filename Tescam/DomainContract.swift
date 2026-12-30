@@ -85,6 +85,32 @@ nonisolated enum ClipLengthRule {
   /// Only the length is not believed: its pictures can be good footage.
   static let maxClipSeconds = 600.0
 
+  /// One entry of a track's edit list, in seconds. An empty one has no media.
+  nonisolated struct Edit {
+    let isEmpty: Bool
+    let mediaStart, mediaSeconds, clipStart, clipSeconds: Double
+  }
+
+  /// The cursor reports media time. Only extrapolate a single, unscaled stretch
+  /// of footage preceded by zero or more empty edits.
+  static func clipTime(ofMedia time: Double, edits: some BidirectionalCollection<Edit>) -> Double? {
+    guard let edit = edits.last, !edit.isEmpty, edits.dropLast().allSatisfy(\.isEmpty),
+          edit.mediaSeconds > 0, edit.mediaSeconds == edit.clipSeconds, edit.clipStart >= 0
+    else { return nil }
+    let mapped = time - edit.mediaStart + edit.clipStart
+    let end = edit.clipStart + edit.clipSeconds
+    guard mapped.isFinite, end.isFinite else { return nil }
+    // Subtracting a media origin can round a picture at the end just below it.
+    return abs(mapped - end) <= 4 * end.ulp ? end : mapped
+  }
+
+  /// A sparse file can declare the end in decoding order and show a picture later.
+  /// All three times are on the clip's clock.
+  static func endIncludingLastPicture(declared: Double, last: Double, usual: Double) -> Double {
+    let end = last + usual
+    return declared > 0 && declared <= last && end <= maxClipSeconds ? end : declared
+  }
+
   /// `declaredSeconds` is the length of the file, not finite when it declares none;
   /// `videoSeconds` is the end of its pictures and `naturalSize` nil without a video track.
   static func probe(

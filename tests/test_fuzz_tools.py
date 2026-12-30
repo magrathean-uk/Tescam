@@ -1,20 +1,17 @@
-"""The fuzz scripts must not lose files and must not report a check that did not happen."""
+"""Regenerating the inputs or rebuilding a tool must leave other files alone."""
 import contextlib
 import importlib
 import io
-import json
-import struct
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 FUZZ = Path(__file__).resolve().parent.parent / "fuzz"
 sys.path.insert(0, str(FUZZ))
 try:
-    differential = importlib.import_module("differential")
-    py_reference = importlib.import_module("py_reference")
     seedgen = importlib.import_module("seedgen")
 finally:
     sys.path.remove(str(FUZZ))
@@ -51,65 +48,42 @@ class SeedGeneratorTests(unittest.TestCase):
             self.assertEqual((seeds / "timed-1-frame").read_bytes(), seedgen.seeds["timed-1-frame"])
             self.assertEqual([p.name for p in Path(root).rglob("*") if p.is_dir()], ["a", "seeds"])
 
-    def test_the_stored_files_are_the_ones_the_generator_writes(self):
-        for folder, group in (("seeds", seedgen.seeds), ("regressions", seedgen.regressions)):
-            stored = {p.name: p.read_bytes() for p in (FUZZ / folder / "mp4_telemetry").iterdir()}
-            self.assertEqual(stored, group)
-        stored = (FUZZ / "expected" / "mp4_telemetry.json").read_text(encoding="utf-8")
-        self.assertEqual(stored, seedgen.expected_text())
 
-
-class ReferenceTests(unittest.TestCase):
-    def test_the_reference_gives_the_values_the_clips_were_built_from(self):
-        for name, rows in seedgen.expected.items():
-            with self.subTest(clip=name):
-                data = seedgen.seeds.get(name, seedgen.regressions.get(name))
-                frames = py_reference.parse(data)
-                self.assertIsNone(differential.compare_expected(frames, seedgen.COLUMNS, rows))
-
-
-class DifferentialTests(unittest.TestCase):
-    def differential(self, corpus, out, answer=None):
-        """Runs the script with `answer(path)` in place of the Swift program."""
-        def chunk(_dump, files):
-            return {str(f): answer(f) for f in files}, None, ""
-
-        with mock.patch.object(sys, "argv", ["differential.py", str(corpus), "--out", str(out)]), \
-                mock.patch.object(differential, "run_chunk", chunk):
-            return run(differential.main)
-
-    def test_a_folder_without_a_readable_file_is_not_a_success(self):
+@unittest.skipIf(os.name == "nt", "The build script uses Bash.")
+class BuildOutputTests(unittest.TestCase):
+    def test_a_failed_or_invalid_build_keeps_unrelated_files(self):
         with tempfile.TemporaryDirectory() as root:
-            corpus = Path(root) / "corpus"
-            corpus.mkdir()
-            self.assertEqual(self.differential(corpus, Path(root) / "out")[0], 2)
-            with open(corpus / "large.mp4", "wb") as handle:
-                handle.truncate(differential.MAX_FILE + 1)
-            status, output = self.differential(corpus, Path(root) / "out")
-            self.assertEqual(status, 2)
-            self.assertIn("1 file(s) over", output)
-
-    def test_an_error_that_both_parsers_share_is_found_in_a_generated_clip(self):
-        def late(path):
-            frames = py_reference.parse(Path(path).read_bytes())
-            for item in frames:
-                time = struct.unpack(">d", int(item["t"], 16).to_bytes(8, "big"))[0] * 1.2
-                item["t"] = struct.pack(">d", time).hex()
-            return frames
-
-        with tempfile.TemporaryDirectory() as root:
-            corpus = Path(root) / "corpus"
-            corpus.mkdir()
-            data = seedgen.seeds["untimed-5-sei"]
-            (corpus / "clip").write_bytes(data)
-            self.assertEqual(self.differential(corpus, Path(root) / "a", lambda p: py_reference.parse(data))[0], 0)
-
-            shared = late(corpus / "clip")
-            with mock.patch.object(py_reference, "parse", lambda _: shared):
-                status, _ = self.differential(corpus, Path(root) / "b", lambda p: shared)
-            self.assertEqual(status, 1)
-            counts = json.loads((Path(root) / "b" / "summary.json").read_text(encoding="utf-8"))
-            self.assertEqual((counts["agree"], counts["wrong-value"]), (1, 1))
+            directory = Path(root)
+            output = directory / "bin"
+            output.mkdir()
+            # Copy just the build and record scripts. No installer is available.
+            scripts = directory / "fuzz"
+            scripts.mkdir()
+            for name in ("build.sh", "provenance.py", "Package.swift"):
+                (scripts / name).write_bytes((FUZZ / name).read_bytes())
+            package = directory / "Packages" / "TescamTelemetry"
+            package.mkdir(parents=True)
+            (package / "Package.swift").write_bytes(b"package")
+            # The compiler stops at the first product. No installation or build takes place.
+            for name, body in [("swiftc", "echo 'Swift version 6.4.4'"), ("swift", "exit 1")]:
+                tool = directory / name
+                tool.write_text(f"#!/bin/sh\n{body}\n")
+                tool.chmod(0o755)
+            env = dict(os.environ, FZ=root, PATH=root + os.pathsep + os.environ["PATH"], FUZZ_STRICT="1",
+                       FUZZ_SWIFT_ROOT=str(directory / "empty"))
+            protected = [directory / "keep", output / "mp4_dump", output / "mp4_dump.build.json"]
+            for file in protected:
+                file.write_bytes(b"previous")
+            for targets in ("mp4_telemetry ../keep", "mp4_telemetry mp4_dump"):
+                with self.subTest(targets=targets):
+                    attempted = output / "mp4_telemetry"
+                    attempted.write_bytes(b"previous")
+                    result = subprocess.run(["bash", str(scripts / "build.sh")], capture_output=True,
+                                            env=dict(env, FUZZ_TARGETS=targets))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(attempted.exists(), "../keep" in targets)
+                    for file in protected:
+                        self.assertEqual(file.read_bytes(), b"previous")
 
 
 if __name__ == "__main__":

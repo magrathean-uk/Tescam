@@ -23,23 +23,12 @@ struct TelemetryParserTests {
     #expect(frames.allSatisfy { !$0.isTimeEstimated })
   }
 
-  @Test func framesBeyondTheDurationTableAreEstimates() throws {
+  /// The table holds one entry. Claiming three must never extend it past the box.
+  @Test(arguments: [nil, 3] as [Int?])
+  func framesBeyondTheDurationTableAreEstimates(claimedEntries: Int?) throws {
     let clip = Clip.timed(
       durations: [(1, 1_000)],
-      units: (1...3).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
-    )
-
-    let frames = try TelemetryParser.parseTimeline(data: clip).frames
-
-    #expect(frames.map(\.timestampMs) == [0, 100, 100 + nominalMs])
-    #expect(frames.map(\.isTimeEstimated) == [false, true, true])
-  }
-
-  /// The table claims three entries but its box holds one. What follows the box is not a duration.
-  @Test func theDurationTableEndsWithItsBox() throws {
-    let clip = Clip.timed(
-      durations: [(1, 1_000)],
-      claimedEntries: 3,
+      claimedEntries: claimedEntries,
       units: (1...3).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
     )
 
@@ -71,6 +60,129 @@ struct TelemetryParserTests {
 
     #expect(abs(last.timestampMs - 40_000) < 50)
     #expect(last.isTimeEstimated)
+  }
+
+  /// One telemetry unit for picture 0 and one for picture 37, as in the clip of a power loss with a gap.
+  /// Several slices of one picture take no more time than one.
+  @Test(arguments: [1, 3])
+  func picturesWithoutReadingsKeepTheirTimeWithoutAnIndex(slices: Int) throws {
+    let units = (0..<40).flatMap { index in
+      ([0: [Clip.telemetry(sequence: 1)], 37: [Clip.telemetry(sequence: 2)]][index] ?? [])
+        + [Clip.picture()] + Array(repeating: Clip.picture(first: false), count: slices - 1)
+    }
+
+    // Without a movie box, and with one whose time scale is unusable.
+    for clip in [Clip.mediaData(units), Clip.timed(timescale: 0, durations: [(40, 1_000)], units: units)] {
+      for timeline in try Clip.timelines(clip) {
+        #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2])
+        #expect(timeline.frames.map(\.timestampMs) == [0, 37 * nominalMs])
+        let last = try #require(timeline.frames.last)
+        #expect(abs(last.timestampMs - 1_027.008) < 0.001)
+        #expect(timeline.frames.allSatisfy { $0.isTimeEstimated })
+        #expect(timeline.isComplete)
+      }
+    }
+  }
+
+  @Test func anH265ClipWithoutAnIndexCountsItsPicturesToo() throws {
+    let units = [
+      Clip.hevcTelemetry(sequence: 1), Clip.hevcPicture(), Clip.hevcPicture(first: false),
+      Clip.hevcPicture(), Clip.hevcPicture(first: false),
+      Clip.hevcTelemetry(sequence: 2), Clip.otherUserData(), Clip.hevcPicture(),
+    ]
+
+    let frames = try TelemetryParser.parseTimeline(data: Clip.hevc(timescale: 0, durations: [(3, 1_000)], units: units)).frames
+
+    #expect(frames.map(\.sei.frameSeqNo) == [1, 2])
+    #expect(frames.map(\.timestampMs) == [0, 2 * nominalMs])
+  }
+
+  /// A clip of readings alone counts them. Once there is a picture, only the last reading before it is its own.
+  @Test func readingsAreCountedOnlyInAClipWithoutPictures() throws {
+    let readings = (1...3).map { Clip.telemetry(sequence: $0) }
+    func frames(_ units: [Data]) throws -> [TelemetryFrame] {
+      try TelemetryParser.parseTimeline(data: Clip.mediaData(units)).frames
+    }
+
+    for clip in [Clip.mediaData(readings), Clip.timed(durations: [], units: readings)] {
+      let alone = try TelemetryParser.parseTimeline(data: clip).frames
+      #expect(alone.map(\.sei.frameSeqNo) == [1, 2, 3])
+      #expect(alone.map(\.timestampMs) == [0, nominalMs, 2 * nominalMs])
+      #expect(alone.allSatisfy { $0.isTimeEstimated })
+    }
+
+    let before = try frames(readings + [Clip.picture(), Clip.telemetry(sequence: 4), Clip.picture()])
+    #expect(before.map(\.sei.frameSeqNo) == [3, 4])
+    #expect(before.map(\.timestampMs) == [0, nominalMs])
+  }
+
+  /// The power went while the third picture was written. Its reading is whole and has the place of that picture.
+  @Test func theReadingOfACutPictureIsKept() throws {
+    let whole = [Clip.telemetry(sequence: 1), Clip.picture(), Clip.picture(), Clip.telemetry(sequence: 3)]
+    let media = whole.reduce(into: Data()) { $0 += Clip.unit($1) } + Clip.unitHeader(length: 500) + Clip.picture()
+
+    let timeline = try TelemetryParser.parseTimeline(data: Clip.boxedMediaData(media))
+
+    #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 3])
+    #expect(timeline.frames.map(\.timestampMs) == [0, 2 * nominalMs])
+    #expect(!timeline.isComplete)
+  }
+
+  /// The good fragment is kept; the timeline says that more was lost. The second fragment claims more than the file
+  /// holds, has a size below its own header, or ends inside that header.
+  @Test func aFragmentThatCannotBeReadMakesTheTimelineIncomplete() throws {
+    let units = (1...2).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
+    let broken = [
+      Data(Clip.mediaData(units).dropLast(5)), Clip.be(UInt32(4)) + Data("mdat".utf8), Data([0, 0, 0, 0x60, 0x6D]),
+    ]
+    let fragment = Clip.timed(durations: [], units: units)
+    for clip in [fragment, Clip.mediaData(units)] {
+      #expect(try Clip.timelines(clip).allSatisfy { $0.isComplete })
+      for tail in broken {
+        for timeline in try Clip.timelines(clip + tail) {
+          #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2])
+          #expect(!timeline.isComplete)
+        }
+      }
+    }
+
+    // With a duration table the number of pictures decides, whatever follows the last of them.
+    for tail in broken {
+      let found = try TelemetryParser.parseTimeline(data: Clip.timed(durations: [(2, 1_000)], units: units) + tail)
+      #expect(found.frames.count == 2 && found.isComplete)
+      let lost = try TelemetryParser.parseTimeline(data: Clip.timed(durations: [(3, 1_000)], units: units) + tail)
+      #expect(lost.frames.count == 2 && !lost.isComplete)
+    }
+  }
+
+  /// The width does not depend on the times: a clip without a time scale has it too.
+  @Test(arguments: [1, 2, 4], [true, false])
+  func theLengthSizeOfTheH264ConfigurationIsHonoured(lengthSize: Int, hasTimes: Bool) throws {
+    let units = (1...3).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
+    let clip = Clip.timed(
+      configuration: Clip.avcC(lengthSize: lengthSize), lengthSize: lengthSize,
+      timescale: hasTimes ? 10_000 : 0, durations: [(3, 1_000)], units: units)
+
+    for timeline in try Clip.timelines(clip) {
+      #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2, 3])
+      #expect(timeline.frames.map(\.timestampMs) == (hasTimes ? [0, 100, 200] : (0..<3).map { Double($0) * nominalMs }))
+      #expect(timeline.frames.allSatisfy { $0.isTimeEstimated == !hasTimes })
+      #expect(timeline.isComplete)
+    }
+  }
+
+  /// Without a usable configuration the usual four bytes are assumed.
+  @Test func aMissingOrShortH264ConfigurationCountsAsFourByteLengths() throws {
+    let units = (1...2).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
+    for configuration in [Data(), Clip.box("avcC", Data()), Clip.box("avcC", Data([1, 0x42, 0xC0, 0x1F]))] {
+      let clip = Clip.timed(configuration: configuration, durations: [(2, 1_000)], units: units)
+
+      let timeline = try TelemetryParser.parseTimeline(data: clip)
+
+      #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2])
+      #expect(timeline.frames.allSatisfy { $0.isTimeEstimated })
+      #expect(timeline.isComplete)
+    }
   }
 
   @Test(arguments: ["hvc1", "hev1"])
@@ -106,6 +218,42 @@ struct TelemetryParserTests {
 
     #expect(timeline.frames.map(\.timestampMs) == [0, 100, 200])
     #expect(timeline.isComplete)
+  }
+
+  /// Three pictures 40 ms apart, each cut into slices. The time of a reading is that of its
+  /// picture, whatever the number of slices, and nothing runs past the table.
+  @Test(arguments: [1, 2, 4])
+  func theSlicesOfOneH264PictureAreOnePicture(slices: Int) throws {
+    let units = (1...3).flatMap { picture in
+      [Clip.telemetry(sequence: picture), Clip.picture(type: picture == 1 ? 5 : 1)]
+        + Array(repeating: Clip.picture(type: picture == 1 ? 5 : 1, first: false), count: slices - 1)
+    }
+    let clip = Clip.timed(durations: [(3, 400)], units: units)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("telemetry-\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try clip.write(to: file)
+
+    for timeline in [try TelemetryParser.parseTimeline(data: clip), try TelemetryParser.parseTimeline(url: file)] {
+      #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2, 3])
+      #expect(timeline.frames.map(\.timestampMs) == [0, 40, 80])
+      #expect(timeline.frames.allSatisfy { !$0.isTimeEstimated })
+      #expect(timeline.isComplete)
+    }
+  }
+
+  /// The slices of the pictures that are there do not stand in for a lost one.
+  @Test func slicesDoNotHideALostH264PictureOrAMissingReading() throws {
+    let units = [
+      Clip.telemetry(sequence: 1), Clip.picture(), Clip.picture(first: false),
+      Clip.picture(), Clip.picture(first: false),   // a picture without a reading
+      Clip.telemetry(sequence: 3), Clip.picture(), Clip.picture(first: false),
+    ]
+
+    let timeline = try TelemetryParser.parseTimeline(data: Clip.timed(durations: [(4, 400)], units: units))
+
+    #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 3])
+    #expect(timeline.frames.map(\.timestampMs) == [0, 80])
+    #expect(!timeline.isComplete)
   }
 
   @Test func otherUserDataDoesNotDiscardAnH265Reading() throws {
@@ -267,6 +415,7 @@ struct TelemetryParserTests {
   func onlySmallTelemetryUnitsAreRead(hasIndex: Bool) throws {
     var lookalike = Clip.telemetry(sequence: 99)
     lookalike[0] = 0x41
+    lookalike[1] = 0x85   // the first slice of a picture
     let units = [
       Clip.telemetry(sequence: 1), Clip.picture(size: 300_000),
       Clip.telemetry(sequence: 2, padding: 64 * 1024), Clip.picture(),
@@ -278,7 +427,7 @@ struct TelemetryParserTests {
     let frames = try TelemetryParser.parseTimeline(data: clip).frames
 
     #expect(frames.map(\.sei.frameSeqNo) == [1, 3])
-    #expect(frames.map(\.timestampMs) == (hasIndex ? [0, 300] : [0, nominalMs]))
+    #expect(frames.map(\.timestampMs) == (hasIndex ? [0, 300] : [0, 3 * nominalMs]))
     #expect(frames.allSatisfy { $0.isTimeEstimated == !hasIndex })
   }
 
@@ -294,9 +443,11 @@ struct TelemetryParserTests {
     let whole = try TelemetryParser.parseTimeline(data: clip(after: 1...4, trailer: Data()))
     #expect(whole.frames.count == 4 && whole.isComplete)
 
-    let damaged = try TelemetryParser.parseTimeline(data: clip(after: 1...2, trailer: Clip.unitHeader(length: 1 << 30)))
-    #expect(damaged.frames.map(\.sei.frameSeqNo) == [1, 2])
-    #expect(!damaged.isComplete)
+    for trailer in [Clip.unitHeader(length: 1 << 30), Data([0, 1])] {
+      let damaged = try TelemetryParser.parseTimeline(data: clip(after: 1...2, trailer: trailer))
+      #expect(damaged.frames.map(\.sei.frameSeqNo) == [1, 2])
+      #expect(!damaged.isComplete)
+    }
 
     // Zeros after the last picture of the table are padding. Without a table nobody can tell.
     let padded = try TelemetryParser.parseTimeline(data: clip(after: 1...4, trailer: Data(count: 64)))
@@ -322,13 +473,14 @@ struct TelemetryParserTests {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("telemetry-\(UUID().uuidString).mp4")
     defer { try? FileManager.default.removeItem(at: file) }
     let hole = 3 << 30
-    let before = Clip.unit(Clip.telemetry(sequence: 1)) + Clip.unitHeader(length: hole) + Data([0x41])
-    let after = Clip.unitHeader(length: hole) + Data([0x41])
+    let slice = Clip.picture(size: 2)
+    let before = Clip.unit(Clip.telemetry(sequence: 1)) + Clip.unitHeader(length: hole) + slice
+    let after = Clip.unitHeader(length: hole) + slice
     let end = Clip.unit(Clip.telemetry(sequence: 2)) + Clip.unit(Clip.picture())
-    let size = 16 + before.count + after.count + 2 * (hole - 1) + end.count
+    let size = 16 + before.count + after.count + 2 * (hole - slice.count) + end.count
     #expect(FileManager.default.createFile(atPath: file.path, contents: Clip.longMediaDataHeader(size: size) + before))
     let handle = try FileHandle(forWritingTo: file)
-    try handle.seek(toOffset: UInt64(16 + before.count + hole - 1))
+    try handle.seek(toOffset: UInt64(16 + before.count + hole - slice.count))
     try handle.write(contentsOf: after)
     try handle.seek(toOffset: UInt64(size - end.count))
     try handle.write(contentsOf: end)
@@ -381,6 +533,7 @@ struct TelemetryParserTests {
       "lat", "lon", "head", "ax", "ay", "az",
     ])
     let clips = try #require(root["clips"] as? [String: Any])
+    let incomplete = try #require(root["incomplete"] as? [String])
 
     #expect(clips.count >= 60)
     for (name, value) in clips {
@@ -390,7 +543,9 @@ struct TelemetryParserTests {
         #expect(throws: (any Error).self, "\(name)") { try TelemetryParser.parseTimeline(url: file) }
         continue
       }
-      let frames = try TelemetryParser.parseTimeline(url: file).frames
+      let timeline = try TelemetryParser.parseTimeline(url: file)
+      let frames = timeline.frames
+      #expect(timeline.isComplete != incomplete.contains(name), "\(name)")
       #expect(frames.count == expected.count, "\(name)")
       for (frame, row) in zip(frames, expected) {
         let time = try #require(row.first as? Double)
@@ -436,10 +591,12 @@ struct TelemetryParserTests {
 
 /// Builds small clips with the boxes the parser reads; fuzz/seedgen.py writes the same layout.
 private enum Clip {
-  static var avcC: Data {
+  static var avcC: Data { avcC(lengthSize: 4) }
+
+  static func avcC(lengthSize: Int) -> Data {
     let sps = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x01])
     let pps = Data([0x68, 0xCE, 0x3C, 0x80])
-    return box("avcC", Data([1, 0x42, 0xC0, 0x1F, 0xFF, 0xE1])
+    return box("avcC", Data([1, 0x42, 0xC0, 0x1F, 0xFC | UInt8(lengthSize - 1), 0xE1])
       + be(UInt16(sps.count)) + sps + Data([1]) + be(UInt16(pps.count)) + pps)
   }
 
@@ -496,6 +653,14 @@ private enum Clip {
     boxedMediaData(units.reduce(into: Data()) { $0 += be(UInt32($1.count)).suffix(lengthSize) + $1 })
   }
 
+  /// The clip read from memory and from a file.
+  static func timelines(_ clip: Data) throws -> [TelemetryTimeline] {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("telemetry-\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try clip.write(to: file)
+    return [try TelemetryParser.parseTimeline(data: clip), try TelemetryParser.parseTimeline(url: file)]
+  }
+
   static func boxedMediaData(_ payload: Data) -> Data { box("mdat", payload) }
 
   static func unit(_ bytes: Data) -> Data { unitHeader(length: bytes.count) + bytes }
@@ -520,8 +685,9 @@ private enum Clip {
     Data([0x06, 0x05, 0x00, 0x42, 0x69]) + message + Data([0x80])
   }
 
-  static func picture(size: Int = 6) -> Data {
-    Data([0x41]) + Data(repeating: 0x9A, count: size - 1)
+  /// One H.264 slice; `first` sets the bit that says it starts at the first macroblock.
+  static func picture(size: Int = 6, type: UInt8 = 1, first: Bool = true) -> Data {
+    Data([0x40 | type, first ? 0x9A : 0x1A]) + Data(repeating: 0x9A, count: size - 2)
   }
 
   /// An H.265 prefix SEI unit with the car's framing around a sequence number.

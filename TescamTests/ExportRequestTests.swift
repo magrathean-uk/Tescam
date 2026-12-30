@@ -78,7 +78,10 @@ struct ExportRequestTests {
     #expect(state.applyTrimEdit(startSeconds: 1, endSeconds: 3))
     state.toggleExportCamera(.back, isEnabled: false)
     state.exportPreset = .maxQualityH264
-    state.exportOverlayOptions.telemetryHUD = true
+    let previous = state.exportOverlayOptions
+    defer { state.exportOverlayOptions = previous }
+    state.exportOverlayOptions = ExportOverlayOptions(telemetryHUD: true, telemetryHUDMode: .minimal, speedUnit: .milesPerHour)
+    #expect(state.exportPlanKey.preset == .maxQualityH264)
 
     let request = try evidenceRequest(of: state)
     state.exporter.releaseSourceAccess(for: request)
@@ -96,14 +99,55 @@ struct ExportRequestTests {
     #expect(request.enabledCameras == [.front, .left_repeater, .right_repeater])
     #expect(request.partialClipCount == 1)
     #expect(request.preset == .maxQualityH264)
-    #expect(request.overlayOptions.telemetryHUD)
+    #expect(request.overlayOptions == state.exportOverlayOptions)
     #expect(request.evidenceFiles)
     #expect(request.evidenceTelemetry)
     #expect(request.evidenceSourceRoots == state.sourceURLs)
     #expect(request.evidenceSourceRoots.map(\.lastPathComponent) == [root.url.lastPathComponent])
     #expect(request.evidenceTimeZone == zone)
     // The clips outside the range are protected from being replaced as well.
-    #expect(Set(request.protectedRecordings) == Set(sets.flatMap { $0.files.values }))
+    #expect(request.protectedRecordings == Set(sets.flatMap { $0.files.values }))
+  }
+
+  /// Another source can be opened behind the save panel. The recordings of both are
+  /// protected, also those outside the range, and an unchanged source counts once.
+  @Test func theRecordingsOfBothSourcesAreProtected() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let suite = "TescamTests.request.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let sources = try ["first", "second"].map { name in
+      let folder = root.url.appendingPathComponent(name, isDirectory: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let sets = [0, 1].map { clipSet(folder, minute: $0, duration: 2, cameras: [.front, .back]) }
+      for url in sets.flatMap({ $0.files.values }) { try Data("clip".utf8).write(to: url) }
+      return sets
+    }
+    let state = try await openedState(root.url.appendingPathComponent("first"), sets: sources[0], defaults: defaults)
+    defer { state.shutdownForTermination() }
+    #expect(state.applyTrimEdit(startSeconds: 0, endSeconds: 1))
+
+    func isRefused(_ recording: URL, opening sets: [ClipSet]) throws -> Bool {
+      let request = try #require(state.prepareExport())
+      #expect(request.protectedRecordings.count == 4)
+      let shown = state.clipSets
+      defer { state.clipSets = shown }
+      state.clipSets = sets
+      state.startPreparedExport(request, at: recording, inFolder: false)
+      #expect(state.exporter.currentJob?.request.protectedRecordings.count == (sets == shown ? 4 : 8))
+      let blocked = try #require(state.exporter.currentJob)
+      #expect(blocked.request.protectedRecordings.contains(recording))
+      return blocked.isBlocked && ExportDestinationCheck.recordingConflict(for: blocked.request) != nil
+    }
+    let outside = try #require(sources[0][1].files[.front])
+    let other = try #require(sources[1][1].files[.back])
+    #expect(try isRefused(outside, opening: sources[0]))
+    #expect(try isRefused(outside, opening: sources[1]))
+    #expect(try isRefused(other, opening: sources[1]))
+    for url in sources.joined().flatMap({ $0.files.values }) {
+      #expect(try Data(contentsOf: url) == Data("clip".utf8))
+    }
   }
 
   @Test func theMovieAndItsManifestFollowTheChoices() async throws {
@@ -118,7 +162,7 @@ struct ExportRequestTests {
     let sets = [0, 1].map { clipSet(recordings, minute: $0, duration: 1, cameras: recorded) }
     // The first minute is dark grey, the second light grey.
     for (set, fill) in zip(sets, [UInt8(110), 210]) {
-      for url in set.files.values { try await makeVideo(at: url, duration: 1, size: size, fill: fill) }
+      for url in set.files.values { try await TestVideoCopies.write(at: url, duration: 1, size: size, fill: fill) }
     }
 
     let state = try await openedState(recordings, sets: sets, defaults: defaults)

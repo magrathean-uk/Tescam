@@ -29,6 +29,14 @@ class LimitedProcessTimeout(RuntimeError):
     pass
 
 
+class ProcessCancelled(BaseException):
+    """The work of this thread was called off.
+
+    Not an ``Exception``, like ``KeyboardInterrupt``: a cancelled check says nothing
+    about the file, so no handler may take it for an answer.
+    """
+
+
 # How long a child may take to end after a polite request before it is killed.
 TERMINATE_WAIT_SECONDS = 3.0
 # Bytes kept from the beginning of an error output that exceeds its limit.
@@ -39,9 +47,67 @@ STDERR_LINE_BYTES = 16_384
 # How often a wait for the next output line wakes up. Windows delivers Ctrl-C only then.
 LINE_WAIT_SECONDS = 0.5
 
-# Programs that run right now, in any thread, for ``end_running_processes``.
-_running: "set[subprocess.Popen]" = set()
-_running_lock = threading.Lock()
+# The ``ProcessGroup`` that the current thread works for, if any.
+_member_of = threading.local()
+
+
+class ProcessGroup:
+    """The programs that the worker threads of one job run, so that they end together.
+
+    A thread that has not started its program when the group is cancelled does not
+    start it any more. Programs of other threads are left alone.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running: "set[subprocess.Popen]" = set()
+        self._cancelled = False
+
+    @contextmanager
+    def member(self) -> Iterator[None]:
+        """Count the programs that this thread starts in here to the group."""
+        self.check()
+        previous = getattr(_member_of, "group", None)
+        _member_of.group = self
+        try:
+            yield
+        finally:
+            _member_of.group = previous
+
+    def check(self) -> None:
+        if self._cancelled:
+            raise ProcessCancelled
+
+    def add(self, process: subprocess.Popen) -> None:
+        """Raises when the group was cancelled while the program started."""
+        with self._lock:
+            self.check()
+            self._running.add(process)
+
+    def discard(self, process: subprocess.Popen) -> None:
+        with self._lock:
+            self._running.discard(process)
+
+    def cancel(self) -> None:
+        """Start nothing more and end what runs, so that the threads can finish."""
+        with self._lock:
+            self._cancelled = True
+            running = list(self._running)
+        for process in running:
+            try:
+                process.terminate()
+            except OSError:
+                pass  # it has just ended
+        deadline = time.monotonic() + TERMINATE_WAIT_SECONDS
+        try:
+            for process in running:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            for process in running:
+                if process.poll() is None:
+                    process.kill()
 
 
 def run_limited_process(
@@ -62,7 +128,10 @@ def run_limited_process(
     runs; the result then holds no ``stdout``.
     """
     argv = tuple(str(item) for item in args)
+    group: Optional[ProcessGroup] = getattr(_member_of, "group", None)
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        if group is not None:
+            group.check()
         process = subprocess.Popen(
             argv,
             cwd=str(cwd) if cwd else None,
@@ -74,12 +143,14 @@ def run_limited_process(
             env={key: value for key, value in os.environ.items() if key != "AV_LOG_FORCE_COLOR"},
         )
         try:
-            with _running_lock:
-                _running.add(process)
+            if group is not None:
+                group.add(process)
             if on_stdout_line is None:
                 returncode = process.wait(timeout=timeout_seconds)
             else:
                 returncode = _wait_and_pass_lines(process, on_stdout_line, timeout_seconds)
+            if group is not None:
+                group.check()  # it was ended, so its exit code says nothing
         except subprocess.TimeoutExpired as exc:
             _end_process(process)
             raise LimitedProcessTimeout(f"Timed out after {timeout_seconds:.1f}s: {_safe_command(argv)}") from exc
@@ -87,8 +158,8 @@ def run_limited_process(
             _end_process(process)
             raise
         finally:
-            with _running_lock:
-                _running.discard(process)
+            if group is not None:
+                group.discard(process)
 
         stdout, stdout_truncated = _read_limited_text(stdout_file, stdout_limit_bytes)
         stderr, stderr_truncated = _read_limited_error_text(stderr_file, stderr_limit_bytes)
@@ -131,17 +202,6 @@ def _wait_and_pass_lines(
         if deadline is not None and time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired(process.args, timeout_seconds)
     return process.wait(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
-
-
-def end_running_processes() -> None:
-    """Ask every running program to end, so that threads waiting for one can finish."""
-    with _running_lock:
-        running = list(_running)
-    for process in running:
-        try:
-            process.terminate()
-        except OSError:
-            pass  # it has just ended
 
 
 @contextmanager
@@ -226,9 +286,11 @@ def _matching_lines(handle, pattern: "re.Pattern[str]") -> tuple[str, ...]:
     return tuple(found[:STDERR_MATCHES_KEPT])
 
 
+_CONTROL_TRANSLATION = {code: "?" for code in range(32) if code not in (9, 10)}
+
+
 def _printable_text(raw: bytes) -> str:
-    text = raw.decode("utf-8", errors="replace")
-    return "".join(ch if ch >= " " or ch in "\n\t" else "?" for ch in text)
+    return raw.decode("utf-8", errors="replace").translate(_CONTROL_TRANSLATION)
 
 
 def _safe_command(argv: Sequence[str], max_chars: int = 300) -> str:

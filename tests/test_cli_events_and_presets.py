@@ -132,16 +132,13 @@ class DeliveryPresetTests(unittest.TestCase):
              patch("tescam_cli.ffmpeg_tools._encoder_starts", return_value=starts):
             return choose_encoder(Path("/usr/bin/ffmpeg"), mode, "medium", canvas=canvas)
 
-    def test_review_prefers_videotoolbox_when_available(self):
-        plan = self._choose("review", "hevc_videotoolbox\nlibx265\n")
-        self.assertEqual(plan.label, "hevc_review")
-        self.assertIn("hevc_videotoolbox", plan.args)
-        self.assertNotIn("libx265", plan.args)
-
-    def test_review_uses_videotoolbox_without_x265(self):
-        plan = self._choose("review", "hevc_videotoolbox\n")
-        self.assertEqual(plan.label, "hevc_review")
-        self.assertIn("hevc_videotoolbox", plan.args)
+    def test_review_prefers_videotoolbox_with_or_without_x265(self):
+        for encoders_text in ("hevc_videotoolbox\nlibx265\n", "hevc_videotoolbox\n"):
+            with self.subTest(encoders_text=encoders_text):
+                plan = self._choose("review", encoders_text)
+                self.assertEqual(plan.label, "hevc_review")
+                self.assertIn("hevc_videotoolbox", plan.args)
+                self.assertNotIn("libx265", plan.args)
 
     def test_hardware_encoder_that_cannot_do_the_movie_is_replaced_with_a_note(self):
         both = "hevc_videotoolbox\nlibx265\n"
@@ -154,17 +151,13 @@ class DeliveryPresetTests(unittest.TestCase):
                     self._choose("review", "hevc_videotoolbox\n", **options)
         self.assertEqual(self._choose("review", both, canvas=(8192, 3752)).encoder_name, "hevc_videotoolbox")
 
-    def test_evidence_hevc_matches_app_style_quality_mode(self):
-        plan = self._choose("evidence-hevc", "libx265\n")
-        self.assertEqual(plan.label, "hevc_evidence")
-        self.assertIn("libx265", plan.args)
-        self.assertIn("6", plan.args)
-
-    def test_share_falls_back_to_x265_crf_without_videotoolbox(self):
-        plan = self._choose("share", "libx265\n")
-        self.assertEqual(plan.label, "hevc_share")
-        self.assertIn("libx265", plan.args)
-        self.assertIn("28", plan.args)  # CRF for share
+    def test_x265_presets_use_their_quality_factor(self):
+        for mode, label, crf in (("evidence-hevc", "hevc_evidence", "6"), ("share", "hevc_share", "28")):
+            with self.subTest(mode=mode):
+                plan = self._choose(mode, "libx265\n")
+                self.assertEqual(plan.label, label)
+                self.assertIn("libx265", plan.args)
+                self.assertEqual(plan.args[plan.args.index("-crf") + 1], crf)
 
     def test_delivery_mode_errors_without_any_hevc_encoder(self):
         with self.assertRaises(ToolResolutionError):

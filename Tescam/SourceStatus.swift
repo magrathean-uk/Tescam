@@ -48,7 +48,8 @@ nonisolated struct ScanProgress: Equatable {
 
 /// Decides which progress reports reach the screen. A scan of thousands of clips
 /// reports far faster than the screen can use; this passes a report when the phase
-/// changes, when a phase completes, and otherwise at most once per interval.
+/// changes, when a phase completes, and otherwise at most once per interval. A report
+/// that is behind the last one, from a worker that was overtaken, is dropped.
 nonisolated struct ScanProgressCoalescer {
   var minimumInterval: TimeInterval
   private var last: (progress: ScanProgress, time: TimeInterval)?
@@ -62,7 +63,8 @@ nonisolated struct ScanProgressCoalescer {
       last = (progress, now)
       return true
     }
-    if progress == previous.progress { return false }
+    if progress == previous.progress || progress.phase < previous.progress.phase { return false }
+    if progress.phase == previous.progress.phase, progress.completed < previous.progress.completed { return false }
     let phaseChanged = progress.phase != previous.progress.phase
     let finished = progress.total.map { progress.completed >= $0 } ?? false
     guard phaseChanged || finished || now - previous.time >= minimumInterval else { return false }
@@ -72,27 +74,50 @@ nonisolated struct ScanProgressCoalescer {
 }
 
 /// Thread-safe front for the coalescer: the indexer reports from background queues.
+/// The sink gets one report at a time, in order, and is never called under the lock:
+/// whoever finds no delivery under way delivers, also what the others add meanwhile.
+/// Nothing is delivered once the scan is cancelled.
 nonisolated final class ScanProgressReporter: @unchecked Sendable {
   private let lock = NSLock()
   private var coalescer: ScanProgressCoalescer
   private let sink: @Sendable (ScanProgress) -> Void
   private let clock: @Sendable () -> TimeInterval
+  private let isCancelled: @Sendable () -> Bool
+  private var waiting: [ScanProgress] = []
+  private var isDelivering = false
 
   init(
     minimumInterval: TimeInterval = 0.1,
     clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    isCancelled: @escaping @Sendable () -> Bool = { false },
     sink: @escaping @Sendable (ScanProgress) -> Void
   ) {
     coalescer = ScanProgressCoalescer(minimumInterval: minimumInterval)
     self.clock = clock
+    self.isCancelled = isCancelled
     self.sink = sink
   }
 
   func report(_ progress: ScanProgress) {
     lock.lock()
-    let emit = coalescer.shouldEmit(progress, now: clock())
+    if coalescer.shouldEmit(progress, now: clock()) { waiting.append(progress) }
+    let delivers = !isDelivering && !waiting.isEmpty
+    if delivers { isDelivering = true }
     lock.unlock()
-    if emit { sink(progress) }
+    guard delivers else { return }
+    while let next = nextWaiting() {
+      if !isCancelled() { sink(next) }
+    }
+  }
+
+  /// nil, which ends the delivery, when nothing is waiting any more.
+  private func nextWaiting() -> ScanProgress? {
+    lock.lock(); defer { lock.unlock() }
+    guard !waiting.isEmpty else {
+      isDelivering = false
+      return nil
+    }
+    return waiting.removeFirst()
   }
 }
 
@@ -102,6 +127,11 @@ nonisolated final class SourceScan: @unchecked Sendable {
   private let lock = NSLock()
   private var handler: (@Sendable (ScanProgress) -> Void)?
   private var cancelled = false
+  let sources: [URL]
+
+  init(sources: [URL] = []) {
+    self.sources = sources
+  }
 
   var isCancelled: Bool {
     lock.lock(); defer { lock.unlock() }
@@ -158,6 +188,8 @@ nonisolated enum EncryptedClipsText {
 nonisolated enum SourceFailure: Error, Equatable {
   /// The scan went through and no file is named like a car recording.
   case noRecordings
+  /// The scan found no recording, but these items could not be read and may hold some.
+  case noReadableRecordings(unreadable: [UnreadableSourceItem])
   /// The source holds recordings, and every one that could make a timeline is encrypted.
   /// `isPartial` when something in it could not be read, so there may be others.
   case onlyEncryptedClips(count: Int, isPartial: Bool)
@@ -171,12 +203,19 @@ nonisolated enum SourceFailure: Error, Equatable {
     return nil
   }
 
+  /// The items of `noReadableRecordings`, otherwise none.
+  var unreadableItems: [UnreadableSourceItem] {
+    if case .noReadableRecordings(let unreadable) = self { return unreadable }
+    return []
+  }
+
   init(_ error: Error) {
     if let failure = error as? SourceFailure {
       self = failure
     } else if let indexError = error as? ClipIndexError {
       switch indexError {
       case .noClipsFound: self = .noRecordings
+      case .noReadableClips(let unreadable): self = .noReadableRecordings(unreadable: unreadable)
       case .onlyEncryptedClips(let count, let isPartial): self = .onlyEncryptedClips(count: count, isPartial: isPartial)
       }
     } else {
@@ -189,6 +228,9 @@ nonisolated enum SourceFailure: Error, Equatable {
     switch self {
     case .noRecordings:
       return "No car recordings found in \(list). Choose the drive itself or the folder that contains RecentClips, SavedClips or SentryClips. Recordings from standalone dash cams are not supported."
+    case .noReadableRecordings(let unreadable):
+      let what = CoverageReport.unreadableTexts(unreadable, namingSome: true).joined(separator: " and ")
+      return "Tescam found no car recordings in \(list), but \(what). Recordings may be there. Check that the drive is connected and that you have permission to open \(unreadable.count == 1 ? "this item" : "these items"), then try again."
     case .onlyEncryptedClips(let count, let isPartial):
       let clips = "\(count) \(count == 1 ? "clip" : "clips")"
       let found = isPartial
@@ -230,36 +272,66 @@ nonisolated struct RestorationReport: Equatable {
   var missingNames: [String]
   /// Remembered folders that are there but could not be loaded.
   var unloadedNames: [String] = []
+  /// Folders of the last choice whose access could not be saved. Straight after the
+  /// choice (`opening`) they are open; later they are not, and only a new choice helps.
+  var unrememberedNames: [String] = []
+  /// With another folder gone (`reopening`): folders that are open now, but whose
+  /// access could not be saved. They are among `restoredNames`.
+  var unsavedOpenNames: [String] = []
   var cause: Cause = .reopening
   /// Set to `onlyEncryptedClips` when the unloaded folders hold encrypted recordings,
   /// so the drive is not at fault.
   var encryptedFailure: SourceFailure?
+  /// What could not be read in the unloaded folders, when no recording was found in them.
+  var unreadableItems: [UnreadableSourceItem] = []
   private var unloadedAreEncrypted: Bool { encryptedFailure != nil }
 
-  /// nil when every remembered folder came back (or none was remembered).
-  static func make(restored: [String], missing: [String], cause: Cause = .reopening) -> RestorationReport? {
-    missing.isEmpty ? nil : RestorationReport(restoredNames: restored, missingNames: missing, cause: cause)
+  /// nil when every folder of the last choice came back and can come back next time.
+  static func make(
+    restored: [String], missing: [String], unremembered: [String] = [], unsavedOpen: [String] = [],
+    cause: Cause = .reopening
+  ) -> RestorationReport? {
+    guard !missing.isEmpty || !unremembered.isEmpty else { return nil }
+    return RestorationReport(
+      restoredNames: restored, missingNames: missing, unrememberedNames: unremembered, unsavedOpenNames: unsavedOpen,
+      cause: cause
+    )
+  }
+
+  private static func unsaved(_ names: [String]) -> String {
+    let them = names.count == 1 ? "it" : "them"
+    return "Tescam could not save its access to \(SourceNames.list(names)). You can use \(them) now, but the next launch will not reopen \(them)."
+  }
+
+  private static func notReopened(_ names: [String]) -> String {
+    "\(SourceNames.list(names)) \(names.count == 1 ? "was" : "were") not reopened, because Tescam could not save its access."
   }
 
   var isPartial: Bool { !restoredNames.isEmpty }
 
   /// Only remembered folders can be looked for again.
-  var canTryAgain: Bool { cause != .opening }
+  var canTryAgain: Bool { cause != .opening && !(missingNames.isEmpty && unloadedNames.isEmpty) }
 
   var title: String {
-    let total = restoredNames.count + missingNames.count + unloadedNames.count
+    var total = restoredNames.count + missingNames.count + unloadedNames.count
     switch cause {
     case .opening:
+      if missingNames.isEmpty { return "The next launch will not reopen everything" }
       return "Opened \(restoredNames.count) of \(total) items"
     case .stoppedWhileOpening:
+      total += unrememberedNames.count
       return total == 1 ? "The previous folder was not reopened" : "The previous folders were not reopened"
     case .reopening:
+      total += unrememberedNames.count
       if isPartial { return "Reopened \(restoredNames.count) of \(total) folders" }
       if unloadedAreEncrypted, missingNames.isEmpty {
         return total == 1 ? "The previous folder has encrypted recordings" : "The previous folders have encrypted recordings"
       }
       if !unloadedNames.isEmpty {
         return total == 1 ? "The previous folder could not be loaded" : "The previous folders could not be loaded"
+      }
+      if missingNames.isEmpty {
+        return total == 1 ? "The previous folder was not remembered" : "The previous folders were not remembered"
       }
       return total == 1 ? "The previous folder is unavailable" : "The previous folders are unavailable"
     }
@@ -268,10 +340,17 @@ nonisolated struct RestorationReport: Equatable {
   var message: String {
     switch cause {
     case .opening:
-      let list = SourceNames.list(missingNames, unnamed: "an item")
-      return Self.sentence("\(list) could not be opened. The timeline shows only what was opened. To see everything, open all the items together again.")
+      var parts: [String] = []
+      if !missingNames.isEmpty {
+        let list = SourceNames.list(missingNames, unnamed: "an item")
+        parts.append("\(list) could not be opened. The timeline shows only what was opened. To see everything, open all the items together again.")
+      }
+      if !unrememberedNames.isEmpty { parts.append(Self.unsaved(unrememberedNames)) }
+      return parts.map(Self.sentence).joined(separator: " ")
     case .stoppedWhileOpening:
-      return "Tescam stopped while it was opening \(SourceNames.list(missingNames)). Try again, or choose another folder."
+      let stopped = "Tescam stopped while it was opening \(SourceNames.list(missingNames)). Try again, or choose another folder."
+      guard !unrememberedNames.isEmpty else { return stopped }
+      return Self.sentence(Self.notReopened(unrememberedNames)) + " " + stopped + " To see everything, choose all the folders together again."
     case .reopening:
       var parts: [String] = []
       if let encryptedFailure {
@@ -279,16 +358,23 @@ nonisolated struct RestorationReport: Equatable {
       } else if !unloadedNames.isEmpty {
         let verb = unloadedNames.count == 1 ? "was" : "were"
         parts.append("\(SourceNames.list(unloadedNames)) \(verb) found, but no recordings could be loaded.")
+        parts += CoverageReport.unreadableTexts(unreadableItems, namingSome: true).map { $0 + "." }
       }
       if !missingNames.isEmpty {
         let verb = missingNames.count == 1 ? "was" : "were"
         parts.append("\(SourceNames.list(missingNames)) \(verb) not found.")
       }
+      if !unrememberedNames.isEmpty { parts.append(Self.notReopened(unrememberedNames)) }
       if isPartial { parts.append("The timeline shows only what was reopened.") }
-      // Checking the drive does not help against encryption.
-      if !unloadedAreEncrypted || !missingNames.isEmpty {
+      // Checking the drive helps neither against encryption nor without saved access.
+      if !missingNames.isEmpty || (!unloadedNames.isEmpty && !unloadedAreEncrypted) {
         parts.append("\(missingNames.isEmpty ? "Check" : "Reconnect") the drive and try again, or choose a folder.")
       }
+      if !unrememberedNames.isEmpty {
+        let isOnlyOne = restoredNames.isEmpty && missingNames.isEmpty && unloadedNames.isEmpty && unrememberedNames.count == 1
+        parts.append(isOnlyOne ? "Choose the folder again." : "To see everything, choose all the folders together again.")
+      }
+      if !unsavedOpenNames.isEmpty { parts.append(Self.unsaved(unsavedOpenNames)) }
       return parts.map(Self.sentence).joined(separator: " ")
     }
   }

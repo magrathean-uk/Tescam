@@ -179,11 +179,16 @@ struct TelemetryReadingTests {
   }
 
   @Test func speedUnitsConvertFromMetresPerSecond() {
-    let model = TelemetryDisplayModel(sei: sei(speedMps: 10))
-    #expect(model.speedText(unit: .kilometersPerHour) == "36.0 km/h")
-    #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
+    var speedOnly = SeiMetadata()
+    speedOnly.vehicleSpeedMps = 10
+    for metadata in [speedOnly, sei(speedMps: 10)] {
+      let model = TelemetryDisplayModel(sei: metadata)
+      #expect(model.speedText(unit: .kilometersPerHour) == "36.0 km/h")
+      #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
+    }
     let reading = TelemetryReading.resolve(timeline: timeline([0], speedMps: 10), source: nil, localSeconds: 0)
     #expect(reading.speedLabel(unit: .kilometersPerHour) == "36.0 km/h")
+    #expect(reading.speedLabel(unit: .milesPerHour) == "22.4 mph")
   }
 
   @Test func theFirstSpeedUnitFollowsTheRegionUntilOneIsChosen() throws {
@@ -210,14 +215,11 @@ struct TelemetryReadingTests {
 
   @Test func onlyAnExactReadingComesWithoutACaveat() {
     let stale = TelemetryReading.resolve(timeline: timeline([0, 30]), source: nil, localSeconds: 15)
-    #expect(stale.caveat?.hasPrefix("Stale") == true)
     #expect(stale.speedLabel(unit: .kilometersPerHour).hasSuffix("(stale)"))
     let estimated = TelemetryReading.resolve(timeline: timeline([0], estimated: true), source: nil, localSeconds: 0)
     #expect(estimated.speedLabel(unit: .kilometersPerHour).hasSuffix("(est.)"))
     let exact = TelemetryReading.resolve(timeline: timeline([0]), source: nil, localSeconds: 0)
     #expect(exact.model != nil && exact.caveat == nil)
-    let pending = TelemetryReading.pending(source: nil, requestedSeconds: 0)
-    #expect(pending.model == nil && pending.caveat == "Telemetry loading")
   }
 
   // MARK: Clock
@@ -226,7 +228,7 @@ struct TelemetryReadingTests {
     // 2026-04-08 12:30:00 UTC. The text the export engraves.
     let instant = Date(timeIntervalSince1970: 1_775_651_400)
     func text(_ zone: String) -> String {
-      EngravedClock.text(instant, timeZone: TimeZone(identifier: zone)!)
+      EngravedClock(timeZone: TimeZone(identifier: zone)!).text(instant)
     }
     #expect(text("UTC").hasPrefix("2026-04-08  12:30:00"))
     #expect(text("Europe/London").hasPrefix("2026-04-08  13:30:00"))

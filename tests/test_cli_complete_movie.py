@@ -1,5 +1,6 @@
 """What a damaged clip or a lost part does to the finished movie."""
 from contextlib import redirect_stderr
+from dataclasses import replace
 from datetime import datetime, timedelta
 from io import StringIO
 import os
@@ -12,10 +13,11 @@ from unittest.mock import patch
 from tests.test_cli import FakeMediaProbe
 from tests.test_cli_render_failures import PartRunner, TemporaryDirectory, make_source, run_main
 from tests.test_domain_contract import _EventCollector, _front_and_back_plan
-from tests.test_export_endpoints import tile_brightness
+from tests.test_export_endpoints import frame_brightness, tile_brightness
 from tescam_cli.cli import RunPlanBuilder, dataset_range, prompt_run_options
 from tescam_cli.composer import (
     RenderCoverageGaps,
+    RenderPartsReused,
     RenderProgress,
     RenderProgressEnded,
     RenderUnreadableClips,
@@ -52,25 +54,32 @@ def packet_starts(path: Path) -> list:
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe required")
 class RealMovieTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with TemporaryDirectory() as directory:
+            good = Path(directory) / "good.mp4"
+            cls.data = write_clip(good)
+            cls.starts = tuple(packet_starts(good))
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.root = Path(temp.__enter__())
         self.addCleanup(temp.cleanup)
         self.good = self.root / "good.mp4"
-        self.data = write_clip(self.good)
-        self.starts = packet_starts(self.good)
+        self.good.write_bytes(self.data)
 
-    def render(self, clips, runner=None, **options):
+    def render(self, clips, runner=None, workdir=None, **options):
         collector, stderr = _EventCollector(), StringIO()
         plan = _front_and_back_plan(
             self.root, clips, 4.0, ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
-            render_reporter=collector, ffmpeg_runner=runner,
+            render_reporter=collector, ffmpeg_runner=runner, workdir=workdir or self.root / "work",
         )
         try:
             with redirect_stderr(stderr):
                 compose(plan, **options)
         finally:
             self.events = collector.events
+            self.render_stderr = stderr.getvalue()
             self.gaps = [
                 (gap.camera, gap.reason, round(gap.start, 2), round(gap.end, 2))
                 for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps
@@ -94,6 +103,71 @@ class RealMovieTests(unittest.TestCase):
             self.render([(self.good, self.good)] * 3, LosesAPart(), output_conflict=OutputConflictPolicy.OVERWRITE)
         self.assertEqual(previous.read_bytes(), b"the previous movie")
         self.assertEqual(list(self.root.glob(".*")), [])
+
+    def test_black_parts_have_every_planned_frame(self):
+        missing = self.root / "missing.mp4"
+        black, good = (missing, missing), (self.good, self.good)
+        for clips, first_trim, second_trim, frames in (
+            # Starting halfway through a frame leaves 63 frames in the black opening.
+            ((black, good), {"trim_start": 1.5}, {}, 163),
+            # 14.4 and 50.2 frames give 65 in all, including a final black frame.
+            ((good, black), {"trim_end": 0.576}, {"trim_end": 2.008}, 65),
+        ):
+            with self.subTest(frames=frames):
+                folder = self.root / str(frames)
+                folder.mkdir()
+                plan = _front_and_back_plan(
+                    folder, clips, 4.0, ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
+                )
+                first, second = plan.selected_sets
+                plan.selected_sets[:] = [replace(first, **first_trim), replace(second, **second_trim)]
+                with redirect_stderr(StringIO()):
+                    compose(plan)
+                self.assertEqual(MediaProbe().frame_count(Path(FFPROBE), folder / "out.mp4"), frames)
+
+    def test_a_part_one_frame_short_stops_the_run_and_keeps_the_previous_movie(self):
+        class LosesAFrame(FfmpegRunner):
+            parts = 0
+
+            def run(self, args, cwd=None):
+                args = list(args)
+                if "concat" not in args:
+                    self.parts += 1
+                    if self.parts == 2:
+                        args[args.index("-frames:v") + 1] = "99"
+                return super().run(args, cwd)
+
+        previous = self.root / "out.mp4"
+        previous.write_bytes(b"the previous movie")
+        runner = LosesAFrame()
+        with self.assertRaisesRegex(RuntimeError, r"Part 2/3 \(clip .*\) is incomplete: it has 99 of 100 frames"):
+            self.render([(self.good, self.good)] * 3, runner, output_conflict=OutputConflictPolicy.OVERWRITE)
+        self.assertEqual(runner.parts, 2)
+        self.assertEqual(previous.read_bytes(), b"the previous movie")
+        self.assertEqual(list(self.root.glob(".*")), [])
+
+    def test_parts_in_a_folder_with_special_characters_are_joined_and_reused(self):
+        class NoJoin(FfmpegRunner):
+            def run(self, args, cwd=None):
+                if "concat" in args:
+                    raise RuntimeError("the join failed")
+                return super().run(args, cwd)
+
+        clips = [(self.good, self.good), (self.good, self.good)]
+        # A name cannot hold a backslash on Windows.
+        name = "it's my work" if os.name == "nt" else "it's my\\work \\'folder"
+        workdir = self.root / name
+        self.assertEqual(self.render(clips, workdir=workdir), 200)
+
+        with self.assertRaisesRegex(RuntimeError, "the join failed"):
+            self.render(clips, NoJoin(), workdir=workdir, output_conflict=OutputConflictPolicy.OVERWRITE)
+        saved, = workdir.glob("run_*/finished.json")
+        earlier = saved.parent / "concat.txt"
+        earlier.write_bytes(b"previous run")
+        frames = self.render(clips, workdir=workdir, output_conflict=OutputConflictPolicy.OVERWRITE)
+        self.assertEqual(earlier.read_bytes(), b"previous run")
+        self.assertEqual(frames, 200)
+        self.assertTrue(any(isinstance(event, RenderPartsReused) for event in self.events))
 
     def test_a_clip_cut_between_two_pictures_is_reported(self):
         back = self.root / "back.mp4"
@@ -135,6 +209,40 @@ class RealMovieTests(unittest.TestCase):
                 for at, shown in ((5.1, True), (5.4, False), (6.8, False), (7.1, True)):
                     levels = [tile_brightness(self.root / "out.mp4", at, cell) > 40 for cell in cells]
                     self.assertEqual(levels, [True, shown], at)
+
+    def test_a_loss_found_by_the_second_render_is_black_in_the_movie(self):
+        """FFmpeg logs nothing in the first render, and only the front clip looks incomplete."""
+        front, back = self.root / "front.mp4", self.root / "back.mp4"
+        for path, first, last in ((front, 25, 50), (back, 50, 75)):
+            path.write_bytes(self.data[: self.starts[first]] + bytes(self.starts[last] - self.starts[first])
+                             + self.data[self.starts[last]:])
+        before = front.read_bytes(), back.read_bytes()
+        logged = []
+
+        class QuietAtFirst(FfmpegRunner):
+            def run(self, args, cwd=None):
+                errors = super().run(args, cwd)
+                if "concat" in args:
+                    return errors
+                logged.append(errors)
+                return errors if len(logged) > 1 else []
+
+        with patch.object(MediaProbe, "lost_pictures", lambda _self, _ffprobe, path: path == front):
+            self.assertEqual(self.render([(front, back)], QuietAtFirst()), 100)
+        self.assertEqual(len(logged), 3)
+        self.assertTrue(logged[1])
+        self.assertEqual(self.render_stderr.count("part 1/1"), sum(bool(errors) for errors in logged[1:]))
+        self.assertIn("rendered again", self.render_stderr)
+        self.assertEqual(self.gaps, [(Camera.FRONT, "hole", 1.25, 2.0), (Camera.BACK, "hole", 2.25, 3.0)])
+        cells = CellSpec(64, 48, 0, 0), CellSpec(64, 48, 64, 0)
+        for camera, cell in enumerate(cells):
+            levels = frame_brightness(self.root / "out.mp4", cell)
+            self.assertEqual(len(levels), 100)
+            for index, value in enumerate(levels):
+                black = 1.25 + camera <= index / 25 < 2 + camera
+                self.assertEqual(value < 40, black, (camera, index))
+        self.assertEqual(list(self.root.glob(".*")), [])
+        self.assertEqual((front.read_bytes(), back.read_bytes()), before)
 
     def test_a_list_of_files_under_a_clip_name_is_not_followed(self):
         back = self.root / "back.mp4"
@@ -282,15 +390,28 @@ class SmallerRepairsTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             staged, final = Path(temp_dir) / "staged.mp4", Path(temp_dir) / "out.mp4"
             staged.write_bytes(b"movie")
-            with patch("tescam_cli.safe_output.os.close", side_effect=KeyboardInterrupt), \
-                 self.assertRaises(KeyboardInterrupt):
-                _publish_by_reservation(staged, final)
-            self.assertFalse(final.exists())
-            self.assertEqual(staged.read_bytes(), b"movie")
-            final.write_bytes(b"")  # an empty file of somebody else stays
-            with self.assertRaises(FileExistsError):
-                _publish_by_reservation(staged, final)
-            self.assertTrue(final.exists())
+            close, closed = os.close, []
+
+            def interrupted_close(descriptor):
+                close(descriptor)
+                closed.append(descriptor)
+                raise KeyboardInterrupt
+
+            for _ in range(3):
+                with patch("tescam_cli.safe_output.os.close", interrupted_close), \
+                     self.assertRaises(KeyboardInterrupt):
+                    _publish_by_reservation(staged, final)
+                self.assertFalse(final.exists())
+                self.assertEqual(staged.read_bytes(), b"movie")
+                final.write_bytes(b"")  # an empty file of somebody else stays
+                with self.assertRaises(FileExistsError):
+                    _publish_by_reservation(staged, final)
+                self.assertEqual(final.read_bytes(), b"")
+                self.assertEqual(staged.read_bytes(), b"movie")
+                final.unlink()
+                with self.assertRaises(OSError):
+                    os.fstat(closed[-1])
+            self.assertEqual(len(closed), 3)
 
     def test_prompts_ask_for_a_destination_when_the_default_folder_is_a_link(self):
         with TemporaryDirectory() as temp_dir:

@@ -3,7 +3,8 @@
 ## Repository map
 
 - `Tescam/`: native app source and resources for macOS and iOS/iPadOS.
-- `TescamTests/` and `TescamUITests/`: native test targets.
+- `TescamTests/` and `TescamUITests/`: native test targets for the Mac app.
+- `TescamMobileUITests/`: UI tests of the iPhone and iPad app, on the sample timeline.
 - `tescam_cli/`: Python CLI package.
 - `tests/`: Python unit and integration tests.
 - `fixtures/domain/cases/`: shared Swift and Python domain fixtures.
@@ -30,7 +31,7 @@ TESCAM_NO_SIGNING=1 script/build_and_run.sh
 
 The test script runs `TescamTests` by default. Pass a single Xcode test selector to run a focused unit or UI test. The run script stops a running Tescam first. For signing, a build environment file and the build location, see the [runbook](development/runbook.md#native-app).
 
-The `Tescam` and `Tescam iPad` schemes are the maintained app schemes. The project lists app sources one by one: add a new shared Swift file in Xcode to both app targets (File inspector, Target Membership), or one of the apps does not compile. New files in `TescamTests/` and `TescamUITests/` are picked up by themselves. The iOS/iPadOS UI must continue to bind through the existing `AppState` surface.
+The `Tescam` and `Tescam iPad` schemes are the maintained app schemes. The project lists app sources one by one: add a new shared Swift file in Xcode to both app targets (File inspector, Target Membership), or one of the apps does not compile. New files in `TescamTests/`, `TescamUITests/` and `TescamMobileUITests/` are picked up by themselves. The iOS/iPadOS UI must continue to bind through the existing `AppState` surface.
 
 ## Verification
 

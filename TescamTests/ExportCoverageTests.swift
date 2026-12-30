@@ -65,19 +65,76 @@ struct ExportCoverageTests {
     #expect(hold.loss(at: 4) == .ended(at: nil))
   }
 
-  @Test func aSmallOffsetAtTheStartShowsTheFirstPictureEarly() {
+  @Test func aSmallOffsetAtTheStartShowsTheFirstPictureEarly() throws {
+    struct Start: Decodable {
+      let first, trim: Double
+      let black: Bool
+    }
+    struct Spacing: Decodable {
+      let name: String
+      let pictures: [Double]
+      let end: Double
+      let black: [[Double]]
+    }
+    struct Reordered: Decodable {
+      let declared, last, usual, end: Double
+      /// Set where the cursor's time differs from the clip's: `last` is the mapped one.
+      let media_last, media_start, clip_start: Double?
+    }
+    struct Fixture: Decodable {
+      let starts: [Start]
+      let spacing: [Spacing]
+      let reordered: [Reordered]
+    }
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("fixtures/domain/picture_coverage.json")
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     var hold = ExportSampleHold()
-    #expect(hold.mayShow(pts: 0.2, at: 0))
-    #expect(!hold.mayShow(pts: 0.6, at: 0))
-    #expect(!hold.mayShow(pts: 0.6, at: 0.5), "a late start stays black until its picture")
-    #expect(hold.mayShow(pts: 0.6, at: 0.6))
-    // Only the first picture; the next ones wait for their time.
+    for item in fixture.starts {
+      #expect(hold.mayShow(pts: item.first, at: item.trim) == !item.black)
+    }
+    // Only the first picture can be shown early to fill a small offset.
     hold.recordSample(pts: 0.2, duration: 0.03)
     #expect(!hold.mayShow(pts: 0.23, at: 0.1))
-    // A trimmed clip counts from where reading began.
-    var trimmed = ExportSampleHold()
-    trimmed.openedAt = 30
-    #expect(trimmed.mayShow(pts: 30.1, at: 30))
+    for item in fixture.reordered {
+      var last = item.last
+      if let media = item.media_last, let origin = item.media_start, let start = item.clip_start {
+        let length = item.declared - start
+        let edit = ClipLengthRule.Edit(
+          isEmpty: false, mediaStart: origin, mediaSeconds: length, clipStart: start, clipSeconds: length
+        )
+        let empty = ClipLengthRule.Edit(isEmpty: true, mediaStart: 0, mediaSeconds: 0, clipStart: 0, clipSeconds: start)
+        let retimed = ClipLengthRule.Edit(
+          isEmpty: false, mediaStart: origin, mediaSeconds: length * 2, clipStart: start, clipSeconds: length
+        )
+        last = ClipLengthRule.clipTime(ofMedia: media, edits: start > 0 ? [empty, edit] : [edit]) ?? -1
+        #expect(abs(last - item.last) < 0.000001)
+        let invalid: [[ClipLengthRule.Edit]] = [[], [empty], [edit, edit], [edit, empty], [retimed]]
+        for unusable in invalid {
+          #expect(ClipLengthRule.clipTime(ofMedia: media, edits: unusable) == nil)
+        }
+      }
+      let end = ClipLengthRule.endIncludingLastPicture(declared: item.declared, last: last, usual: item.usual)
+      #expect(abs(end - item.end) < 0.000001)
+    }
+    for item in fixture.spacing {
+      var samples = ExportSampleHold()
+      let steps = zip(item.pictures, item.pictures.dropFirst()).map { $1 - $0 }
+      samples.usualInterval = ExportSampleHold.pictureLength(steps: steps)
+      var black: [[Double]] = []
+      for (index, pts) in item.pictures.enumerated() {
+        let last = index == item.pictures.count - 1
+        let next = last ? item.end : item.pictures[index + 1]
+        samples.recordSample(pts: pts, duration: next - pts)
+        if last { samples.markEnded(failed: false) } else { samples.nextPTS = next }
+        if let start = samples.coverageEnd, start < next {
+          #expect(samples.covers(start - 0.001) && !samples.covers(start))
+          black.append([(start * 1000).rounded() / 1000, next])
+        }
+      }
+      #expect(black == item.black, "\(item.name)")
+    }
   }
 
   @Test func theLogGivesTheEndOfTheClipAndThePlaceInTheMovie() {
@@ -88,6 +145,64 @@ struct ExportCoverageTests {
     }
     #expect(message(.ended(at: 5)) == "Front camera in clip a ended at 5.0s of 60.0s; black in the video from 1:05.3 to 2:00.0.")
     #expect(message(.ended(at: nil)).contains("had already ended before 30.0s of 60.0s"))
+  }
+
+  // MARK: Black stretches found while rendering
+
+  private func lost(
+    frame: Int, camera: Camera = .front, _ loss: ExportSourceLoss = .hole
+  ) -> ExportSourceLossRecord {
+    ExportSourceLossRecord(
+      camera: camera, setTimestamp: "a", loss: loss, expectedEnd: 60, clipSeconds: Double(frame) / 25,
+      start: Double(frame) / 25, end: Double(frame + 1) / 25
+    )
+  }
+
+  /// One lost picture in every second: the ones between them are fine and must never
+  /// be called missing, however many there are.
+  @Test(arguments: [19, 20, 21, 200])
+  func separateLossesStaySeparate(count: Int) {
+    var losses: [ExportSourceLossRecord] = []
+    for second in 0..<count { losses.note(lost(frame: second * 25)) }
+    #expect(losses == (0..<count).map { lost(frame: $0 * 25) })
+    #expect((losses.unloggedMessage == nil) == (count <= 20))
+  }
+
+  /// A movie that was stopped lists only what is in it.
+  @Test func aMovieCutShortKeepsTheStretchesBeforeItsEnd() {
+    var losses: [ExportSourceLossRecord] = []
+    for second in 0..<45 { losses.note(lost(frame: second * 25)) }
+    #expect(losses.unloggedMessage?.contains("25 more") == true)
+    #expect(losses.unloggedMessage?.contains("1.0s") == true)
+    let kept = losses.within(movieSeconds: 22.02)
+    #expect(kept.map(\.start) == (0...22).map { Double($0) })
+    #expect(kept.last?.end == 22.02)
+    #expect(kept.dropLast() == losses.prefix(22))
+    #expect(kept.unloggedMessage?.contains("in 3 more places") == true)
+    #expect(losses.within(movieSeconds: 22).count == 22)
+  }
+
+  @Test func framesInARowAreOneStretchForEachCause() {
+    var losses: [ExportSourceLossRecord] = []
+    for frame in 0..<3 { losses.note(lost(frame: frame, .notConverted)) }
+    // `at` moves with the reader; the cause is still the same.
+    for frame in 3..<6 { losses.note(lost(frame: frame, .failed(at: Double(frame)))) }
+    losses.note(lost(frame: 6, .hole))
+    losses.note(lost(frame: 6, .notConverted)) // A redraw of this frame must not count twice.
+    losses.note(lost(frame: 8, .hole))
+    #expect(losses.map(\.loss.reason) == ["not_converted", "failed", "hole", "hole"])
+    #expect(losses.map(\.start) == [0, 0.12, 0.24, 0.32])
+    #expect(losses.map(\.end) == [0.12, 0.24, 0.28, 0.36])
+  }
+
+  @Test func camerasThatShareAFileKeepTheirOwnStretches() {
+    var losses: [ExportSourceLossRecord] = []
+    for frame in 0..<3 {
+      losses.note(lost(frame: frame))
+      losses.note(lost(frame: frame, camera: .back))
+    }
+    #expect(losses.map(\.camera) == [.front, .back])
+    #expect(losses.map(\.end) == [0.12, 0.12])
   }
 
   // MARK: Planned gaps
@@ -115,8 +230,8 @@ struct ExportCoverageTests {
   }
 
   @Test func healthyCamerasProduceNoGaps() {
-    let clip = set("a", duration: 10, cameras: [.front: 10, .back: 9.9])
-    let gaps = ExportCoverageGap.gaps(in: clip, cameras: [.front, .back], localStart: 0, localEnd: 10, renderStart: 0)
+    let clip = set("a", duration: 10, cameras: [.front: 10, .back: 9.9, .right: nil])
+    let gaps = ExportCoverageGap.gaps(in: clip, cameras: [.front, .back, .right], localStart: 0, localEnd: 10, renderStart: 0)
     #expect(gaps.isEmpty)
   }
 
@@ -163,6 +278,10 @@ struct ExportCoverageTests {
         in: clip, cameras: [.back], localStart: item.trimStart, localEnd: item.trimEnd, renderStart: 0
       )
       if let blackFrom = item.blackFrom {
+        let preview = CameraPreviewState.resolve(
+          hasFile: true, isUnreadable: false, seconds: blackFrom, duration: item.setDuration, streamEnd: item.cameraDuration
+        )
+        #expect(preview == .ended, "\(item.name): preview")
         #expect(gaps.count == 1, "\(item.name)")
         #expect(abs((gaps.first?.start ?? -1) - (blackFrom - item.trimStart)) < 1e-9, "\(item.name): start")
         #expect(abs((gaps.first?.end ?? -1) - (item.trimEnd - item.trimStart)) < 1e-9, "\(item.name): end")
@@ -258,7 +377,7 @@ struct ExportCoverageTests {
       for camera in Camera.hw4SixCamOrder {
         let url = root.url.appendingPathComponent("clip-\(camera.rawValue).mov")
         let actual: Double = (camera == .front || camera == .back) ? 1 : 2
-        try await makeVideo(at: url, duration: actual, size: size, fill: 120)
+        try await TestVideoCopies.write(at: url, duration: actual, size: size, fill: 120)
         files[camera] = url
         durations[camera] = camera == .back ? 1 : 2
       }
@@ -287,7 +406,7 @@ struct ExportCoverageTests {
   }
 
   /// Brightness at the centre of each camera's tile, per exported frame.
-  private func tileBrightness(of movie: URL, plan: ExportPlan) throws -> [(time: Double, tiles: [Camera: Int])] {
+  func tileBrightness(of movie: URL, plan: ExportPlan) throws -> [MovieCheck.Tiles] {
     let asset = AVURLAsset(url: movie)
     let track = try #require(BlockingLoad.value { try? await asset.loadTracks(withMediaType: .video).first })
     let reader = try AVAssetReader(asset: asset)
@@ -297,19 +416,21 @@ struct ExportCoverageTests {
     )
     reader.add(output)
     #expect(reader.startReading())
-    var frames: [(time: Double, tiles: [Camera: Int])] = []
+    var frames: [MovieCheck.Tiles] = []
     while let sample = output.copyNextSampleBuffer() {
       guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
       CVPixelBufferLockBaseAddress(pixels, .readOnly)
       defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
       guard let base = CVPixelBufferGetBaseAddress(pixels) else { continue }
       let height = CVPixelBufferGetHeight(pixels)
+      let width = CVPixelBufferGetWidth(pixels)
       let bytesPerRow = CVPixelBufferGetBytesPerRow(pixels)
       var tiles: [Camera: Int] = [:]
       for camera in plan.cameraOrder {
         guard let rect = plan.boundsByCamera[camera] else { continue }
         let x = Int(rect.midX.rounded())
         let y = height - Int(rect.midY.rounded())
+        try #require((0..<width).contains(x) && (0..<height).contains(y))
         let offset = y * bytesPerRow + x * 4
         let blue = Int(base.load(fromByteOffset: offset, as: UInt8.self))
         let green = Int(base.load(fromByteOffset: offset + 1, as: UInt8.self))
@@ -318,6 +439,7 @@ struct ExportCoverageTests {
       }
       frames.append((CMSampleBufferGetPresentationTimeStamp(sample).seconds, tiles))
     }
+    #expect(reader.status == .completed)
     return frames
   }
 
@@ -327,12 +449,12 @@ struct ExportCoverageTests {
     let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = forceCPU
     controller.export(request: fixture.request)
-    _ = await waitForTerminalExport(controller)
+    try #require(await waitForTerminalExport(controller))
     #expect(controller.currentJob?.phase == .completed)
 
     let plan = try ExportPlan(request: fixture.request)
     let frames = try tileBrightness(of: fixture.request.outputURL, plan: plan)
-    #expect(frames.count > 10)
+    #expect(frames.count == 73)
     #expect((frames.last?.time ?? 0) > 1.9, "duration is preserved")
     let healthy: [Camera] = [.left_repeater, .right_repeater, .left_pillar, .right_pillar]
     for frame in frames {
@@ -341,18 +463,26 @@ struct ExportCoverageTests {
         #expect((frame.tiles[camera] ?? 0) > 60, "\(camera) at \(frame.time)")
       }
       // Both short cameras end at 1.0 s and are held for the 0.25 s end grace.
-      if frame.time < 0.85 {
+      if frame.time <= 1.2 {
         #expect((frame.tiles[.front] ?? 0) > 60, "front at \(frame.time)")
         #expect((frame.tiles[.back] ?? 0) > 60, "back at \(frame.time)")
       }
-      if frame.time > 1.4 {
+      if frame.time >= 1.3 {
         #expect((frame.tiles[.front] ?? 255) < 30, "front must be black at \(frame.time)")
         #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
       }
     }
+    // Pictures were read before, during and after the grace.
+    let grey = MovieCheck.grey(120)
+    let whole = Dictionary(uniqueKeysWithValues: healthy.map { ($0, grey) })
+    #expect(MovieCheck.problems(in: frames, at: [
+      (0.5, whole.merging([.front: grey, .back: grey]) { $1 }),
+      (1.2, whole.merging([.front: grey, .back: grey]) { $1 }),
+      (1.6, whole.merging([.front: MovieCheck.black, .back: MovieCheck.black]) { $1 }),
+      (1.95, whole.merging([.front: MovieCheck.black, .back: MovieCheck.black]) { $1 })
+    ]) == [])
+    controller.expectPath(forceCPU: forceCPU)
     let log = controller.log
-    // The path that was asked for composed every frame.
-    #expect(log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
     // The log names the cameras whose coverage was lost.
     #expect(log.contains("Back camera ended early: black from 0:01.3 to 0:02.0."))
     #expect(log.contains("Front camera in clip synthetic_0 ended at 1.0s of 2.0s; black in the video from 0:01.3 to 0:02.0."))
@@ -372,6 +502,155 @@ struct ExportCoverageTests {
     try await assertEndpoints(forceCPU: true)
   }
 
+  /// The index gives front 8 s, but its pictures can end a little earlier. The result, the
+  /// log and the evidence manifest must name every black frame, also when the missing part
+  /// is no longer than the grace.
+  private func assertEveryBlackFrameIsReported(forceCPU: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let recordings = root.url.appendingPathComponent("recordings", isDirectory: true)
+    try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+    let size = CGSize(width: 160, height: 120)
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    let trimStart = 7.0
+    let back = recordings.appendingPathComponent("back.mov")
+    try await TestVideoCopies.write(at: back, duration: 9, size: size, fill: 120, framesPerSecond: 20)
+
+    for end in [7.70, 7.75, 8.0] {
+      let front = recordings.appendingPathComponent("front-\(end).mov")
+      try await TestVideoCopies.write(at: front, duration: end, size: size, fill: 120, framesPerSecond: 20)
+      // In the longer set the plan already reports front from 8.25 s on. The movie runs at
+      // the 20 fps of the clips and rounds its length up to a whole frame.
+      for (setDuration, frameCount) in [(8.125, 23), (9.0, 40)] {
+        let name = "end \(end), set \(setDuration)"
+        let clip = ClipSet(
+          timestamp: "short", date: base, duration: setDuration, files: [.front: front, .back: back],
+          cameraDurations: [.front: 8, .back: setDuration], naturalSizes: [.front: size, .back: size],
+          cameraFrameRates: [.front: 20, .back: 20]
+        )
+        let request = ExportRequest(
+          sets: [clip], outputURL: root.url.appendingPathComponent("out-\(end)-\(setDuration).mp4"),
+          preset: .maxQualityH264, enabledCameras: [.front, .back],
+          trimStartSeconds: trimStart, trimEndSeconds: setDuration,
+          trimStartDate: base.addingTimeInterval(trimStart), trimEndDate: base.addingTimeInterval(setDuration),
+          selectedRangeText: "synthetic", partialClipCount: 0,
+          evidenceFiles: true, evidenceSourceRoots: [recordings]
+        )
+        let controller = NativeExportController.forTests()
+        controller.exportFaults.forceCPUComposite = forceCPU
+        controller.export(request: request)
+        _ = await waitForTerminalExport(controller, timeout: 90)
+        let job = try #require(controller.currentJob)
+        #expect(job.phase == .completed, "\(name)")
+        controller.expectPath(forceCPU: forceCPU)
+
+        let manifestURL = EvidenceExporter.manifestURL(for: request.outputURL)
+        let manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        let missing = try #require(manifest["missing_footage"] as? [[String: Any]])
+        #expect(missing.allSatisfy { $0["camera"] as? String == "front" && $0["reason"] as? String == "ended" }, "\(name)")
+        let reported = try missing.map { gap in
+          (start: try #require(gap["start_seconds"] as? Double), end: try #require(gap["end_seconds"] as? Double))
+        }
+
+        let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
+        #expect(frames.count == frameCount, "\(name)")
+        #expect(frames.allSatisfy { ($0.tiles[.back] ?? 0) > 60 }, "\(name)")
+        let blackFrom = end + ExportSampleHold.normalEndGrace - trimStart
+        for frame in frames {
+          let isBlack = (frame.tiles[.front] ?? 255) < 30
+          let isReported = reported.contains { frame.time >= $0.start - 0.002 && frame.time < $0.end - 0.002 }
+          #expect(isBlack == isReported, "\(name): frame at \(frame.time)")
+          #expect(isBlack == (frame.time >= blackFrom - 0.000001), "\(name): frame at \(frame.time)")
+        }
+
+        // What only the render found is in the result and in the log; what was planned is not repeated.
+        let foundWhileRendering = end < 8
+        #expect(job.missingFootage.count == (foundWhileRendering ? 1 : 0), "\(name)")
+        #expect(controller.log.contains("short ended at 7.") == foundWhileRendering, "\(name)")
+        #expect(controller.log.contains("0:01.3 to 0:02.0") == (setDuration == 9), "\(name)")
+      }
+    }
+  }
+
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func metalExportReportsEveryBlackFrameOfASlightlyShortCamera() async throws {
+    try await assertEveryBlackFrameIsReported(forceCPU: false)
+  }
+
+  @Test func cpuExportReportsEveryBlackFrameOfASlightlyShortCamera() async throws {
+    try await assertEveryBlackFrameIsReported(forceCPU: true)
+  }
+
+  /// Both clips are whole. The scan could not read one of them, as when it ran out
+  /// of time, and the file can be read again when the export starts.
+  private func assertScanMarkDecides(forceCPU: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let recordings = root.url.appendingPathComponent("recordings", isDirectory: true)
+    try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+    let size = CGSize(width: 160, height: 120)
+    let base = Date(timeIntervalSince1970: 1_775_650_200)
+    var files: [Camera: URL] = [:]
+    for camera in [Camera.front, .back] {
+      let url = recordings.appendingPathComponent("clip-\(camera.rawValue).mov")
+      try await TestVideoCopies.write(at: url, duration: 1, size: size, fill: camera == .front ? 110 : 190,
+                                      framesPerSecond: 20)
+      files[camera] = url
+    }
+
+    for marked in [true, false] {
+      let clip = ClipSet(
+        timestamp: "synthetic_0", date: base, duration: 1, files: files,
+        cameraDurations: [.front: 1, .back: 1], naturalSizes: [.front: size, .back: size],
+        cameraFrameRates: [.front: 20, .back: 20], unreadableCameras: marked ? [.back] : []
+      )
+      let request = ExportRequest(
+        sets: [clip], outputURL: root.url.appendingPathComponent("marked-\(marked).mp4"), preset: .maxQualityH264,
+        enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 1,
+        trimStartDate: base, trimEndDate: base.addingTimeInterval(1),
+        selectedRangeText: "synthetic", partialClipCount: 0,
+        evidenceFiles: true, evidenceSourceRoots: [recordings]
+      )
+      let controller = NativeExportController.forTests()
+      controller.exportFaults.forceCPUComposite = forceCPU
+      controller.export(request: request)
+      #expect(await waitForTerminalExport(controller, timeout: 90))
+      #expect(controller.currentJob?.phase == .completed)
+      controller.expectPath(forceCPU: forceCPU)
+
+      let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
+      #expect(frames.count == 20)
+      for frame in frames {
+        #expect((80...140).contains(frame.tiles[.front] ?? 0), "front at \(frame.time), marked: \(marked)")
+        if marked {
+          #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
+        } else {
+          #expect((160...220).contains(frame.tiles[.back] ?? 0), "back at \(frame.time)")
+        }
+      }
+
+      // The clip stays among the sources either way; only its picture is missing.
+      let data = try Data(contentsOf: EvidenceExporter.manifestURL(for: request.outputURL))
+      let manifest = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      let sources = try #require(manifest["source_clips"] as? [[String: Any]])
+      #expect(sources.compactMap { $0["camera"] as? String } == ["back", "front"])
+      #expect(manifest["cameras_in_movie"] as? [String] == (marked ? ["front"] : ["back", "front"]))
+      let missing = try #require(manifest["missing_footage"] as? [[String: Any]])
+      #expect(missing.compactMap { $0["camera"] as? String } == (marked ? ["back"] : []))
+      #expect(missing.compactMap { $0["reason"] as? String } == (marked ? ["unreadable"] : []))
+      #expect(controller.log.contains("Warning: clip-back.mov") == marked)
+    }
+  }
+
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func metalExportKeepsAClipBlackThatTheScanCouldNotRead() async throws {
+    try await assertScanMarkDecides(forceCPU: false)
+  }
+
+  @Test func cpuExportKeepsAClipBlackThatTheScanCouldNotRead() async throws {
+    try await assertScanMarkDecides(forceCPU: true)
+  }
+
   @Test func aLastSampleIsNotHeldForTheLongTimeItStates() {
     var hold = ExportSampleHold()
     hold.recordSample(pts: 0, duration: 0.1)
@@ -383,7 +662,7 @@ struct ExportCoverageTests {
   }
 
   /// A clip whose first picture comes `offset` seconds after its start.
-  private func makeLateVideo(at url: URL, offset: Double, end: Double, size: CGSize) throws {
+  private func makeLateVideo(at url: URL, offset: Double, end: Double, size: CGSize) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height)
@@ -391,24 +670,19 @@ struct ExportCoverageTests {
     input.expectsMediaDataInRealTime = false
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
-    #expect(writer.startWriting())
-    writer.startSession(atSourceTime: .zero)
+    try writer.startTestMovie()
     for index in 0..<Int(((end - offset) * 10).rounded()) {
-      while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
       var created: CVPixelBuffer?
       CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
       memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
-      #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64((offset * 10).rounded()) + Int64(index), timescale: 10)))
+      let time = CMTime(value: Int64((offset * 10).rounded()) + Int64(index), timescale: 10)
+      try await writer.appendTestPicture(to: input) { adaptor.append(buffer, withPresentationTime: time) }
     }
     input.markAsFinished()
-    let group = DispatchGroup()
-    group.enter()
-    writer.finishWriting { group.leave() }
-    group.wait()
-    if let error = writer.error { throw error }
+    try await writer.finishTestMovie()
   }
 
   @Test func aClipThatStartsLateIsReportedAndASmallOffsetIsNot() async throws {
@@ -417,8 +691,8 @@ struct ExportCoverageTests {
     let size = CGSize(width: 160, height: 120)
     let front = root.url.appendingPathComponent("front.mov")
     let back = root.url.appendingPathComponent("back.mov")
-    try makeLateVideo(at: front, offset: 0.6, end: 2, size: size)
-    try makeLateVideo(at: back, offset: 0.2, end: 2, size: size)
+    try await makeLateVideo(at: front, offset: 0.6, end: 2, size: size)
+    try await makeLateVideo(at: back, offset: 0.2, end: 2, size: size)
     let base = Date(timeIntervalSince1970: 1_775_650_200)
     let clip = ClipSet(
       timestamp: "late", date: base, duration: 2, files: [.front: front, .back: back],
@@ -431,13 +705,21 @@ struct ExportCoverageTests {
     )
     let controller = NativeExportController.forTests()
     controller.export(request: request)
-    _ = await waitForTerminalExport(controller)
+    try #require(await waitForTerminalExport(controller))
 
     let job = try #require(controller.currentJob)
     #expect(job.phase == .completed)
     #expect(job.missingFootage.count == 1)
     #expect(job.missingFootage.first?.hasPrefix("Front: black from 0:00.0 to 0:00.6") == true)
     let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
+    #expect(frames.count == 73)
+    let grey = MovieCheck.grey(120)
+    #expect(MovieCheck.problems(in: frames, at: [
+      (0, [.front: MovieCheck.black, .back: grey]),
+      (0.5, [.front: MovieCheck.black, .back: grey]),
+      (0.7, [.front: grey, .back: grey]),
+      (1.9, [.front: grey, .back: grey])
+    ]) == [])
     #expect(frames.allSatisfy { ($0.tiles[.back] ?? 0) > 60 }, "no black flash for an offset within the grace")
     #expect(frames.filter { $0.time < 0.5 }.allSatisfy { ($0.tiles[.front] ?? 255) < 30 })
     #expect(frames.filter { $0.time > 0.7 }.allSatisfy { ($0.tiles[.front] ?? 0) > 60 })

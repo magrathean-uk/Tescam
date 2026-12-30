@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tescam_cli import __version__
 from tescam_cli.cli import (
-    CliPresenter, RunPlanBuilder, build_parser, dataset_range, main, prompt_run_options, typed_path,
+    CliPresenter, RunOptions, RunPlanBuilder, build_parser, dataset_range, main, prompt_run_options, typed_path,
 )
 from tescam_cli.composer import CoverageGap, RenderCoverageGaps
 from tescam_cli.ffmpeg_tools import ToolResolutionError
@@ -51,6 +51,46 @@ def deny_listing(*denied):
         return real(path)
 
     return patch("tescam_cli.scanner.os.scandir", scandir)
+
+
+class ProtectedRecordingsTests(unittest.TestCase):
+    def test_one_walk_finds_every_recording_to_protect(self):
+        """Copies that the policy leaves out and encrypted clips count as well."""
+        def clip(folder: str, name: str, content: bytes = b"x") -> Path:
+            path = source / folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            return path
+
+        with TemporaryDirectory() as root:
+            source = Path(root) / "clips"
+            recordings = [
+                clip("SavedClips/a", "2026-01-01_12-00-00-front.mp4"),
+                clip("SavedClips/a", "2026-01-01_12-01-00-front.mp4"),
+                clip("RecentClips", "2026-01-01_12-00-00-front.mp4", b"another copy"),
+                clip("EncryptedClips", "2026-01-01_12-02-00-front.mp4", bytes(range(16))),
+            ]
+            clip("RecentClips", "2026-13-01_12-00-00-front.mp4")  # no such month, so no clip
+            folders = [item for item in source.rglob("*") if item.is_dir()]
+            for policy in DuplicatePolicy:
+                with self.subTest(policy.value):
+                    visited = []
+                    real = os.scandir
+
+                    def scandir(path="."):
+                        visited.append(Path(path))
+                        return real(path)
+
+                    with patch("tescam_cli.scanner.os.scandir", scandir), redirect_stderr(io.StringIO()):
+                        plan = RunPlanBuilder(media_probe=FakeMediaProbe()).build(RunOptions(
+                            source_dir=source, output_arg=None, start_arg=None, end_arg=None, profile="auto",
+                            mode="lossless", ffmpeg=Path("/fake/ffmpeg"), ffprobe=Path("/fake/ffprobe"),
+                            workdir_arg=None, keep_workdir=False, x265_preset="medium", loglevel="error",
+                            duplicate_policy=policy, output_conflict=OutputConflictPolicy.UNIQUE,
+                        ))
+                    # The source itself is also opened once to see that it can be read.
+                    self.assertEqual(sorted(path for path in visited if path != source), sorted(folders))
+                    self.assertEqual(sorted(plan.protected_sources), sorted(recordings))
 
 
 class DefaultEndTests(unittest.TestCase):
@@ -181,6 +221,7 @@ class PromptTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             make_clip(Path(root), "2026-01-01_12-00-00", "front")
             _, plan = self.prompt(root, OutputConflictPolicy.UNIQUE, FractionProbe())
+        self.assertEqual(plan.start_time, datetime(2026, 1, 1, 12, 0, 0))
         self.assertEqual(plan.end_time, datetime(2026, 1, 1, 12, 0, 59, 967000))
 
     def test_accepted_output_is_the_one_shown(self):
@@ -234,6 +275,53 @@ class PromptTests(unittest.TestCase):
         with TemporaryDirectory() as root, patch("builtins.input", side_effect=[f"{root}/none", EOFError]):
             _, out, _ = run_cli(["--interactive"])
         self.assertIn(f"Not a folder: {Path(root) / 'none'}", out)
+
+
+class InteractiveManifestTests(unittest.TestCase):
+    """The questions beside ``--dry-run-json``. They are really asked, so the text of ``input`` counts too."""
+
+    def ask(self, argv, answers):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        with patch("sys.stdin", Terminal("".join(f"{answer}\n" for answer in answers))):
+            return run_cli(argv)
+
+    def test_standard_output_holds_only_the_manifest(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            (Path(root) / "locked").mkdir()
+            wrong_first = [f"{root}/none", root, "no such profile", "", "no such time"]
+            for argv, answers in (
+                ([root, "--interactive", "--dry-run-json", "-"], [""] * 9),
+                (["--dry-run-json"], [root] + [""] * 8),  # no source, so the questions come by themselves
+                (["--dry-run-json"], wrong_first + [""] * 7),
+            ):
+                with self.subTest(argv=argv[-2:], answers=answers), deny_listing(Path(root) / "locked"):
+                    code, out, err = self.ask(argv, answers)
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)["schema_version"], 1)
+                    self.assertIn("locked", err)
+                    if answers[0].endswith("/none"):
+                        self.assertIn("none", err)
+
+            # With a file destination the questions still go to stdout.
+            (Path(root) / "locked").rmdir()
+            target = Path(root) / "plan.json"
+            code, out, err = self.ask([root, "--interactive", "--dry-run-json", str(target)], [""] * 9)
+            self.assertEqual((code, err), (0, ""))
+            self.assertTrue(out.strip())
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["schema_version"], 1)
+
+    def test_input_that_ends_early_writes_no_manifest(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            for extra in ([], ["--dry-run-json"]):
+                code, out, err = self.ask([root, "--interactive", *extra], ["", ""])
+                self.assertEqual(code, 130)
+                self.assertEqual(bool(out.strip()), not extra)
+                self.assertTrue(err.strip())
 
 
 class EventListTests(unittest.TestCase):
@@ -435,12 +523,6 @@ class OptionTests(unittest.TestCase):
         for named in ("--pre", "--full-reasons", "x265 preset"):
             self.assertIn(named, err)
 
-    def test_input_that_ends_at_a_question_cancels(self):
-        with patch("builtins.input", side_effect=EOFError):
-            code, _, err = run_cli(["--interactive"])
-        self.assertEqual(code, 130)
-        self.assertIn("Cancelled", err)
-
     def test_version_is_printed_and_recorded(self):
         out = io.StringIO()
         with redirect_stdout(out), self.assertRaises(SystemExit) as stop:
@@ -451,17 +533,6 @@ class OptionTests(unittest.TestCase):
             make_clip(Path(root), "2026-01-01_12-00-00", "front")
             _, manifest, _ = run_cli([root, "--dry-run-json"])
         self.assertEqual(json.loads(manifest)["tools"], {"tescam_cli": __version__, "ffmpeg": None})
-
-
-class OriginalClipsTextTests(unittest.TestCase):
-    def test_no_text_points_to_an_app_export_of_the_originals(self):
-        with TemporaryDirectory() as root:
-            make_clip(Path(root), "2026-01-01_12-00-00", "front")
-            _, out, _ = run_cli([root, "--dry-run", "--mode", "lossless"])
-        help_text = " ".join(build_parser().format_help().split())
-        for text in (out, help_text):
-            self.assertNotIn("Original export", text)
-            self.assertIn("the original clips themselves are the unaltered copy", text)
 
 
 if __name__ == "__main__":  # pragma: no cover

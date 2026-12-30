@@ -38,6 +38,7 @@ struct EventBrowserList: View {
             ForEach(events) { event in
               EventBrowserRow(
                 event: event,
+                eventsRevision: state.eventsRevision,
                 timeText: times[event.id] ?? "",
                 timeZone: state.indexTimeZone,
                 isOutsideClips: triggers.isOutsideClips(event)
@@ -168,22 +169,56 @@ struct EventBrowserList: View {
   }
 }
 
+/// The picture of an event row, together with what it was read for. A reload can put
+/// another picture at the same path, so the path alone does not say whether the
+/// picture or its failure still counts.
+nonisolated struct EventRowPicture {
+  nonisolated struct Source: Equatable {
+    let file: URL?
+    let eventsRevision: Int
+  }
+
+  private var loaded: (source: Source, image: CGImage?)?
+
+  /// `image` is nil when the file could not be read.
+  mutating func finish(_ image: CGImage?, for source: Source) {
+    loaded = (source, image)
+  }
+
+  /// Nil until the picture of this very source has been read.
+  func image(for source: Source) -> CGImage? {
+    loaded?.source == source ? loaded?.image : nil
+  }
+
+  /// A row keeps the place of a picture that is still being read, but not of one
+  /// that is missing or unreadable.
+  func hasPlace(for source: Source) -> Bool {
+    guard source.file != nil else { return false }
+    return loaded?.source != source || loaded?.image != nil
+  }
+}
+
 struct EventBrowserRow: View {
   let event: TescamEventSummary
+  /// Changes when a scan is taken over; the picture is then read again.
+  let eventsRevision: Int
   /// Minutes, with the date or seconds added where minutes alone would collide.
   let timeText: String
   let timeZone: TimeZone
   /// The event's own footage does not show its recorded time.
   let isOutsideClips: Bool
 
-  @State private var picture: CGImage? = nil
-  @State private var isPictureUnreadable = false
+  @State private var picture = EventRowPicture()
 
   private static let pictureSize = CGSize(width: 56, height: 42)
 
+  private var pictureSource: EventRowPicture.Source {
+    EventRowPicture.Source(file: event.thumbnailURL, eventsRevision: eventsRevision)
+  }
+
   var body: some View {
     HStack(spacing: TescamTheme.Spacing.s) {
-      if event.thumbnailURL != nil, !isPictureUnreadable {
+      if picture.hasPlace(for: pictureSource) {
         pictureFrame
       }
       VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
@@ -201,7 +236,7 @@ struct EventBrowserRow: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .task(id: event.thumbnailURL) { await loadPicture() }
+    .task(id: pictureSource) { await loadPicture(for: pictureSource) }
     // Pointer help carries the full text the row clips.
     .help("\(event.locationTitle), \(EventListText.fullTime(of: event, timeZone: timeZone)), \(event.reasonTitle)")
     .accessibilityIdentifier("event-row")
@@ -211,8 +246,8 @@ struct EventBrowserRow: View {
     Rectangle()
       .fill(.quaternary)
       .overlay {
-        if let picture {
-          Image(decorative: picture, scale: 1)
+        if let image = picture.image(for: pictureSource) {
+          Image(decorative: image, scale: 1)
             .resizable()
             .scaledToFill()
         }
@@ -224,15 +259,14 @@ struct EventBrowserRow: View {
 
   /// Reads and decodes the picture away from the main thread. One that cannot be
   /// read leaves the row as it is without a picture.
-  private func loadPicture() async {
-    guard let file = event.thumbnailURL else { return }
+  private func loadPicture(for source: EventRowPicture.Source) async {
+    guard let file = source.file else { return }
     let maxPixels = Int(Self.pictureSize.width) * 3
     let loaded = await Task.detached(priority: .utility) {
       TelemetryProcessor.eventPicture(at: file, maxPixels: maxPixels)
     }.value
     guard !Task.isCancelled else { return }
-    picture = loaded
-    isPictureUnreadable = loaded == nil
+    picture.finish(loaded, for: source)
   }
 }
 

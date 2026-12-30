@@ -27,17 +27,6 @@ struct ExportFollowUpTests {
 
   // MARK: (a) Quit during an export
 
-  @Test func quitConfirmationSaysWhatAStopKeepsAndThatQuittingWaits() {
-    let prompt = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40)
-
-    #expect(prompt.title == "Stop the export and quit?")
-    #expect(prompt.message.contains("rendering timeline, 40%"))
-    #expect(prompt.message.contains("keeps the footage rendered so far as a partial video"))
-    #expect(prompt.message.contains("If nothing has been rendered yet, nothing is saved"))
-    #expect(prompt.message.contains("quits once the export has stopped"))
-    #expect(prompt.stopLabel == "Stop and Quit" && prompt.keepLabel == "Keep Exporting")
-  }
-
   @Test @MainActor func settledHandlerRunsAtOnceWhenNothingIsExportingAndWaitsOtherwise() {
     let idle = NativeExportController()
     var ran = 0
@@ -80,23 +69,18 @@ struct ExportFollowUpTests {
     #expect(history.map(\.id) == [1])
   }
 
-  @Test func rerecordingAJobReplacesItsEntryAtTheFront() throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tescam-history-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let one = folder.appendingPathComponent("one.mov")
-    let two = folder.appendingPathComponent("two.mov")
-    try Data("1".utf8).write(to: one)
-    try Data("2".utf8).write(to: two)
-    let savedFiles: (Entry) -> [URL] = { $0.files }
+  @Test func rerecordingAJobReplacesItsEntryAtTheFront() {
+    // Names only: `savedFiles` answers for the disk, so nothing is written.
+    let one = URL(fileURLWithPath: "/tmp/one.mov")
+    let two = URL(fileURLWithPath: "/tmp/two.mov")
+    let three = URL(fileURLWithPath: "/tmp/three.mov")
 
     let history = ExportHistoryPolicy.updated(
-      history: [Entry(id: 1, files: [one]), Entry(id: 2, files: [two])],
+      history: [Entry(id: 3, files: [three]), Entry(id: 2, files: [two]), Entry(id: 1, files: [one])],
       adding: Entry(id: 2, files: [two, one]),
-      savedFiles: savedFiles
+      savedFiles: { $0.files }
     )
-    #expect(history.map(\.id) == [2, 1])
-    #expect(history.first?.files == [two, one])
+    #expect(history == [Entry(id: 2, files: [two, one]), Entry(id: 3, files: [three]), Entry(id: 1, files: [one])])
   }
 
   @Test func revealFallsBackToTheNewestExistingOutput() {

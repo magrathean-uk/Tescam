@@ -2,7 +2,7 @@
 """Writes the synthetic seed corpus and the readings it must give (no real dashcam footage, no real telemetry).
 
 Every file is a tiny MP4 built here from the layout TescamTelemetry reads (see Packages/TescamTelemetry): top-level
-boxes, moov/trak/mdia/{mdhd, minf/stbl/{stsd/avc1/avcC, stts}}, and an mdat that holds 4-byte length-prefixed H.264
+boxes, moov/trak/mdia/{mdhd, minf/stbl/{stsd/avc1/avcC, stts}}, and an mdat that holds length-prefixed H.264
 NAL units, where an SEI NAL (type 6) carries the Tesla protobuf after `06 05 <len> 42.. 69`. The H.265 clips have an
 hvc1 or hev1 entry with hvcC, and the same message in a prefix SEI (type 39) after a two-byte header. Values are made up
 (fictional coordinates, a simple speed ramp). The output is deterministic.
@@ -43,9 +43,9 @@ def rest_box(kind: bytes, payload: bytes = b"") -> bytes:
     return struct.pack(">I", 0) + kind + payload
 
 
-def avcc(sps: bytes = b"\x67\x42\xc0\x1f\xda\x01", pps: bytes = b"\x68\xce\x3c\x80") -> bytes:
+def avcc(sps: bytes = b"\x67\x42\xc0\x1f\xda\x01", pps: bytes = b"\x68\xce\x3c\x80", length_size: int = 4) -> bytes:
     return (
-        bytes([1, 0x42, 0xC0, 0x1F, 0xFF, 0xE1]) + struct.pack(">H", len(sps)) + sps
+        bytes([1, 0x42, 0xC0, 0x1F, 0xFC | (length_size - 1), 0xE1]) + struct.pack(">H", len(sps)) + sps
         + b"\x01" + struct.pack(">H", len(pps)) + pps
     )
 
@@ -172,8 +172,8 @@ def sei_nal(proto: bytes, pad: int = 1, prevent: bool = True) -> bytes:
     return b"\x06\x05" + bytes([min(255, len(body) + pad + 2)]) + b"\x42" * pad + b"\x69" + body + b"\x80"
 
 
-def lp(nal: bytes) -> bytes:
-    return struct.pack(">I", len(nal)) + nal
+def lp(nal: bytes, length_size: int = 4) -> bytes:
+    return len(nal).to_bytes(length_size, "big") + nal
 
 
 IDR = b"\x65\x88\x84\x00\x33\xff"
@@ -212,12 +212,12 @@ def hevc_mp4(count: int, entry_kind: bytes = b"hvc1", length_size: int = 4, slic
     return FTYP + hevc_moov(entry_kind, length_size, ((count, 1001),)) + box(b"mdat", media)
 
 
-def mdat_frames(count: int, with_sei: bool = True, first: int = 0, **sei_kw) -> bytes:
-    out = lp(SPS) + lp(PPS)
+def mdat_frames(count: int, with_sei: bool = True, first: int = 0, length_size: int = 4, **sei_kw) -> bytes:
+    out = lp(SPS, length_size) + lp(PPS, length_size)
     for i in range(first, first + count):
         if with_sei:
-            out += lp(sei_nal(sei_proto(i, **sei_kw)))
-        out += lp(IDR if i == 0 else SLICE)
+            out += lp(sei_nal(sei_proto(i, **sei_kw)), length_size)
+        out += lp(IDR if i == 0 else SLICE, length_size)
     return out
 
 
@@ -290,6 +290,8 @@ seeds: dict[str, bytes] = {}
 regressions: dict[str, bytes] = {}
 # Name of a seed or regression: its readings, or None for a file that must be refused.
 expected: dict = {}
+# Those of them that hold less than they should: fewer pictures than their table lists, or a part that cannot be read.
+incomplete: set = set()
 
 # Plain well-formed clips.
 seeds["timed-10-frames"] = mp4(10)
@@ -332,6 +334,12 @@ expected["untimed-5-sei"] = untimed(5)
 expected["untimed-with-slices"] = untimed(4)
 expected["untimed-moov-without-avc1"] = untimed(3)
 expected["untimed-empty-moov"] = untimed(3)
+
+# H.264 pictures of three slices each. Only the first slice starts at macroblock zero, a single set bit.
+seeds["video-h264-slices"] = FTYP + moov(entries=((4, 1001),)) + box(b"mdat", b"".join(
+    lp(sei_nal(sei_proto(i))) + lp(IDR if i == 0 else SLICE) + 2 * lp(b"\x65\x08\x84\x00\x33\xff" if i == 0 else b"\x41\x1a\x24\x6c\x42\x13")
+    for i in range(4)))
+expected["video-h264-slices"] = timed(4)
 
 # H.265: both sample entries, a short length size, and several slices with other user data between reading and picture.
 seeds["video-h265"] = hevc_mp4(5)
@@ -438,6 +446,32 @@ per_frame = tuple((1, 1001 + (i % 3)) for i in range(300))
 seeds["timed-300-frames"] = mp4(300, entries=per_frame)
 expected["timed-300-frames"] = timed(300, per_frame)
 
+# Pictures without a reading keep their time: readings on pictures 0 and 37 of 40, each picture in two slices.
+OTHER_SLICE = b"\x41\x1a\x24\x6c\x42\x13"
+seeds["untimed-gap"] = box(b"mdat", b"".join(
+    (lp(sei_nal(sei_proto(i))) if i in (0, 37) else b"") + lp(IDR if i == 0 else SLICE) + lp(OTHER_SLICE) for i in range(40)))
+expected["untimed-gap"] = [untimed(38)[i] for i in (0, 37)]
+# The unit lengths are as wide as avcC says, with and without times.
+for width in (1, 2):
+    seeds[f"timed-length-size-{width}"] = (
+        FTYP + moov(entries=((4, 1001),), avc_inner=avcc(length_size=width)) + box(b"mdat", mdat_frames(4, length_size=width)))
+    expected[f"timed-length-size-{width}"] = timed(4)
+seeds["untimed-length-size-2"] = (
+    FTYP + moov(timescale=0, avc_inner=avcc(length_size=2)) + box(b"mdat", mdat_frames(4, length_size=2)))
+expected["untimed-length-size-2"] = untimed(4)
+# A whole fragment, then one whose box claims more than the file holds.
+seeds["bad-fragment-after-good"] = (
+    FTYP + moov(entries=()) + box(b"mdat", mdat_frames(2)) + box(b"mdat", mdat_frames(2, first=2))[:-9])
+expected["bad-fragment-after-good"] = untimed(2)
+incomplete.add("bad-fragment-after-good")
+
+# The table of these lists more pictures than the clip has: moov() lists ten, and an stts count can be a lie.
+incomplete |= {
+    "timed-moov-after-mdat", "timed-free-before-moov", "timed-mdat-size-zero", "timed-mdat-64bit-size", "timed-no-ftyp",
+    "sei-emulation-bytes", "bad-empty-mdat", "bad-stts-count-huge",
+}
+incomplete.add("sei-no-trailer")  # its only unit is one byte short
+
 
 def refusal(directory: Path, names) -> str:
     """Why `directory` must not be written to, or an empty string."""
@@ -453,7 +487,7 @@ def refusal(directory: Path, names) -> str:
 
 def expected_text() -> str:
     rows = ",\n".join(f"  {json.dumps(name)}: {json.dumps(expected[name], separators=(',', ':'))}" for name in sorted(expected))
-    return f'{{"columns": {json.dumps(COLUMNS)},\n "clips": {{\n{rows}\n}}}}\n'
+    return f'{{"columns": {json.dumps(COLUMNS)},\n "incomplete": {json.dumps(sorted(incomplete))},\n "clips": {{\n{rows}\n}}}}\n'
 
 
 def main(argv=None) -> int:

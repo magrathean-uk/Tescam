@@ -173,6 +173,7 @@ private struct IOSContentView: View {
   @Environment(\.verticalSizeClass) private var verticalSizeClass
   /// What the user last chose for this orientation; nil follows the orientation.
   @State private var fullScreenChoice: Bool?
+  @State private var showsFinishedVideos = false
 
   var body: some View {
     // The outer reader sits outside the navigation stack, so its size plus insets
@@ -220,10 +221,10 @@ private struct IOSContentView: View {
       // own ignoresSafeArea.
       let hidesNavigationBar = decision.arrangement.isSideColumn || prefersFullScreen
       Group {
-        if state.isIndexing && state.clipSets.isEmpty {
+        if showsOnboarding {
+          OnboardingScreen(state: state) { showsFinishedVideos = true }
+        } else if !showsWorkspace {
           IndexingScreen(state: state, scan: state.scanStatus)
-        } else if state.clipSets.isEmpty {
-          OnboardingScreen(state: state)
         } else {
           IOSWorkspace(
             state: state,
@@ -247,6 +248,10 @@ private struct IOSContentView: View {
       .toolbarVisibility(hidesNavigationBar && showsWorkspace ? .hidden : .automatic, for: .navigationBar)
     }
     .background(TescamSceneBackground())
+    .navigationDestination(isPresented: $showsFinishedVideos) { FinishedVideosScreen(state: state) }
+    // The page belongs to the first screen: it never covers a scan, which can be
+    // cancelled, or the footage, whose controls list the same videos.
+    .onChange(of: showsOnboarding) { if !showsOnboarding { showsFinishedVideos = false } }
     .navigationTitle(navigationTitle)
     .navigationSubtitle(navigationSubtitle)
     .navigationBarTitleDisplayMode(.inline)
@@ -254,6 +259,10 @@ private struct IOSContentView: View {
 
   private var showsWorkspace: Bool {
     !state.clipSets.isEmpty
+  }
+
+  private var showsOnboarding: Bool {
+    !showsWorkspace && !state.isIndexing
   }
 
   /// What is open. The source menu beside it shows only a symbol in the bar.
@@ -320,7 +329,6 @@ private struct IOSWorkspace: View {
           if isFullScreen { fullScreenPlayer }
         }
     }
-    .accessibilityIdentifier("loaded-screen")
     // The navigation bar carries the source menu and the events button; the wide
     // arrangement hides the bar and shows the same two controls above the transport.
     .toolbar {
@@ -368,7 +376,7 @@ private struct IOSWorkspace: View {
         .safeAreaBar(edge: .bottom) {
           if !pinnedControlsStepAside { exportButton }
         }
-        .frame(width: isWide ? controlColumnWidth : nil)
+        .frame(width: controlColumnWidth)
         .frame(maxHeight: .infinity, alignment: .top)
     }
   }
@@ -418,9 +426,7 @@ private struct IOSWorkspace: View {
       PreviewPanelCard(
         state: state,
         playbackUI: playbackUI,
-        maxAvailableHeight: fixedHeight ?? 0,
         fixedHeight: fixedHeight,
-        fillsContainer: fixedHeight == nil,
         showsCaptions: !playback.isPlaying
       )
     }
@@ -444,8 +450,6 @@ private struct IOSWorkspace: View {
       PreviewPanelCard(
         state: state,
         playbackUI: playbackUI,
-        maxAvailableHeight: 0,
-        fillsContainer: true,
         showsCaptions: !playback.isPlaying || showsFullScreenControls,
         onPictureTap: toggleFullScreenControls
       )
@@ -722,6 +726,7 @@ private struct IOSWorkspace: View {
       }
     } header: {
       Text("Timeline")
+        .accessibilityIdentifier("loaded-screen")
     } footer: {
       Text("Whole recording: \(state.clockCoverageLine)")
         .font(.caption.monospacedDigit())
@@ -785,7 +790,7 @@ private struct IOSWorkspace: View {
 
   private var exportSection: some View {
     Section {
-      Picker("Codec", selection: exportPresetBinding) {
+      Picker("Codec", selection: $state.exportPreset) {
         Text("H.265").tag(ExportPreset.maxQualityHEVC)
         Text("H.264").tag(ExportPreset.maxQualityH264)
       }
@@ -898,9 +903,9 @@ private struct IOSWorkspace: View {
 
   /// Width of the control column in the wide (landscape / iPad) layout. The player
   /// takes all the rest, so keep this as narrow as the controls allow.
-  private var controlColumnWidth: CGFloat {
+  private var controlColumnWidth: CGFloat? {
     if case .sideColumn(let width) = decision.arrangement { return width }
-    return IOSWorkspaceSizing.controlColumnWidth(usableWidth: size.width)
+    return nil
   }
 
   /// The stacked picture: the camera plan's canvas fitted into what the window
@@ -917,13 +922,6 @@ private struct IOSWorkspace: View {
   private var exportButtonTitle: String {
     state.exporter.isExporting ? "Exporting…" : "Export video"
   }
-
-  private var exportPresetBinding: Binding<ExportPreset> {
-    Binding(
-      get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.exportPreset = $0 }
-    )
-  }
 }
 
 /// The position in full screen: a slider between the time reached and the length.
@@ -935,7 +933,7 @@ private struct FullScreenPosition: View {
   var body: some View {
     HStack(spacing: TescamTheme.Spacing.s) {
       Text(formatHMS(playbackUI.currentSeconds))
-      Slider(value: position, in: 0...max(state.totalDuration, 1)) { editing in
+      Slider(value: position, in: 0...TimelineWindow.controlLength(of: state.totalDuration)) { editing in
         isScrubbing = editing
         if editing { state.beginSeek() } else { state.endSeek() }
       }
@@ -1025,7 +1023,7 @@ private struct DemoVideoWallPlaceholder: View {
                 let index = row * columns + column
                 if displayCameras.indices.contains(index) {
                   let camera = displayCameras[index]
-                  DemoVideoWallTile(camera: camera)
+                  DemoVideoWallTile()
                     .aspectRatio(normalizedAspectRatio(for: camera), contentMode: .fill)
                     .frame(width: cellWidth, height: cellHeight)
                     .clipped()
@@ -1047,21 +1045,13 @@ private struct DemoVideoWallPlaceholder: View {
     cameras.isEmpty ? Camera.hw3ClassicOrder : cameras
   }
 
-  private var effectiveNaturalSizes: [Camera: CGSize] {
-    var sizes = naturalSizes
-    for camera in displayCameras where sizes[camera] == nil {
-      sizes[camera] = defaultSize(for: camera)
-    }
-    return sizes
-  }
-
   private func normalizedAspectRatio(for camera: Camera) -> CGFloat {
-    let size = effectiveNaturalSizes[camera] ?? defaultSize(for: camera)
+    let size = naturalSizes[camera] ?? defaultSize
     let raw = size.height > 0 ? size.width / size.height : 16.0 / 9.0
     return raw > 1.45 ? 16.0 / 9.0 : 4.0 / 3.0
   }
 
-  private func defaultSize(for _: Camera) -> CGSize {
+  private var defaultSize: CGSize {
     if usesHW4Layout {
       return CGSize(width: 1920, height: 1080)
     }
@@ -1074,8 +1064,6 @@ private struct DemoVideoWallPlaceholder: View {
 }
 
 private struct DemoVideoWallTile: View {
-  let camera: Camera
-
   var body: some View {
     ZStack {
       Rectangle()
@@ -1118,9 +1106,7 @@ struct MacTimelineWorkspace: View {
     ) {
       PreviewPanelCard(
         state: state,
-        playbackUI: playbackUI,
-        maxAvailableHeight: 0,
-        fillsContainer: true
+        playbackUI: playbackUI
       )
 
       TimelineExportCard(
@@ -1138,6 +1124,9 @@ struct MacTimelineWorkspace: View {
 
 private struct OnboardingScreen: View {
   @ObservedObject var state: AppState
+  #if os(iOS)
+  let showFinishedVideos: () -> Void
+  #endif
 
   var body: some View {
     VStack(spacing: 0) {
@@ -1146,6 +1135,7 @@ private struct OnboardingScreen: View {
       }
       ContentUnavailableView {
         Label("Open dashcam recordings", systemImage: "externaldrive")
+          .accessibilityIdentifier("onboarding-screen")
       } description: {
         #if os(iOS)
         Text("Plug the drive from your car into this device, then choose it in Files. You can also choose a copy of its folder. Tescam reads the RecentClips, SavedClips and SentryClips folders and keeps true clock time. Encrypted clips (EncryptedClips folder) must first be decrypted at dashcam.tesla.com.")
@@ -1158,11 +1148,15 @@ private struct OnboardingScreen: View {
           .disabled(state.exporter.isExporting)
           .accessibilityIdentifier("choose-folder")
 
-        Button("Try the Demo") { state.loadDemoTimeline() }
-          .buttonStyle(.bordered)
-          .disabled(state.exporter.isExporting)
-          .help("Sample footage to look around with. Demo is not a recording and cannot be exported.")
-          .accessibilityIdentifier("load-demo")
+        #if os(iOS)
+        // Side by side where they fit, so a phone held sideways needs no more height.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: TescamTheme.Spacing.m) { secondaryActions }
+          VStack(spacing: TescamTheme.Spacing.m) { secondaryActions }
+        }
+        #else
+        demoButton
+        #endif
       }
       .controlSize(.large)
 
@@ -1173,8 +1167,29 @@ private struct OnboardingScreen: View {
       .font(.callout)
       .padding(.bottom, TescamTheme.Spacing.s)
     }
-    .accessibilityIdentifier("onboarding-screen")
   }
+
+  private var demoButton: some View {
+    Button("Try the Demo") { state.loadDemoTimeline() }
+      .buttonStyle(.bordered)
+      .disabled(state.exporter.isExporting)
+      .help("Sample footage to look around with. Demo is not a recording and cannot be exported.")
+      .accessibilityIdentifier("load-demo")
+  }
+
+  #if os(iOS)
+  /// Videos of an earlier launch can be waiting although no footage is open.
+  @ViewBuilder
+  private var secondaryActions: some View {
+    demoButton
+    let count = state.openableExports.count
+    if count > 0 {
+      Button("Finished Videos (\(count))", action: showFinishedVideos)
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("finished-videos")
+    }
+  }
+  #endif
 }
 
 private struct IndexingScreen: View {
@@ -1202,26 +1217,49 @@ private struct IndexingScreen: View {
   }
 }
 
+/// In the middle of the picture when the graphics hardware gives no preview, so that the
+/// black cells are not taken for missing footage. It covers only what it needs.
+private struct PreviewUnavailableNotice: View {
+  let height: CGFloat
+  let tryAgain: () -> Void
+
+  var body: some View {
+    VStack(spacing: TescamTheme.Spacing.s) {
+      Text("Preview unavailable")
+        .font(.headline)
+      if height >= 220 {
+        Text("This device could not set up the video preview. The recordings are not affected.")
+          .font(.callout)
+          .multilineTextAlignment(.center)
+      }
+      Button("Try Again", action: tryAgain)
+        .buttonStyle(.bordered)
+    }
+    .padding(TescamTheme.Spacing.m)
+    .frame(maxWidth: 320)
+    .background(TescamTheme.Colors.footage)
+    .environment(\.colorScheme, .dark)
+  }
+}
+
 private struct PreviewPanelCard: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
-  let maxAvailableHeight: CGFloat
-  /// When set, the card uses exactly this height (portrait, aspect-driven) instead
-  /// of the landscape "fill the remaining space" math — avoids letterbox gaps.
+  /// The stacked player supplies its height. All other layouts fill the proposed space.
   var fixedHeight: CGFloat? = nil
-  /// When true, the card fills its container (used by the wide layout's player
-  /// column); the video letterboxes inside. Overrides `fixedHeight`/`maxAvailableHeight`.
-  var fillsContainer: Bool = false
   /// The camera names step back from moving footage; the caller says when.
   var showsCaptions = true
   /// Takes the tap on the picture instead of opening or closing a camera.
   var onPictureTap: (() -> Void)?
+  @State private var previewIsUnavailable = false
+  /// A new number makes a new preview view, which sets itself up again.
+  @State private var previewAttempt = 0
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     GeometryReader { proxy in
-      let height = fillsContainer ? proxy.size.height : (fixedHeight ?? previewHeight(for: proxy.size.width))
+      let height = fixedHeight ?? proxy.size.height
 
       ZStack(alignment: .topLeading) {
         RoundedRectangle(cornerRadius: TescamTheme.Metrics.cardCorner, style: .continuous)
@@ -1229,8 +1267,8 @@ private struct PreviewPanelCard: View {
           .overlay(
             Group {
               if state.isDemo {
-                if let camera = state.inspectedCamera {
-                  DemoVideoWallTile(camera: camera)
+                if state.inspectedCamera != nil {
+                  DemoVideoWallTile()
                 } else {
                   DemoVideoWallPlaceholder(
                     cameras: state.gridPreviewCameras,
@@ -1244,8 +1282,14 @@ private struct PreviewPanelCard: View {
                   previewLayoutMode: state.inspectedCamera == nil ? .grid : .focus,
                   focusedCamera: state.inspectedCamera,
                   naturalSizes: state.currentPreviewNaturalSizes,
-                  suspendForExport: state.exporter.isExporting
+                  suspendForExport: state.exporter.isExporting,
+                  onSetUp: { [attempt = previewAttempt] isAvailable in
+                    guard attempt == previewAttempt else { return }
+                    previewIsUnavailable = !isAvailable
+                    if !isAvailable { state.debugLog.record("the preview could not be set up", category: "preview") }
+                  }
                 )
+                .id(previewAttempt)
               }
             }
             .growing(from: zoomOrigin, whenChanged: state.inspectedCamera)
@@ -1253,6 +1297,15 @@ private struct PreviewPanelCard: View {
           )
 
         cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
+
+        if previewIsUnavailable, !state.isDemo {
+          PreviewUnavailableNotice(height: height) { previewAttempt += 1 }
+            // Around the notice the picture's own taps and buttons work as always. On
+            // it a tap does what one on the picture does in full screen.
+            .contentShape(Rectangle())
+            .onTapGesture { onPictureTap?() }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
 
         if state.isDemo {
           // "All cameras" has the trailing corner while one camera is open.
@@ -1268,19 +1321,8 @@ private struct PreviewPanelCard: View {
           .stroke(TescamTheme.Colors.stroke, lineWidth: 0.5)
       )
     }
-    .frame(maxWidth: .infinity, maxHeight: fillsContainer ? .infinity : nil)
-    .frame(height: fillsContainer ? nil : (fixedHeight ?? maxAvailableHeight))
-  }
-
-  private var previewHeightFactor: CGFloat {
-    switch state.camerasDetected.count {
-    case 0...4:
-      return 0.75
-    case 5...6:
-      return 0.66
-    default:
-      return 0.58
-    }
+    .frame(maxWidth: .infinity, maxHeight: fixedHeight == nil ? .infinity : nil)
+    .frame(height: fixedHeight)
   }
 
   /// Tap targets and camera names over the grid, placed from the same layout
@@ -1446,10 +1488,6 @@ private struct PreviewPanelCard: View {
     .padding(.horizontal, isSmall ? 6 : TescamTheme.Metrics.chipPaddingHorizontal)
     .padding(.vertical, isSmall ? 3 : TescamTheme.Metrics.chipPaddingVertical)
     .background(TescamTheme.Colors.captionBacking, in: .rect(cornerRadius: TescamTheme.Metrics.compactCorner))
-  }
-
-  private func previewHeight(for width: CGFloat) -> CGFloat {
-    min(maxAvailableHeight, max(320, width * previewHeightFactor))
   }
 }
 
@@ -1697,9 +1735,14 @@ private struct TimelineExportCard: View {
     // The player layout offers this dock the height left after the picture's
     // minimum. Transport, rate, trim, selected duration and Export are in both
     // variants; only the camera, range and vehicle details move behind a button.
+    // Notices or a small screen can leave less than that needs: then it scrolls.
     ViewThatFits(in: .vertical) {
       dock(detailsInline: true)
       dock(detailsInline: false)
+      ScrollView(.vertical) {
+        dock(detailsInline: false)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
     }
     .padding(.vertical, TescamTheme.Spacing.xs)
     .task(id: state.exportPlanKey) { await state.refreshExportPlanAfterSettling() }
@@ -1894,8 +1937,7 @@ private struct TimelineExportCard: View {
           Text(state.evidenceTimeZoneNote)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+            .fixedSize(horizontal: false, vertical: true)
             .help(state.evidenceTimeZoneNote)
         }
       }
@@ -1938,13 +1980,14 @@ private struct TimelineExportCard: View {
       Spacer(minLength: 0)
 
       if layout == .narrow {
-        Picker("Codec", selection: exportPresetBinding) {
+        Picker("Codec", selection: $state.exportPreset) {
           Text("H.265").tag(ExportPreset.maxQualityHEVC)
           Text("H.264").tag(ExportPreset.maxQualityH264)
         }
         .labelsHidden()
         .pickerStyle(.menu)
         .fixedSize()
+        .accessibilityIdentifier("codec-menu")
       } else {
         codecPickerField
       }
@@ -2028,7 +2071,7 @@ private struct TimelineExportCard: View {
       Text("Codec")
         .foregroundStyle(.secondary)
 
-      Picker("", selection: exportPresetBinding) {
+      Picker("", selection: $state.exportPreset) {
         Text("H.265").tag(ExportPreset.maxQualityHEVC)
         Text("H.264").tag(ExportPreset.maxQualityH264)
       }
@@ -2036,13 +2079,6 @@ private struct TimelineExportCard: View {
       .pickerStyle(.segmented)
       .frame(width: 132)
     }
-  }
-
-  private var exportPresetBinding: Binding<ExportPreset> {
-    Binding(
-      get: { state.exportPreset == .maxQualityH264 ? .maxQualityH264 : .maxQualityHEVC },
-      set: { state.exportPreset = $0 }
-    )
   }
 
   private var exportButtonTitle: String {
@@ -2063,6 +2099,7 @@ private struct ClipInformationPanel: View {
   /// The panel keeps this height and scrolls inside it.
   let height: CGFloat
   @State private var showsAllJumps = false
+  @State private var panelID = UUID()
 
   var body: some View {
     GroupBox {
@@ -2073,6 +2110,9 @@ private struct ClipInformationPanel: View {
     } label: {
       Label("Coverage and vehicle", systemImage: "info.circle")
     }
+    // Closing the popover leaves the Vehicle section open but unseen: no clip is read for it then.
+    .onAppear { state.setVehiclePanel(panelID, isOnScreen: true) }
+    .onDisappear { state.setVehiclePanel(panelID, isOnScreen: false) }
   }
 
   private var content: some View {
@@ -2418,8 +2458,31 @@ private struct ExportPlanCaption: View {
   }
 }
 
-/// One finished video of this launch: a tap opens it again to save or share it,
-/// a swipe deletes it.
+/// The finished videos on a page of their own, for when no footage is open.
+private struct FinishedVideosScreen: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    let videos = state.openableExports
+    List {
+      if !videos.isEmpty {
+        Section {
+          ForEach(videos) { FinishedVideoRow(state: state, job: $0) }
+        } footer: {
+          Text("Open a video to save it to Files, share it or delete it. Unsaved videos are only in temporary storage on this device.")
+        }
+      }
+    }
+    .overlay {
+      if videos.isEmpty { ContentUnavailableView("No Finished Videos", systemImage: "film") }
+    }
+    .navigationTitle("Finished Videos")
+    .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+/// One finished video, of this launch or an earlier one: a tap opens it again to
+/// save or share it, a swipe deletes it.
 private struct FinishedVideoRow: View {
   @ObservedObject var state: AppState
   let job: ExportJobSnapshot
@@ -2837,7 +2900,7 @@ private struct ExportStatusSheet: View {
         Button("Keep Exporting", role: .cancel) {}
       } message: {
         Text(job.movieIsComplete
-          ? ExportEvidenceNotes.stopKeepsWholeMovie
+          ? ExportEvidenceNotes.stopKeepsWholeMovie(writesTelemetry: job.request.evidenceTelemetry)
           : "The footage rendered so far is kept as a partial video. If nothing has been rendered yet, nothing is saved.")
       }
       .alert("Delete this video?", isPresented: $asksToDelete) {
@@ -2943,7 +3006,7 @@ private struct TimelinePanel: View {
   #endif
 
   var body: some View {
-    let total = max(state.totalDuration, 1)
+    let total = TimelineWindow.controlLength(of: state.totalDuration)
     let maximumZoom = TimelineWindow.maximumZoom(total: total)
     VStack(alignment: .leading, spacing: TescamTheme.Spacing.xs) {
       TimelineTrack(state: state, playbackUI: playbackUI, window: $window, days: days)
@@ -2962,7 +3025,8 @@ private struct TimelinePanel: View {
       }
     }
     .onAppear { days = state.timelineDays() }
-    .onChange(of: state.clockCoverage) { days = state.timelineDays() }
+    .onChange(of: state.clipSetsRevision) { days = state.timelineDays() }
+    .onChange(of: state.indexTimeZone) { days = state.timelineDays() }
   }
 
   /// Every step doubles the zoom, so a long drive is as easy to enlarge as a short one.
@@ -3077,18 +3141,18 @@ private struct TimelineTrack: View {
   let days: [TimelineDayChange]
 
   var body: some View {
-    let total = max(state.totalDuration, 1)
+    let total = TimelineWindow.controlLength(of: state.totalDuration)
     TimelineSelectionTrack(
       currentSeconds: playbackUI.currentSeconds,
       selectedStartSeconds: state.trimStartSeconds,
       selectedEndSeconds: state.trimEndSeconds,
       jumps: state.clockCoverage.jumps,
-      events: state.eventTriggers.entries.map(\.seconds),
+      events: state.eventTriggers.triggerSeconds,
       days: days,
       window: window,
       totalDuration: total,
-      startClock: { clock(state.trimStartDate, at: state.trimStartSeconds) },
-      endClock: { clock(state.trimEndDate, at: state.trimEndSeconds.nextDown) },
+      startClock: { state.startHandleClock },
+      endClock: { state.endHandleClock },
       onSeekStart: {
         state.moveTimeEntry(to: nil)
         state.beginSeek()
@@ -3112,13 +3176,6 @@ private struct TimelineTrack: View {
       next.follow(from: old, to: new, total: total)
       if next != window { window = next }
     }
-  }
-
-  /// "14:32:05", with the day before it when the recording has several.
-  private func clock(_ date: Date, at seconds: Double) -> String {
-    let time = ClockText.timeOfDay(date, timeZone: state.indexTimeZone)
-    guard let day = days.last(where: { $0.seconds <= seconds }) else { return time }
-    return "\(day.label) \(time)"
   }
 }
 
@@ -3368,21 +3425,16 @@ private struct TimelineSelectionTrack: View {
   }
 
   private func adjustHandle(_ kind: AccessibleControl, by seconds: Double) {
-    let minimumRange = 1.0 / 30.0
+    let handle: TrimRules.Handle
     switch kind {
-    case .start:
-      guard selectedEndSeconds >= minimumRange else { return }
-      // Keep addition of the minimum frame below the unchanged end even at
-      // floating-point rounding boundaries.
-      let latestStart = max(0, (selectedEndSeconds - minimumRange).nextDown)
-      onAdjustRange(max(0, min(latestStart, selectedStartSeconds + seconds)), selectedEndSeconds)
-    case .end:
-      let earliestEnd = selectedStartSeconds + minimumRange
-      guard earliestEnd <= totalDuration else { return }
-      onAdjustRange(selectedStartSeconds, max(earliestEnd, min(totalDuration, selectedEndSeconds + seconds)))
-    case .playhead:
-      break
+    case .start: handle = .start
+    case .end: handle = .end
+    case .playhead: return
     }
+    guard let range = TrimRules.adjustedRange(
+      handle, start: selectedStartSeconds, end: selectedEndSeconds, by: seconds, totalDuration: totalDuration
+    ) else { return }
+    onAdjustRange(range.start, range.end)
   }
 
   private var rangeAdjustmentHint: String {
@@ -3584,12 +3636,15 @@ private struct TimelineRuler: View {
             alignment: index == 0 ? .leading : (index == intervals ? .trailing : .center)
           )
         }
-        ForEach(Array(shownDays(geometry).enumerated()), id: \.offset) { _, day in
+        ForEach(
+          Array(TimelineDayChange.labels(for: days, geometry: geometry, labelWidth: Double(labelWidth)).enumerated()),
+          id: \.offset
+        ) { _, day in
           Text(day.label)
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .fixedSize()
-            .offset(x: day.x, y: 18)
+            .offset(x: CGFloat(day.x), y: 18)
         }
       }
     }
@@ -3613,23 +3668,5 @@ private struct TimelineRuler: View {
         .frame(width: labelWidth, alignment: alignment)
         .offset(x: left, y: 4)
     }
-  }
-
-  /// The day at the left edge and each day that begins further right. A label without
-  /// room gives way to the one that marks a change of day.
-  private func shownDays(_ geometry: TrimTrackGeometry) -> [(label: String, x: CGFloat)] {
-    var shown: [(label: String, x: CGFloat)] = []
-    if let first = days.last(where: { $0.seconds <= geometry.windowStart }) {
-      shown.append((first.label, CGFloat(geometry.inset)))
-    }
-    for day in days where day.seconds > geometry.windowStart && geometry.shows(seconds: day.seconds) {
-      let x = min(CGFloat(geometry.x(forSeconds: day.seconds)), CGFloat(geometry.totalWidth) - labelWidth)
-      if let last = shown.last, x - last.x < labelWidth {
-        guard shown.count == 1 else { continue }
-        shown.removeLast()
-      }
-      shown.append((day.label, x))
-    }
-    return shown
   }
 }

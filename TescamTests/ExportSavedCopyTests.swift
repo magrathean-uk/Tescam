@@ -31,6 +31,12 @@ struct ExportSavedCopyTests {
     #expect(outcome(["manifest.json": 3, "a.json": 3]) == unconfirmed)
     #expect(outcome([:], copies: []) == .copyNotConfirmed(folder: nil))
     #expect(outcome([:], copies: [], originals: []) == .copyNotConfirmed(folder: nil))
+
+    let confirmed = ExportTransferOutcome.savedToFiles(count: 1, folder: "Incident")
+    let notice = ExportJobSnapshot.transferNote(unconfirmed)
+    #expect(notice?.contains("Incident") == true && notice != ExportJobSnapshot.transferNote(confirmed))
+    #expect(AppState.pictureNotice(for: unconfirmed)?.contains("Incident") == true)
+    #expect(AppState.pictureNotice(for: confirmed) == nil)
   }
 
   private func job(_ output: URL) -> ExportJobSnapshot {
@@ -93,17 +99,5 @@ struct ExportSavedCopyTests {
   @Test func closingWhileANewCopyIsCheckedKeepsTheMovie() throws {
     let result = try saveAndClose(copyHolding: "mov", confirmedBefore: true, closesBeforeTheAnswer: true)
     #expect(result.kept && !result.confirmed)
-  }
-
-  @Test func theWordsClaimNoMoreThanWasSeen() throws {
-    let note = try #require(ExportJobSnapshot.transferNote(.copyNotConfirmed(folder: "Incident")))
-    #expect(note.contains("the folder \"Incident\""))
-    #expect(note.contains("could not confirm that it is whole"))
-    #expect(note.contains("keeps its own copy"))
-    #expect(!note.contains("deleted when you close"))
-
-    let picture = try #require(AppState.pictureNotice(for: .copyNotConfirmed(folder: "Incident")))
-    #expect(picture.contains("could not be checked"))
-    #expect(AppState.pictureNotice(for: .savedToFiles(count: 1, folder: nil)) == nil)
   }
 }

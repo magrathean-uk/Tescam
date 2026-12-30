@@ -25,7 +25,50 @@ nonisolated enum TestVideoEncoder {
 
   static let hasHEVC = exists(kCMVideoCodecType_HEVC, hardware: false)
   static let hasH264 = exists(kCMVideoCodecType_H264, hardware: false)
-  static let hasHardware = exists(kCMVideoCodecType_HEVC, hardware: true) && exists(kCMVideoCodecType_H264, hardware: true)
+  static let hasHardwareHEVC = exists(kCMVideoCodecType_HEVC, hardware: true)
+  static let hasHardwareH264 = exists(kCMVideoCodecType_H264, hardware: true)
+
+  /// The recordings of these tests are H.264, whichever codec the export has.
+  static let needsH264: Comment = "This computer has no H.264 encoder to make the recording."
+}
+
+/// The settings themselves. No encoder is opened, so this runs on a virtual Mac as well.
+struct MovieEncoderSettingsTests {
+  private typealias Platform = MovieEncoderSettings.Platform
+
+  private func settings(_ preset: ExportPreset, on platform: Platform, software: Bool) -> [String: Any] {
+    MovieEncoderSettings.output(
+      size: CGSize(width: 640, height: 480), preset: preset, frameRate: 24, allowSoftwareEncoder: software,
+      platform: platform
+    )
+  }
+
+  @Test(arguments: [ExportPreset.maxQualityHEVC, .maxQualityH264])
+  func onlyAMacWithoutTheFallbackMustEncodeInHardware(preset: ExportPreset) {
+    let hardware = [
+      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
+      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true
+    ]
+    for platform in Platform.allCases {
+      for software in [false, true] {
+        let expected = platform == .mac && !software ? hardware : nil
+        let settings = settings(preset, on: platform, software: software)
+        #expect(settings["AVVideoEncoderSpecification"] == nil)
+        #expect(settings[AVVideoEncoderSpecificationKey] as? [String: Bool] == expected, "\(platform), \(software)")
+        #expect((settings[AVVideoEncoderSpecificationKey] == nil) == (expected == nil), "\(platform), \(software)")
+        // The size check before an export opens its encoder with the same answer.
+        let checked = MovieEncoderSettings.specification(on: platform, allowSoftwareEncoder: software)
+        #expect(checked as? [String: Bool] == expected, "\(platform), \(software)")
+        let codec: AVVideoCodecType = preset == .maxQualityH264 ? .h264 : .hevc
+        #expect(settings[AVVideoCodecKey] as? String == codec.rawValue)
+      }
+    }
+  }
+
+  @Test func theAppItselfAsksForHardwareOnAMac() {
+    #expect(Platform.current == .mac)
+    #expect(!ExportFaultInjection().allowSoftwareEncoder)
+  }
 }
 
 /// The two codecs the app offers, from the selection to the finished .mp4 file.
@@ -111,7 +154,10 @@ struct ExportCodecTests {
     try await check(partial, of: stopped, codec: codec, frames: frames)
   }
 
-  @Test(.enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder."))
+  @Test(
+    .enabled(if: TestVideoEncoder.hasH264, TestVideoEncoder.needsH264),
+    .enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder.")
+  )
   func anH265ExportHasTheRightCodecColoursAndPictures() async throws {
     try await assertCodec(.maxQualityHEVC, kCMVideoCodecType_HEVC)
   }
@@ -121,12 +167,26 @@ struct ExportCodecTests {
     try await assertCodec(.maxQualityH264, kCMVideoCodecType_H264)
   }
 
-  /// The tests above also accept a software encoder. The app does not.
+  // The tests above also accept a software encoder. The app does not. Each codec has a
+  // test of its own, so a Mac with hardware for only one of them still checks that one.
+
   @Test(
-    .enabled(if: TestVideoEncoder.hasHardware, "This computer has no hardware encoder for H.265 and H.264."),
-    arguments: [ExportPreset.maxQualityHEVC, .maxQualityH264]
+    .enabled(if: TestVideoEncoder.hasH264, TestVideoEncoder.needsH264),
+    .enabled(if: TestVideoEncoder.hasHardwareHEVC, "This computer has no hardware encoder for H.265.")
   )
-  func aHardwareEncoderTakesTheSettingsOfTheApp(preset: ExportPreset) async throws {
+  func anH265HardwareEncoderTakesTheSettingsOfTheApp() async throws {
+    try await assertHardwareExport(.maxQualityHEVC)
+  }
+
+  @Test(
+    .enabled(if: TestVideoEncoder.hasH264, TestVideoEncoder.needsH264),
+    .enabled(if: TestVideoEncoder.hasHardwareH264, "This computer has no hardware encoder for H.264.")
+  )
+  func anH264HardwareEncoderTakesTheSettingsOfTheApp() async throws {
+    try await assertHardwareExport(.maxQualityH264)
+  }
+
+  private func assertHardwareExport(_ preset: ExportPreset) async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let set = try await recording(in: root.url)

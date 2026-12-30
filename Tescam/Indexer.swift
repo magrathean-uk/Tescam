@@ -4,6 +4,8 @@ import CoreGraphics
 
 enum ClipIndexError: Error {
   case noClipsFound
+  /// No clip set can be made, but these items could not be read and may hold recordings.
+  case noReadableClips(unreadable: [UnreadableSourceItem])
   /// No clip set can be made, and `count` recordings are encrypted. `isPartial` when
   /// something could not be read, so there may be other recordings.
   case onlyEncryptedClips(count: Int, isPartial: Bool)
@@ -23,14 +25,14 @@ final class ClipIndexer {
     timeZone: TimeZone = .current,
     phase: (@Sendable (ScanProgress) -> Void)? = nil,
     clipDetails: ClipDetailsCache? = nil,
-    isCancelled: @Sendable () -> Bool = { false },
+    isCancelled: @escaping @Sendable () -> Bool = { false },
     probe: (@Sendable (URL) -> ClipAssetProbe)? = nil
   ) throws -> ClipIndex {
     try measure("clip_index_full") {
       let fm = FileManager.default
       // Discovery, probing and matching are reported separately and coalesced, so a
       // large folder shows movement through the slow probe rather than a stuck count.
-      let reporter = phase.map { ScanProgressReporter(sink: $0) }
+      let reporter = phase.map { ScanProgressReporter(isCancelled: isCancelled, sink: $0) }
       var discovered = 0
       let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .nameKey, .isHiddenKey]
 
@@ -156,9 +158,11 @@ final class ClipIndexer {
       // the cold-scan bottleneck on large dumps; parallelizing it is the win.
       let wallTimes = ClipClock.wallTimeParser()
       var clips: [NamedClip] = []
-      for url in openURLs where isRecordingName(url.lastPathComponent) {
-        if let match = firstMatch(in: url.lastPathComponent), let wall = wallTimes.date(from: match.timestamp) {
-          clips.append(NamedClip(url: url, timestamp: match.timestamp, wall: wall, camera: match.camera))
+      for url in openURLs {
+        if isCancelled() { throw CancellationError() }
+        guard let name = recordingName(in: url.lastPathComponent) else { continue }
+        if let camera = name.camera, let wall = wallTimes.date(from: name.timestamp) {
+          clips.append(NamedClip(url: url, timestamp: name.timestamp, wall: wall, camera: camera))
         } else {
           notes.rejectedNameCount += 1
         }
@@ -177,8 +181,11 @@ final class ClipIndexer {
       let zoneClock = ClipClock(timeZone: timeZone)
       let clock = ClipClock.thatNamed(clips.map(\.wall), timeZone: timeZone)
       var groups: [ClipSetKey: [NamedClip]] = [:]
+      var recordings: [(file: URL, setID: String)] = []
+      recordings.reserveCapacity(clips.count)
       for (clip, key) in zip(clips, clipSetKeys(for: clips, clock: clock)) {
         groups[key, default: []].append(clip)
+        recordings.append((clip.url, key.setID))
       }
       var sets: [ClipSet] = []
       sets.reserveCapacity(groups.count)
@@ -186,6 +193,7 @@ final class ClipIndexer {
       var duplicateTimestampCount = 0
       var scanned = 0
       for (key, members) in groups {
+        if isCancelled() { throw CancellationError() }
         reporter?.report(ScanProgress(phase: .matching, completed: scanned, total: clips.count))
         let set = clipSet(for: key, clips: members, probes: metadataCache, notes: &notes)
         sets.append(set)
@@ -197,6 +205,7 @@ final class ClipIndexer {
         scanned += members.count
       }
       reporter?.report(ScanProgress(phase: .matching, completed: clips.count, total: clips.count))
+      if isCancelled() { throw CancellationError() }
 
       sets.sort { lhs, rhs in
         if lhs.date == rhs.date {
@@ -219,6 +228,9 @@ final class ClipIndexer {
             count: notes.encryptedClipCount, isPartial: !notes.unreadableItems.isEmpty
           )
         }
+        if !notes.unreadableItems.isEmpty {
+          throw ClipIndexError.noReadableClips(unreadable: notes.unreadableItems)
+        }
         throw ClipIndexError.noClipsFound
       }
 
@@ -239,7 +251,7 @@ final class ClipIndexer {
           overlapSeconds: overlapSeconds(in: sets)
         ),
         timeZone: clock.timeZone,
-        events: TelemetryProcessor.buildEventSummaries(recordings: clipURLs, sets: sets, timeZone: clock.timeZone),
+        events: TelemetryProcessor.buildEventSummaries(recordings: recordings, sets: sets, timeZone: clock.timeZone),
         notes: notes
       )
     }
@@ -359,21 +371,19 @@ final class ClipIndexer {
     return head.count < 8 || !head.dropFirst(4).elementsEqual("ftyp".utf8)
   }
 
-  /// A clip whose length cannot be read does not lengthen its set; without any
-  /// readable camera the fallback length stands.
+  /// A clip without a usable length does not lengthen its set, whatever it declares: a
+  /// file with only sound can be longer than any video. Without any other clip 60 s is assumed.
   static nonisolated func setDuration(_ durations: [Camera: Double], unreadable: Set<Camera>) -> Double {
-    durations.filter { !unreadable.contains($0.key) }.values.max() ?? durations.values.max() ?? 60.0
+    durations.filter { !unreadable.contains($0.key) }.values.max() ?? 60.0
   }
 
-  private static nonisolated func firstMatch(in filename: String) -> (timestamp: String, camera: Camera)? {
-    let range = NSRange(filename.startIndex..<filename.endIndex, in: filename)
-    guard let m = regex.firstMatch(in: filename, options: [], range: range) else { return nil }
-    guard let tsRange = Range(m.range(at: 1), in: filename) else { return nil }
-    guard let camRange = Range(m.range(at: 2), in: filename) else { return nil }
-    let timestamp = String(filename[tsRange])
-    let rawCamera = String(filename[camRange])
-    guard let camera = normalizeCamera(rawCamera) else { return nil }
-    return (timestamp, camera)
+  /// The parts of a name for which `isRecordingName` is true, otherwise nil. The camera
+  /// is nil when this app does not know it; the time can still be an impossible one.
+  private static nonisolated func recordingName(in filename: String) -> (timestamp: String, camera: Camera?)? {
+    let name = filename as NSString
+    let range = NSRange(location: 0, length: name.length)
+    guard let match = regex.firstMatch(in: filename, range: range) else { return nil }
+    return (name.substring(with: match.range(at: 1)), normalizeCamera(name.substring(with: match.range(at: 2))))
   }
 
   private static nonisolated func normalizeCamera(_ raw: String) -> Camera? {
@@ -452,10 +462,12 @@ final class ClipIndexer {
         toProbe.append(url)
       }
     }
+    let known = cache.count
+    // The clips known from an earlier scan are done, which can be all of them.
+    progress(known)
     guard !toProbe.isEmpty else {
       return
     }
-    let known = cache.count
 
     guard toProbe.count > 1 else {
       for url in toProbe {
@@ -476,6 +488,7 @@ final class ClipIndexer {
         $0[url.path] = result
         done += $0.count
       }
+      // Outside the lock, so a later count can overtake this one; the reporter then drops this one.
       progress(done)
     }
     for (path, result) in results.value {
@@ -532,8 +545,24 @@ final class ClipIndexer {
             .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange
           )
           loaded.videoEnd = timeRange.end
-          let transformed = naturalSize.applying(preferredTransform)
-          loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+          if frameRate > 0, Double(frameRate) < ExportFrameRate.minimum,
+             let timing = ExportVideoTrack.pictureTiming(of: track) {
+            // Without a usable mapping the declared length stands.
+            let edits = ((try? await track.load(.segments)) ?? []).lazy.map { segment in
+              let mapping = segment.timeMapping
+              return ClipLengthRule.Edit(
+                isEmpty: segment.isEmpty,
+                mediaStart: mapping.source.start.seconds, mediaSeconds: mapping.source.duration.seconds,
+                clipStart: mapping.target.start.seconds, clipSeconds: mapping.target.duration.seconds
+              )
+            }
+            if let last = ClipLengthRule.clipTime(ofMedia: timing.last, edits: edits) {
+              let declared = loaded.duration.seconds
+              let end = ClipLengthRule.endIncludingLastPicture(declared: declared, last: last, usual: timing.usual)
+              if end > declared { loaded.duration = CMTime(seconds: end, preferredTimescale: 600_000) }
+            }
+          }
+          loaded.naturalSize = PreviewOrientation.displayedSize(natural: naturalSize, transform: preferredTransform)
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
         }
         result.update { $0 = loaded }

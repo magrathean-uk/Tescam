@@ -201,11 +201,14 @@ def scan_source(
             file_choices.append({camera: paths[0] for camera, paths in by_camera.items()})
             file_choices.extend({clip.camera: clip.path} for clip in members if clip.path != by_camera[clip.camera][0])
         else:
-            for paths in by_camera.values():
-                damaged_copy_count += _damaged_copies(paths, lengths)
-            file_choices.append({
-                camera: _preferred_copy(paths, duplicate_policy, lengths) for camera, paths in by_camera.items()
-            })
+            chosen: Dict[Camera, Path] = {}
+            for camera, paths in by_camera.items():
+                if len(paths) == 1:
+                    chosen[camera] = paths[0]
+                else:
+                    damaged_copy_count += _damaged_copies(paths, lengths)
+                    chosen[camera] = _preferred_copy(paths, duplicate_policy, lengths)
+            file_choices.append(chosen)
         clip_sets.extend(
             ClipSet(timestamp=timestamp, start_time=start_time, files=files, clock=clock) for files in file_choices
         )
@@ -236,6 +239,7 @@ def scan_source(
         repeated_time_count=sum(clock.is_repeated(item.start_time) for item in clip_sets),
         skipped_time_count=sum(zone_clock.is_skipped(item.start_time) for item in clip_sets),
         encrypted_files=tuple(encrypted),
+        clip_files=tuple(clip.path for clip in clips),
     )
 
 
@@ -426,7 +430,13 @@ def _safe_size(path: Path) -> int:
 
 
 def named_like_a_recording(path: Path) -> bool:
-    """Whether a name is that of a clip, also of one that the scan leaves out."""
+    """Whether a name is that of a clip, also of one that the scan leaves out.
+
+    Any video in an EncryptedClips folder counts, because the scan knows those by
+    their place and not by their name.
+    """
+    if path.name.lower().endswith(_VIDEO_SUFFIXES) and in_encrypted_folder(path.absolute().parent):
+        return True
     return _FILENAME_RE.match(path.name.lstrip(".")) is not None
 
 

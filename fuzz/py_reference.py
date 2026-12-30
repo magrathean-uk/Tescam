@@ -7,7 +7,8 @@ cannot overflow or trap: a Swift crash on an input that it accepts shows up in t
 
 What it is not: independent evidence that a value is right. It was written by the same author and shares these choices
 with the Swift parser: the SEI payload length is not checked and its type only tells unknown H.265 user data apart, the
-message is found by its 0x42 run and 0x69 marker, and pictures without a duration are spaced at the nominal rate. Values and times are checked against
+message is found by its 0x42 run and 0x69 marker, and pictures without a duration are spaced at the nominal rate (in a clip
+without any picture the readings are). Values and times are checked against
 fuzz/expected/mp4_telemetry.json instead, which holds what the seeds were built from.
 
 One thing it does differently on purpose: where a clip has the tables for the size and place of its samples, it reads the
@@ -15,6 +16,7 @@ samples through them. The Swift parser walks the media data unit by unit and cou
 clip where that shortcut fails.
 
 parse(data) returns a list of frame dicts (same keys and hex encoding as mp4_dump prints) or None for "rejected".
+read(data) also says whether the reading reached the end of the video.
 """
 import struct
 
@@ -59,7 +61,12 @@ def read_box_header(data: bytes, off: int, parent_end: int):
 
 
 def find_boxes(data: bytes, start: int, end: int, name: bytes, limit: int = None):
-    """Boxes of one name. Those before a damaged box still count; a damaged box before the first one is an error."""
+    return walk_boxes(data, start, end, name, limit)[0]
+
+
+def walk_boxes(data: bytes, start: int, end: int, name: bytes, limit: int = None):
+    """(boxes of one name, whether every box could be read). Those before a damaged box still count; a damaged box
+    before the first one is an error."""
     if start < 0 or end < start or end > len(data):
         raise Reject("bad range")
     found = []
@@ -71,9 +78,9 @@ def find_boxes(data: bytes, start: int, end: int, name: bytes, limit: int = None
         except Reject:
             if not found:
                 raise
-            break
+            return found, False
         if header is None:
-            break
+            return found, off == end
         walked += 1
         if walked > MAX_BOXES:
             raise Reject("too many boxes")
@@ -81,7 +88,7 @@ def find_boxes(data: bytes, start: int, end: int, name: bytes, limit: int = None
         if kind == name:
             found.append((content, box_end))
         off = box_end
-    return found
+    return found, True
 
 
 def find_box(data: bytes, start: int, end: int, name: bytes):
@@ -125,11 +132,12 @@ def find_video_track(data: bytes):
     return h265
 
 
-def get_length_size(data: bytes, entry) -> int:
-    """The width of the unit lengths of an H.265 clip; four when hvcC is missing or too short."""
+def get_length_size(data: bytes, entry, is_h265: bool) -> int:
+    """The width of the unit lengths; four when the configuration box is missing or too short."""
+    name, place = (b"hvcC", 21) if is_h265 else (b"avcC", 4)
     try:
-        hvcc = find_box(data, entry[0] + 78, entry[1], b"hvcC")
-        return (be(data, hvcc[0] + 21, 1, hvcc[1]) & 3) + 1
+        configuration = find_box(data, entry[0] + 78, entry[1], name)
+        return (be(data, configuration[0] + place, 1, configuration[1]) & 3) + 1
     except Reject:
         return 4
 
@@ -138,14 +146,14 @@ def get_durations(data: bytes, mdia, stbl, entry, is_h265):
     if not is_h265:
         avcc = find_box(data, entry[0] + 78, entry[1], b"avcC")
         o = avcc[0]
-        be(data, o + 1, 1)
+        be(data, o + 1, 1, avcc[1])
         p = o + 6
-        sps_len = be(data, p, 2)
+        sps_len = be(data, p, 2, avcc[1])
         p += 2 + sps_len + 1
-        be(data, p, 2)
+        be(data, p, 2, avcc[1])
     mdhd = find_box(data, mdia[0], mdia[1], b"mdhd")
-    version = be(data, mdhd[0], 1)
-    timescale = be(data, mdhd[0] + (20 if version == 1 else 12), 4)
+    version = be(data, mdhd[0], 1, mdhd[1])
+    timescale = be(data, mdhd[0] + (20 if version == 1 else 12), 4, mdhd[1])
     if timescale == 0:
         raise Reject("no time scale")
     stts = find_box(data, stbl[0], stbl[1], b"stts")
@@ -322,14 +330,17 @@ def units(data: bytes, start: int, end: int, length_size: int):
             return
         yield data[cursor:cursor + length]
         cursor += length
+    if cursor != end:
+        yield None
 
 
 def units_of(data: bytes, ranges, length_size: int):
+    """The units of every range up to the first wrong length, which gives a last None."""
     for start, end in ranges:
         for nal in units(data, start, end, length_size):
+            yield nal
             if nal is None:
                 return
-            yield nal
 
 
 def holds_user_data(nal: bytes) -> bool:
@@ -362,7 +373,8 @@ def classify(nal: bytes, is_h265: bool):
         kind = nal[0] & 0x1F
         if kind == 6:
             return "sei", decode_sei(nal)
-        return ("picture" if kind in (5, 1) else "other"), None
+        # The first slice starts at macroblock zero, which is written as a single set bit.
+        return ("picture" if kind in (5, 1) and len(nal) >= 2 and nal[1] & 0x80 else "other"), None
     if len(nal) < 3:
         return "other", None
     kind = (nal[0] >> 1) & 0x3F
@@ -378,8 +390,14 @@ def classify(nal: bytes, is_h265: bool):
 
 
 def parse(data: bytes):
+    result = read(data)
+    return None if result is None else result[0]
+
+
+def read(data: bytes):
+    """(frames, whether nothing can be missing after the last of them), or None for a refused file."""
     try:
-        media = find_boxes(data, 0, len(data), b"mdat")
+        media, whole = walk_boxes(data, 0, len(data), b"mdat")
         if not media:
             return None
         track = find_video_track(data)
@@ -390,10 +408,9 @@ def parse(data: bytes):
     length_size = 4
     if track is not None:
         is_h265 = track[3]
-        if is_h265:
-            length_size = get_length_size(data, track[2])
+        length_size = get_length_size(data, track[2], is_h265)
         try:
-            durations = get_durations(data, *track)
+            durations = get_durations(data, *track) or None
         except Reject:
             pass
     frames = []
@@ -402,11 +419,17 @@ def parse(data: bytes):
     current = 0.0
     index = 0
 
+    alone = []  # the readings of a clip without durations, in case it holds no picture
+
+    def add_reading():
+        if pending is not None:
+            frames.append(frame(index * DEFAULT_FRAME_MS, True, pending) if durations is None
+                          else frame(current, index >= len(durations), pending))
+
     def picture():
         nonlocal current, index, pending
-        if pending is not None:
-            frames.append(frame(current, index >= len(durations), pending))
-        current += durations[index] if index < len(durations) else DEFAULT_FRAME_MS
+        add_reading()
+        current += durations[index] if durations and index < len(durations) else DEFAULT_FRAME_MS
         index += 1
         pending = None
 
@@ -416,8 +439,8 @@ def parse(data: bytes):
         kind, sei = classify(nal, is_h265)
         if kind == "sei":
             pending = sei
-            if durations is None and sei is not None:
-                frames.append(frame(len(frames) * DEFAULT_FRAME_MS, True, sei))
+            if durations is None and index == 0 and sei is not None:
+                alone.append(sei)
         elif kind == "unknown":
             unknown = True
         return kind == "picture"
@@ -426,14 +449,27 @@ def parse(data: bytes):
     if samples is not None:
         for sample in samples:
             for nal in units_of(data, [sample], length_size):
-                take(nal)
+                if nal is None:
+                    whole = False
+                else:
+                    take(nal)
             picture()
     else:
         for nal in units_of(data, media, length_size):
-            if take(nal) and durations is not None:
+            if nal is None:
+                whole = False
+            elif take(nal):
                 picture()
+    if durations is None:
+        if index == 0:
+            frames = [frame(place * DEFAULT_FRAME_MS, True, sei) for place, sei in enumerate(alone)]
+        else:
+            add_reading()  # its picture can be cut off
+        complete = whole
+    else:
+        complete = index >= len(durations) if whole else bool(durations) and index == len(durations)
     # H.265 user data in a form that is not known: refused, not reported as a clip without readings.
-    return None if unknown and not frames else frames
+    return None if unknown and not frames else (frames, complete)
 
 
 if __name__ == "__main__":

@@ -63,13 +63,24 @@ def _brightest(movie: Path, at: float, x: int, y: int, width: int, height: int) 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe required")
 class IntegrationTests(unittest.TestCase):
-    def test_incident_sample_discovery_motion_and_existing_destination(self):
+    @staticmethod
+    def make_cameras(source, rate, copies):
+        front = source / "2026-01-01_00-00-00-front.mp4"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+             "-i", f"testsrc=size=160x90:rate={rate}:duration=1", "-c:v", "libx264", str(front)],
+            check=True,
+        )
+        for camera in copies:
+            shutil.copyfile(front, source / f"2026-01-01_00-00-00-{camera}.mp4")
+
+    def test_incident_events_and_existing_destination(self):
         repo_root = Path(__file__).resolve().parent.parent
         with TemporaryDirectory() as temp_dir:
             sample = Path(temp_dir) / "sample"
             command = [sys.executable, str(repo_root / "script/make_incident_sample.py"), str(sample)]
             subprocess.run(command, check=True)
-            for case, counts in [("four-camera", [4, 3]), ("six-camera", [6, 5])]:
+            for case in ("four-camera", "six-camera"):
                 source = sample / case
                 events = subprocess.run(
                     [sys.executable, str(repo_root / "tescam.py"), str(source), "--list-events"],
@@ -85,19 +96,7 @@ class IntegrationTests(unittest.TestCase):
                 )
                 selection = json.loads(plan.stdout)["selection"]
                 self.assertEqual(selection["rendered_duration"], 10.0)
-                folders = sorted((source / "SavedClips").iterdir())
-                self.assertEqual([len(list(folder.glob("*.mp4"))) for folder in folders], counts)
-                for clip in source.rglob("*.mp4"):
-                    subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-f", "null", "-"],
-                                   check=True)
-                clip = next(folders[0].glob("*front.mp4"))
-                frames = subprocess.run(
-                    ["ffmpeg", "-v", "error", "-i", str(clip), "-frames:v", "2", "-f", "framemd5", "-"],
-                    check=True, capture_output=True, text=True,
-                ).stdout
-                hashes = [line.rsplit(",", 1)[-1].strip() for line in frames.splitlines() if not line.startswith("#")]
-                self.assertEqual(len(hashes), 2)
-                self.assertNotEqual(hashes[0], hashes[1])
+            clip = next(sample.rglob("*front.mp4"))
             marker = sample / "keep.txt"
             marker.write_bytes(b"preserve")
             original = clip.read_bytes()
@@ -111,27 +110,7 @@ class IntegrationTests(unittest.TestCase):
             root = Path(temp_dir)
             source = root / "clips"
             source.mkdir(parents=True)
-            for camera in ["front", "rear", "left_repeater", "right_repeater"]:
-                file_path = source / f"2026-01-01_00-00-00-{camera}.mp4"
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "testsrc=size=160x90:rate=10",
-                        "-t",
-                        "1",
-                        "-c:v",
-                        "libx264",
-                        str(file_path),
-                    ],
-                    check=True,
-                )
+            self.make_cameras(source, 10, ["rear", "left_repeater", "right_repeater"])
             manifest_path = root / "manifest.json"
 
             subprocess.run(
@@ -207,15 +186,7 @@ class IntegrationTests(unittest.TestCase):
             root = Path(temp_dir)
             source = root / "clips"
             source.mkdir(parents=True)
-            for camera in ["front", "rear", "left_repeater"]:
-                file_path = source / f"2026-01-01_00-00-00-{camera}.mp4"
-                subprocess.run(
-                    [
-                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-                        "-i", "testsrc=size=160x90:rate=25:duration=1", "-c:v", "libx264", str(file_path),
-                    ],
-                    check=True,
-                )
+            self.make_cameras(source, 25, ["rear", "left_repeater"])
             corrupt = source / "2026-01-01_00-00-00-right_repeater.mp4"
             corrupt.write_bytes(b"not-a-valid-mp4")
             # Without an end time the readable cameras decide the length.

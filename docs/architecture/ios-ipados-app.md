@@ -58,12 +58,18 @@ edited survive a change of window size.
 - **Notices** about a partial restore or a running scan are the first section of the form, and are
   repeated between the bars in full screen.
 
-When the app leaves the foreground, `AppState.leaveForeground()` ends a drag that is under way and
-saves the range, the playhead, the cameras that are off, the codec and the telemetry switch. iOS may
-end the app in the background; the next launch brings them back once the same folders have opened.
+When the app leaves the foreground, `AppState.leaveForeground()` ends a drag that is under way, pauses
+playback, which settles the playhead on the picture shown, and then saves the range, the playhead, the
+cameras that are off, the codec and the telemetry switch. iOS may end the app in the background; the
+next launch brings them back once the same folders have opened.
 Positions are stored as a clip and a time inside it. A position whose clip is gone is dropped, and
 the whole recording is selected. A folder that the user chooses starts with the whole recording and
 all cameras; the codec and the telemetry switch stay as they are on screen.
+
+When the system cannot save access to a folder, the current review can still use it.
+The app keeps its path in local preferences with the source bookmarks so it can name the
+folder on the next launch. Choose all the folders together again to restore access. Try Again
+checks for missing bookmarked drives and keeps open folders available.
 
 The old landscape-only dock (`IOSReviewWorkspace` / `IOSControlDock` / `IOSWorkspaceMetrics` /
 `IOSClipSummaryBar` / `IOSClipDetailsSheet`) and the `IPadLandscapeLockScreen` "Rotate Device"
@@ -79,19 +85,25 @@ Both platforms use the same views (`TimelinePanel`, `RangePresets`, `TrimTimeFie
   track itself and can be grabbed up to 32 points outside the selection (16 on the Mac). A tap on the
   track moves the playhead.
 - The track shows events as dots, clock jumps as notched lines and each change of day as a thin line.
-  Under it are **recorded clock times**, with the date where the footage has several days. Positions
-  counted from the start are in the In and Out fields and beside the playhead.
+  Under it are **recorded clock times**, with the date where the footage has several days. Both follow
+  the footage in the order it is shown, so clips that overlap at midnight go back to the earlier date.
+  Positions counted from the start are in the In and Out fields and beside the playhead.
 - A drag **slows down** as the pointer moves away from the track: half speed from 40 points, a quarter
   from 90, a tenth from 140. The label above the track gives the clock time, the position and the length.
+  The clock time is the moment under that handle; an export and its evidence files keep the earliest and the
+  latest moment of the selection, which differ from it where clips overlap.
 - Recordings longer than 20 seconds have a **zoom** slider, down to ten seconds across the track. A bar
   beside it shows and moves the part on the track, which also follows the playhead.
 - The range buttons select the whole timeline, the minute at the playhead, or 5 or 15 minutes around it.
 - **In and Out** accept a position from the start (`0:12`, `1:05:30`) or the recorded date and time
   (`2026-12-23 14:32:00`). Hours, minutes and seconds without a date are a position, unless they lie past
-  the end of the timeline and were recorded on exactly one day. A time without footage is refused, and
-  the message names the next recording.
+  the end of the timeline and were recorded on exactly one day. A time without footage is refused, however
+  short the gap, and the message names the next recording.
+- A typed time in the hour that comes twice in autumn means the pass that was recorded. If both were, the
+  message gives the position of each to enter instead. A time that the clocks skipped in spring is refused.
 - `TrimTimeEntry`, owned by `AppState`, holds what is typed. Every export applies it first and stops if it
-  is refused, so the range on screen is the range exported.
+  is refused, so the range on screen is the range exported. Opening another recording forgets what is
+  typed; a scan that fails keeps it.
 - **Recorded**, the clock beside the picture, opens a date and time picker that moves the playhead. Where
   nothing was recorded it goes to the next recording and says so.
 
@@ -133,22 +145,28 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
   the progress and asks once before it stops.
 - An export needs the app on screen: iOS allows no GPU work in the background. When the app leaves
   the screen, `stopForBackground` asks for background time and ends the export through the same path
-  as a stop, so the footage rendered so far is kept as a partial movie. The sheet says this while the
-  export runs, and the result gives the reason. Evidence files of a finished movie go on in that time.
+  as a stop. It tries to keep the footage rendered so far as a partial movie. Outstanding loads and the
+  writer have up to 15 seconds from Stop to answer. If the writer misses that deadline, its work folder
+  stays separate from Finished Videos and the result says no partial movie was saved. Evidence files of
+  a finished movie go on in background time.
   The movie is written in pieces (`NativeMovieWriter.pieceSeconds`), so it also plays up to the last
   whole piece when iOS stops the encoder first or the storage is full. A finished movie is in one piece.
 - Copying original clips keeps the screen awake (`ScreenAwake`, one count of holders). When the app
   leaves the screen the copy goes on in background time; shortly before that runs out it stops, removes
   its unfinished folder and says why (`BackgroundTimeWatch`).
 - A movie waits in `tmp/tescam_export` until Files has returned copies of the same sizes and the result
-  is closed, or until **Delete Video**. Finished movies of an earlier launch are offered again.
+  is closed, or until **Delete Video**. The Export section offers finished and partial movies of an
+  earlier launch. Each movie appears with its own manifest, telemetry CSV and GPX where present.
+  Before footage opens, **Finished Videos** on the first screen lists them too.
+  Starting a scan closes the list so the user can see progress and cancel. Warnings end with the
+  launch, so the result says that footage may be missing, or points to the manifest when there is one.
 - The plan is worked out again when the app comes back on screen, so space freed in Settings counts.
 - The line under **Export video** says in words what blocks the export or what it warns about, and
   otherwise sums up the movie. It opens the whole plan in a sheet, and it stays, dimmed, while a new
   plan is worked out, so the button does not move.
 - `TescamTheme` (Utils.swift) keeps the shared tokens: system grouped surfaces, the accent, the
-  10pt card radius used by the player card, and spacing. There are no custom `ButtonStyle`s;
-  `tests/test_codebase_invariants.py` keeps it that way. The project references sources
+  10pt card radius used by the player card, and spacing. The controls use system button styles.
+  The project references sources
   explicitly, so a new `.swift` file will not compile until it is registered in `project.pbxproj`
   for **both** app targets, the way `Utils.swift` is.
 
@@ -166,7 +184,14 @@ and return on pause. The camera switches use the same full names; only the dense
 them.
 
 An opened camera has **Save picture…**. It writes the frame that is on screen as a PNG at its full
-recorded size, with the recorded time and the camera in the name, to a place the user chooses.
+recorded size, with the recorded time and the camera in the name, to a place the user chooses. The
+paused preview and the saved picture take the frame from the same code, so in a gap nothing is saved.
+
+When another recording has been opened before the frame was read, the picture is dropped without a
+panel or an error.
+
+When the system refuses the graphics objects of the preview, which can happen when memory is short, the
+picture area says **Preview unavailable** and offers **Try Again**. An export does not depend on it.
 
 The Demo has no footage: its tiles are placeholders, in the same grid, with the same names, and they
 open in the same way.
@@ -211,6 +236,5 @@ export. The log is shown before it can be shared, because it holds file names an
 - Keep the manual codec picker and the engrave-telemetry toggle; don't revert to an automatic-only design.
 - Register new Swift files in `project.pbxproj` for both `Tescam` (mac) and `Tescam iPad` targets.
 - `TescamTests/IOSWorkspaceSizingTests.swift` checks the choice of arrangement, and
-  `tests/test_codebase_invariants.py` pins the supported orientations, the folder document types and
-  the absence of custom `ButtonStyle`s and forced colour schemes. Neither looks at the screen: do
-  that after a layout change.
+  `tests/test_codebase_invariants.py` checks the folder document types. After a layout change, turn
+  the phone and resize the iPad window to check that the controls stay in reach.

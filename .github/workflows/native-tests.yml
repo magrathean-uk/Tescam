@@ -21,8 +21,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The Mac jobs are slow and share few machines, so a pull request that cannot
+  # affect them skips them. Runs on main always include them.
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.pick.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # HEAD is the merge commit of the pull request and HEAD^1 is its base. Renames are
+      # listed as two files, so moving a source file away still counts as a change to it.
+      - name: Decide whether the Mac jobs are needed
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          mac=true
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD) || files=
+            # Skip the Mac jobs only when every changed file is known not to feed them.
+            # fixtures/, fuzz/ and .github/workflows/ do feed them. When unsure, leave a path out.
+            safe='^(docs/|marketing/|branding/|tescam_cli/|tests/|script/[^/]+\.py$|[^/]+\.md$|\.github/(ISSUE_TEMPLATE/|[^/]+\.md$)|(tescam\.py|tescam\.sh|tescam-cli|tescam-cli\.bat|pyproject\.toml)$)'
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$safe"; then mac=false; fi
+          fi
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+
   unittest:
     name: TescamTests
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -93,6 +126,8 @@ jobs:
 
   ios-build:
     name: iPhone and iPad build
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: xcode-27
     timeout-minutes: 30
     steps:

@@ -1,0 +1,15 @@
+{
+  "description": "How many frames the command line gives each part of a movie, for stretches of the selected lengths in seconds. Every part gets the difference of the rounded cumulative frame positions, but at least one frame. A stretch shorter than a frame can so take one frame more than its share: later parts give it back as far as they are long enough, the rest makes the movie longer. cli_frames is the length of the joined movie. The app has no parts: it renders one sequence of app_frames, the whole selection rounded up. Hand-authored; no script writes this file. Verified by tests.test_frame_rate.",
+  "schema_version": 1,
+  "cases": [
+    {"name": "tiny_first", "fps": 25, "seconds": [0.004, 1.0], "cli_parts": [1, 24], "cli_frames": 25, "app_frames": 26},
+    {"name": "tiny_middle", "fps": 25, "seconds": [1.0, 0.004, 1.0], "cli_parts": [25, 1, 24], "cli_frames": 50, "app_frames": 51},
+    {"name": "tiny_last", "fps": 25, "seconds": [1.0, 0.004], "cli_parts": [25, 1], "cli_frames": 26, "app_frames": 26},
+    {"name": "consecutive_tiny_before_a_long_one", "fps": 25, "seconds": [0.004, 0.004, 0.004, 1.0], "cli_parts": [1, 1, 1, 22], "cli_frames": 25, "app_frames": 26},
+    {"name": "consecutive_tiny_last", "fps": 25, "seconds": [1.0, 0.004, 0.004, 0.004], "cli_parts": [25, 1, 1, 1], "cli_frames": 28, "app_frames": 26},
+    {"name": "only_a_tiny_one", "fps": 36.027, "seconds": [0.004], "cli_parts": [1], "cli_frames": 1, "app_frames": 1},
+    {"name": "last_part_of_a_whole_frame", "fps": 25, "seconds": [1.0, 0.04], "cli_parts": [25, 1], "cli_frames": 26, "app_frames": 26},
+    {"name": "tiny_before_a_part_of_one_frame", "fps": 25, "seconds": [0.004, 0.04], "cli_parts": [1, 1], "cli_frames": 2, "app_frames": 2},
+    {"name": "ordinary_parts", "fps": 36.027, "seconds": [59.9, 60.02, 12.5], "cli_parts": [2158, 2162, 451], "cli_frames": 4771, "app_frames": 4771}
+  ]
+}

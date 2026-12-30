@@ -42,6 +42,35 @@ nonisolated enum PlaybackBoundary {
     return .segment(startSeconds: t)
   }
 
+  /// A camera of the last clip, for `lastSelectable`. Its own end can lie before the clip's.
+  struct CameraEnd {
+    var duration: Double
+    var frameRate: Double?
+  }
+
+  /// The furthest position that can be chosen: the end belongs to no picture, so it
+  /// stays before it by 1/30 s, or by less when a camera has a later last sample. As
+  /// everywhere, a remainder of less than half a sample is rounding and not a sample.
+  /// - lastClipStart: where the last clip begins on the timeline.
+  static func lastSelectable(totalDuration: Double, lastClipStart: Double, cameras: [CameraEnd]) -> Double {
+    let lastSamples = cameras.compactMap { camera -> Double? in
+      guard camera.duration.isFinite, camera.duration > 0 else { return nil }
+      let interval = PreviewFrameTiming.frameInterval(frameRate: camera.frameRate)
+      let samples = (camera.duration / interval).rounded()
+      return lastClipStart + max(0, samples - 1) * interval
+    }
+    let usual = totalDuration - 1.0 / PreviewFrameTiming.defaultFrameRate
+    return max(0, min(totalDuration, max(usual, lastSamples.max() ?? usual)))
+  }
+
+  /// The latest position a pause keeps in a segment, or nil for the last one,
+  /// which owns its end. Its last picture is still shown there, and the
+  /// timeline's tolerant search still finds this segment.
+  static func pauseLimit(segmentDuration: Double, next: Next) -> Double? {
+    guard case .segment = next else { return nil }
+    return max(0, segmentDuration - 2 * lookupTolerance)
+  }
+
   /// Where Play begins: the current position, or the start when the position
   /// is at (or within a frame of) the end after the recording finished.
   static func playStart(currentSeconds: Double, totalDuration: Double, frameTolerance: Double = 1.0 / 30.0) -> Double {

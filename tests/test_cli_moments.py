@@ -1,5 +1,5 @@
 """Every picture at its own moment: clock changes, late starts, early ends and the copy that is used."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 import json
@@ -43,6 +43,20 @@ def zone(name: str) -> ZoneInfo:
         raise unittest.SkipTest("no time zone data")
 
 
+@contextmanager
+def process_time_zone(name: str):
+    """The process tells the time in ``name``. Afterwards it follows its own rules again."""
+    if not hasattr(time, "tzset"):
+        raise unittest.SkipTest("the time zone of the process cannot be set")
+    try:
+        with patch.dict(os.environ, {"TZ": name}):
+            time.tzset()
+            yield
+    finally:
+        # Only now is the environment as it was, and tzset reads the zone from it.
+        time.tzset()
+
+
 class ClockChangeRangeTests(unittest.TestCase):
     def test_a_range_covers_exactly_what_the_clock_showed(self):
         for name, days in {
@@ -66,70 +80,65 @@ class ClockChangeRangeTests(unittest.TestCase):
                         self.assertEqual(wrong, [], (name, start, end, windows))
 
     def test_the_zone_of_the_computer_reads_like_a_named_one(self):
-        if not hasattr(time, "tzset"):
-            self.skipTest("the time zone of the process cannot be set")
         london = ClipClock(zone=zone("Europe/London"))
         times = [datetime(2026, month, day, hour, 30) for month, day in ((3, 29), (10, 25)) for hour in range(4)]
-        with patch.dict(os.environ, {"TZ": "Europe/London"}):
-            time.tzset()
-            try:
-                local = [ClipClock().readings(wall) for wall in times]
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
+        with process_time_zone("Europe/London"):
+            local = [ClipClock().readings(wall) for wall in times]
         self.assertEqual(local, [london.readings(wall) for wall in times])
 
     def plan(self, first, minutes, *options, trigger=None):
         """The plan for a clip per minute from the instant ``first``, recorded in London."""
-        if not hasattr(time, "tzset"):
-            self.skipTest("the time zone of the process cannot be set")
         london = zone("Europe/London")
-        with patch.dict(os.environ, {"TZ": "Europe/London"}), TemporaryDirectory() as temp_dir:
-            time.tzset()
-            try:
-                root = Path(temp_dir)
-                for minute in range(minutes):
-                    start = first.replace(tzinfo=timezone.utc) + timedelta(minutes=minute)
-                    folder = root / f"{start:%H}"
-                    folder.mkdir(exist_ok=True)
-                    stamp = f"{start.astimezone(london):%Y-%m-%d_%H-%M-%S}"
-                    make_clip(folder, stamp, "front")
-                    written = start.timestamp() + 60
-                    os.utime(folder / f"{stamp}-front.mp4", (written, written))
-                if trigger is not None:
-                    write_event(root / "SentryClips" / "e", timestamp=trigger)
-                    options = ("--event", "1", *options)
-                code, out, err = run_cli([temp_dir, "--dry-run", *options])
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
+        with process_time_zone("Europe/London"), TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for minute in range(minutes):
+                start = first.replace(tzinfo=timezone.utc) + timedelta(minutes=minute)
+                folder = root / f"{start:%H}"
+                folder.mkdir(exist_ok=True)
+                stamp = f"{start.astimezone(london):%Y-%m-%d_%H-%M-%S}"
+                make_clip(folder, stamp, "front")
+                written = start.timestamp() + 60
+                os.utime(folder / f"{stamp}-front.mp4", (written, written))
+            if trigger is not None:
+                write_event(root / "SentryClips" / "e", timestamp=trigger)
+                options = ("--event", "1", *options)
+            code, out, err = run_cli([temp_dir, "--dry-run", *options])
         return code, out, err
+
+    def selection_of_shared_case(self, name, event):
+        """What --event takes from a shared case on a computer in London."""
+        zone("Europe/London")
+        path = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases" / f"{name}.json"
+        case = json.loads(path.read_text(encoding="utf-8"))
+        with process_time_zone("Europe/London"), TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for entry in case["files"]:
+                clip = root / entry["path"]
+                clip.parent.mkdir(parents=True, exist_ok=True)
+                clip.write_bytes(b"x" * entry.get("size", 1))
+                os.utime(clip, (entry["mtime"], entry["mtime"]))
+            for entry in case["event_files"]:
+                target = root / entry["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(entry["content"]), encoding="utf-8")
+            code, out, err = run_cli([temp_dir, "--event", str(event), "--dry-run-json"])
+        self.assertEqual(code, 0, err)
+        return json.loads(out)["selection"]["clip_sets"]
 
     def test_an_event_in_a_repeated_hour_opens_the_footage_that_was_recorded(self):
         """The shared case on which the app chooses the first of the two instants."""
-        if not hasattr(time, "tzset"):
-            self.skipTest("the time zone of the process cannot be set")
-        zone("Europe/London")
-        path = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases" / "event_repeated_hour.json"
-        case = json.loads(path.read_text(encoding="utf-8"))
-        with patch.dict(os.environ, {"TZ": "Europe/London"}), TemporaryDirectory() as temp_dir:
-            time.tzset()
-            try:
-                root = Path(temp_dir)
-                for entry in case["files"]:
-                    clip = root / entry["path"]
-                    clip.parent.mkdir(parents=True, exist_ok=True)
-                    clip.write_bytes(b"x")
-                    os.utime(clip, (entry["mtime"], entry["mtime"]))
-                for entry in case["event_files"]:
-                    (root / entry["path"]).write_text(json.dumps(entry["content"]), encoding="utf-8")
-                code, out, err = run_cli([temp_dir, "--event", "1", "--dry-run-json"])
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
-        self.assertEqual(code, 0, err)
-        selected = json.loads(out)["selection"]["clip_sets"]
+        selected = self.selection_of_shared_case("event_repeated_hour", 1)
         self.assertEqual([item["files"]["front"] for item in selected], ["SentryClips/a/2026-10-25_01-30-00-front.mp4"])
+
+        # With footage in both passes the event window covers both, whichever copy wins.
+        for name, used in (("smaller", "RecentClips"), ("larger", "SentryClips/b")):
+            for event in (1, 2):
+                with self.subTest(name, event=event):
+                    selected = self.selection_of_shared_case(f"event_both_passes_{name}_copy", event)
+                    self.assertEqual(
+                        [(item["files"]["front"], item["trim_start"], item["trim_end"]) for item in selected],
+                        [(f"{folder}/2026-10-25_01-30-00-front.mp4", 0.0, 40.0) for folder in ("SavedClips/a", used)],
+                    )
 
     def test_an_event_beside_a_clock_change_keeps_its_window(self):
         cases = {
@@ -149,6 +158,42 @@ class ClockChangeRangeTests(unittest.TestCase):
                 self.assertIn(f"Sets: {sets}\n", out)
                 self.assertIn(f"Length: {length} of footage will play (clock range {length})", out)
                 self.assertNotIn("Gaps:", out)
+
+    def test_an_event_window_that_is_too_short_is_refused(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            write_event(Path(root) / "SavedClips" / "e", timestamp="2026-01-01T12:00:30")
+            before = sorted(Path(root).rglob("*"))
+            for pre, post in (
+                ("0", "0"),
+                ("0.0000001", "0"),  # rounds to no time at all
+                ("0.0000004", "0.0000004"),
+                ("0.0005", "0.0005"),  # the selection leaves out a passage of 0.001 s
+            ):
+                with self.subTest(pre=pre, post=post):
+                    code, out, err = run_cli([root, "--event", "1", "--pre", pre, "--post", post])
+                    self.assertEqual((code, out), (1, ""))
+                    for constraint in ("--pre", "--post", "0.001"):
+                        self.assertIn(constraint, err)
+            self.assertEqual(sorted(Path(root).rglob("*")), before)
+            for pre, post, length in (("0.0011", "0", 0.0011), ("0.25", "0.5", 0.75)):
+                with self.subTest(pre=pre, post=post):
+                    code, out, err = run_cli([root, "--event", "1", "--pre", pre, "--post", post, "--dry-run-json"])
+                    self.assertEqual(code, 0, err)
+                    self.assertAlmostEqual(json.loads(out)["selection"]["rendered_duration"], length, places=6)
+
+    def test_a_short_event_window_in_a_repeated_hour(self):
+        first = datetime(2026, 10, 24, 23, 50)
+        for pre, code in (("0.0000001", 1), ("0.5", 0)):
+            with self.subTest(pre):
+                result, out, err = self.plan(
+                    first, 140, "--pre", pre, "--post", "0", "--dry-run-json", trigger="2026-10-25T01:30:30"
+                )
+                self.assertEqual(result, code, err)
+                if not code:
+                    selection = json.loads(out)["selection"]
+                    self.assertEqual(len(selection["clip_sets"]), 2)
+                    self.assertEqual(selection["rendered_duration"], 1.0)
 
     def test_a_range_without_limits_ends_with_the_recordings(self):
         _, out, _ = self.plan(datetime(2026, 10, 24, 23, 50), 20)
@@ -338,6 +383,20 @@ class SafeDestinationTests(unittest.TestCase):
                     code, _, err = run_cli([temp_dir, "--dry-run", "-o", str(target), "--output-conflict", "overwrite"])
                     self.assertEqual(code, 1)
                     self.assertIn("has the name of a recording", err)
+            # Made while the lengths are read, so the scan has not seen it. Its place says what it is.
+            locked = root / "EncryptedClips" / "odd name.mp4"
+
+            class SlowProbe(FakeMediaProbe):
+                def duration(self, *args):
+                    locked.parent.mkdir(exist_ok=True)
+                    locked.write_bytes(b"encrypted")
+                    return super().duration(*args)
+
+            code, _, err = run_cli(
+                [temp_dir, "-o", str(locked), "--output-conflict", "overwrite"], probe=SlowProbe(),
+                runner_factory=lambda on_frame: PartRunner(),
+            )
+            self.assertEqual((code, locked.read_bytes()), (1, b"encrypted"), err)
             # A free name of that form and an unrelated file stay possible.
             for target in (root / "2026-01-01_00-00-00-new.mp4", other):
                 self.assertEqual(

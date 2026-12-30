@@ -46,6 +46,43 @@ struct ScanCoverageTests {
     #expect(report.warningLine == "1 folder could not be read: locked · 1 clock jump · 1 min without clips")
   }
 
+  /// The error of a scan that opens nothing, or nil when it opens something.
+  private func failure(of source: URL) -> SourceFailure? {
+    do {
+      _ = try ClipIndexer.index(inputURLs: [source], probe: Self.probe())
+      return nil
+    } catch {
+      return SourceFailure(error)
+    }
+  }
+
+  @Test func aSourceWithoutUsableClipsSaysWhetherSomethingCouldNotBeRead() throws {
+    let root = try TemporaryDirectory.make()
+    let source = root.url.appendingPathComponent("drive", isDirectory: true)
+    let locked = source.appendingPathComponent("locked", isDirectory: true)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+      try? root.remove()
+    }
+    try write(["notes.txt"], in: source)
+    #expect(failure(of: source) == .noRecordings)
+
+    try write(["2026-05-01_12-01-00-front.mp4"], in: locked)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+    guard case .noReadableRecordings(let unreadable) = failure(of: source) else {
+      Issue.record("a folder that could not be read was not reported")
+      return
+    }
+    #expect(unreadable.map(\.url.lastPathComponent) == ["locked"])
+    #expect(unreadable.allSatisfy { $0.isFolder })
+
+    // With encrypted clips the message is about those, and still says that others may exist.
+    let encrypted = source.appendingPathComponent("EncryptedClips", isDirectory: true)
+    try write(["2026-05-01_12-02-00-front.mp4"], in: encrypted)
+    #expect(failure(of: source) == .onlyEncryptedClips(count: 1, isPartial: true))
+    #expect(failure(of: encrypted) == .onlyEncryptedClips(count: 1, isPartial: false))
+  }
+
   @Test func aFolderInsideAnotherChosenFolderIsCountedOnce() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
@@ -77,7 +114,6 @@ struct ScanCoverageTests {
     func probe(_ seconds: Double, size: CGSize?) -> ClipAssetProbe {
       ClipLengthRule.probe(declaredSeconds: seconds, naturalSize: size, frameRate: 30)
     }
-    #expect(ClipLengthRule.maxClipSeconds == 600)
     // Sound that goes on after the pictures does not make a clip damaged.
     func withSound(_ pictures: Double) -> ClipAssetProbe {
       ClipLengthRule.probe(declaredSeconds: 700, videoSeconds: pictures, naturalSize: size, frameRate: 30)
@@ -110,7 +146,7 @@ struct ScanCoverageTests {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let clip = root.url.appendingPathComponent("2026-05-01_12-00-00-front.mov")
-    try writeMovie(at: clip, lastingSeconds: 10_800)
+    try await writeMovie(at: clip, lastingSeconds: 10_800)
 
     let index = try await Task.detached { [source = root.url] in
       try ClipIndexer.index(inputURLs: [source])
@@ -123,7 +159,7 @@ struct ScanCoverageTests {
   }
 
   /// A small movie whose last picture stays until `lastingSeconds`.
-  private func writeMovie(at url: URL, lastingSeconds: Int64) throws {
+  private func writeMovie(at url: URL, lastingSeconds: Int64) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120
@@ -131,25 +167,20 @@ struct ScanCoverageTests {
     input.expectsMediaDataInRealTime = false
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
-    try #require(writer.startWriting())
-    writer.startSession(atSourceTime: .zero)
+    try writer.startTestMovie()
     for second in 0..<2 {
-      while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
       var created: CVPixelBuffer?
       CVPixelBufferCreate(kCFAllocatorDefault, 160, 120, kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
       memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
-      try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(second), timescale: 1)))
+      let time = CMTime(value: Int64(second), timescale: 1)
+      try await writer.appendTestPicture(to: input) { adaptor.append(buffer, withPresentationTime: time) }
     }
     input.markAsFinished()
     writer.endSession(atSourceTime: CMTime(value: lastingSeconds, timescale: 1))
-    let group = DispatchGroup()
-    group.enter()
-    writer.finishWriting { group.leave() }
-    group.wait()
-    try #require(writer.status == .completed)
+    try await writer.finishTestMovie()
   }
 
   @Test func theLargerOfTwoEquallyLongCopiesIsUsed() {

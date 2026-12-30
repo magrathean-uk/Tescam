@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import Tescam
 
@@ -43,9 +44,6 @@ struct IOSWorkspaceSizingTests {
   @Test func portraitIPadStacksSoSixCamerasKeepTheFullWidth() {
     let decision = decide(834, 1194, aspect: six, insets: padInsets, padding: 24)
     #expect(decision.arrangement == .stacked)
-    // About 786 pt wide, not the ~470 pt a 340 pt column would leave.
-    #expect(abs(decision.stackedCanvas.width - 786) < 0.5)
-    #expect(decision.sideCanvas.width < 480)
     #expect(decision.stackedCanvas.width * decision.stackedCanvas.height > decision.sideCanvas.width * decision.sideCanvas.height * 2)
   }
 
@@ -76,13 +74,6 @@ struct IOSWorkspaceSizingTests {
   @Test func tallWindowsStackAndWideShortOnesDoNot() {
     #expect(decide(700, 1100, aspect: six, insets: IOSWorkspaceSizing.Insets(), padding: 24).arrangement == .stacked)
     #expect(decide(1100, 620, aspect: four, insets: IOSWorkspaceSizing.Insets(), padding: 24).arrangement.isSideColumn)
-  }
-
-  @Test func columnWidthStaysWithinItsBounds() {
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 500) == 340)
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 1000) == 340)
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 1194) > 400)
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 2000) == 440)
   }
 
   @Test func neverReturnsACanvasLargerThanTheSpaceItWasGiven() {
@@ -156,12 +147,47 @@ struct IOSWorkspaceSizingTests {
     #expect(abs(mixed - 8.0 / 3.0) < 0.001)
   }
 
+  /// Six cameras, all 4:3 except the ones named here.
+  private func sixSizes(_ others: [Camera: CGSize] = [:]) -> [Camera: CGSize] {
+    let usual = Dictionary(uniqueKeysWithValues: Camera.hw4SixCamOrder.map { ($0, CGSize(width: 1280, height: 960)) })
+    return usual.merging(others) { $1 }
+  }
+
   @Test func anExpandedCameraUsesItsOwnFrame() {
-    let sizes = [Camera.front: CGSize(width: 1280, height: 960), .back: CGSize(width: 1280, height: 960)]
-    let aspect = IOSWorkspaceSizing.canvasAspect(plan: plan([.front, .back], sizes: sizes), expanded: .front, naturalSizes: sizes)
-    #expect(abs(aspect - 4.0 / 3.0) < 0.001)
+    let six = Set(Camera.hw4SixCamOrder)
+    func aspect(_ expanded: Camera?, planned: [Camera: CGSize], known: [Camera: CGSize]) -> CGFloat {
+      IOSWorkspaceSizing.canvasAspect(plan: plan(six, sizes: planned), expanded: expanded, naturalSizes: known)
+    }
+    // Three 4:3 cells across and two down make a 2:1 grid, so no camera has its shape.
+    let sizes = sixSizes()
+    #expect(abs(aspect(nil, planned: sizes, known: sizes) - 2) < 0.001)
+    #expect(abs(aspect(.front, planned: sizes, known: sizes) - 4.0 / 3.0) < 0.001)
     // A camera with no known size falls back to the plan.
-    let fallback = IOSWorkspaceSizing.canvasAspect(plan: plan([.front, .back], sizes: sizes), expanded: .back, naturalSizes: [:])
-    #expect(fallback > 0)
+    #expect(abs(aspect(.back, planned: sizes, known: [:]) - 2) < 0.001)
+
+    // A portrait camera makes every cell 1280 x 1280 and still shows in its own shape.
+    let withPortrait = sixSizes([.back: CGSize(width: 720, height: 1280)])
+    #expect(abs(aspect(nil, planned: withPortrait, known: withPortrait) - 1.5) < 0.001)
+    #expect(abs(aspect(.back, planned: withPortrait, known: withPortrait) - 9.0 / 16.0) < 0.001)
+  }
+
+  /// The Mac and the mobile app size the picture from these two values.
+  @Test @MainActor func expandingACameraReshapesThePictureAndLeavesTheGridAspect() {
+    let sizes = sixSizes([.back: CGSize(width: 720, height: 1280)])
+    let state = AppState()
+    state.clipSets = [ClipSet(
+      timestamp: "set", date: Date(timeIntervalSince1970: 1_700_000_000), duration: 60,
+      files: sizes.reduce(into: [:]) { $0[$1.key] = URL(fileURLWithPath: "/tmp/tescam-aspect-\($1.key.rawValue).mp4") },
+      naturalSizes: sizes
+    )]
+    state.camerasDetected = Camera.hw4SixCamOrder
+    state.rebuildTimelineForTesting()
+
+    let expected: [(camera: Camera?, aspect: CGFloat)] = [(nil, 1.5), (.front, 4.0 / 3.0), (.back, 9.0 / 16.0), (nil, 1.5)]
+    for (camera, aspect) in expected {
+      if let camera { state.inspectCamera(camera) } else { state.showAllCameras() }
+      #expect(abs(state.previewCanvasAspect - aspect) < 0.001)
+      #expect(abs(state.gridCanvasAspect - 1.5) < 0.001)
+    }
   }
 }

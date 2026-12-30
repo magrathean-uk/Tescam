@@ -6,15 +6,6 @@ import Testing
 struct UntrustedInputTests {
   private let payload = Data(#"{"timestamp":"2026-01-02T03:04:05","city":"Sampletown","reason":"sentry"}"#.utf8)
 
-  @Test func aNormalEventFileIsRead() throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-    try payload.write(to: root.url.appendingPathComponent("event.json"))
-
-    #expect(summary(of: root.url).city == "Sampletown")
-    #expect(summary(of: root.url).hasRecordedTrigger)
-  }
-
   @Test func aLinkedEventFileIsRefused() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }

@@ -1,5 +1,5 @@
 {
-  "description": "Displayed picture size used for layout planning, shared by the native app and the CLI: the stored size with the sample aspect ratio applied (a ratio above 1:1 widens, below 1:1 heightens), then turned by whole quarter turns of the display rotation (mirroring never changes the size). Hand-authored; verified by tests.test_orientation_colour and PresentationSizeTests.",
+  "description": "Displayed picture size used for layout planning, shared by the native app and the CLI: the stored size with the sample aspect ratio applied (a ratio above 1:1 widens, below 1:1 heightens), then enclosed in the upright rectangle after rotation. Round each side to whole pixels with ties to even. A mirror leaves both lengths unchanged. Tests in tests.test_orientation_colour and PresentationSizeTests read the same cases.",
   "schema_version": 1,
   "cases": [
     {"name": "plain", "stored": [1280, 960], "rotation": null, "sar": null, "shown": [1280, 960]},
@@ -11,6 +11,13 @@
     {"name": "wide_pixels", "stored": [240, 270], "rotation": null, "sar": "2:1", "shown": [480, 270]},
     {"name": "tall_pixels", "stored": [480, 135], "rotation": null, "sar": "1:2", "shown": [480, 270]},
     {"name": "wide_pixels_then_quarter_turn", "stored": [240, 270], "rotation": 90, "sar": "2:1", "shown": [270, 480]},
+    {"name": "diagonal", "stored": [320, 180], "rotation": 45, "sar": null, "shown": [354, 354]},
+    {"name": "oblique", "stored": [480, 270], "rotation": 50, "sar": null, "shown": [515, 541]},
+    {"name": "near_quarter", "stored": [480, 270], "rotation": 89.5, "sar": null, "shown": [274, 482]},
+    {"name": "near_negative_quarter", "stored": [480, 270], "rotation": -89.9, "sar": null, "shown": [271, 480]},
+    {"name": "fractional_tie_down", "stored": [320, 270], "rotation": null, "sar": "961:640", "shown": [480, 270]},
+    {"name": "fractional_tie_up", "stored": [320, 360], "rotation": 90, "sar": "1279:640", "shown": [360, 640]},
+    {"name": "fractional_diagonal", "stored": [320, 270], "rotation": 45, "sar": "963:640", "shown": [531, 531]},
     {"name": "unusable_ratio_is_ignored", "stored": [480, 270], "rotation": null, "sar": "0:1", "shown": [480, 270]}
   ]
 }

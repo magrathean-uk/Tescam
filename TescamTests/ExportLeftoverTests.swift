@@ -208,34 +208,99 @@ struct ExportLeftoverTests {
 
   // MARK: Movies in temporary storage
 
-  @Test func moviesOfAnEarlierLaunchAreOfferedAgainAndCanBeDeleted() throws {
+  /// The warnings of an export end with the launch. The result must say so and not look clean.
+  @Test func aMovieOfAnEarlierLaunchSaysWhatIsNoLongerKnown() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let results = try folder("results", in: root)
-    let whole = results.appendingPathComponent("tescam_a.mp4")
-    let manifest = results.appendingPathComponent("tescam_a.mp4.manifest.json")
-    let partial = results.appendingPathComponent("tescam_b_partial.mp4")
-    let hidden = try folder("results/\(ExportLeftovers.folderPrefix)\(UUID().uuidString)", in: root)
-    for file in [whole, manifest, partial, hidden.appendingPathComponent("movie.mp4")] { try movie.write(to: file) }
-    try FileManager.default.setAttributes(
-      [.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: whole.path
-    )
+    for name in [
+      "plain.mp4", "cut.mp4", "cut.mp4.telemetry.csv", "whole.mp4", "whole.mp4.telemetry.csv", "whole.mp4.manifest.json",
+      "stopped_partial.mp4"
+    ] { try movie.write(to: results.appendingPathComponent(name)) }
+    let controller = NativeExportController.forTests()
+    controller.restoreTemporaryResults(in: results)
+
+    func detail(_ name: String, confirmed: ExportTransferOutcome? = nil) throws -> String {
+      let job = try #require(controller.exportHistory.first { $0.outputURL.lastPathComponent == name })
+      return job.presentation(placement: .temporaryStorage, transfer: confirmed, confirmedCopy: confirmed).detail
+    }
+    let unknown = "warnings were not kept"
+    let shorter = "shorter"
+    let plain = try detail("plain.mp4")
+    #expect(plain.contains(unknown) && plain.contains(shorter))
+    #expect(plain.contains("may be missing") && plain.contains("No evidence files"))
+    let cut = try detail("cut.mp4")
+    #expect(cut.contains(unknown) && cut.contains("manifest is missing"))
+    let whole = try detail("whole.mp4")
+    #expect(whole.contains(unknown) && whole.contains("manifest lists"))
+    #expect(!whole.contains("may be incomplete") && !whole.contains(shorter))
+    let stopped = try detail("stopped_partial.mp4")
+    #expect(stopped.contains("partial") && stopped.contains(unknown) && !stopped.contains(shorter))
+    // A confirmed copy does not make the video any better known.
+    #expect(try detail("plain.mp4", confirmed: .savedToFiles(count: 1, folder: "Films")).contains(unknown))
+
+    // A manifest that has gone since then settles nothing.
+    try FileManager.default.removeItem(at: results.appendingPathComponent("whole.mp4.manifest.json"))
+    #expect(try detail("whole.mp4").contains("manifest is missing"))
+  }
+
+  /// Names that begin alike must neither lend nor lose a companion file: what a result
+  /// lists is shared with it and deleted with it.
+  @Test func everyMovieOfAnEarlierLaunchGetsExactlyItsOwnCompanionFiles() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let results = try folder("results", in: root)
+    // Newest first, with the companion files in the order they are listed in.
+    let expected: [(movie: String, companions: [String])] = [
+      ("a.mp4", ["a.mp4.gpx", "a.mp4.manifest.json", "a.mp4.telemetry.csv"]),
+      ("a.mp4.mov", ["a.mp4.mov.manifest.json"]),
+      ("a_partial.mp4", ["a_partial.mp4.manifest.json"]),
+      ("a 10.30.mp4", ["a 10.30.mp4.manifest.json"]),
+      ("B.MOV", ["B.MOV.manifest.json"]),
+      ("alone.mov", []),
+    ]
+    let strangers = [
+      "a.mp4x.manifest.json", "a.mp4-manifest.json", "a.manifest.json", "xa.mp4.manifest.json", "a.mp4.notes",
+      "a.mp4.route.gpx", "notes"
+    ]
+    for name in Set(expected.flatMap { [$0.movie] + $0.companions } + strangers) {
+      try movie.write(to: results.appendingPathComponent(name))
+    }
+    let hidden = "\(ExportLeftovers.folderPrefix)\(UUID().uuidString)"
+    let unfinished = try folder("results/\(hidden)", in: root).appendingPathComponent("movie.mp4")
+    try movie.write(to: unfinished)
+    let directories = ["folder.mp4", "alone.mov.manifest.json"]
+    for name in directories { _ = try folder("results/\(name)", in: root) }
+    let links = ["linked.mp4", "B.MOV.gpx"]
+    for name in links {
+      try FileManager.default.createSymbolicLink(at: results.appendingPathComponent(name), withDestinationURL: unfinished)
+    }
+    for (age, entry) in expected.enumerated() {
+      try FileManager.default.setAttributes(
+        [.modificationDate: Date().addingTimeInterval(-3600 * Double(age + 1))],
+        ofItemAtPath: results.appendingPathComponent(entry.movie).path
+      )
+    }
 
     let controller = NativeExportController.forTests()
     controller.restoreTemporaryResults(in: results)
     controller.restoreTemporaryResults(in: results)
-    #expect(controller.exportHistory.map(\.outputURL.lastPathComponent) == ["tescam_b_partial.mp4", "tescam_a.mp4"])
-    let newest = try #require(controller.exportHistory.first)
-    #expect(newest.presentation(placement: .temporaryStorage, transfer: nil).title == "Partial video ready to save")
-    let older = try #require(controller.exportHistory.last)
-    #expect(older.presentation(placement: .temporaryStorage, transfer: nil).title == "Video ready to save")
-    #expect(older.savedOutputURLs.map(\.lastPathComponent) == ["tescam_a.mp4", "tescam_a.mp4.manifest.json"])
+    #expect(controller.exportHistory.map(\.outputURL.lastPathComponent) == expected.map(\.movie))
+    for (job, entry) in zip(controller.exportHistory, expected) {
+      #expect(job.evidenceFileURLs.map(\.lastPathComponent) == entry.companions, "\(entry.movie)")
+      #expect(job.savedOutputURLs.map(\.lastPathComponent) == [entry.movie] + entry.companions, "\(entry.movie)")
+    }
 
-    // Only what is in temporary storage can be deleted.
-    controller.deleteTemporaryResult(older, in: root.url)
-    #expect(exists(whole) && exists(manifest))
-    controller.deleteTemporaryResult(older, in: results)
-    #expect(!exists(whole) && !exists(manifest) && exists(partial))
-    #expect(controller.exportHistory.map(\.id) == [newest.id])
+    let first = try #require(controller.exportHistory.first)
+    let partial = try #require(controller.exportHistory.first { $0.outputURL.lastPathComponent == "a_partial.mp4" })
+    #expect(first.phase == .completed && partial.phase == .cancelled)
+    controller.deleteTemporaryResult(first, in: root.url)
+    #expect(first.savedOutputURLs.count == 4)
+    #expect(controller.deleteTemporaryResult(first, in: results))
+    let left = Set(try FileManager.default.contentsOfDirectory(atPath: results.path))
+    let others = expected.dropFirst().flatMap { [$0.movie] + $0.companions }
+    #expect(left == Set(others + strangers + directories + links + [hidden]))
+    #expect(try Data(contentsOf: unfinished) == movie)
+    #expect(controller.exportHistory.map(\.outputURL.lastPathComponent) == expected.dropFirst().map(\.movie))
   }
 }

@@ -7,12 +7,14 @@ import platform
 import re
 import statistics
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .concat_safety import ffconcat_path as _safe_ffconcat_path
+from .concat_safety import ffconcat_path as ffconcat_path
+from .frame_rate import MIN_EXPORT_FPS
 from .models import Dimensions, EncoderPlan
 from .probe_cache import RunProbeCache
 from .process_tools import LimitedProcessTimeout, executable_regular_file, run_limited_process
@@ -44,8 +46,6 @@ CLIP_INPUT_ARGS = ("-f", "mov", "-protocol_whitelist", "file")
 # it the cell is black and the interval is reported. Truncated streams follow
 # the same rule from where decoding stopped, and so does a hole inside a clip.
 NORMAL_END_GRACE_SECONDS = 0.25
-# Holes of one clip that are kept apart. Every one lengthens FFmpeg's command.
-MAX_HOLES_PER_CLIP = 100
 
 
 class ToolResolutionError(RuntimeError):
@@ -56,6 +56,10 @@ class ToolResolutionError(RuntimeError):
 # ffmpeg/ffprobe stderr is regularly hundreds of lines; only the tail is
 # actionable on a real failure.
 FFMPEG_ERROR_STDERR_TAIL_LINES = 40
+
+# Longest filter graph that goes on the command line. Windows takes 32,767 characters
+# for the whole line, the paths of the clips included.
+MAX_INLINE_GRAPH_CHARACTERS = 20_000
 
 
 class FfmpegRuntimeError(RuntimeError):
@@ -120,6 +124,7 @@ class PictureTimes:
     end: Optional[float]
     holes: Tuple[PictureHole, ...] = ()
     lost: bool = False  # fewer pictures than declared
+    usual: float = 0.0  # usual interval for the last stored picture
 
 
 class MediaProbe:
@@ -134,7 +139,17 @@ class MediaProbe:
         self.ffprobe_timeout_seconds = ffprobe_timeout_seconds
 
     def duration(self, ffprobe: Path, media_path: Path) -> Optional[float]:
-        return _duration_of(self._metadata(ffprobe, media_path))
+        metadata = self._metadata(ffprobe, media_path)
+        duration = _duration_of(metadata)
+        # Sparse clips with reordered samples can report the decoding
+        # duration even when a picture is presented later. ffprobe's pts_time
+        # is presentation time with the edit list applied, so it needs no mapping.
+        rate = _fps_of(metadata)
+        if duration is not None and rate is not None and rate < MIN_EXPORT_FPS:
+            times = self._stored(ffprobe, media_path)
+            if times is not None and times.end is not None and times.end >= duration:
+                return _end_with_late_picture(duration, times.end, times.usual)
+        return duration
 
     def file_start(self, ffprobe: Path, media_path: Path) -> float:
         return _late_start_of(self._metadata(ffprobe, media_path))
@@ -144,6 +159,16 @@ class MediaProbe:
 
     def dimensions(self, ffprobe: Path, media_path: Path) -> Optional[Dimensions]:
         return _dimensions_of(self._metadata(ffprobe, media_path))
+
+    def oblique_rotation(self, ffprobe: Path, media_path: Path) -> Optional[DisplayRotation]:
+        metadata = self._metadata(ffprobe, media_path)
+        m = _display_matrix(_video_stream(metadata))
+        if (m.b == m.c == 0) or (m.a == m.d == 0):
+            return None
+        size = _dimensions_of(metadata)
+        if size is None:
+            return None
+        return DisplayRotation(math.atan2(m.b, m.a), m.a * m.d < m.b * m.c, size)
 
     def fps_metadata(self, ffprobe: Path, media_path: Path) -> Optional[float]:
         return _fps_of(self._metadata(ffprobe, media_path))
@@ -255,7 +280,7 @@ def _probe_json(ffprobe: Path, media_path: Path, timeout_seconds: Optional[float
         media_path,
         "format=start_time,duration"
         ":stream=start_time,duration,codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,color_space"
-        ":stream_side_data=rotation",
+        ":stream_side_data=rotation,displaymatrix",
     )
 
     def query():
@@ -405,31 +430,51 @@ def resolve_tools(ffmpeg_arg: Optional[str], ffprobe_arg: Optional[str]) -> tupl
     return ffmpeg, ffprobe
 
 
+@dataclass(frozen=True)
+class DisplayRotation:
+    """An oblique rotation that needs more room than FFmpeg autorotation gives it."""
+
+    radians: float
+    flip_y: bool
+    size: Dimensions
+
+
+@dataclass(frozen=True)
+class _Matrix:
+    a: float
+    b: float
+    c: float
+    d: float
+
+    @classmethod
+    def from_angle(cls, rotation: Optional[float]) -> _Matrix:
+        degrees = rotation if rotation is not None and math.isfinite(rotation) else 0.0
+        angle = -math.radians(degrees % 360)
+        x, y = math.cos(angle), math.sin(angle)
+        if degrees % 90 == 0:
+            x, y = round(x), round(y)
+        return cls(x, y, -y, x)
+
+    def bounds(self, width: int, height: int, sar: Optional[str]) -> Dimensions:
+        ratio = _parse_ratio(sar) or 1.0
+        w = width * ratio if ratio > 1 else width
+        h = height / ratio if ratio < 1 else height
+        # Keep fractional pixel sizes through the rotation. The absolute
+        # projections of both sides give the bounds of all four corners.
+        def side(length: float) -> int:
+            return max(1, round(length)) if math.isfinite(length) else MAX_CLIP_SIDE_PIXELS + 1
+
+        return Dimensions(side(abs(self.a) * w + abs(self.c) * h), side(abs(self.b) * w + abs(self.d) * h))
+
+
 def presentation_dimensions(
     width: int,
     height: int,
     rotation: Optional[float] = None,
     sample_aspect_ratio: Optional[str] = None,
 ) -> Dimensions:
-    """Size of the picture as it is shown: square pixels, rotation applied once.
-
-    ``rotation`` is the display-matrix angle ffprobe reports (degrees; only whole
-    quarter turns matter, mirroring never changes the size). A sample aspect ratio
-    wider than 1:1 widens the picture, a narrower one makes it taller, so the
-    result is never smaller than the stored size. This is the size ffmpeg's own
-    autorotate and the fit filter in ``composer`` produce, so layout planning and
-    rendering agree.
-    """
-    shown_w, shown_h = width, height
-    ratio = _parse_ratio(sample_aspect_ratio)
-    if ratio is not None and ratio != 1.0:
-        if ratio > 1.0:
-            shown_w = max(1, int(round(width * ratio)))
-        else:
-            shown_h = max(1, int(round(height / ratio)))
-    if rotation is not None and rotation == rotation and int(round(rotation / 90.0)) % 2 != 0:
-        shown_w, shown_h = shown_h, shown_w
-    return Dimensions(width=shown_w, height=shown_h)
+    """The whole upright rectangle, in square pixels, just as in PreviewOrientation."""
+    return _Matrix.from_angle(rotation).bounds(width, height, sample_aspect_ratio)
 
 
 def _parse_ratio(value: Optional[str]) -> Optional[float]:
@@ -442,7 +487,8 @@ def _parse_ratio(value: Optional[str]) -> Optional[float]:
         return None
     if numerator <= 0 or denominator <= 0:
         return None
-    return numerator / denominator
+    ratio = numerator / denominator
+    return ratio if math.isfinite(ratio) and ratio > 0 else None
 
 
 def probe_dimensions(
@@ -454,23 +500,34 @@ def probe_dimensions(
     return _dimensions_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
 
 
+def _display_matrix(stream: Dict[str, Any]) -> _Matrix:
+    """Use the fixed-point matrix. ffprobe truncates its rotation field to whole degrees."""
+    rotation = None
+    for entry in _entries(stream, "side_data_list"):
+        text = entry.get("displaymatrix")
+        if isinstance(text, str) and len(text) < 512:
+            rows = [line.partition(":")[2].split() for line in text.splitlines() if ":" in line]
+            if [len(row) for row in rows] == [3, 3, 3] and all(len(v) <= 11 for row in rows for v in row):
+                try:
+                    a, b, c, d = (int(value) / 65536 for row in rows[:2] for value in row[:2])
+                except ValueError:
+                    pass
+                else:
+                    if a * d != b * c:
+                        return _Matrix(a, b, c, d)
+        value = entry.get("rotation")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            rotation = float(value % 360) if isinstance(value, int) else value
+    return _Matrix.from_angle(rotation)
+
+
 def _dimensions_of(payload: Dict[str, Any]) -> Optional[Dimensions]:
     stream = _video_stream(payload)
     width = stream.get("width")
     height = stream.get("height")
-    if not isinstance(width, int) or not isinstance(height, int):
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
         return None
-    if width <= 0 or height <= 0:
-        return None
-    rotation: Optional[float] = None
-    side_data = stream.get("side_data_list")
-    if isinstance(side_data, list):
-        for entry in side_data:
-            value = entry.get("rotation") if isinstance(entry, dict) else None
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                rotation = float(value)
-                break
-    return presentation_dimensions(width, height, rotation, stream.get("sample_aspect_ratio"))
+    return _display_matrix(stream).bounds(width, height, stream.get("sample_aspect_ratio"))
 
 
 def probe_has_video_stream(
@@ -495,7 +552,12 @@ def _has_colour_matrix(payload: Dict[str, Any]) -> bool:
 
 
 def _duration_of(payload: Dict[str, Any]) -> Optional[float]:
-    """The end of the pictures. Sound can last longer; it counts only when the video names no length."""
+    """The end of the pictures; ``None`` for a file without any.
+
+    Sound can last longer; it counts only when the video names no length.
+    """
+    if not _has_video(payload):
+        return None
     for part, start in (
         (_video_stream(payload), _picture_start_of(payload)), (payload.get("format"), _late_start_of(payload))
     ):
@@ -565,8 +627,36 @@ def probe_frame_count(
     return _declared_pictures(_read_file(ffprobe, media_path, "stream=nb_frames", timeout_seconds)[0])
 
 
+# How long a picture lasts when nothing shows it: the slowest accepted export rate,
+# as ``ExportSampleHold.fallbackInterval`` in the app.
+FALLBACK_PICTURE_SECONDS = 1.0 / 12.0
+# A longer time between two pictures is never the usual one, however often it comes.
+# Up to the same second, the time between two clips is no gap either.
+LONGEST_USUAL_PICTURE_SECONDS = 1.0
+
+
+def _usual_picture_length(steps: Sequence[float]) -> float:
+    """How long a picture of a clip normally lasts, from the times between its pictures.
+
+    Holes are among ``steps`` and can be most of them when a clip holds few pictures.
+    """
+    usual = [
+        min(step, LONGEST_USUAL_PICTURE_SECONDS)
+        for step in steps if 0 < step <= LONGEST_USUAL_PICTURE_SECONDS + 0.001
+    ]
+    # The lower middle one: the mean of a normal step and a hole is neither.
+    return statistics.median_low(usual) if usual else FALLBACK_PICTURE_SECONDS
+
+
+def _end_with_late_picture(declared: float, last: float, usual: float) -> float:
+    end = last + usual
+    return end if declared <= last and end <= MAX_CLIP_SECONDS else declared
+
+
 def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, ...]:
     """Where a clip has no picture for longer than the grace.
+
+    Every hole is kept by itself: the pictures between two holes belong in the movie.
 
     ``shown`` holds the time of every picture and ``end`` when the last one ends as
     the file says, both in seconds from the clip's start. The last picture can claim
@@ -577,19 +667,15 @@ def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, .
         return ()
     steps = [later - earlier for earlier, later in zip(times, times[1:])]
     # The declared length of the picture in front of a hole often covers the hole.
-    held = (statistics.median(steps) if steps else 0.0) + NORMAL_END_GRACE_SECONDS
+    held = _usual_picture_length(steps) + NORMAL_END_GRACE_SECONDS
     holes: List[PictureHole] = []
-    if times[0] > NORMAL_END_GRACE_SECONDS + 0.001:
+    if times[0] > NORMAL_END_GRACE_SECONDS:
         holes.append(PictureHole(-1.0, 0.0, times[0]))
     for earlier, later in zip(times, times[1:]):
         if later - earlier > held + 0.001:
             holes.append(PictureHole(earlier, earlier + held, later))
-    if end - times[-1] > held + 0.001:
+    if end - times[-1] > min(held, LONGEST_USUAL_PICTURE_SECONDS) + 0.001:
         holes.append(PictureHole(times[-1], times[-1] + held, math.inf))
-    if len(holes) > MAX_HOLES_PER_CLIP:
-        kept = holes[: MAX_HOLES_PER_CLIP - 1]
-        rest = holes[MAX_HOLES_PER_CLIP - 1]
-        holes = kept + [replace(rest, resumes=holes[-1].resumes)]
     return tuple(holes)
 
 
@@ -626,10 +712,14 @@ def probe_stored_pictures(
     if ends and not lost:
         # After a loss only decoding tells where the pictures stop.
         ends.append(_picture_start_of(payload) + (_parse_seconds(_video_stream(payload).get("duration")) or 0.0))
+    last = max(shown) if shown else None
+    declared = _duration_of(payload)
+    usual = 0.0
+    if last is not None and declared is not None and last >= declared:
+        ordered = sorted(shown)
+        usual = _usual_picture_length([b - a for a, b in zip(ordered, ordered[1:])])
     return PictureTimes(
-        end=max(shown) if shown else None,
-        holes=find_holes(shown, max(ends)) if ends else (),
-        lost=lost,
+        end=last, holes=find_holes(shown, max(ends)) if ends else (), lost=lost, usual=usual,
     )
 
 
@@ -862,12 +952,46 @@ def _delivery_encoder(
     )
 
 
+def ffmpeg_version(ffmpeg: Path) -> Optional[str]:
+    """The version FFmpeg reports for itself, or ``None`` when it does not say."""
+    try:
+        result = run_limited_process([str(ffmpeg), "-version"], timeout_seconds=15.0, stdout_limit_bytes=16_384)
+    except (OSError, LimitedProcessTimeout):
+        return None
+    match = re.match(r"ffmpeg version (\S+)", result.stdout)
+    return match.group(1) if match else None
+
+
+def graph_file_option(version: Optional[str]) -> str:
+    """The option that reads a filter graph from a file.
+
+    FFmpeg 7.0 brought ``-/option file`` and deprecated the older name. A development
+    build has no release number; it counts as new.
+    """
+    match = re.match(r"n?(\d+)\.", version or "")
+    return "-filter_complex_script" if match and int(match.group(1)) < 7 else "-/filter_complex"
+
+
+def with_graph_in_file(command: Sequence[str], folder: Path) -> List[str]:
+    """Put a long graph in a fresh file in the private parts folder, including on a retry."""
+    graph = extract_filter_complex(command)
+    if graph is None or len(graph) <= MAX_INLINE_GRAPH_CHARACTERS:
+        return list(command)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, suffix=".filter", delete=False) as file:
+        file.write(graph)
+    at = list(command).index("-filter_complex")
+    ffmpeg = Path(command[0])
+    # A busy computer often answers the second time, and the wrong option ends the render.
+    option = graph_file_option(ffmpeg_version(ffmpeg) or ffmpeg_version(ffmpeg))
+    return [*command[:at], option, file.name, *command[at + 2:]]
+
+
 def extract_filter_complex(args: Sequence[str]) -> Optional[str]:
     """Return the value of the first ``-filter_complex`` argument, if any.
 
     ffmpeg accepts both ``-filter_complex GRAPH`` and the long form
     ``-filter_complex_script PATH``; only the inline form is extracted
-    here because that's what the CLI emits.
+    here before a long graph is moved into a file.
     """
     items = list(args)
     for index, token in enumerate(items[:-1]):
@@ -1046,7 +1170,3 @@ def run_command(
             stderr_tail=payload["stderr_tail"],
         )
     return list(result.stderr_matches)
-
-
-def ffconcat_path(path: Path) -> str:
-    return _safe_ffconcat_path(path)

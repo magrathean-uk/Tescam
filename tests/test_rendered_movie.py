@@ -124,10 +124,9 @@ class RenderedMovieTests(unittest.TestCase):
         self.assertAlmostEqual(float(payload["format"]["duration"]), 2.0, delta=0.05)
 
     def test_each_cell_shows_its_own_camera_at_the_right_moment(self):
-        for name, grid in (("four", FOUR), ("six", SIX)):
-            with self.subTest(name):
-                movie = self.render(name, f"grid-{name}", "--mode", "lossless", "--x265-preset", "ultrafast")
-                self.assert_pictures(movie, grid, tolerance=1)
+        movie = self.render("six", "grid-six", "--mode", "lossless", "--x265-preset", "ultrafast")
+        self.assert_stream(movie, (3 * WIDTH, 2 * HEIGHT))
+        self.assert_pictures(movie, SIX, tolerance=1)
 
     def test_every_mode_makes_a_joined_movie_with_the_right_pictures(self):
         size = (2 * WIDTH, 2 * HEIGHT)

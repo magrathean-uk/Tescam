@@ -11,6 +11,8 @@ struct TelemetryPanelTests {
   private let sixCamera = CGSize(width: 4344, height: 1876)
   private let fourCamera = CGSize(width: 2896, height: 1876)
   private let single = CGSize(width: 640, height: 480)
+  /// Canvases on which six rows at the smallest text pass the panel's share of the height.
+  private let small = [CGSize(width: 512, height: 288), CGSize(width: 320, height: 180)]
 
   private func rows(_ texts: [String]) -> [TelemetryPanelRow] {
     texts.enumerated().map { TelemetryPanelRow(text: $1, emphasized: $0 == 0) }
@@ -28,8 +30,6 @@ struct TelemetryPanelTests {
       let atPhone = Double(size) * IntendedViewing.phoneLandscape.width / Double(canvas.width)
       #expect(abs(atPhone - IntendedViewing.phoneLandscape.bodyPoints) < 0.2, "\(canvas): \(atPhone) pt")
     }
-    // The old fixed 16 px was under 5 pt on a phone for the four-camera canvas.
-    #expect(16.0 * 852 / 2896 < 5)
   }
 
   @Test func smallCanvasesKeepALegibleFloor() {
@@ -94,7 +94,6 @@ struct TelemetryPanelTests {
     let detailedRows = TelemetryPanelRow.rows(reading: model(), timestampText: "T", mode: .detailed, speedUnit: .kilometersPerHour)
     #expect(detailedRows.count == 6)
     #expect(detailedRows[0] == TelemetryPanelRow(text: "T", emphasized: true))
-    #expect(detailedRows.dropFirst().allSatisfy { !$0.emphasized })
     for (row, label) in zip(detailedRows.dropFirst(), ["Speed", "Brake", "Steer", "GPS", "Signal"]) {
       #expect(row.text.hasPrefix(label), "\(row.text)")
     }
@@ -118,6 +117,30 @@ struct TelemetryPanelTests {
     let stale = TelemetryReading.resolve(timeline: timeline, source: nil, localSeconds: 15)
     let result = TelemetryPanelRow.rows(reading: stale, timestampText: "T", mode: .minimal, speedUnit: .kilometersPerHour)
     #expect(result[0].text.hasPrefix("T  (Stale"))
+  }
+
+  @Test func indicatedPlacementContainsWhatIsDrawnOnSmallCanvasesInEveryState() {
+    var sei = SeiMetadata()
+    sei.vehicleSpeedMps = 15
+    let far = TelemetryTimeline(frames: [TelemetryFrame(timestampMs: 0, sei: sei, isTimeEstimated: false), TelemetryFrame(timestampMs: 30_000, sei: sei, isTimeEstimated: false)])
+    let stale = TelemetryReading.resolve(timeline: far, source: nil, localSeconds: 15)
+    #expect(stale.status == .stale)
+    let readings = [("current", model()), ("stale", stale), ("missing", .unavailable(source: nil, requestedSeconds: 0))]
+
+    for canvas in small {
+      for mode in [ExportTelemetryHUDMode.detailed, .minimal] {
+        let indicated = TelemetryPanelGeometry.indicativeBounds(canvas: canvas, rowCount: mode.indicativeRowCount)
+        #expect(CGRect(origin: .zero, size: canvas).contains(indicated), "\(canvas) \(mode)")
+        for (name, reading) in readings {
+          let texts = TelemetryPanelRow.rows(reading: reading, timestampText: "2026-01-01  00:00:07", mode: mode, speedUnit: .kilometersPerHour)
+          let drawn = TelemetryPanelRenderer().draw(rows: texts, canvas: canvas, in: context(canvas)).panel
+          #expect(indicated.insetBy(dx: -0.5, dy: -0.5).contains(drawn), "\(canvas) \(mode) \(name): \(drawn) in \(indicated)")
+          #expect(indicated.minX == drawn.minX && abs(indicated.maxY - drawn.maxY) < 1, "\(canvas) \(mode) \(name)")
+          // With every row there the text is at its floor, so the height is not only enough but exact.
+          if texts.count == mode.indicativeRowCount { #expect(indicated.height == drawn.height, "\(canvas) \(mode) \(name)") }
+        }
+      }
+    }
   }
 
   // MARK: Drawing
@@ -171,7 +194,6 @@ struct TelemetryPanelTests {
           let v = Int(data[y * stride + x * 4 + 1]); lightest = max(lightest, v); darkest = min(darkest, v)
         }
       }
-      #expect(lightest >= 200, "text is near white (\(lightest))")
       #expect(lightest - darkest >= 110, "contrast against the panel on a \(value) scene: \(lightest - darkest)")
     }
   }

@@ -202,6 +202,17 @@ nonisolated enum EvidenceFormat {
   static func zoneText(_ timeZone: TimeZone, at date: Date) -> String {
     "\(timeZone.identifier) (UTC\(offsetText(for: timeZone, at: date)))"
   }
+
+  /// Where the times of the footage come from. With `isFixedOffset` a clip is named with
+  /// an hour that the device's zone at that time skipped, so all names were read with one offset
+  /// instead of the zone (`ClipClock.thatNamed`).
+  static func assumedZoneNote(_ timeZone: TimeZone, at date: Date, isFixedOffset: Bool) -> String {
+    guard isFixedOffset else {
+      return "Times assume \(zoneText(timeZone, at: date)), this device's time zone when the footage was opened."
+    }
+    return "All times use UTC\(offsetText(for: timeZone, at: date)). A clip names an hour skipped by "
+      + "the device’s time zone when you opened the footage."
+  }
 }
 
 // MARK: - Streamed output files
@@ -341,9 +352,11 @@ nonisolated struct TelemetryProblem: Equatable {
 
 nonisolated extension TelemetryTimeline {
   /// Whether reading stopped so early that nothing is known about this moment of the clip.
+  /// Without any reading that is true of every moment, also of the first second.
   func stopped(before seconds: Double) -> Bool {
     guard !isComplete else { return false }
-    return (frames.last?.timestampMs ?? 0) / 1000 < seconds - TelemetryReading.staleThresholdSeconds
+    guard let last = frames.last else { return true }
+    return last.timestampMs / 1000 < seconds - TelemetryReading.staleThresholdSeconds
   }
 }
 
@@ -351,11 +364,18 @@ nonisolated extension TelemetryTimeline {
 
 nonisolated enum EvidenceCSV {
   /// RFC 4180: quote a field containing a comma, quote, CR or LF; double embedded quotes.
+  /// By scalar, because CRLF, or a comma or quote with a combining mark, is one `Character`
+  /// that equals none of them, while a reader of the file still sees the separator.
   static func escape(_ field: String) -> String {
-    guard field.contains(where: { $0 == "," || $0 == "\"" || $0 == "\r" || $0 == "\n" }) else {
-      return field
+    let isSpecial: (Unicode.Scalar) -> Bool = { $0 == "," || $0 == "\"" || $0 == "\r" || $0 == "\n" }
+    guard field.unicodeScalars.contains(where: isSpecial) else { return field }
+    var out = "\""
+    for scalar in field.unicodeScalars {
+      if scalar == "\"" { out.unicodeScalars.append(scalar) }
+      out.unicodeScalars.append(scalar)
     }
-    return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    out.unicodeScalars.append("\"")
+    return out
   }
 }
 
@@ -563,21 +583,12 @@ nonisolated struct EvidencePassage: Equatable {
   }
 
   /// Where the movie skips unrecorded time, with positions in the movie. The
-  /// same rule as the timeline's clock jumps, applied to the exported passages.
+  /// timeline's own rule, applied to the exported passages.
   static func clockJumps(_ passages: [EvidencePassage], minimumSkip: Double = 1) -> [ClockJump] {
-    guard var coveredEnd = passages.first?.end else { return [] }
-    var jumps: [ClockJump] = []
-    for passage in passages.dropFirst() {
-      let skipped = passage.start.timeIntervalSince(coveredEnd)
-      if skipped > minimumSkip {
-        jumps.append(ClockJump(
-          timelineSeconds: passage.movieStart, skippedSeconds: skipped,
-          lastCoveredDate: coveredEnd, nextStartDate: passage.start
-        ))
-      }
-      coveredEnd = max(coveredEnd, passage.end)
-    }
-    return jumps
+    ClockJump.all(
+      in: passages.map { (timelineSeconds: $0.movieStart, start: $0.start, end: $0.end) },
+      minimumSkip: minimumSkip
+    )
   }
 }
 
@@ -999,11 +1010,15 @@ nonisolated enum EvidenceExporter {
   static func csvURL(for output: URL) -> URL { companion(output, "telemetry.csv") }
   static func gpxURL(for output: URL) -> URL { companion(output, "gpx") }
 
-  /// Refuse the entire requested family before rendering, including dangling symlinks.
-  static func checkAvailable(for output: URL, includeTelemetry: Bool) throws {
+  static func companionURLs(for output: URL, includeTelemetry: Bool) -> [URL] {
     var urls = [manifestURL(for: output)]
     if includeTelemetry { urls += [csvURL(for: output), gpxURL(for: output)] }
-    for url in urls {
+    return urls
+  }
+
+  /// Refuse the entire requested family before rendering, including dangling symlinks.
+  static func checkAvailable(for output: URL, includeTelemetry: Bool) throws {
+    for url in companionURLs(for: output, includeTelemetry: includeTelemetry) {
       var info = stat()
       if lstat(url.path, &info) == 0 || errno != ENOENT {
         throw EvidenceError.writeFailed(file: url.lastPathComponent, detail: "Destination already exists or cannot be inspected. Choose another name.")
@@ -1331,8 +1346,14 @@ nonisolated enum EvidenceExporter {
       let recorded = Set(input.sets.flatMap { $0.files.keys })
       let enabled = Set(input.cameras)
       // A camera whose every clip was unreadable was black throughout.
+      var unreadableURLs: [Camera: Set<URL>] = [:]
+      for set in input.sets {
+        for camera in set.unreadableCameras {
+          if let url = set.files[camera] { unreadableURLs[camera, default: []].insert(url) }
+        }
+      }
       let shown = Set(usage.entries.filter { entry in
-        !input.sets.contains { $0.files[entry.camera] == entry.url && $0.unreadableCameras.contains(entry.camera) }
+        unreadableURLs[entry.camera]?.contains(entry.url) != true
       }.map(\.camera))
       let leftOut = input.layoutCameras.map { recorded.intersection(enabled).subtracting($0).subtracting(shown) } ?? []
       func names(_ cameras: Set<Camera>) -> [String] { cameras.map(\.rawValue).sorted() }

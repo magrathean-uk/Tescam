@@ -126,11 +126,18 @@ struct TrimStateTests {
   // MARK: Demo
 
   @Test func demoReadingsStayCurrentInEveryClip() {
-    let state = AppState()
+    let state = makeState(twoClips)
+    state.updateTrimRange(startSeconds: 5, endSeconds: 15)
     state.loadDemoTimeline()
     defer { state.playback.stop() }
+    #expect(state.trimStartSeconds == 0 && state.trimEndSeconds == state.totalDuration)
+    #expect(state.selectedSetsForExport.map(\.id) == state.clipSets.map(\.id))
+    #expect(state.sourceURLs.isEmpty)
+    #expect(state.totalDuration > 0 && state.camerasDetected.contains(.front))
+    #expect(state.eventSummaries.count == state.clipSets.count && state.eventSummaries.count > 1)
     #expect(state.telemetryReading.status == .current)
-    for event in [state.eventSummaries[1], state.eventSummaries[2], state.eventSummaries[0]] {
+    let events = state.eventSummaries
+    for event in events.dropFirst() + events.prefix(1) {
       state.jumpToEvent(event)
       #expect(state.telemetryReading.status == .current)
       #expect(state.telemetryModel != nil)
@@ -140,5 +147,10 @@ struct TrimStateTests {
     state.liveSeek(to: 15)
     state.endSeek()
     #expect(state.telemetryReading.status == .current)
+    #if DEBUG
+    state.loadLongDemoTimeline()
+    #expect(state.currentSeconds == 615)
+    #expect(state.telemetryReading.status == .current)
+    #endif
   }
 }

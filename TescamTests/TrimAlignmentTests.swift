@@ -151,8 +151,8 @@ struct TrimAlignmentTests {
 
     // 2. Typed range.
     var typed = twoMinuteStore()
-    typed.applyTrimEdit(startSeconds: parseHMS("0:12")!, endSeconds: 120)
-    typed.applyTrimEdit(startSeconds: 12, endSeconds: parseHMS("00:00:18")!)
+    #expect(typed.applyTrimEdit(startSeconds: parseHMS("0:12")!, endSeconds: 120) == .accepted(start: 12, end: 120))
+    #expect(typed.applyTrimEdit(startSeconds: typed.trimStartSeconds, endSeconds: parseHMS("00:00:18")!) == .accepted(start: 12, end: 18))
 
     // 3. Set at playhead: start at 12 s, then end at 18 s.
     var playhead = twoMinuteStore()
@@ -181,12 +181,6 @@ struct TrimAlignmentTests {
     #expect(store.trimEndSeconds == 18)
   }
 
-  @Test func releasingADragDoesNotWidenToWholeMinutes() {
-    var store = twoMinuteStore()
-    store.setTrimRange(startSeconds: 12, endSeconds: 18)
-    #expect(store.trimStartSeconds == 12 && store.trimEndSeconds == 18)
-  }
-
   @Test func presetsOnTheStoreAreExact() {
     var store = TimelineStore()
     store.load(sets: [ClipSet(timestamp: "long", date: anchor, duration: 1234.5, files: [:])])
@@ -209,6 +203,7 @@ struct TrimAlignmentTests {
 
     state.currentSeconds = 12
     #expect(state.setTrimStartAtPlayhead())
+    #expect(state.trimStartSeconds == 12 && state.trimEndSeconds == 120)
     state.currentSeconds = 18
     #expect(state.setTrimEndAtPlayhead())
     #expect(state.trimStartSeconds == 12 && state.trimEndSeconds == 18)

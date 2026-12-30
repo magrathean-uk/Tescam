@@ -1,5 +1,5 @@
 {
-  "description": "An event at 01:30 on 2026-10-25 in London, when the clock showed that time twice. The file date places the event's clip in the first pass. Rolling footage from the second pass lies outside the window of the event.",
+  "description": "An event at 01:30 on 2026-10-25 in London, when the clock showed that time twice. The file date places the event's clip in the first pass. Rolling footage from the second pass lies outside the window of the event. A second event lists a trigger but has no recordings in its folder. Only the command line lists it.",
   "event_files": [
     {
       "content": {
@@ -7,13 +7,27 @@
         "timestamp": "2026-10-25T01:30:00"
       },
       "path": "SentryClips/a/event.json"
+    },
+    {
+      "content": {
+        "reason": "empty",
+        "timestamp": "2026-10-25T01:30:01"
+      },
+      "path": "SentryClips/empty/event.json"
     }
   ],
   "expected_events": [
     {
+      "app_trigger_utc": "2026-10-25T00:30:00Z",
       "folder": "SentryClips/a",
       "reason": "sentry_aware_object_detection",
       "timestamp": "2026-10-25T01:30:00"
+    },
+    {
+      "app_trigger_utc": null,
+      "folder": "SentryClips/empty",
+      "reason": "empty",
+      "timestamp": "2026-10-25T01:30:01"
     }
   ],
   "expected_layout": {

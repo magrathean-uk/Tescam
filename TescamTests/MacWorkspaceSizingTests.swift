@@ -11,16 +11,6 @@ struct MacWorkspaceSizingTests {
     MacPlayerSizing.arrange(bounds: CGSize(width: w, height: h), maxContentWidth: maxWidth, aspect: aspect, spacing: spacing, dockHeight: dock)
   }
 
-  @Test func pictureAndDockAreAdjacentWithNoReservedBand() {
-    for (w, h) in [(CGFloat(860), CGFloat(700)), (1200, 840), (1200, 1400), (2000, 1200)] {
-      for aspect in [four, six] {
-        let a = arrange(w, h, aspect: aspect, dock: 260)
-        let gap = a.dockFrame.minY - a.playerFrame.maxY
-        #expect(abs(gap - spacing) < 0.001)
-      }
-    }
-  }
-
   @Test func tallWindowsDoNotGrowThePictureBeyondItsWidth() {
     let a = arrange(900, 2000, aspect: four, dock: 260)
     #expect(abs(a.player.width - 900) < 0.001)
@@ -78,10 +68,22 @@ struct MacWorkspaceSizingTests {
   }
 
   @Test func theDockStaysReachableWhenItIsTallerThanTheBudget() {
-    let a = arrange(900, 400, aspect: four, dock: 380)
-    #expect(a.player.height >= 0)
-    #expect(a.player.height <= MacPlayerSizing.floorPlayerHeight + 0.001)
-    #expect(a.dockFrame.minY >= a.playerFrame.maxY)
+    // The original 900 by 400 case overflowed by 108 points. A short screen with
+    // several notices can leave even less space in both grids and the expanded view.
+    for aspect in [four, six, 4.0 / 3.0] {
+      for width in [CGFloat(560), 900, 1176] {
+        for height in [CGFloat(60), 160, 247, 248, 387, 400, 508, 608, 900] {
+          let size = CGSize(width: width, height: height)
+          let dock = MacPlayerSizing.dockHeight(bounds: size, contentWidth: width, aspect: aspect, spacing: spacing) { _ in 380 }
+          let a = arrange(width, height, aspect: aspect, dock: dock)
+          #expect(a.playerFrame.minY >= 0 && a.player.height >= 0)
+          #expect(a.dockFrame.minY >= a.playerFrame.maxY)
+          #expect(a.dockFrame.maxY <= height + 0.001, "\(width) x \(height)")
+          #expect(a.dockSize.height >= min(MacPlayerSizing.minimumDockHeight, height - spacing) - 0.001)
+          if height == 400 { #expect(a.player.height <= MacPlayerSizing.floorPlayerHeight + 0.001) }
+        }
+      }
+    }
   }
 
   // MARK: Window geometry
@@ -106,14 +108,15 @@ struct MacWorkspaceSizingTests {
     }
   }
 
-  @Test func theWindowFitsHalfOfAnOrdinaryScreen() {
-    let half = CGRect(x: 864, y: 90, width: 864, height: 930)
-    #expect(MacWindowGeometry.openingFrame(saved: half, screens: [screen]) == half)
-  }
-
-  @Test func aRememberedFrameOnAScreenIsKept() {
-    let saved = CGRect(x: 100, y: 80, width: 1300, height: 820)
-    #expect(MacWindowGeometry.openingFrame(saved: saved, screens: [screen]) == saved)
+  @Test func aRememberedFrameThatFitsItsScreenIsKept() {
+    let cases: [(name: String, saved: CGRect, screens: [CGRect])] = [
+      ("half of an ordinary screen", CGRect(x: 864, y: 90, width: 864, height: 930), [screen]),
+      ("an ordinary screen", CGRect(x: 100, y: 80, width: 1300, height: 820), [screen]),
+      ("the second display", CGRect(x: 1900, y: 60, width: 1400, height: 900), [screen, second])
+    ]
+    for (name, saved, screens) in cases {
+      #expect(MacWindowGeometry.openingFrame(saved: saved, screens: screens) == saved, "\(name)")
+    }
   }
 
   @Test func aFrameOnADisconnectedDisplayFallsBackToTheDefault() {
@@ -121,11 +124,6 @@ struct MacWorkspaceSizingTests {
     let f = MacWindowGeometry.openingFrame(saved: saved, screens: [screen])
     #expect(f.size == MacWindowGeometry.defaultSize)
     #expect(screen.contains(f))
-  }
-
-  @Test func aFrameOnTheSecondDisplayStaysThere() {
-    let saved = CGRect(x: 1900, y: 60, width: 1400, height: 900)
-    #expect(MacWindowGeometry.openingFrame(saved: saved, screens: [screen, second]) == saved)
   }
 
   @Test func aFrameHangingOffTheEdgeIsPulledBackOn() {

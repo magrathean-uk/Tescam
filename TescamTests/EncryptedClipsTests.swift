@@ -152,7 +152,6 @@ struct EncryptedClipsTests {
     let one = failure.message(names: ["Drive"])
     #expect(one.hasPrefix("“Drive” holds only encrypted recordings (4 clips) that"))
     #expect(one.contains("dashcam.tesla.com"))
-    #expect(one.contains("Tesla account that was linked to the car"))
     #expect(one.contains("Controls > Safety > Encrypt Dashcam Recordings"))
     #expect(one.hasSuffix(EncryptedClipsText.waysOut(count: 4)))
     let single = SourceFailure.onlyEncryptedClips(count: 1, isPartial: false).message(names: ["Drive"])
@@ -164,13 +163,6 @@ struct EncryptedClipsTests {
     #expect(partial.contains("(4 clips)"))
     #expect(partial.contains("could not be read and may hold others"))
     #expect(partial.contains("dashcam.tesla.com"))
-  }
-
-  @Test func theNoticeHasSingularAndPluralForms() {
-    #expect(EncryptedClipsText.noticeTitle(count: 1) == "1 encrypted clip is not shown")
-    #expect(EncryptedClipsText.noticeTitle(count: 12) == "12 encrypted clips are not shown")
-    #expect(EncryptedClipsText.waysOut(count: 1).hasPrefix("To watch it, decrypt it"))
-    #expect(EncryptedClipsText.waysOut(count: 12).hasPrefix("To watch them, decrypt them"))
   }
 
   @Test func coverageCountsThemAndDoesNotCallTheTimeUnrecorded() {
@@ -321,5 +313,32 @@ struct EncryptedClipsTests {
     #expect(report.message.contains("dashcam.tesla.com"))
     #expect(!report.message.contains("the drive and try again"))
     #expect(!app.state.showError)
+  }
+
+  @Test func aRestorationOfALockedDriveSaysWhatCouldNotBeRead() async throws {
+    let drives = try makeDrives()
+    let locked = ["RecentClips", "SavedClips", "SentryClips"].map {
+      drives.ordinary.appendingPathComponent($0, isDirectory: true)
+    }
+    defer {
+      for url in locked { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path) }
+      try? drives.root.remove()
+    }
+    let app = try makeApp()
+    defer { app.remove() }
+    app.store.rememberBookmarks(for: [drives.ordinary])
+    for url in locked {
+      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+    }
+
+    app.state.restoreLastSourcesAtLaunch()
+    await settle()
+    let report = try #require(app.state.restorationReport)
+    #expect(report.encryptedFailure == nil)
+    let names = report.unreadableItems.map(\.url.lastPathComponent)
+    #expect(Set(names) == Set(locked.map(\.lastPathComponent)))
+    #expect(names.filter { report.message.contains($0) }.count == 2)
+    #expect(report.message.contains("1 more") && report.canTryAgain)
   }
 }

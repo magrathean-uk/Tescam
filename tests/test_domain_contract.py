@@ -10,10 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tescam_cli.cli import (
-    default_output_filename,
-    unique_output_path,
-)
 from tescam_cli.composer import (
     NORMAL_END_GRACE_SECONDS,
     CoverageGap,
@@ -28,7 +24,7 @@ from tescam_cli.domain_contract import (
     manifest_json,
 )
 from tescam_cli.ffmpeg_tools import MediaProbe, render_log_args, run_command
-from tescam_cli.layouts import build_camera_layout_plan, build_layout, fill_missing_dimensions
+from tescam_cli.layouts import build_camera_layout_plan, fill_missing_dimensions
 from tescam_cli.models import (
     Camera,
     CellSpec,
@@ -67,6 +63,9 @@ class _StubMediaProbe:
     def has_video_stream(self, ffprobe, media_path):
         return True
 
+    def oblique_rotation(self, ffprobe, media_path):
+        return None
+
     def file_start(self, ffprobe, media_path):
         return 0.0
 
@@ -84,10 +83,15 @@ class DomainFixtureParityTests(unittest.TestCase):
     def test_shared_cases_hold_for_the_command_line(self):
         regen = _load_regen_module()
         cases = sorted(FIXTURE_DIR.glob("*.json"))
-        self.assertGreaterEqual(len(cases), 4)
+        self.assertGreaterEqual(len(cases), 23)
         for fixture_path in cases:
             committed = json.loads(fixture_path.read_text(encoding="utf-8"))
             actual = regen.regenerate({key: value for key, value in committed.items() if not key.startswith("expected_")})
+            # Removing both optional blocks once must give the same result as a clean regeneration.
+            if fixture_path.stem == "sound_without_video":
+                edited = {**committed, "expected_events": [], "expected_time": {}}
+                self.assertEqual(regen.regenerate(edited), actual)
+                self.assertEqual(regen.regenerate({**edited, "event_files": []}), {**actual, "event_files": [], "expected_events": []})
             self.assertEqual(set(actual), set(committed), fixture_path.name)
             for block in (key for key in committed if key.startswith("expected_")):
                 with self.subTest(fixture=fixture_path.name, block=block):
@@ -156,27 +160,6 @@ class DomainFixtureParityTests(unittest.TestCase):
             with self.subTest(cameras=sorted(camera.value for camera in cameras)):
                 self.assertEqual(build_camera_layout_plan("auto", cameras, {}).kind, expected)
 
-    def test_default_output_filename_matches_contract_format(self):
-        from datetime import datetime
-        start = datetime(2026, 1, 1, 0, 0, 0)
-        end = datetime(2026, 1, 1, 0, 5, 30)
-        self.assertEqual(
-            default_output_filename("lossless", start, end),
-            "tescam_lossless_2026-01-01_00-00-00_to_2026-01-01_00-05-30.mp4",
-        )
-        self.assertEqual(
-            default_output_filename("fast", start, end),
-            "tescam_fast_2026-01-01_00-00-00_to_2026-01-01_00-05-30.mp4",
-        )
-
-    def test_unique_output_path_appends_dash_counter(self):
-        with TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir) / "tescam_lossless_a_to_b.mp4"
-            base.write_bytes(b"")
-            self.assertEqual(unique_output_path(base).name, "tescam_lossless_a_to_b-2.mp4")
-            (base.parent / "tescam_lossless_a_to_b-2.mp4").write_bytes(b"")
-            self.assertEqual(unique_output_path(base).name, "tescam_lossless_a_to_b-3.mp4")
-
     def test_dry_run_manifest_is_machine_readable_and_contains_export_contract(self):
         with TemporaryDirectory() as temp_dir:
             source = Path(temp_dir)
@@ -194,19 +177,17 @@ class DomainFixtureParityTests(unittest.TestCase):
                     trim_end=30.0,
                 )
             ]
-            dimensions = fill_missing_dimensions(
-                LayoutKind.FOUR_UP,
-                {
-                    Camera.FRONT: Dimensions(width=1280, height=960),
-                    Camera.BACK: Dimensions(width=1280, height=960),
-                },
-            )
-            layout = build_layout(LayoutKind.FOUR_UP, dimensions)
+            probed = {
+                Camera.FRONT: Dimensions(width=1280, height=960),
+                Camera.BACK: Dimensions(width=1280, height=960),
+            }
+            dimensions = fill_missing_dimensions(LayoutKind.FOUR_UP, probed)
+            layout = build_camera_layout_plan("legacy4", result.cameras, probed)
             manifest = dry_run_manifest(
                 source_dir=source,
                 output_file=source / "output.mp4",
-                start_time=result.clip_sets[0].start_time,
-                end_time=result.clip_sets[0].start_time,
+                start_time=datetime(2026, 1, 1, 0, 0, 5),
+                end_time=datetime(2026, 1, 1, 0, 0, 30),
                 profile="legacy4",
                 mode="lossless",
                 duplicate_policy=DuplicatePolicy.MERGE_BY_TIME,
@@ -222,6 +203,9 @@ class DomainFixtureParityTests(unittest.TestCase):
         payload = json.loads(manifest_json(manifest))
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["type"], "tescam.dry-run")
+        self.assertEqual(payload["range"], {"start": "2026-01-01T00:00:05", "end": "2026-01-01T00:00:30"})
+        self.assertEqual(payload["profile"], "legacy4")
+        self.assertEqual(payload["mode"], "lossless")
         self.assertEqual(payload["duplicate_policy"], "merge-by-time")
         self.assertEqual(payload["output_conflict"], "unique")
         self.assertEqual(payload["telemetry"]["sei_inspection"], "not_performed")
@@ -230,6 +214,15 @@ class DomainFixtureParityTests(unittest.TestCase):
         self.assertEqual(payload["telemetry"]["speed_units"], ["km/h", "mph"])
         self.assertEqual(payload["scan"]["clip_set_count"], 1)
         self.assertEqual(payload["selection"]["rendered_duration"], 25.0)
+        [clip_set] = payload["selection"]["clip_sets"]
+        self.assertEqual(
+            {key: clip_set[key] for key in ("start_time", "duration", "trim_start", "trim_end", "rendered_duration")},
+            {
+                "start_time": "2026-01-01T00:00:00", "duration": 60.0,
+                "trim_start": 5.0, "trim_end": 30.0, "rendered_duration": 25.0,
+            },
+        )
+        self.assertEqual(payload["layout"]["profile"], "legacy4")
         self.assertEqual(payload["layout"]["kind"], "4up")
 
 
@@ -255,7 +248,7 @@ class _DecodeCheckProbe(_StubMediaProbe):
         return False
 
     def frame_count(self, ffprobe, media_path):
-        return 100 if media_path.parent.name == "parts" else 200
+        return 1500 if media_path.parent.name == "parts" else 3000  # 60 s and twice 60 s at 25 fps
 
 
 class _LoggingRunner:
@@ -266,8 +259,7 @@ class _LoggingRunner:
 
     def run(self, args, cwd=None):
         command = list(args)
-        if "concat" in command:
-            Path(command[-1]).write_bytes(b"movie")
+        Path(command[-1]).write_bytes(b"movie" if "concat" in command else b"part")
         return self.logged.pop(0)
 
 
@@ -323,13 +315,15 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
                     path.write_bytes(b"clip")
             collector = _EventCollector()
             stderr = StringIO()
+            runner = _LoggingRunner(logged)
             with redirect_stderr(stderr):
                 compose(_front_and_back_plan(
                     root, clips, 60.0,
                     media_probe=_DecodeCheckProbe({clips[1][0]: 60.0, clips[1][1]: back_end}),
-                    ffmpeg_runner=_LoggingRunner(logged),
+                    ffmpeg_runner=runner,
                     render_reporter=collector,
                 ))
+        self.assertFalse(runner.logged)
         return collector.events, stderr.getvalue()
 
     def test_logged_errors_name_the_part_and_report_where_decoding_stopped(self):
@@ -342,7 +336,9 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
         }
         for name, (back_end, expected) in cases.items():
             with self.subTest(name):
-                events, stderr = self.render(back_end, [[], [self.PARTIAL_FILE], []])
+                # Only a newly discovered loss calls for a second render.
+                retry = [[]] if expected else []
+                events, stderr = self.render(back_end, [[], [self.PARTIAL_FILE], *retry, []])
                 reported = [gap for event in events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
                 self.assertEqual(reported, expected)
                 self.assertIsInstance(events[-1], RenderConcatStarted)
@@ -379,23 +375,27 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
         self.assertEqual(run_command([sys.executable, "-c", script, ""]), [])
 
     def test_gap_that_only_moves_by_rounding_is_reported_once(self):
-        # The index says the clip ends at 30 s, its last picture ends at 29.96 s.
-        probe = _DecodeCheckProbe({})
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             front, back = root / "front.mp4", root / "back.mp4"
             for path in (front, back):
                 path.write_bytes(b"clip")
-            probe.duration = lambda _ffprobe, path: 30.0 if path == back else 60.0
-            probe.decoded_end = lambda _ffprobe, path: 29.96 if path == back else 60.0
-            collector = _EventCollector()
-            with redirect_stderr(StringIO()):
-                compose(_front_and_back_plan(
-                    root, [(front, back)], 60.0, media_probe=probe,
-                    ffmpeg_runner=_LoggingRunner([[self.PARTIAL_FILE], []]), render_reporter=collector,
-                ))
-        reported = [gap for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
-        self.assertEqual(reported, [CoverageGap(Camera.BACK, "2026-01-01_00-00-00", 30.25, 60.0, "ended")])
+            # A whole missing picture moves the warning. Rounding to a millisecond does not.
+            for end, starts in ((29.9996, [30.25]), (29.96, [30.25, 30.21])):
+                probe = _DecodeCheckProbe({back: end, front: 60.0})
+                probe.duration = lambda _ffprobe, path: 30.0 if path == back else 60.0
+                collector = _EventCollector()
+                runner = _LoggingRunner([[self.PARTIAL_FILE]] + [[] for _ in starts])
+                with redirect_stderr(StringIO()):
+                    compose(_front_and_back_plan(
+                        root, [(front, back)], 60.0, media_probe=probe,
+                        ffmpeg_runner=runner, render_reporter=collector,
+                    ))
+                self.assertFalse(runner.logged)
+                reported = [gap for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps]
+                self.assertEqual(reported, [
+                    CoverageGap(Camera.BACK, "2026-01-01_00-00-00", start, 60.0, "ended") for start in starts
+                ])
 
     def test_quiet_log_levels_still_let_errors_through(self):
         expected = {
@@ -439,6 +439,9 @@ class DecodingStoppedEarlyTests(unittest.TestCase):
                     root, [(front, back)], 4.0, ffmpeg=Path(shutil.which("ffmpeg")), ffprobe=ffprobe,
                     media_probe=probe, render_reporter=collector,
                 ))
+            from tests.test_export_endpoints import frame_brightness
+            values = frame_brightness(root / "out.mp4", CellSpec(64, 48, 64, 0))
+            self.assertEqual([v > 25 for v in values], [n / 25 < stopped + 0.25 - 1e-6 for n in range(100)])
             # The movie is published at its full length and nothing is left beside it.
             self.assertAlmostEqual(MediaProbe().duration(ffprobe, root / "out.mp4"), 4.0, delta=0.05)
             self.assertEqual(MediaProbe().dimensions(ffprobe, root / "out.mp4"), Dimensions(128, 48))

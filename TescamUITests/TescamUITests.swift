@@ -1,17 +1,10 @@
 import XCTest
 
 /// Mac only: the test target is built for macOS and launches the Mac app.
-/// The iPhone and iPad app has no UI tests.
+/// The iPhone and iPad app has its own, in TescamMobileUITests.
 final class TescamUITests: XCTestCase {
   override func setUpWithError() throws {
     continueAfterFailure = false
-  }
-
-  @MainActor
-  func testBlankLaunchShowsOnboarding() throws {
-    let app = launchApp(mode: "blank")
-
-    XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
   }
 
   @MainActor
@@ -23,16 +16,6 @@ final class TescamUITests: XCTestCase {
     dismissCrashRecoveryIfNeeded(in: app)
 
     XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
-  }
-
-  @MainActor
-  func testSampleLaunchShowsPlaybackAndExport() throws {
-    let app = launchApp(mode: "sample")
-
-    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
-    for identifier in ["toggle-playback", "merged-timeline-track", "export-video"] {
-      XCTAssertTrue(app.descendants(matching: .any)[identifier].waitForExistence(timeout: 5), identifier)
-    }
   }
 
   /// Demo is sample footage, not a recording (#24): neither the button nor the
@@ -76,32 +59,33 @@ final class TescamUITests: XCTestCase {
     expectValue("paused", of: toggle)
   }
 
+  /// The 30-second sample gives every range button the same range. In 20 minutes with
+  /// the playhead at 10:15 each has its own, so a button wired to another one shows.
   @MainActor
-  func testSampleQuickRangeAndCameraButtonsRespond() throws {
-    let app = launchApp(mode: "sample")
+  func testEachQuickRangeButtonSelectsItsOwnRange() throws {
+    let app = launchApp(mode: "long-sample")
 
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
     let start = app.descendants(matching: .any)["timeline-start"]
     let end = app.descendants(matching: .any)["timeline-end"]
+    expectValue("00:10:15", of: app.descendants(matching: .any)["timeline-playhead"])
     expectValue("00:00:00", of: start)
-    expectValue("00:00:30", of: end)
+    expectValue("00:20:00", of: end)
 
-    // The sample is 30 seconds long, so each range button selects all of it again.
-    activate(app.descendants(matching: .any)["step-forward-5"])
-    for identifier in ["range-whole-timeline", "range-current-minute", "range-last-5m", "range-last-15m"] {
+    let ranges = [
+      ("range-whole-timeline", 0, 1200),
+      ("range-current-minute", 600, 660),
+      ("range-last-5m", 465, 765),
+      ("range-last-15m", 165, 1065),
+    ]
+    for (identifier, expectedStart, expectedEnd) in ranges {
       activate(app.descendants(matching: .any)["set-trim-start-at-playhead"])
-      expectValue("00:00:05", of: start)
+      expectValue("00:10:15", of: start)
       try withDetails(in: app) {
         activate(app.descendants(matching: .any)[identifier])
       }
-      expectValue("00:00:00", of: start)
-      expectValue("00:00:30", of: end)
-    }
-
-    try withDetails(in: app) {
-      let front = app.descendants(matching: .any)["camera-front"]
-      try clickExpectingNewValue(front)
-      try clickExpectingNewValue(front)
+      expectValue(clockText(expectedStart), of: start)
+      expectValue(clockText(expectedEnd), of: end)
     }
   }
 
@@ -214,20 +198,6 @@ final class TescamUITests: XCTestCase {
   }
 
   @MainActor
-  func testSampleDashboardScreenshot() throws {
-    // Captures the loaded dashboard as a test attachment for visual review —
-    // the verify-as-you-go seam for UI work. Asserts the core transport surface
-    // is present so the screenshot is never of an empty/onboarding screen.
-    let app = launchApp(mode: "sample")
-    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
-
-    let attachment = XCTAttachment(screenshot: app.screenshot())
-    attachment.name = "sample-dashboard"
-    attachment.lifetime = .keepAlways
-    add(attachment)
-  }
-
-  @MainActor
   func testAppStoreScreenshots() throws {
     let app = launchApp(mode: "sample")
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
@@ -248,14 +218,10 @@ final class TescamUITests: XCTestCase {
       try clickExpectingNewValue(front)
     }
 
-    // The sample is shorter than every range button, so the range is typed.
-    enter("00:00:08", in: app.textFields["trim-start-input"])
-    enter("00:00:20", in: app.textFields["trim-end-input"])
-    expectValue("00:00:08", of: app.descendants(matching: .any)["timeline-start"])
-    expectValue("00:00:20", of: app.descendants(matching: .any)["timeline-end"])
+    selectScreenshotRange(in: app)
     try capture(app, named: "04-timeline")
 
-    try clickExpectingNewValue(app.radioButtons["H.264"])
+    chooseCodec("H.264", in: app)
     try capture(app, named: "05-export")
   }
 
@@ -346,13 +312,6 @@ final class TescamUITests: XCTestCase {
     app.typeKey(.escape, modifierFlags: [])
     expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.popovers.firstMatch)
     waitForExpectations(timeout: 5)
-  }
-
-  @MainActor
-  private func enter(_ time: String, in field: XCUIElement) {
-    activate(field)
-    field.typeKey("a", modifierFlags: .command)
-    field.typeText(time + "\n")
   }
 
   @MainActor

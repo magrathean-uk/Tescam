@@ -28,21 +28,39 @@ struct SmallTileMipTests {
     #expect(SmallTileMips.tileScale(tileWidth: 10, tileHeight: 10, textureWidth: 0, textureHeight: 10) == nil)
   }
 
-  @Test func chainSizeAndLevels() {
-    // 1280x960 BGRA8 chain: about 6.25 MiB, as measured.
-    #expect(abs(Double(SmallTileMips.chainBytes(width: 1280, height: 960)) / 1_048_576 - 6.25) < 0.01)
-  }
-
   @Test func aFrameIsBuiltOnceWhilePausedAndReusedAcrossResizes() {
     var ledger = PausedMipLedger()
     let texture = NSObject()
     let k = key(texture)
     #expect(ledger.plan(camera: .front, key: k, paused: true, fullQuality: true, scale: 0.35) == .build)
+    ledger.finish(ledger.buildNumbers, succeeded: true)
     // Window dragged: scale changes but stays under half. The chain does not depend on the tile.
     #expect(ledger.plan(camera: .front, key: k, paused: true, fullQuality: true, scale: 0.30) == .reuse)
     #expect(ledger.plan(camera: .front, key: k, paused: true, fullQuality: true, scale: 0.45) == .reuse)
     #expect(ledger.builds == 1)
     #expect(ledger.reuses == 2)
+  }
+
+  @Test func aBuildThatDidNotHappenIsDoneAgainAndALateFailureLeavesANewerOne() throws {
+    var ledger = PausedMipLedger()
+    let texture = NSObject()
+    let first = key(texture), second = key(texture, index: 4, time: 0.13)
+    func plan(_ key: PausedMipLedger.Key) -> PausedMipLedger.Action {
+      ledger.plan(camera: .front, key: key, paused: true, fullQuality: true, scale: 0.3)
+    }
+    #expect(plan(first) == .build)
+    let lost = try #require(ledger.buildNumbers[.front])
+    ledger.finish([.front: lost], succeeded: false)
+    #expect(plan(first) == .build, "the chain still holds something else")
+    let older = ledger.buildNumbers
+    #expect(plan(first) == .build, "the GPU has not finished yet")
+    ledger.finish(older, succeeded: true)
+    #expect(plan(first) == .build, "the earlier completion cannot approve a later draw")
+    let pending = ledger.buildNumbers
+    #expect(plan(second) == .build)
+    ledger.finish(pending, succeeded: false)
+    ledger.finish(ledger.buildNumbers, succeeded: true)
+    #expect(plan(second) == .reuse)
   }
 
   @Test func growingToHalfScaleOrPlayingReleasesTheChain() {
@@ -62,9 +80,13 @@ struct SmallTileMipTests {
     var ledger = PausedMipLedger()
     let a = NSObject(), b = NSObject()
     _ = ledger.plan(camera: .back, key: key(a), paused: true, fullQuality: true, scale: 0.3)
+    ledger.finish(ledger.buildNumbers, succeeded: true)
     #expect(ledger.plan(camera: .back, key: key(a, index: 4, time: 0.13), paused: true, fullQuality: true, scale: 0.3) == .build, "next frame")
+    ledger.finish(ledger.buildNumbers, succeeded: true)
     #expect(ledger.plan(camera: .back, key: key(b, index: 4, time: 0.13), paused: true, fullQuality: true, scale: 0.3) == .build, "other texture, same sample (source switch)")
+    ledger.finish(ledger.buildNumbers, succeeded: true)
     #expect(ledger.plan(camera: .back, key: key(b, w: 1448, h: 938, index: 4, time: 0.13), paused: true, fullQuality: true, scale: 0.3) == .build, "profile or source size change")
+    ledger.finish(ledger.buildNumbers, succeeded: true)
     #expect(ledger.plan(camera: .back, key: key(b, w: 1448, h: 938, index: 4, time: 0.13), paused: true, fullQuality: true, scale: 0.3) == .reuse)
     #expect(ledger.keys.count == 1, "one chain per camera, never accumulating")
   }

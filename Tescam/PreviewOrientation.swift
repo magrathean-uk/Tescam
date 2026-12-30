@@ -7,10 +7,8 @@ import CoreGraphics
 /// A video track stores pixels in sensor orientation and carries a
 /// `preferredTransform` (rotation and/or mirroring). What the viewer shows is
 /// the stored frame with that transform applied exactly once, scaled to fit its
-/// cell without cropping. The seek path (`AVAssetImageGenerator`, which applies
-/// the transform itself) and the playback path (`AVAssetReader`, which does
-/// not) must produce the same upright image of the same size; this type holds
-/// the geometry both rely on so they cannot drift apart.
+/// cell without cropping. The seek generator applies whole quarter turns.
+/// For other angles it uses the same composition as playback and export.
 ///
 /// Colour: both paths hand the renderer 8-bit BGRA with the file's own matrix
 /// and range already resolved by AVFoundation (measured identical on BT.709,
@@ -20,10 +18,28 @@ import CoreGraphics
 /// the seek image is 480x270) while a plain reader still returns the stored 240x270;
 /// reading through a video composition closes that gap (`pixelAspectScale` says when).
 nonisolated enum PreviewOrientation {
-  /// Size of the upright image: the transformed natural size, at least 1x1.
+  /// Bound the whole turned picture. Keep the fractional natural size (including
+  /// pixel aspect) up to this point. The CLI also rounds a half to the even pixel.
+  static func displayedSize(natural: CGSize, transform: CGAffineTransform) -> CGSize {
+    guard natural.width.isFinite, natural.height.isFinite, natural.width > 0, natural.height > 0,
+          [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty].allSatisfy(\.isFinite)
+    else { return .zero }
+    let bounds = CGRect(origin: .zero, size: natural).applying(transform)
+    guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return .zero }
+    return CGSize(
+      width: max(1, bounds.width.rounded(.toNearestOrEven)),
+      height: max(1, bounds.height.rounded(.toNearestOrEven))
+    )
+  }
+
+  /// A decoder needs at least one pixel, even when the index has no usable size.
   static func presentationSize(natural: CGSize, transform: CGAffineTransform) -> CGSize {
-    let rect = CGRect(origin: .zero, size: natural).applying(transform)
-    return CGSize(width: max(1, abs(rect.width).rounded()), height: max(1, abs(rect.height).rounded()))
+    let size = displayedSize(natural: natural, transform: transform)
+    return size == .zero ? CGSize(width: 1, height: 1) : size
+  }
+
+  static func isOblique(_ transform: CGAffineTransform) -> Bool {
+    !(transform.b == 0 && transform.c == 0 || transform.a == 0 && transform.d == 0)
   }
 
   /// The track transform moved so the upright image's top-left is the origin
@@ -73,7 +89,33 @@ nonisolated enum PreviewOrientation {
     settings: [String: Any],
     bound: CGSize = .zero
   ) -> (output: AVAssetReaderOutput, reduced: Bool) {
-    guard let geometry = loadGeometry(track) else {
+    let geometry = BlockingLoad.value(from: track) { await readGeometry($0) }
+    return makeReaderOutput(track: track, geometry: geometry, settings: settings, bound: bound)
+  }
+
+  /// The same for an export, which gives up on a track that does not answer.
+  static func makeReaderOutput(
+    track: AVAssetTrack,
+    settings: [String: Any],
+    bound: CGSize,
+    url: URL,
+    wait: ExportWait?
+  ) throws -> (output: AVAssetReaderOutput, reduced: Bool) {
+    let geometry = try BlockingLoad.value(from: track, .geometry, of: url, within: wait) { await readGeometry($0) }
+    return makeReaderOutput(track: track, geometry: geometry, settings: settings, bound: bound)
+  }
+
+  private typealias Geometry = (
+    stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange
+  )
+
+  private static func makeReaderOutput(
+    track: AVAssetTrack,
+    geometry: Geometry?,
+    settings: [String: Any],
+    bound: CGSize
+  ) -> (output: AVAssetReaderOutput, reduced: Bool) {
+    guard let geometry else {
       return (AVAssetReaderTrackOutput(track: track, outputSettings: settings), false)
     }
     let native = presentationSize(natural: geometry.natural, transform: geometry.transform)
@@ -88,27 +130,39 @@ nonisolated enum PreviewOrientation {
       }
       return (AVAssetReaderTrackOutput(track: track, outputSettings: settings), reduced)
     }
+    let output = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: settings)
+    output.videoComposition = composition(
+      track: track, natural: geometry.natural, transform: geometry.transform, size: size,
+      minFrameDuration: geometry.minFrameDuration, timeRange: geometry.timeRange
+    )
+    return (output, reduced)
+  }
+
+  /// Seek and continuous playback need the same canvas for an oblique transform.
+  static func composition(
+    track: AVAssetTrack, natural: CGSize, transform: CGAffineTransform, size: CGSize,
+    minFrameDuration: CMTime, timeRange: CMTimeRange
+  ) -> AVVideoComposition {
+    let native = presentationSize(natural: natural, transform: transform)
     var layer = AVVideoCompositionLayerInstruction.Configuration(assetTrack: track)
     // The compositor already works in natural-size space (pixel aspect applied;
     // measured: scaling by the stretch here as well doubled the width), so only the
     // track transform is needed; the composition is what squares the pixels.
-    let upright = normalizedTransform(natural: geometry.natural, transform: geometry.transform)
+    let upright = normalizedTransform(natural: natural, transform: transform)
     let scale = CGAffineTransform(scaleX: size.width / native.width, y: size.height / native.height)
-    layer.setTransform(reduced ? upright.concatenating(scale) : upright, at: .zero)
+    layer.setTransform(size == native ? upright : upright.concatenating(scale), at: .zero)
     let instruction = AVVideoCompositionInstruction.Configuration(
       layerInstructions: [AVVideoCompositionLayerInstruction(configuration: layer)],
-      timeRange: geometry.timeRange
+      timeRange: timeRange
     )
     let composition = AVVideoComposition.Configuration(
-      frameDuration: geometry.minFrameDuration.isValid && geometry.minFrameDuration.seconds > 0
-        ? geometry.minFrameDuration
+      frameDuration: minFrameDuration.isValid && minFrameDuration.seconds > 0
+        ? minFrameDuration
         : CMTime(value: 1, timescale: 30),
       instructions: [AVVideoCompositionInstruction(configuration: instruction)],
       renderSize: size
     )
-    let output = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: settings)
-    output.videoComposition = AVVideoComposition(configuration: composition)
-    return (output, reduced)
+    return AVVideoComposition(configuration: composition)
   }
 
   /// Largest size with the shape of `native` that fits `bound`, in whole even
@@ -124,17 +178,15 @@ nonisolated enum PreviewOrientation {
     )
   }
 
-  private static func loadGeometry(_ track: AVAssetTrack) -> (stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)? {
-    BlockingLoad.value(from: track) { track in
-      guard let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange, .formatDescriptions) else { return nil }
-      var stored = loaded.0
-      if let description = loaded.4.first {
-        let dimensions = CMVideoFormatDescriptionGetDimensions(description)
-        if dimensions.width > 0, dimensions.height > 0 {
-          stored = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
-        }
+  private static func readGeometry(_ track: AVAssetTrack) async -> Geometry? {
+    guard let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange, .formatDescriptions) else { return nil }
+    var stored = loaded.0
+    if let description = loaded.4.first {
+      let dimensions = CMVideoFormatDescriptionGetDimensions(description)
+      if dimensions.width > 0, dimensions.height > 0 {
+        stored = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
       }
-      return (stored, loaded.0, loaded.1, loaded.2, loaded.3)
     }
+    return (stored, loaded.0, loaded.1, loaded.2, loaded.3)
   }
 }

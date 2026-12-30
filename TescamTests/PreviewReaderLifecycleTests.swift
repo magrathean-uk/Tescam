@@ -33,6 +33,35 @@ private final class FakeReader: SequentialDecoding {
   func tearDown() { currentURL = nil }
 }
 
+/// Holds its first upload, with the texture already made, until the test lets it go on.
+private final class HeldLoader: MTKTextureLoader, @unchecked Sendable {
+  private struct UploadRefused: Swift.Error {}
+  private let lock = NSLock()
+  private let gate = DispatchSemaphore(value: 0)
+  private var held = false
+  private var refuses = false
+
+  var isHolding: Bool { lock.withLock { held } }
+
+  func letGo(refusing: Bool) {
+    lock.withLock { refuses = refusing }
+    gate.signal()
+  }
+
+  override func newTexture(cgImage: CGImage, options: [MTKTextureLoader.Option: Any]? = nil) throws -> any MTLTexture {
+    let texture = try super.newTexture(cgImage: cgImage, options: options)
+    let isFirst = lock.withLock {
+      defer { held = true }
+      return !held
+    }
+    guard isFirst else { return texture }
+    // The limit only keeps a failed test from blocking the worker for ever.
+    _ = gate.wait(timeout: .now() + 60)
+    if lock.withLock({ refuses }) { throw UploadRefused() }
+    return texture
+  }
+}
+
 private final class RecordingCache: PreviewFrameCaching {
   struct Release: Equatable { let keepingShown: Bool; let keepingReaders: Bool }
   private(set) var releases: [Release] = []
@@ -44,6 +73,7 @@ private final class RecordingCache: PreviewFrameCaching {
 }
 
 @MainActor
+@Suite(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
 struct PreviewReaderLifecycleTests {
   private final class Readers { var all: [FakeReader] = []; var deliver = true }
   private final class ManualClock { var now: TimeInterval = 100 }
@@ -73,7 +103,7 @@ struct PreviewReaderLifecycleTests {
 
   private func makeClip(in dir: TemporaryDirectory, named name: String = "front.mov") async throws -> URL {
     let url = dir.url.appendingPathComponent(name)
-    try await makeVideo(at: url, duration: 2, size: CGSize(width: 320, height: 240))   // 10 fps
+    try await TestVideoCopies.write(at: url, duration: 2, size: CGSize(width: 320, height: 240))   // 10 fps
     return url
   }
 
@@ -215,6 +245,96 @@ struct PreviewReaderLifecycleTests {
     }
   }
 
+  // MARK: cameras hidden behind a single one
+
+  private let clip: [Camera: URL] = [
+    .front: URL(fileURLWithPath: "/nonexistent/first-front.mp4"), .back: URL(fileURLWithPath: "/nonexistent/first-back.mp4"),
+  ]
+  private let nextClip: [Camera: URL] = [
+    .front: URL(fileURLWithPath: "/nonexistent/second-front.mp4"), .back: URL(fileURLWithPath: "/nonexistent/second-back.mp4"),
+  ]
+
+  /// One draw of the cameras on screen; the others are not asked for, as in the renderer.
+  private func draw(_ cameras: [Camera], _ cache: PreviewFrameCache, _ seconds: Double, _ files: [Camera: URL],
+                    generation: Int = 1, upcoming: [Camera: URL] = [:]) -> [Camera: Int] {
+    let snap = PlaybackSnapshot(loadEpoch: 1, seekGeneration: generation, itemSeconds: seconds, isPlaying: true, files: files,
+                                cameraDurations: files.mapValues { _ in 60 }, cameraFrameRates: files.mapValues { _ in 30 },
+                                upcomingFiles: upcoming)
+    var shown: [Camera: Int] = [:]
+    for camera in cameras { shown[camera] = cache.frame(for: camera, snapshot: snap, onReady: {})?.sampleIndex }
+    return shown
+  }
+
+  /// Both cameras play towards the next clip. Then only the front one is drawn, and
+  /// playback passes into that clip.
+  private func hideTheBackCameraAcrossAHandOver(_ cache: PreviewFrameCache) {
+    _ = draw([.front, .back], cache, 58.9, clip, upcoming: nextClip)
+    #expect(draw([.front, .back], cache, 59.0, clip, upcoming: nextClip) == [.front: 1770, .back: 1770])
+    #expect(cache.stats().openReaders == 2)
+    #expect(cache.stats().preparedReaders == 2)
+    #expect(cache.stats().shownTextures == 2)
+    #expect(draw([.front], cache, 0.01, nextClip, generation: 2) == [.front: 0])
+    #expect(draw([.front], cache, 0.11, nextClip, generation: 2) == [.front: 3])
+  }
+
+  /// What a hidden camera holds today (#187). If it is to give this up, the numbers change
+  /// here; what it shows when it comes back must not.
+  @Test func aHiddenCameraHoldsItsReadersAndItsPictureUntilItComesBack() throws {
+    let readers = Readers()
+    let cache = try makeCache(readers)
+    hideTheBackCameraAcrossAHandOver(cache)
+    #expect(cache.stats().openReaders == 2)
+    #expect(cache.stats().preparedReaders == 1)      // the front one has moved on to its own
+    #expect(cache.stats().shownTextures == 2)
+    #expect(cache.stats().shownBytes == 2 * 4 * 4 * 4)
+    // A memory warning during playback spares all of it.
+    cache.releaseMemory(keepingShown: true, keepingReaders: true)
+    #expect(cache.stats().openReaders == 2)
+    #expect(cache.stats().preparedReaders == 1)
+    #expect(cache.stats().shownTextures == 2)
+
+    // Black rather than the picture it left with, then the picture of this moment.
+    #expect(draw([.front, .back], cache, 30.0, nextClip, generation: 2)[.back] == nil)
+    #expect(cache.stats().openReaders == 2)
+    #expect(cache.stats().preparedReaders == 0)
+    #expect(!readers.all.contains { $0.currentURL == clip[.back] })
+    let back = try #require(readers.all.first { $0.currentURL == nextClip[.back] })
+    #expect(back.starts.last?.seconds == 30.0)
+    #expect(draw([.front, .back], cache, 30.1, nextClip, generation: 2) == [.front: 903, .back: 903])
+  }
+
+  @Test func aCameraThatComesBackRightAfterAHandOverUsesItsPreparedReader() throws {
+    let readers = Readers()
+    let cache = try makeCache(readers)
+    hideTheBackCameraAcrossAHandOver(cache)
+    #expect(draw([.front, .back], cache, 0.21, nextClip, generation: 2) == [.front: 6, .back: 6])
+    #expect(cache.stats().openReaders == 2)
+    #expect(cache.stats().preparedReaders == 0)
+  }
+
+  @Test func aCameraThatComesBackInTheSameClipDoesNotShowThePictureItLeftWith() throws {
+    let cache = try makeCache(Readers())
+    _ = draw([.front, .back], cache, 10.0, clip)
+    #expect(draw([.front, .back], cache, 10.1, clip) == [.front: 303, .back: 303])
+    for step in 2...20 { _ = draw([.front], cache, 10 + Double(step) / 10, clip) }
+    #expect(draw([.front, .back], cache, 12.1, clip) == [.front: 363])
+    #expect(draw([.front, .back], cache, 12.2, clip) == [.front: 366, .back: 366])
+  }
+
+  @Test func releasingTheReadersReachesHiddenCamerasAndPreparedClips() throws {
+    let readers = Readers()
+    let cache = try makeCache(readers)
+    hideTheBackCameraAcrossAHandOver(cache)
+    cache.releaseMemory(keepingShown: true, keepingReaders: false)
+    #expect(cache.stats().openReaders == 0)
+    #expect(cache.stats().preparedReaders == 0)
+    #expect(!readers.all.contains { $0.currentURL != nil })
+    #expect(cache.stats().shownTextures == 2)
+    cache.releaseMemory(keepingShown: false, keepingReaders: false)
+    #expect(cache.stats().shownTextures == 0)
+    #expect(cache.stats().shownBytes == 0)
+  }
+
   // MARK: memory
 
   @Test func releasedMemoryIsGoneAndThePictureOnScreenStaysOnlyWhenAsked() async throws {
@@ -239,6 +359,50 @@ struct PreviewReaderLifecycleTests {
     #expect(cache.frame(for: .front, snapshot: atRest, onReady: {}) == nil)
     let again = try await settle(cache, atRest) { _ in true }
     #expect(again != nil)                                            // decoded again
+  }
+
+  enum Suspension: CaseIterable { case export, background, hidden }
+
+  /// Neither the bytes nor the outcome of an upload may arrive after the memory was given
+  /// back: behind an export or in the background nothing would drop them again.
+  @Test(arguments: Suspension.allCases, [false, true])
+  func anUploadThatEndsAfterTheReleaseLeavesNothing(_ suspension: Suspension, refused: Bool) async throws {
+    @MainActor final class Calls { var ready = 0 }
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    let url = try await makeClip(in: dir)
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let loader = HeldLoader(device: device)
+    defer { loader.letGo(refusing: false) }
+    let cache = PreviewFrameCache(textureLoader: loader)
+    let renderer = try #require(MetalRenderer(mtkView: MTKView(), frameCache: cache))
+    let atRest = snapshot(0.55, url, playing: false, duration: 2, frameRate: 10)
+    let calls = Calls()
+    #expect(cache.frame(for: .front, snapshot: atRest, onReady: { calls.ready += 1 }) == nil)
+    for _ in 0..<400 where !loader.isHolding { try await Task.sleep(nanoseconds: 25_000_000) }
+    try #require(loader.isHolding)
+    #expect(cache.frame(for: .front, snapshot: atRest, onReady: { calls.ready += 1 }) == nil)
+    #expect(cache.stats().requests == 1 && cache.stats().pendingJobs == 1)
+    #expect(cache.stats().retainedBytes > 0)                         // the image being uploaded
+
+    switch suspension {
+    case .export: renderer.handle(.exporting(true))
+    case .hidden: renderer.handle(.visible(false))
+    // What the renderer does when an iPhone or iPad app enters the background.
+    case .background: cache.releaseMemory(keepingShown: false, keepingReaders: false)
+    }
+    loader.letGo(refusing: refused)
+    for _ in 0..<400 where cache.stats().pendingJobs > 0 { try await Task.sleep(nanoseconds: 25_000_000) }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
+
+    #expect(cache.stats().pendingJobs == 0)
+    #expect(cache.stats().uploads == 1)                              // the upload did run to its end
+    #expect(cache.stats().retainedBytes == 0)
+    #expect(calls.ready == 0)
+    #expect(cache.previewState(for: .front, snapshot: atRest) == .live)   // no failure on record
+    #expect(cache.frame(for: .front, snapshot: atRest, onReady: {}) == nil)
+    let again = try await settle(cache, atRest) { _ in true }
+    #expect(again?.sampleIndex == 5)                                 // decoded again
   }
 
   @Test func hidingAndExportingReleaseTheMemoryWithoutADraw() throws {

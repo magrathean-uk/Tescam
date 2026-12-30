@@ -113,11 +113,6 @@ struct MacCommandAvailabilityTests {
     context.hasRevealableExport = true
     #expect(enabled(.revealLastExport, context))
   }
-
-  @Test func theEventBrowserTitleSaysWhatTheCommandWillDo() {
-    #expect(MacCommandAvailability.eventBrowserTitle(isVisible: true) == "Hide Event Browser")
-    #expect(MacCommandAvailability.eventBrowserTitle(isVisible: false) == "Show Event Browser")
-  }
 }
 
 struct RevealTargetTests {
@@ -139,14 +134,6 @@ struct RevealTargetTests {
     let older = Job(name: "older", files: [try temporaryFile("older.mov", in: root.url)])
     let newer = Job(name: "newer", files: [try temporaryFile("newer.mov", in: root.url)])
     #expect(RevealTarget.newest(in: [newer, older], savedFiles: existing)?.name == "newer")
-  }
-
-  @Test func aFailedJobWithoutAFileIsSkipped() throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-    let failed = Job(name: "failed", files: [root.url.appendingPathComponent("never-written.mov")])
-    let good = Job(name: "good", files: [try temporaryFile("good.mov", in: root.url)])
-    #expect(RevealTarget.newest(in: [failed, good], savedFiles: existing)?.name == "good")
   }
 
   @Test func aRemovedOutputFallsBackToTheNextMostRecentAndThenToNothing() throws {

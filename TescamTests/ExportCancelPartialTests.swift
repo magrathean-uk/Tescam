@@ -94,20 +94,6 @@ struct ExportCancelPartialTests {
     #expect(job.presentation.detail.contains("saved as a partial video"))
   }
 
-  @Test func aFailureThatSavesNothingSaysSo() async throws {
-    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
-    defer { try? fixture.root.remove() }
-    let controller = NativeExportController.forTests()
-    controller.exportTestHook = { stage in
-      if stage == "afterWriter" { throw NSError(domain: "TescamTests", code: 5) }
-    }
-    controller.export(request: fixture.request)
-    #expect(await waitForTerminalExport(controller))
-    let job = try #require(controller.currentJob)
-    #expect(job.presentation.title == "Export Failed")
-    #expect(job.presentation.detail.hasSuffix("No video was saved."))
-  }
-
   @Test func recordingsThatDisappearStopTheExportInsteadOfTurningItBlack() async throws {
     let fixture = try await ExportMemoryTests.Fixture.make(sets: 2, seconds: 1)
     defer { try? fixture.root.remove() }

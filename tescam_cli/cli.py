@@ -3,11 +3,11 @@ from __future__ import annotations
 import argparse
 import math
 import os
-import re
 import shlex
 import shutil
 import sys
 import time
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -16,7 +16,9 @@ from typing import Dict, Optional, Sequence, Union
 from . import __version__
 from .clip_clock import Stretch
 from .composer import (
+    SHORTEST_PASSAGE_SECONDS,
     CoverageGap,
+    IncompletePartError,
     RenderConcatStarted,
     RenderCoverageGaps,
     RenderEvent,
@@ -44,10 +46,12 @@ from .composer import (
     space_lines,
     unreadable_clips,
 )
-from .domain_contract import dry_run_manifest, path_for_manifest, write_manifest_json
+from .domain_contract import ManifestRoot, dry_run_manifest, path_for_manifest, write_manifest_json
 from .events import CamEvent, scan_events
 from .frame_rate import ResolvedFrameRate
-from .ffmpeg_tools import FfmpegRunner, FfmpegRuntimeError, MediaProbe, ToolResolutionError, resolve_tools
+from .ffmpeg_tools import (
+    FfmpegRunner, FfmpegRuntimeError, MediaProbe, ToolResolutionError, ffmpeg_version, resolve_tools,
+)
 from .layouts import PROFILE_LABELS, build_camera_layout_plan, fill_missing_dimensions
 from .models import (
     Camera,
@@ -63,7 +67,7 @@ from .models import (
 )
 from .plan_report import FileState, plan_lines, progress_text, reason_cell, scan_note_lines, unfinished_lines
 from .probe_cache import RunProbeCache
-from .process_tools import LimitedProcessTimeout, run_limited_process, termination_as_interrupt
+from .process_tools import termination_as_interrupt
 from .scanner import (
     ENCRYPTED_WAYS_OUT,
     CopyLengths,
@@ -172,6 +176,7 @@ class RunPlan:
         )
 
     def dry_run_manifest(self) -> dict:
+        root = ManifestRoot(self.source_dir)
         manifest = dry_run_manifest(
             source_dir=self.source_dir,
             output_file=self.output_file,
@@ -188,11 +193,12 @@ class RunPlan:
             fps=self.fps,
             encoder_label=self.encoder.label,
             frame_rate=self.frame_rate,
+            root=root,
         )
         # Additive, like "frame_rate". Consumers of schema 1 may ignore both.
         manifest["tools"] = {"tescam_cli": __version__, "ffmpeg": self.ffmpeg_version}
         manifest["coverage"] = {
-            "unreadable_clips": [path_for_manifest(path, self.source_dir) for path in self.unreadable_clips],
+            "unreadable_clips": [path_for_manifest(path, root) for path in self.unreadable_clips],
             "black_intervals": [
                 {
                     "camera": gap.camera.value,
@@ -221,10 +227,8 @@ class RunPlanBuilder:
             copy_lengths=probe_copy_lengths(options.ffprobe, self.media_probe),
             copy_losses=probe_copy_losses(options.ffprobe, self.media_probe),
         )
-        all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
-                     else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
-        protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
-        protected_sources.extend(all_clips.encrypted_files)
+        # Every recording of the source, also the ones that this plan does not use.
+        protected_sources = [*scan_result.clip_files, *scan_result.encrypted_files]
         start_time, end_time, windows = self._range(options, scan_result.clip_sets)
 
         output_base = resolve_output_path(
@@ -306,8 +310,8 @@ class RunPlanBuilder:
             event = options.event
             windows = clock.windows_around(event.trigger, event.before, event.after)
             return clock.wall(windows[0][0]), clock.wall(windows[-1][1]), windows
-        start = resolve_time_arg(options.start_arg) if options.start_arg else None
-        end = resolve_time_arg(options.end_arg) if options.end_arg else None
+        start = resolve_time_arg(options.start_arg) if options.start_arg is not None else None
+        end = resolve_time_arg(options.end_arg) if options.end_arg is not None else None
         first = clip_sets[0].instant
         # The end of the recordings needs every clip's length, so ask only when no end was given.
         last = datetime.max if end else recorded_stretch(clip_sets, options.ffprobe, self.media_probe)[1]
@@ -317,16 +321,6 @@ class RunPlanBuilder:
                 raise RuntimeError("The clocks were put forward over this whole range, so no recording can have its times.")
             raise RuntimeError("End time must be after start time.")
         return start or clip_sets[0].start_time, end or clock.wall(last), windows
-
-
-def ffmpeg_version(ffmpeg: Path) -> Optional[str]:
-    """The version FFmpeg reports for itself, or ``None`` when it does not say."""
-    try:
-        result = run_limited_process([str(ffmpeg), "-version"], timeout_seconds=15.0, stdout_limit_bytes=16_384)
-    except (OSError, LimitedProcessTimeout):
-        return None
-    match = re.match(r"ffmpeg version (\S+)", result.stdout)
-    return match.group(1) if match else None
 
 
 class CliPresenter:
@@ -675,14 +669,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         output_conflict = OutputConflictPolicy(args.output_conflict)
 
         if interactive:
-            options = prompt_run_options(
-                ffmpeg=ffmpeg,
-                ffprobe=ffprobe,
-                duplicate_policy=duplicate_policy,
-                output_conflict=output_conflict,
-                media_probe=media_probe,
-                given=args,
-            )
+            # Standard output holds the manifest alone, so the questions go to standard error.
+            with redirect_stdout(sys.stderr) if args.dry_run_json == "-" else nullcontext():
+                options = prompt_run_options(
+                    ffmpeg=ffmpeg,
+                    ffprobe=ffprobe,
+                    duplicate_policy=duplicate_policy,
+                    output_conflict=output_conflict,
+                    media_probe=media_probe,
+                    given=args,
+                )
         else:
             options = RunOptions(
                 source_dir=Path(args.source).expanduser().resolve(),
@@ -734,14 +730,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         occupied: list[Path] = []
         compose_plan = plan.to_compose_plan(workdir, media_probe, render_reporter=presenter)
+        keep_parts = plan.keep_workdir
         try:
             output = compose(
                 compose_plan, plan.output_conflict, plan.protected_sources, plan.output_base,
                 published=run_state.published, occupied=occupied,
             )
+        except IncompletePartError as error:
+            # Keep earlier footage for inspection, without a record authorising a join.
+            keep_parts = keep_parts or error.has_earlier_parts
+            raise
         finally:
-            # Complete parts took the whole encoding time and need only the last step.
-            if not plan.keep_workdir and workdir.exists() and not has_finished_parts(workdir):
+            if not keep_parts and workdir.exists() and not has_finished_parts(workdir):
                 shutil.rmtree(workdir, ignore_errors=True)
         presenter.print_done(
             output, workdir, workdir.exists(), planned_output=plan.output_file, occupied=occupied
@@ -843,11 +843,15 @@ def resolve_event_window(
         raise RuntimeError(
             f"Event {index} ({event.folder.name}) has no parseable trigger timestamp; cannot centre a window on it."
         )
-    pre = max(0.0, pre_seconds)
-    post = max(0.0, post_seconds)
-    if pre + post <= 0.0:
-        raise RuntimeError("--pre and --post cannot both be zero.")
-    return EventWindow(event.timestamp, timedelta(seconds=pre), timedelta(seconds=post))
+    # Checked after the rounding to whole microseconds, which can leave nothing of a tiny margin.
+    before = timedelta(seconds=max(0.0, pre_seconds))
+    after = timedelta(seconds=max(0.0, post_seconds))
+    if (before + after).total_seconds() <= SHORTEST_PASSAGE_SECONDS:
+        raise RuntimeError(
+            f"--pre and --post must add up to more than {SHORTEST_PASSAGE_SECONDS} seconds: "
+            "a shorter passage is never exported."
+        )
+    return EventWindow(event.timestamp, before, after)
 
 
 
@@ -1125,8 +1129,8 @@ def prompt_run_options(
     """Ask for the run options. Those ``given`` on the command line are the defaults."""
     if given is None:
         given = build_parser().parse_args([])
-    given_start = resolve_time_arg(given.start) if given.start else None
-    given_end = resolve_time_arg(given.end) if given.end else None
+    given_start = resolve_time_arg(given.start) if given.start is not None else None
+    given_end = resolve_time_arg(given.end) if given.end is not None else None
 
     source_hint = f" [{printable(given.source)}]" if given.source else ""
     while True:

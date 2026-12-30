@@ -16,12 +16,14 @@ choices as the Swift parser where the format leaves one, so "agree" means that n
 mean that a value is right.
 
 Right values come from another place: `seedgen.py` knows what it puts into each clip and writes that to
-`expected/mp4_telemetry.json`. The package tests compare the Swift parser with it, `tests/test_fuzz_tools.py` compares the
-Python reference with it, and `differential.py` reports a generated clip with another result as `wrong-value`. Three things
+`expected/mp4_telemetry.json`. The package tests compare the Swift parser with it, including which clips are incomplete. The replay script
+`differential.py` reports a generated clip with another result as `wrong-value`. Three things
 stay unchecked, because no real recording is in this repository: that the generated clips look like the ones a car
 writes, that the type and length of the SEI payload are right (both parsers find the message by the marker bytes alone), and that
-the pictures are counted rightly: an H.264 picture is taken to be one unit and an H.265 picture to start at the slice that
-says it is the first (the reference uses the sample tables where a clip has them).
+the pictures are counted rightly. A picture starts at the first slice, identified in H.264 by macroblock zero.
+This supports a frame per picture, even when the frame encodes interlaced material. Two separately coded fields in one
+sample can each start at macroblock zero. Timing for that layout is unsupported. The reference uses the sample tables
+where a clip has them.
 
 ## Oracles beyond crashes (`Sources/mp4_telemetry/Harness.swift`)
 - no trap, no hang (libFuzzer `-timeout=10`), no ASan finding;
@@ -37,18 +39,18 @@ Caps: input at most 1 MiB (campaign `max_len` 65536). The parser caps its durati
 ## Layout
 - `Package.swift`, `Sources/mp4_telemetry/Harness.swift`, `Sources/mp4_dump/main.swift`: fuzz-only SwiftPM package; the product
   package is the unchanged `../Packages/TescamTelemetry`.
-- `seedgen.py`: writes `seeds/mp4_telemetry/` (73 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, H.265 clips, every SEI field
+- `seedgen.py`: writes `seeds/mp4_telemetry/` (79 synthetic MP4s, each under 4 KB except one of 35 KB: plain clips, untimed clips, an H.264 clip with several slices per picture, H.265 clips, every SEI field
   and edge value, malformed structure), `regressions/mp4_telemetry/` (inputs that crashed the product before the fix) and
   `expected/mp4_telemetry.json`. Deterministic; no real dashcam footage or real telemetry (fictional coordinates). It replaces
   its own files and refuses a folder that holds anything else, so it cannot delete a corpus; `--seeds`, `--regressions` and
   `--expected` write to other places.
 - `dicts/mp4_telemetry.dict`, `campaign.tsv` (`target workers max_len timeout_s rss_mb`; workers are the plan weights, 3 for
-  `mp4_telemetry`), `build.sh`, `smoke.sh`, `install-toolchain.sh`, `Containerfile` and `apptainer.def`.
+  `mp4_telemetry`), `build.sh`, `provenance.py`, `smoke.sh`, `install-toolchain.sh`, `Containerfile` and `apptainer.def`.
 - `patches/`: product fixes that are not merged yet; none at present.
 
 ## Build and run
-On Linux with Swift 6.4 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its twin), from the
-root of the repository:
+On Linux with Python 3 and Swift 6.4 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its
+twin), from the root of the repository:
 ```
 export FZ=<output folder>          # build products, logs and crash files
 bash fuzz/build.sh
@@ -56,7 +58,14 @@ bash fuzz/smoke.sh                 # 60 s, taskset -c 0-1
 ```
 If no such compiler is found, the build script installs one under `FUZZ_SWIFT_ROOT`, which needs the network. The build
 itself needs none: the only dependency is the local product package. While `patches/` holds no patch file, the script
-builds the product source as it is and `$FZ/bin/VARIANT` says `product`; see `patches/README.md` for the other case.
+builds the product source as it is; see `patches/README.md` for the other case.
+
+`FUZZ_TARGETS="mp4_telemetry"` (or `mp4_dump`) builds only that binary and leaves the other one alone. Next to each binary,
+`$FZ/bin/<target>.build.json` says what it was built from: the variant (`product` or `patched`), digests of the sources and
+of the binary, and the compiler. The smoke run and the replay end with 2 when a binary is missing, has no record or no longer
+matches the sources of the checkout; build it again then. A target that fails to build leaves no binary behind.
+A later target that was never attempted keeps its binary and record. Concurrent builds need different `FZ` folders
+because they would otherwise share SwiftPM scratch directories and output binaries.
 
 The smoke run ends with 0 only when every target ran and found nothing, with 1 for a crash or an empty run and with 2
 when it could not start. Each run keeps its crash files in a new folder, `$FZ/crashes/<target>/<time>-<process>`.

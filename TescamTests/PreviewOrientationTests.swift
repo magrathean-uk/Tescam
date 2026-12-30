@@ -21,11 +21,19 @@ struct PreviewOrientationTests {
      PreviewOrientation.uprightPoint(CGPoint(x: 320, y: 180), natural: natural, transform: t))
   }
 
-  @Test func uprightSizeSwapsForQuarterTurnsOnly() {
+  @Test func uprightSizeFollowsQuarterTurns() {
     #expect(PreviewOrientation.presentationSize(natural: natural, transform: .identity) == CGSize(width: 320, height: 180))
     #expect(PreviewOrientation.presentationSize(natural: natural, transform: rotate90) == CGSize(width: 180, height: 320))
     #expect(PreviewOrientation.presentationSize(natural: natural, transform: rotate90Mirrored) == CGSize(width: 180, height: 320))
     #expect(PreviewOrientation.presentationSize(natural: natural, transform: rotate180) == CGSize(width: 320, height: 180))
+  }
+
+  @Test func aFileWithoutAUsableSizeHasNone() {
+    let flat = CGAffineTransform(a: 1, b: 0, c: 0, d: 0, tx: 0, ty: 0)
+    #expect(PreviewOrientation.displayedSize(natural: .zero, transform: .identity) == .zero)
+    #expect(PreviewOrientation.displayedSize(natural: natural, transform: flat) == .zero)
+    #expect(PreviewOrientation.displayedSize(natural: CGSize(width: CGFloat.nan, height: 180), transform: .identity) == .zero)
+    #expect(PreviewOrientation.displayedSize(natural: CGSize(width: CGFloat.infinity, height: 180), transform: .identity) == .zero)
   }
 
   @Test func storedCornersLandWhereTheSeekImageShowsThem() {
@@ -90,7 +98,8 @@ struct PreviewOrientationTests {
     #expect(PreviewOrientation.reducedSize(native: native, bound: .zero) == native)
   }
 
-  @Test func playbackFramesMatchSeekImagesForRotatedAndMirroredClips() async throws {
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg), .enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func playbackFramesMatchSeekImagesForRotatedAndMirroredClips() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     var textureCache: CVMetalTextureCache?
     CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
@@ -102,6 +111,7 @@ struct PreviewOrientationTests {
       ("rot90.mp4", ["-display_rotation:v:0", "90"], CGSize(width: 180, height: 320)),
       ("rot90flip.mp4", ["-display_rotation:v:0", "90", "-display_hflip:v:0"], CGSize(width: 180, height: 320)),
       ("rot180.mp4", ["-display_rotation:v:0", "180"], CGSize(width: 320, height: 180)),
+      ("rot45.mp4", ["-display_rotation:v:0", "45"], CGSize(width: 354, height: 354)),
       ("plain.mp4", [], CGSize(width: 320, height: 180)),
     ]
     for item in cases {
@@ -140,7 +150,8 @@ struct PreviewOrientationTests {
       decoder.tearDown()
       #expect(!small.isFullQuality)
       #expect(CGSize(width: small.texture.width, height: small.texture.height)
-              == (item.size.width > item.size.height ? CGSize(width: 128, height: 72) : CGSize(width: 72, height: 128)), "reduced size \(item.name)")
+              == (item.size.width == item.size.height ? CGSize(width: 128, height: 128)
+                : item.size.width > item.size.height ? CGSize(width: 128, height: 72) : CGSize(width: 72, height: 128)), "reduced size \(item.name)")
       let full = cornerColours(play), reduced = cornerColours(small.texture, inset: 3)
       for corner in 0..<4 {
         for channel in 0..<3 {
@@ -150,6 +161,13 @@ struct PreviewOrientationTests {
 
       #expect(CGSize(width: seek.width, height: seek.height) == item.size, "seek size \(item.name)")
       #expect(CGSize(width: play.width, height: play.height) == item.size, "playback size \(item.name)")
+      if item.name == "rot45.mp4" {
+        // The red top-left mark sits near the left tip of the turned picture.
+        for image in [seek, play, small.texture] {
+          let mark = rgb(image, image.width / 10, image.height * 31 / 50)
+          #expect(mark[0] > 180 && mark[1] < 65 && mark[2] < 65)
+        }
+      }
       let a = cornerColours(seek), b = cornerColours(play)
       for corner in 0..<4 {
         for channel in 0..<3 {

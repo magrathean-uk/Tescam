@@ -104,6 +104,7 @@ struct EventTriggerTests {
     let (table, events) = table()
     #expect(table.entries.map(\.event.id) == ["a", "b", "c"])
     #expect(table.entries.map(\.seconds) == [20, 60, 165])
+    #expect(table.triggerSeconds == [20, 60, 165])
     #expect(table.entries.map(\.usedFallback) == [false, true, false])
     #expect(table.seconds(for: events[0]) == 165)
   }
@@ -116,6 +117,23 @@ struct EventTriggerTests {
     #expect(table.event(at: 60)?.id == "b")          // the fallback event starts at its folder
     #expect(table.event(at: 164)?.id == "b")
     #expect(table.event(at: 170)?.id == "c")
+
+    // Compare the search with a linear lookup, including a backward seek and a tie at the cutoff.
+    let times = [60.0, 20, 60, 120, 20]
+    let entries = times.enumerated().map { index, seconds in
+      EventTriggerTable.Entry(event: event("e\(index)", clip: index, at: day1), seconds: seconds, usedFallback: false)
+    }
+    for count in 0...entries.count {
+      let table = EventTriggerTable(entries: Array(entries.prefix(count)))
+      #expect(table.triggerSeconds == times.prefix(count).sorted())
+      for position in [0.0, 19.499, 19.5, 60, 119.5, 200, 59.5, 59.499, 0] {
+        let expected = table.entries.last { $0.seconds <= position + 0.5 }
+        #expect(table.event(at: position)?.id == expected?.event.id)
+      }
+    }
+    let tied = EventTriggerTable(entries: entries)
+    #expect(tied.event(at: 19.5)?.id == "e4")
+    #expect(tied.event(at: 59.5)?.id == "e2")
   }
 
   // MARK: navigation
@@ -143,35 +161,34 @@ struct EventTriggerTests {
     #expect(EventNavigation.target(visible: visible, triggers: table, current: byID["b"], playhead: 61, direction: -1)?.id == "a")
     #expect(EventNavigation.target(visible: visible, triggers: table, current: nil, playhead: 0, direction: 1)?.id == "a")
     #expect(EventNavigation.target(visible: visible, triggers: table, current: nil, playhead: 170, direction: 1) == nil)
-  }
 
-  @Test func nothingVisibleMeansNoTarget() {
-    let (table, _) = table()
-    #expect(EventNavigation.target(visible: [], triggers: table, current: nil, playhead: 0, direction: 1) == nil)
-    #expect(EventNavigation.target(visible: [], triggers: table, current: nil, playhead: 0, direction: -1) == nil)
+    // A and C have the same time, and B has no trigger in this table.
+    let tied = EventTriggerTable(entries: visible.map { .init(event: $0, seconds: 10, usedFallback: false) })
+    func target(_ time: Double, _ direction: Int) -> String? {
+      EventNavigation.target(visible: events, triggers: tied, current: nil, playhead: time, direction: direction)?.id
+    }
+    #expect(target(9, 1) == "c")
+    #expect(target(11, -1) == "a")
+    #expect(target(9.5, 1) == nil)
+    #expect(target(10.5, -1) == nil)
   }
 
   // MARK: labels
 
-  @Test func minutesAloneAreEnoughWhenTheyAreUnique() {
-    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day1.addingTimeInterval(120))]
+  /// `later` is the second event's time in seconds after `day1`.
+  @Test(arguments: [
+    // Minutes alone are enough when they are unique.
+    (120, "22:13", "22:15"),
+    // Events in the same minute show seconds.
+    (25, "22:13:20", "22:13:45"),
+    // Events on two days with the same minute show the date.
+    (86_400, "14 Nov, 22:13", "15 Nov, 22:13"),
+  ] as [(TimeInterval, String, String)])
+  func labelsShowOnlyAsMuchAsTellsTwoEventsApart(later: TimeInterval, first: String, second: String) {
+    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day1.addingTimeInterval(later))]
     let labels = EventTimeLabels.labels(for: events, timeZone: utc)
-    #expect(labels["a"] == "22:13")
-    #expect(labels["b"] == "22:15")
-  }
-
-  @Test func eventsInTheSameMinuteShowSeconds() {
-    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day1.addingTimeInterval(25))]
-    let labels = EventTimeLabels.labels(for: events, timeZone: utc)
-    #expect(labels["a"] == "22:13:20")
-    #expect(labels["b"] == "22:13:45")
-  }
-
-  @Test func eventsOnTwoDaysWithTheSameMinuteShowTheDate() {
-    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day2)]
-    let labels = EventTimeLabels.labels(for: events, timeZone: utc)
-    #expect(labels["a"] == "14 Nov, 22:13")
-    #expect(labels["b"] == "15 Nov, 22:13")
+    #expect(labels["a"] == first)
+    #expect(labels["b"] == second)
     #expect(labels["a"] != labels["b"])
   }
 

@@ -122,17 +122,16 @@ nonisolated enum CameraPreviewState: Equatable {
     }
   }
 
-  /// Slack past a clip's duration before it counts as ended.
-  static let endTolerance = 0.001
-
   /// Per-camera durations routinely differ by tens of ms, so a camera whose clip ends
-  /// before its set holds its last valid sample for this long past its own end. Only
-  /// after it does the cell go black with the "Clip ended" state. The preview and the
+  /// before its set holds its last valid sample for this long past its own end. From
+  /// that moment on the cell is black with the "Clip ended" state. The preview and the
   /// export share the value (docs/architecture/domain-contract.md).
   static let normalEndGrace = ExportSampleHold.normalEndGrace
 
   /// State from what is known without decoding. `streamEnd` is where the
   /// stream actually ran out, when that is earlier than its declared duration.
+  /// Both ends count alike and exclusively, as in the export: the moment at the end
+  /// plus the grace is no longer covered.
   static func resolve(
     hasFile: Bool,
     isUnreadable: Bool,
@@ -142,8 +141,8 @@ nonisolated enum CameraPreviewState: Equatable {
   ) -> CameraPreviewState {
     guard hasFile else { return .absent }
     if isUnreadable { return .unreadable }
-    if let duration, duration.isFinite, seconds > duration + normalEndGrace + endTolerance { return .ended }
-    if let streamEnd, seconds >= streamEnd + normalEndGrace { return .ended }
+    if let duration, duration.isFinite, ExportSampleHold.reaches(seconds, end: duration + normalEndGrace) { return .ended }
+    if let streamEnd, ExportSampleHold.reaches(seconds, end: streamEnd + normalEndGrace) { return .ended }
     return .live
   }
 }
@@ -239,8 +238,8 @@ nonisolated struct CameraLayoutPlan {
     let kind = layoutKind(requestedProfile: requestedProfile, cameras: available)
     let expected = expectedCameras(for: kind, present: available)
     let sizes = filledSizes(for: expected, naturalSizes: naturalSizes)
-    var columns = columnWidths(kind: kind, cameras: expected, sizes: sizes)
-    var rows = rowHeights(kind: kind, cameras: expected, sizes: sizes)
+    var columns = columnWidths(kind: kind, cameras: expected, sizes: sizes).map(evenLength)
+    var rows = rowHeights(kind: kind, cameras: expected, sizes: sizes).map(evenLength)
     var fullCanvas: CGSize?
     let canvas = CGSize(width: columns.reduce(0, +), height: rows.reduce(0, +))
     if let maximumSide, let scaled = scaleDown(canvas, to: maximumSide) {
@@ -359,6 +358,12 @@ nonisolated struct CameraLayoutPlan {
     return (0..<rows).map { row in
       heights.enumerated().filter { $0.offset / count == row }.map(\.element).max() ?? 960
     }
+  }
+
+  /// The even whole size that holds `length`: 4:2:0 video has one colour sample
+  /// per two pixels. The CLI rounds a displayed size the same way, half to even.
+  private static func evenLength(_ length: CGFloat) -> CGFloat {
+    (length.rounded(.toNearestOrEven) / 2).rounded(.up) * 2
   }
 
   /// Turns a column width or row height into its size on the scaled canvas,
@@ -722,7 +727,10 @@ nonisolated struct ExportRequest: Identifiable {
   var replacesExistingFile = false
   /// Recordings the export must not replace, besides the clips in `sets`:
   /// the loaded source also holds clips outside the selected range.
-  var protectedRecordings: [URL] = []
+  var protectedRecordings: Set<URL> = []
+  /// A scan may change the loaded sources after the selection was made.
+  /// These additional roots are for destination checks only.
+  var protectedFolders: Set<URL> = []
   /// The app made the folder of `outputURL` for this export alone.
   var createdOutputFolder = false
 
@@ -1171,21 +1179,24 @@ nonisolated struct SelectedClipInterval: Equatable, Hashable {
     return result
   }
 
-  /// Clock bounds of a selection, derived from its intervals: the earliest
-  /// recorded start and the latest recorded end.
-  static func clockBounds(of intervals: [SelectedClipInterval], sets: [ClipSet]) -> (start: Date, end: Date)? {
-    let byID = Dictionary(sets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    var start: Date?
-    var end: Date?
+  /// Both handles follow the displayed clip order. With overlapping clips the
+  /// earliest and latest moments for the evidence can lie between the handles.
+  static func clockBounds(
+    of intervals: [SelectedClipInterval], sets: [ClipSet]
+  ) -> (start: Date, end: Date, first: Date, last: Date)? {
+    let byID = Dictionary(sets.map { ($0.id, $0.date) }, uniquingKeysWith: { first, _ in first })
+    var bounds: (start: Date, end: Date, first: Date, last: Date)?
     for interval in intervals {
-      guard let set = byID[interval.clipID] else { continue }
-      let from = set.date.addingTimeInterval(interval.localStart)
-      let to = set.date.addingTimeInterval(interval.localEnd)
-      start = start.map { min($0, from) } ?? from
-      end = end.map { max($0, to) } ?? to
+      guard let date = byID[interval.clipID] else { continue }
+      let from = date.addingTimeInterval(interval.localStart)
+      let to = date.addingTimeInterval(interval.localEnd)
+      if let previous = bounds {
+        bounds = (min(previous.start, from), max(previous.end, to), previous.first, to)
+      } else {
+        bounds = (from, to, from, to)
+      }
     }
-    guard let start, let end else { return nil }
-    return (start, end)
+    return bounds
   }
 }
 
@@ -1219,6 +1230,14 @@ nonisolated struct ResolvedClipInterval {
   }
 }
 
+/// Where a clock time is on the timeline, which leaves out unrecorded time.
+nonisolated enum RecordedMoment: Equatable {
+  case recorded(seconds: Double)
+  /// Nothing was recorded then; the next recording starts at `seconds`, at `start`.
+  case beforeRecording(seconds: Double, start: Date)
+  case afterLastRecording(end: Date)
+}
+
 /// Lays the recorded clips end to end in clock order: unrecorded time takes no
 /// place on the timeline, so every position belongs to a clip.
 nonisolated struct TimelineCoverageMap {
@@ -1230,7 +1249,6 @@ nonisolated struct TimelineCoverageMap {
   private let originalToSortedIndices: [Int]
   private let startOffsets: [Double]
   private let endOffsets: [Double]
-  private let prefixMaxEndOffsets: [Double]
   private let sourceStartDates: [Date]
   private let sourceEndDates: [Date]
 
@@ -1243,7 +1261,6 @@ nonisolated struct TimelineCoverageMap {
       originalToSortedIndices = []
       startOffsets = []
       endOffsets = []
-      prefixMaxEndOffsets = []
       sourceStartDates = []
       sourceEndDates = []
       return
@@ -1290,23 +1307,14 @@ nonisolated struct TimelineCoverageMap {
       sourceEndDates.append(set.date.addingTimeInterval(duration))
     }
 
-    var prefixMaxEndOffsets: [Double] = []
-    prefixMaxEndOffsets.reserveCapacity(endOffsets.count)
-    var coveredEnd = 0.0
-    for endOffset in endOffsets {
-      coveredEnd = max(coveredEnd, endOffset)
-      prefixMaxEndOffsets.append(coveredEnd)
-    }
-
     self.sortedOriginalIndices = sortedOriginalIndices
     self.sortedClipIDs = ordered.map(\.element.id)
     self.originalToSortedIndices = originalToSortedIndices
     self.startOffsets = startOffsets
     self.endOffsets = endOffsets
-    self.prefixMaxEndOffsets = prefixMaxEndOffsets
     self.sourceStartDates = sourceStartDates
     self.sourceEndDates = sourceEndDates
-    self.totalDuration = max(1.0 / 30.0, endOffsets.max() ?? 0)
+    self.totalDuration = recordedOffset
   }
 
   func date(forGlobalSeconds seconds: Double) -> Date? {
@@ -1322,21 +1330,35 @@ nonisolated struct TimelineCoverageMap {
   }
 
   func globalSeconds(for date: Date) -> Double {
-    guard !sourceStartDates.isEmpty else { return 0 }
-    if date <= sourceStartDates[0] {
-      return 0
+    switch recordedMoment(at: date, acceptRoundedEnd: false) {
+    case .recorded(let seconds)?, .beforeRecording(let seconds, _)?: return seconds
+    case .afterLastRecording?, nil: return totalDuration
     }
+  }
+
+  /// A typed clock time needs the actual recorded intervals. The clock jump labels
+  /// omit short gaps. An exact match has priority over a displayed, rounded end.
+  func recordedMoment(at date: Date, acceptRoundedEnd: Bool = true) -> RecordedMoment? {
+    var roundedEnd: Double?
+    var lastEnd: Date?
     for index in sourceStartDates.indices {
-      if date >= sourceStartDates[index], date <= sourceEndDates[index] {
-        return max(0, min(totalDuration, startOffsets[index] + date.timeIntervalSince(sourceStartDates[index])))
+      if date < sourceStartDates[index] {
+        if let roundedEnd { return .recorded(seconds: roundedEnd) }
+        return .beforeRecording(seconds: startOffsets[index], start: sourceStartDates[index])
       }
-      if index + 1 < sourceStartDates.count,
-         date > sourceEndDates[index],
-         date < sourceStartDates[index + 1] {
-        return startOffsets[index + 1]
+      let end = sourceEndDates[index]
+      if date <= end {
+        let local = date.timeIntervalSince(sourceStartDates[index])
+        return .recorded(seconds: min(endOffsets[index], startOffsets[index] + local))
       }
+      if acceptRoundedEnd, date.timeIntervalSince(end) <= TrimRules.displayRounding + 1e-6,
+         abs((end.timeIntervalSinceReferenceDate * 100).rounded() / 100 - date.timeIntervalSinceReferenceDate) < 1e-6 {
+        roundedEnd = endOffsets[index]
+      }
+      if end > (lastEnd ?? .distantPast) { lastEnd = end }
     }
-    return totalDuration
+    if let roundedEnd { return .recorded(seconds: roundedEnd) }
+    return lastEnd.map { .afterLastRecording(end: $0) }
   }
 
   func clipStartOffset(at index: Int) -> Double {
@@ -1349,19 +1371,11 @@ nonisolated struct TimelineCoverageMap {
   func activeClipIndex(at globalSeconds: Double, tolerance: Double = 0.001) -> Int? {
     guard !startOffsets.isEmpty else { return nil }
     let clamped = max(0, min(globalSeconds, totalDuration))
-    var candidate = upperBound(in: startOffsets, for: clamped) - 1
-
-    while candidate >= 0 {
-      if prefixMaxEndOffsets[candidate] + tolerance < clamped {
-        break
-      }
-      if endOffsets[candidate] + tolerance >= clamped {
-        return sortedOriginalIndices[candidate]
-      }
-      candidate -= 1
-    }
-
-    return nil
+    // Displayed intervals are contiguous even when their recording dates overlap.
+    // No earlier clip can end later than this candidate.
+    let candidate = upperBound(in: startOffsets, for: clamped) - 1
+    guard candidate >= 0, endOffsets[candidate] + tolerance >= clamped else { return nil }
+    return sortedOriginalIndices[candidate]
   }
 
   func nearestClipIndex(to globalSeconds: Double) -> Int {
@@ -1437,6 +1451,29 @@ nonisolated struct TimelineCoverageMap {
       },
       minimumSkip: minimumSkip
     )
+  }
+
+  /// Where the footage of another calendar day begins, in displayed order. Clips that
+  /// overlap around midnight go back to the earlier day, so a day can come up again.
+  func dayStarts(calendar: Calendar, includeEnds: Bool = false) -> [(seconds: Double, date: Date)] {
+    var result: [(seconds: Double, date: Date)] = []
+    var shownDay: Date?
+    for index in startOffsets.indices {
+      let start = sourceStartDates[index]
+      var date = start
+      while true {
+        let day = calendar.startOfDay(for: date)
+        if day != shownDay {
+          result.append((startOffsets[index] + date.timeIntervalSince(start), date))
+          shownDay = day
+        }
+        // An end at midnight is valid for a typed edit. It adds no label to the ruler.
+        guard let midnight = calendar.dateInterval(of: .day, for: date)?.end, midnight > date,
+              midnight < sourceEndDates[index] || (includeEnds && midnight == sourceEndDates[index]) else { break }
+        date = midnight
+      }
+    }
+    return result
   }
 
   /// Earliest recorded start and latest recorded end, in clock time.
@@ -1607,6 +1644,15 @@ nonisolated enum ClockText {
     return formatter.string(from: date)
   }
 
+  /// "10 Jun", or "10 Jun 2026" when the recording has footage of two years.
+  static func dayLabel(_ date: Date, timeZone: TimeZone, withYear: Bool) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = withYear ? "d MMM yyyy" : "d MMM"
+    return formatter.string(from: date)
+  }
+
   static func spansDays(_ start: Date, _ end: Date, timeZone: TimeZone) -> Bool {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = timeZone
@@ -1710,6 +1756,8 @@ struct ExportJobSnapshot: Identifiable {
   var incompleteTelemetry: [String] = []
   /// The export was stopped because the app left the screen (iPhone and iPad).
   var leftScreen = false
+  /// Found again after a relaunch. Only the files are known, not what the export reported.
+  var isFromEarlierLaunch = false
 
   /// The same export can run again: it failed, no whole movie was kept, and no
   /// partial one holds the chosen name.
@@ -1742,11 +1790,11 @@ nonisolated struct ExportQuitPrompt: Equatable {
 
   static func make(
     phaseLabel: String, progressPercent: Int,
-    writesEvidence: Bool = false, movieIsComplete: Bool = false
+    writesEvidence: Bool = false, writesTelemetry: Bool = false, movieIsComplete: Bool = false
   ) -> ExportQuitPrompt {
     var message = "An export is still running (\(phaseLabel.lowercased()), \(progressPercent)%). "
     if movieIsComplete {
-      message += ExportEvidenceNotes.stopKeepsWholeMovie
+      message += ExportEvidenceNotes.stopKeepsWholeMovie(writesTelemetry: writesTelemetry)
     } else {
       message += "Stopping keeps the footage rendered so far as a partial video at the place you chose. "
         + "If nothing has been rendered yet, nothing is saved."
@@ -1767,11 +1815,11 @@ nonisolated struct ExportQuitPrompt: Equatable {
   )
 
   /// Asked when a stopped export has not settled for a long time.
-  static func overdue(movieIsComplete: Bool) -> ExportQuitPrompt {
+  static func overdue(movieIsComplete: Bool, writesTelemetry: Bool = false) -> ExportQuitPrompt {
     ExportQuitPrompt(
       title: "The export has not stopped yet",
       message: "The drive may be slow or not responding. " + (movieIsComplete
-        ? "The video is complete. If you quit now, it has no evidence files."
+        ? "The video is complete. If you quit now, \(ExportEvidenceNotes.incompleteEvidence(writesTelemetry: writesTelemetry))"
         : "If you quit now, the partial video is not saved."),
       stopLabel: "Quit Now", keepLabel: "Keep Waiting"
     )
@@ -1827,7 +1875,16 @@ nonisolated enum ExportTransferOutcome: Equatable {
 }
 
 nonisolated enum ExportEvidenceNotes {
-  static let stopKeepsWholeMovie = "The video is complete. Stopping now leaves it without evidence files."
+  /// The files are published one by one and never taken back, the manifest last.
+  /// Without route and driving data the manifest is the only one.
+  static func incompleteEvidence(writesTelemetry: Bool) -> String {
+    writesTelemetry
+      ? "its evidence files may be incomplete. A telemetry CSV or GPX track can remain without the manifest."
+      : "its manifest may not be written."
+  }
+  static func stopKeepsWholeMovie(writesTelemetry: Bool) -> String {
+    "The video is complete. If you stop now, \(incompleteEvidence(writesTelemetry: writesTelemetry))"
+  }
   static let stopWritesNone = "No evidence files are written if you stop."
 
   /// "a.mp4, b.mp4, c.mp4 and 2 more".
@@ -1850,16 +1907,19 @@ nonisolated enum ExportEvidenceNotes {
   /// Why a companion file the user asked for is not among the results. The CSV
   /// is written from the first telemetry sample in range and the GPX track from
   /// the first sample with a GPS position, so a clip without them yields no file.
-  /// Empty unless evidence files were requested and the manifest was written.
+  /// `files` are the ones the export wrote. One that was moved since then says nothing
+  /// about the recording. Empty unless they were requested and the manifest was written.
   static func omissions(
     requested: Bool, files: [URL], telemetryIsIncomplete: Bool = false
   ) -> [String] {
-    guard requested, !files.isEmpty else { return [] }
+    guard requested, files.contains(where: { $0.lastPathComponent.lowercased().hasSuffix(".manifest.json") }) else { return [] }
     let hasCSV = files.contains { $0.pathExtension.lowercased() == "csv" }
     let hasGPX = files.contains { $0.pathExtension.lowercased() == "gpx" }
     switch (hasCSV, hasGPX) {
     case (true, true):
       return []
+    case (true, false) where telemetryIsIncomplete:
+      return ["No GPX track was written because the telemetry that could be read has no GPS position."]
     case (true, false):
       return ["No GPX track was written: the telemetry in this range has no GPS position."]
     case (false, true):
@@ -1886,19 +1946,24 @@ extension ExportJobSnapshot {
   var statusTitle: String { presentation.title }
   var statusDetail: String { presentation.detail }
 
-  /// Companion files that were asked for and are missing, with the reason.
+  /// The manifest this export wrote, wherever it is now. Nil when the evidence step
+  /// failed or was stopped, because then there never was one.
+  private var writtenManifest: URL? {
+    evidenceFileURLs.first { $0.lastPathComponent.lowercased().hasSuffix(".manifest.json") }
+  }
+
+  /// Companion files that were asked for and not written, with the reason.
   var evidenceOmissionNotes: [String] {
     if savedDuration != nil, request.evidenceFiles {
       return ["No evidence files were written, because the video is partial."]
     }
     guard phase == .completed, failureReason == nil else { return [] }
-    let files = evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
     var notes = ExportEvidenceNotes.omissions(
       requested: request.evidenceFiles && request.evidenceTelemetry,
-      files: files,
+      files: evidenceFileURLs,
       telemetryIsIncomplete: !incompleteTelemetry.isEmpty
     )
-    if !files.isEmpty, !evidenceUnreadableClips.isEmpty {
+    if writtenManifest != nil, !evidenceUnreadableClips.isEmpty {
       notes.append("Could not be read to the end, so the manifest lists no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).")
     }
     return notes
@@ -1913,7 +1978,12 @@ extension ExportJobSnapshot {
     guard !missingFootage.isEmpty else { return [] }
     let shown = missingFootage.prefix(6)
     let more = missingFootage.count - shown.count
-    let rest = "\(more) more\(request.evidenceFiles && phase == .completed ? ", all listed in the manifest" : "")."
+    var rest = "\(more) more"
+    if let manifest = writtenManifest {
+      rest += ", all listed in the manifest"
+      if !FileManager.default.fileExists(atPath: manifest.path) { rest += ", which is no longer beside the video" }
+    }
+    rest += "."
     return ["Missing from this video:"] + shown + (more > 0 ? [rest] : [])
   }
 
@@ -1941,6 +2011,26 @@ extension ExportJobSnapshot {
     return ["The telemetry could not be read in full from: \(ExportEvidenceNotes.clipList(incompleteTelemetry))."]
   }
 
+  /// What cannot be told of a video from an earlier launch. An empty list of warnings
+  /// would otherwise read as a video without any.
+  private var earlierLaunchNotes: [String] {
+    guard isFromEarlierLaunch else { return [] }
+    let files = savedOutputURLs
+    guard files.contains(outputURL) else { return [] }
+    let origin = "This video is from an earlier launch of Tescam, and its warnings were not kept."
+    let companions = files.filter { $0 != outputURL }
+    // The manifest is written last and only for a whole video, so it settles both questions.
+    if companions.contains(where: { $0.lastPathComponent.lowercased().hasSuffix("manifest.json") }) {
+      return [origin + " Its manifest lists where footage is missing and which telemetry could not be read."]
+    }
+    var notes = [origin + " Footage may be missing from it. Watch it to the end before you rely on it."]
+    if phase == .completed { notes.append("It may also be shorter than the selection.") }
+    notes.append(companions.isEmpty
+      ? "No evidence files were found with this video."
+      : "The manifest is missing. The evidence files may be incomplete.")
+    return notes
+  }
+
   /// What a result file is, for the list of files in a result.
   func role(of url: URL) -> String {
     if url == outputURL { return "Video" }
@@ -1965,7 +2055,7 @@ extension ExportJobSnapshot {
       let text = text.trimmingCharacters(in: .newlines)
       var lines = text.isEmpty ? [] : [text]
       if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
-      if saved { lines += missingFootageLines + incompleteTelemetryLines + evidenceOmissionNotes }
+      if saved { lines += earlierLaunchNotes + missingFootageLines + incompleteTelemetryLines + evidenceOmissionNotes }
       if temporary, saved {
         if let confirmedCopy, confirmedCopy != transfer, let note = Self.transferNote(confirmedCopy) { lines.append(note) }
         if let note = Self.transferNote(transfer) { lines.append(note) }
@@ -2002,7 +2092,7 @@ extension ExportJobSnapshot {
         lines.append("Could not be read to the end, so the evidence files will have no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).\(movieIsComplete ? "" : " Cancel the export if you need it.")")
       }
       if movieIsComplete {
-        lines.append(ExportEvidenceNotes.stopKeepsWholeMovie)
+        lines.append(ExportEvidenceNotes.stopKeepsWholeMovie(writesTelemetry: request.evidenceTelemetry))
       } else {
         var stop = "Stopping keeps the footage rendered so far as a partial video. If nothing has been rendered yet, nothing is saved."
         if request.evidenceFiles { stop += " " + ExportEvidenceNotes.stopWritesNone }
@@ -2169,7 +2259,9 @@ struct MutableExportSession {
       totalDuration: totalDuration,
       isTerminal: isTerminal,
       canRevealOutput: canRevealOutput && fileManager.fileExists(atPath: outputURL.path),
-      evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) },
+      // Also those that were moved since: the result says what was written, and
+      // `savedOutputURLs` leaves out what is gone.
+      evidenceFileURLs: evidenceFileURLs,
       evidenceUnreadableClips: evidenceUnreadableClips,
       movieIsComplete: movieIsComplete,
       cancelRequested: cancelRequested,
@@ -2217,29 +2309,6 @@ nonisolated struct ClipSet: Identifiable, Hashable {
     self.naturalSizes = naturalSizes
     self.cameraFrameRates = cameraFrameRates
     self.unreadableCameras = unreadableCameras
-  }
-
-  init(
-    timestamp: String,
-    date: Date,
-    duration: Double,
-    files: [Camera: URL],
-    cameraDurations: [Camera: Double] = [:],
-    naturalSizes: [Camera: CGSize] = [:],
-    cameraFrameRates: [Camera: Double] = [:],
-    unreadableCameras: Set<Camera> = []
-  ) {
-    self.init(
-      id: nil,
-      timestamp: timestamp,
-      date: date,
-      duration: duration,
-      files: files,
-      cameraDurations: cameraDurations,
-      naturalSizes: naturalSizes,
-      cameraFrameRates: cameraFrameRates,
-      unreadableCameras: unreadableCameras
-    )
   }
 
   func file(for camera: Camera) -> URL? {
@@ -2497,6 +2566,12 @@ nonisolated enum TrimRules {
     return .accepted(start: start, end: end)
   }
 
+  /// Where a range set at the playhead starts. The last picture of a fast camera lies
+  /// less than the shortest range before the end, so the range starts that much earlier.
+  static func startAtPlayhead(_ currentSeconds: Double, totalDuration: Double) -> Double {
+    min(currentSeconds, max(0, totalDuration - minimumDuration))
+  }
+
   enum Handle { case start, end }
 
   /// A handle dragged to `pointerSeconds`. The grab offset keeps the handle
@@ -2518,6 +2593,24 @@ nonisolated enum TrimRules {
     case .end:
       let earliest = min(totalDuration, anchorStart + minimumDuration)
       return (anchorStart, min(totalDuration, max(target, earliest)))
+    }
+  }
+
+  /// A key press moves one handle if a frame still fits beside the other.
+  static func adjustedRange(
+    _ handle: Handle, start: Double, end: Double, by delta: Double, totalDuration: Double
+  ) -> (start: Double, end: Double)? {
+    switch handle {
+    case .start:
+      guard end >= minimumDuration else { return nil }
+      // Keep addition of the minimum frame below the unchanged end even at
+      // floating-point rounding boundaries.
+      let latestStart = max(0, (end - minimumDuration).nextDown)
+      return (max(0, min(latestStart, start + delta)), end)
+    case .end:
+      let earliestEnd = start + minimumDuration
+      guard earliestEnd <= totalDuration else { return nil }
+      return (start, max(earliestEnd, min(totalDuration, end + delta)))
     }
   }
 

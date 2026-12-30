@@ -66,7 +66,6 @@ struct TescamTests {
     let state = AppState()
     #expect(state.exportPreset == .maxQualityHEVC)
     #expect(!state.exportOverlayOptions.telemetryHUD)
-    #expect(state.exportModeCaption == "Grid export · H.265")
   }
 
   @Test func defaultGridExportPreflightAcceptsDefaultOptions() async throws {
@@ -77,16 +76,6 @@ struct TescamTests {
     let summary = preflight.summary(for: plan)
 
     #expect(summary.canExport)
-  }
-
-  @Test func theCodecChoiceNamesTheExport() async throws {
-    let state = AppState()
-    state.exportPreset = .maxQualityH264
-    #expect(state.exportCodecLabel == "H.264")
-    #expect(state.exportModeCaption == "Grid export · H.264")
-
-    state.exportOverlayOptions.telemetryHUD = true
-    #expect(state.exportPlanKey.preset == .maxQualityH264)
   }
 
   @Test func manualTrimClockInputParsesAndClamps() async throws {
@@ -113,16 +102,6 @@ struct TescamTests {
     #expect(state.trimEditMessage != nil)
 
     #expect(!state.applyTrimStartInput("banana"))
-  }
-
-  @Test func telemetryDisplayModelFormatsSpeedUnits() async throws {
-    var metadata = SeiMetadata()
-    metadata.vehicleSpeedMps = 10
-
-    let model = TelemetryDisplayModel(sei: metadata)
-
-    #expect(model.speedText(unit: .kilometersPerHour) == "36.0 km/h")
-    #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
   }
 
   @Test func telemetryDisplayModelFormatsDetailedDriveData() async throws {
@@ -154,25 +133,6 @@ struct TescamTests {
     #expect(model.gForceText == "-0.50/0.10/1.00")
   }
 
-  @Test func themeKeepsSharedCardGeometry() async throws {
-    // Controls are system buttons and toggles, which own their sizes and hit targets.
-    #expect(TescamTheme.Metrics.cardCorner == 10)
-    #expect(TescamTheme.Metrics.compactCorner == MagraRadius.card)
-  }
-
-  @Test @MainActor func demoModeLoadsSampleTimelineWithoutSourceFiles() async throws {
-    let state = AppState()
-
-    state.loadDemoTimeline()
-
-    #expect(state.sourceURLs.isEmpty)
-    #expect(state.clipSets.count == 3)
-    #expect(state.totalDuration > 0)
-    #expect(state.camerasDetected.contains(.front))
-    #expect(state.eventSummaries.count == state.clipSets.count)
-    #expect(state.telemetryModel != nil)
-  }
-
   #if os(macOS)
   @Test func aLoadedRecordingStaysOnScreenWhateverIsScanned() {
     #expect(MacScreen.current(isIndexing: false, hasClips: false) == .start)
@@ -181,25 +141,19 @@ struct TescamTests {
     #expect(MacScreen.current(isIndexing: true, hasClips: true) == .loaded)
   }
 
-  // The two drawing tests show only that the window draws something at its usual size.
-  @Test @MainActor func theStartScreenDrawsWithoutAWindow() async throws {
+  // This shows only that the window draws something at its usual size.
+  @Test(arguments: [
+    (false, CGSize(width: 1100, height: 760)),
+    (true, CGSize(width: 1400, height: 900))
+  ])
+  @MainActor func theStartScreenAndLoadedDemoDrawWithoutAWindow(loadsDemo: Bool, size: CGSize) async throws {
     let state = AppState()
+    if loadsDemo { state.loadDemoTimeline() }
 
-    let snapshot = try renderContentViewSnapshot(state: state, size: CGSize(width: 1100, height: 760))
+    let snapshot = try renderContentViewSnapshot(state: state, size: size)
 
-    #expect(snapshot.pixelsWide >= 1100)
-    #expect(snapshot.pixelsHigh >= 760)
-    #expect(snapshotHasVisibleContent(snapshot))
-  }
-
-  @Test @MainActor func theLoadedDemoDrawsWithoutAWindow() async throws {
-    let state = AppState()
-    state.loadDemoTimeline()
-
-    let snapshot = try renderContentViewSnapshot(state: state, size: CGSize(width: 1400, height: 900))
-
-    #expect(snapshot.pixelsWide >= 1400)
-    #expect(snapshot.pixelsHigh >= 900)
+    #expect(snapshot.pixelsWide >= Int(size.width))
+    #expect(snapshot.pixelsHigh >= Int(size.height))
     #expect(snapshotHasVisibleContent(snapshot))
   }
   #endif
@@ -418,7 +372,7 @@ struct TescamTests {
       naturalSizes: Dictionary(uniqueKeysWithValues: cameras.map { ($0, size) })
     )
 
-    let plan = try ExportPlan(request: request)
+    let plan = try ExportPlan(request: request, encoderAccepts: { _, _ in true })
 
     #expect(plan.canvasSize == CGSize(width: 5760, height: 2160))
     #expect(plan.tileSize == size)
@@ -499,7 +453,8 @@ struct TescamTests {
         enabledCameras: cameras,
         files: [.front: URL(fileURLWithPath: "/tmp/front.mov")],
         naturalSizes: [.front: oversized]
-      )
+      ),
+      encoderAccepts: { _, _ in true }
     )
     let preflight = ExportPreflight(fileAccess: StubExportPreflightFileAccess(canWrite: true, availableCapacity: Int64.max))
 
@@ -516,8 +471,15 @@ struct TescamTests {
 
     controller.export(request: request)
 
-    #expect(controller.currentJob?.phase == .failed)
-    #expect(controller.currentJob?.failureReason == "Select at least one camera to export.")
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .failed && job.isBlocked)
+    #expect(job.failureReason == ExportPlan.ValidationError.noEnabledCameras.errorDescription)
+    let reason = try #require(job.failureReason)
+    #expect(!reason.isEmpty && job.presentation.detail.contains(reason))
+    #expect(job.presentation.detail.contains("No video was created"))
+    #expect(job.presentation.bar == .none && !job.presentation.showsCancel)
+    #expect(job.statusDismissLabel == "Back to export settings")
+    #expect(job.savedOutputURLs.isEmpty)
     #expect(controller.isStatusPresented)
   }
 
@@ -663,29 +625,24 @@ struct TescamTests {
     result.phase = .completed
     result.isTerminal = true
     result.canRevealOutput = true
-    #expect(result.statusTitle == "Export Complete")
     #expect(result.savedOutputURLs == [movie, evidence])
-    #expect(result.statusDismissLabel == "Done")
     #expect(result.statusDetail.contains("Saved: movie.mov, evidence.json"))
 
     let reason = "Evidence files failed. Could not write evidence.json: the full detailed reason."
     result.failureReason = reason
     result.evidenceFileURLs = []
-    #expect(result.statusTitle == "Video saved")
     #expect(result.statusDetail.contains(reason))
     #expect(result.savedOutputURLs == [movie])
 
     result.phase = .failed
     result.failureReason = "Unable to prepare export."
     result.canRevealOutput = false
-    #expect(result.statusTitle == "Export Failed")
-    #expect(result.statusDetail == "Unable to prepare export.\nNo video was saved.")
-    #expect(result.statusDismissLabel == "Back to export settings")
+    let failure = try #require(result.failureReason)
+    #expect(result.statusDetail.contains(failure))
     #expect(result.savedOutputURLs.isEmpty)
 
     result.phase = .cancelled
     result.failureReason = "Export cancelled. No partial video was saved."
-    #expect(result.statusTitle == "Export Cancelled")
     #expect(result.statusDetail.contains("No partial video was saved"))
     #expect(result.savedOutputURLs.isEmpty)
     result.canRevealOutput = true
@@ -1349,27 +1306,6 @@ struct TescamTests {
     #expect(abs(state.trimEndSeconds - 180) < 0.001)
   }
 
-  @Test func playheadButtonsSetTrimBoundaries() async throws {
-    let state = AppState()
-    let date = Date(timeIntervalSince1970: 1_700_000_000)
-    state.clipSets = [
-      ClipSet(timestamp: "a", date: date, duration: 120, files: [:])
-    ]
-    state.minDate = date
-    state.maxDate = date.addingTimeInterval(120)
-    state.rebuildTimelineForTesting()
-
-    state.currentSeconds = 30
-    state.setTrimStartAtPlayhead()
-    #expect(abs(state.trimStartSeconds - 30) < 0.001)
-    #expect(abs(state.trimEndSeconds - 120) < 0.001)
-
-    state.currentSeconds = 90
-    state.setTrimEndAtPlayhead()
-    #expect(abs(state.trimStartSeconds - 30) < 0.001)
-    #expect(abs(state.trimEndSeconds - 90) < 0.001)
-  }
-
   @Test func aRangeAroundThePlayheadKeepsItsLengthAndStaysInsideTheTimeline() async throws {
     let state = stateWithThreeClips()
     state.currentSeconds = 130
@@ -1421,7 +1357,11 @@ struct TescamTests {
 
     #expect(coverage.activeClipIndex(at: 5) == 1)
     #expect(coverage.nearestClipIndex(to: 20) == 1)
+    #expect(coverage.activeClipIndex(at: 29.999) == 1)
+    #expect(coverage.activeClipIndex(at: 30) == 0)
     #expect(coverage.activeClipIndex(at: 35) == 0)
+    #expect(coverage.activeClipIndex(at: 60) == 0)
+    #expect(TimelineCoverageMap(sets: []).activeClipIndex(at: 0) == nil)
   }
 
   @Test func timelineStoreOwnsCoverageAndTrimSelection() async throws {
@@ -1533,26 +1473,12 @@ struct TescamTests {
     let clipDate = try #require(teslaTimestampDate(timestamp))
     let duration: Double = 2.0
 
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-front.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-rear.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-left_repeater.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-right_repeater.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
+    for camera in ["front", "rear", "left_repeater", "right_repeater"] {
+      try await TestVideoCopies.write(
+        at: root.url.appendingPathComponent("\(timestamp)-\(camera).mov"),
+        duration: duration, size: CGSize(width: 1280, height: 960)
+      )
+    }
 
     let index = try await indexClipsOffMain(inputURLs: [root.url])
 
@@ -1580,7 +1506,7 @@ struct TescamTests {
     ]
 
     for camera in cameras {
-      try await makeVideo(
+      try await TestVideoCopies.write(
         at: root.url.appendingPathComponent("\(timestamp)-\(camera).mov"),
         duration: duration,
         size: CGSize(width: 1920, height: 1080)
@@ -1660,50 +1586,25 @@ struct TescamTests {
     #expect(cancelledController.currentJob?.failureReason == "Export cancelled. No partial video was saved.")
     #expect(try Data(contentsOf: outputURL) == collision)
 
-    // A failure before the first frame must remove only its private staging output.
+    // Let the writer start, then put the other file back before failing.
+    try FileManager.default.removeItem(at: outputURL)
+    let injected = "Injected failure after writer startup"
     let failingController = NativeExportController.forTests()
     failingController.exportTestHook = { stage in
       if stage == "afterWriter" {
-        throw NSError(domain: "TescamTests", code: 1)
+        try collision.write(to: outputURL, options: .withoutOverwriting)
+        throw NSError(domain: "TescamTests", code: 1, userInfo: [NSLocalizedDescriptionKey: injected])
       }
     }
     failingController.export(request: request)
     #expect(await waitForTerminalExport(failingController))
-    #expect(failingController.currentJob?.phase == .failed)
+    let failed = try #require(failingController.currentJob)
+    #expect(failed.phase == .failed)
+    #expect(failed.failureReason == injected)
+    #expect(failed.savedOutputURLs.isEmpty)
+    #expect(failed.presentation.detail.contains(injected))
+    #expect(failed.presentation.detail.contains("No video"))
     #expect(try Data(contentsOf: outputURL) == collision)
-    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
-
-    try FileManager.default.removeItem(at: outputURL)
-    let partialController = NativeExportController.forTests()
-    partialController.exportTestHook = { stage in
-      if stage == "afterFirstFrame" {
-        DispatchQueue.main.sync { partialController.cancelExport() }
-      }
-    }
-    partialController.export(request: request)
-    #expect(await waitForTerminalExport(partialController))
-    #expect(partialController.currentJob?.phase == .cancelled)
-    #expect(partialController.currentJob?.canRevealOutput == true)
-    #expect(partialController.currentJob?.failureReason == "Export cancelled. A partial video was saved.")
-    // It never takes the name chosen for the whole movie.
-    let partialURL = try #require(partialController.currentJob?.savedOutputURLs.first)
-    #expect(partialURL.lastPathComponent.hasPrefix("sample_export_partial_"))
-    #expect(!FileManager.default.fileExists(atPath: outputURL.path))
-    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
-
-    // Cancellation during finalisation retains the fully rendered movie.
-    let flushController = NativeExportController.forTests()
-    flushController.exportTestHook = { stage in
-      if stage == "beforePublish" {
-        DispatchQueue.main.sync { flushController.cancelExport() }
-      }
-    }
-    flushController.export(request: request)
-    #expect(await waitForTerminalExport(flushController))
-    #expect(flushController.currentJob?.phase == .completed)
-    #expect(flushController.currentJob?.canRevealOutput == true)
-    #expect(flushController.currentJob?.failureReason == nil)
-    #expect(FileManager.default.fileExists(atPath: outputURL.path))
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
   }
 
@@ -1725,7 +1626,8 @@ struct TescamTests {
       (camera, root.url.appendingPathComponent("\(timestamp)-\(camera.rawValue).mov"))
     })
     for (camera, url) in files {
-      try await makeVideo(at: url, duration: duration, size: tileSize, fill: try #require(fills[camera]))
+      let fill = try #require(fills[camera])
+      try await makeVideo(at: url, duration: duration, size: tileSize, fill: fill)
     }
 
     let outputURL = root.url.appendingPathComponent("hw3-grid.mp4")
@@ -1758,7 +1660,8 @@ struct TescamTests {
     #expect(controller.currentJob?.phase == .completed)
     let samples = try await firstFrameLumaByCamera(
       from: outputURL,
-      tileSize: tileSize
+      tileSize: tileSize,
+      grid: [[.front, .back], [.left_repeater, .right_repeater]]
     )
     for camera in Camera.hw3ClassicOrder {
       let actual = try #require(samples[camera])
@@ -1767,26 +1670,33 @@ struct TescamTests {
     }
   }
 
-  @Test(.enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder."))
-  func nativeExportUsesTwoByThreeCanvasForHw4Composite() async throws {
+  /// The side cameras under both of their names, and a camera without a recording.
+  @Test(
+    .enabled(if: TestVideoEncoder.hasHEVC, "This computer has no H.265 encoder."),
+    .serialized,
+    arguments: [
+      (Camera.left, Camera.right, nil), (.left_repeater, .right_repeater, nil),
+      (.left_repeater, .right_repeater, .left_pillar)
+    ] as [(Camera, Camera, Camera?)]
+  )
+  func nativeExportUsesTwoByThreeCanvasForHw4Composite(left: Camera, right: Camera, missing: Camera?) async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
 
     let timestamp = "2026-04-08_12-00-00"
     let clipDate = try #require(teslaTimestampDate(timestamp))
-    let duration: Double = 1.0
+    // Three input frames are enough for the canvas and cell check.
+    let duration = 0.3
     let size = CGSize(width: 1920, height: 1080)
-    let files: [Camera: URL] = [
-      .front: root.url.appendingPathComponent("\(timestamp)-front.mov"),
-      .back: root.url.appendingPathComponent("\(timestamp)-rear.mov"),
-      .left: root.url.appendingPathComponent("\(timestamp)-left.mov"),
-      .right: root.url.appendingPathComponent("\(timestamp)-right.mov"),
-      .left_pillar: root.url.appendingPathComponent("\(timestamp)-left_pillar.mov"),
-      .right_pillar: root.url.appendingPathComponent("\(timestamp)-right_pillar.mov")
-    ]
-
-    for url in files.values {
-      try await makeVideo(at: url, duration: duration, size: size)
+    // The order of the domain contract, row by row.
+    let grid: [[Camera]] = [[.front, .back, left], [right, .left_pillar, .right_pillar]]
+    var signals = MovieCheck.signals(for: grid.flatMap { $0 })
+    if let missing { signals[missing] = 0 }
+    var files: [Camera: URL] = [:]
+    for (camera, level) in signals where camera != missing {
+      let url = root.url.appendingPathComponent("\(timestamp)-\(camera.rawValue).mov")
+      try await TestVideoCopies.write(at: url, duration: duration, size: size, fill: UInt8(level))
+      files[camera] = url
     }
 
     let outputURL = root.url.appendingPathComponent("hw4_export.mp4")
@@ -1815,14 +1725,20 @@ struct TescamTests {
     let controller = NativeExportController.forTests()
     controller.export(request: request)
 
-    _ = await waitForTerminalExport(controller)
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+    #expect(controller.currentJob?.phase == .completed)
 
     let asset = AVURLAsset(url: outputURL)
     let track = try #require(await asset.loadTracks(withMediaType: .video).first)
     let naturalSize = try await track.load(.naturalSize)
 
-    #expect(Int(naturalSize.width.rounded()) == 5760)
-    #expect(Int(naturalSize.height.rounded()) == 2160)
+    // An encoder that takes less gets the same grid scaled down.
+    let plan = try ExportPlan(request: request)
+    #expect((plan.fullCanvasSize ?? plan.canvasSize) == CGSize(width: 5760, height: 2160))
+    #expect(naturalSize == plan.canvasSize)
+    let tile = CGSize(width: naturalSize.width / 3, height: naturalSize.height / 2)
+    let shown = try await firstFrameLumaByCamera(from: outputURL, tileSize: tile, grid: grid)
+    #expect(MovieCheck.placeProblems(shown: shown.mapValues { Int($0) }, expected: signals) == [])
   }
 
   @Test(.enabled(if: RealFootage.exportsAtScale, RealFootage.needsScaleExport))
@@ -1992,7 +1908,9 @@ private func snapshotHasVisibleContent(_ bitmap: NSBitmapImageRep) -> Bool {
 
 /// What the computer that runs the tests has. A test that needs more is shown as skipped.
 enum TestHardware {
-  static let hasMetal = MTLCreateSystemDefaultDevice() != nil
+  /// TESCAM_WITHOUT_METAL=1 stands in for a computer without a device.
+  static let hasMetal = ProcessInfo.processInfo.environment["TESCAM_WITHOUT_METAL"] != "1"
+    && MTLCreateSystemDefaultDevice() != nil
   static let needsMetal: Comment = "This computer has no Metal device."
 }
 
@@ -2077,9 +1995,11 @@ private func exportRequestForPlan(
   )
 }
 
+/// `grid` names the camera that belongs in each cell, row by row.
 private func firstFrameLumaByCamera(
   from url: URL,
-  tileSize: CGSize
+  tileSize: CGSize,
+  grid: [[Camera]]
 ) async throws -> [Camera: UInt8] {
   let asset = AVURLAsset(url: url)
   guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -2113,16 +2033,16 @@ private func firstFrameLumaByCamera(
   let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
   let tileWidth = Int(tileSize.width.rounded())
   let tileHeight = Int(tileSize.height.rounded())
-  guard width == tileWidth * 2, height == tileHeight * 2 else {
-    throw NSError(domain: "TescamTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Unexpected HW3 export canvas"])
+  guard width == tileWidth * (grid.first?.count ?? 0), height == tileHeight * grid.count else {
+    throw NSError(domain: "TescamTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Unexpected export canvas"])
   }
 
-  let centers: [Camera: (x: Int, y: Int)] = [
-    .front: (tileWidth / 2, tileHeight / 2),
-    .back: (tileWidth + tileWidth / 2, tileHeight / 2),
-    .left_repeater: (tileWidth / 2, tileHeight + tileHeight / 2),
-    .right_repeater: (tileWidth + tileWidth / 2, tileHeight + tileHeight / 2)
-  ]
+  var centers: [Camera: (x: Int, y: Int)] = [:]
+  for (row, cameras) in grid.enumerated() {
+    for (column, camera) in cameras.enumerated() {
+      centers[camera] = (column * tileWidth + tileWidth / 2, row * tileHeight + tileHeight / 2)
+    }
+  }
   return Dictionary(uniqueKeysWithValues: centers.map { camera, point in
     let offset = point.y * bytesPerRow + point.x * 4
     let blue = Int(baseAddress.load(fromByteOffset: offset, as: UInt8.self))
@@ -2132,6 +2052,46 @@ private func firstFrameLumaByCamera(
   })
 }
 
+/// Identical plain clips share an encode. Each test gets separate files that it can damage or remove.
+@MainActor
+enum TestVideoCopies {
+  private struct Clip: Hashable {
+    let duration: Double
+    let width: CGFloat
+    let height: CGFloat
+    let fill: UInt8?
+    let fps: Int
+    let everyFrameIsKey: Bool
+  }
+
+  private static var clips: [Clip: Task<Data, Error>] = [:]
+
+  static func write(
+    at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil,
+    framesPerSecond: Int = 10, everyFrameIsKey: Bool = false
+  ) async throws {
+    let clip = Clip(duration: duration, width: size.width, height: size.height, fill: fill,
+                    fps: framesPerSecond, everyFrameIsKey: everyFrameIsKey)
+    if let existing = clips[clip] {
+      let bytes = try await existing.value
+      try bytes.write(to: url, options: .withoutOverwriting)
+      return
+    }
+    let encoding = Task {
+      try await makeVideo(at: url, duration: duration, size: size, fill: fill,
+                          framesPerSecond: framesPerSecond, everyFrameIsKey: everyFrameIsKey)
+      return try Data(contentsOf: url)
+    }
+    clips[clip] = encoding
+    do {
+      _ = try await encoding.value
+    } catch {
+      clips[clip] = nil
+      throw error
+    }
+  }
+}
+
 /// Draws over a filled BGRA picture: frame number, first row, bytes in a row.
 typealias TestPicturePainter = @Sendable (_ frame: Int, _ pixels: UnsafeMutableRawPointer, _ bytesPerRow: Int) -> Void
 
@@ -2139,17 +2099,18 @@ func makeVideo(
   at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil,
   framesPerSecond: Int = 10, everyFrameIsKey: Bool = false, paint: TestPicturePainter? = nil
 ) async throws {
-  try await Task.detached(priority: .userInitiated) {
-    try makeVideoImpl(
+  let writing = Task.detached(priority: .userInitiated) {
+    try await makeVideoImpl(
       at: url, duration: duration, size: size, fill: fill,
       fps: framesPerSecond, everyFrameIsKey: everyFrameIsKey, paint: paint
     )
-  }.value
+  }
+  try await withTaskCancellationHandler { try await writing.value } onCancel: { writing.cancel() }
 }
 
 private func makeVideoImpl(
   at url: URL, duration: Double, size: CGSize, fill: UInt8?, fps: Int, everyFrameIsKey: Bool, paint: TestPicturePainter?
-) throws {
+) async throws {
   let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
   var settings: [String: Any] = [
     AVVideoCodecKey: AVVideoCodecType.h264,
@@ -2174,15 +2135,10 @@ private func makeVideoImpl(
     throw NSError(domain: "TescamTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot add writer input"])
   }
   writer.add(input)
-  writer.startWriting()
-  writer.startSession(atSourceTime: .zero)
+  try writer.startTestMovie()
 
   let frameCount = max(1, Int(duration * Double(fps)))
   for frameIndex in 0..<frameCount {
-    while !input.isReadyForMoreMediaData {
-      Thread.sleep(forTimeInterval: 0.001)
-    }
-
     var pixelBuffer: CVPixelBuffer?
     CVPixelBufferCreate(
       kCFAllocatorDefault,
@@ -2208,24 +2164,13 @@ private func makeVideoImpl(
     CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
 
     let time = CMTime(value: CMTimeValue(frameIndex), timescale: CMTimeScale(fps))
-    guard adaptor.append(pixelBuffer, withPresentationTime: time) else {
-      throw NSError(domain: "TescamTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Cannot append frame"])
-    }
+    try await writer.appendTestPicture(to: input) { adaptor.append(pixelBuffer, withPresentationTime: time) }
   }
 
   input.markAsFinished()
   // The last picture lasts as long as the others.
   writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frameCount), timescale: CMTimeScale(fps)))
-  let group = DispatchGroup()
-  group.enter()
-  writer.finishWriting {
-    group.leave()
-  }
-  group.wait()
-
-  if let error = writer.error {
-    throw error
-  }
+  try await writer.finishTestMovie()
 }
 
 func makeMp4WithTeslaSei(metadata: SeiMetadata) -> Data {

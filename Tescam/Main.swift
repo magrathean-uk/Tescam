@@ -54,7 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       MacWindowGeometry.openingFrame(saved: saved, screens: NSScreen.screens.map(\.visibleFrame)),
       display: false
     )
-    window.setFrameAutosaveName(frameName)
+    // The size that an interface test sets is not the user's.
+    if !AppState.isInterfaceTest { window.setFrameAutosaveName(frameName) }
 
     NSApp.setActivationPolicy(.regular)
 
@@ -132,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       phaseLabel: job?.phaseLabel ?? "exporting",
       progressPercent: Int(((job?.progress ?? 0) * 100).rounded()),
       writesEvidence: job?.request.evidenceFiles ?? false,
+      writesTelemetry: job?.request.evidenceTelemetry ?? false,
       movieIsComplete: job?.movieIsComplete ?? false
     )
     guard asks(prompt, first: prompt.stopLabel, second: prompt.keepLabel) else { return .terminateCancel }
@@ -176,7 +178,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
   private func askAgainWhenOverdue(quit: @escaping () -> Void) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
       guard let self, self.state.exporter.isExporting else { return }
-      let prompt = ExportQuitPrompt.overdue(movieIsComplete: self.state.exporter.currentJob?.movieIsComplete ?? false)
+      let job = self.state.exporter.currentJob
+      let prompt = ExportQuitPrompt.overdue(
+        movieIsComplete: job?.movieIsComplete ?? false, writesTelemetry: job?.request.evidenceTelemetry ?? false
+      )
       self.isAskingToWait = true
       let answer = self.answer(to: prompt, first: prompt.keepLabel, second: prompt.stopLabel)
       self.isAskingToWait = false
@@ -546,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       menuItem.title = MacCommandAvailability.eventBrowserTitle(isVisible: state.isEventBrowserVisible)
     }
     guard let command = command(for: menuItem.action) else { return true }
-    return MacCommandAvailability.isEnabled(command, in: commandContext())
+    return MacCommandAvailability.isEnabled(command, in: commandContext(for: command))
   }
 
   private func command(for action: Selector?) -> MacCommand? {
@@ -576,15 +581,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
   }
 
-  private func commandContext() -> MacCommandContext {
-    MacCommandContext(state: state, mainWindow: window, keyWindow: NSApp.keyWindow)
+  private func commandContext(for command: MacCommand) -> MacCommandContext {
+    MacCommandContext(state: state, mainWindow: window, keyWindow: NSApp.keyWindow, for: command)
   }
 }
 
 extension MacCommandContext {
-  /// What the menu bar goes by: the state of the app and which window has the keys.
+  /// A command needs only its own event or export lookup. Omit it to check the whole menu.
   @MainActor
-  init(state: AppState, mainWindow: NSWindow?, keyWindow: NSWindow?) {
+  init(state: AppState, mainWindow: NSWindow?, keyWindow: NSWindow?, for command: MacCommand? = nil) {
     self.init(
       hasClips: !state.clipSets.isEmpty,
       isDemo: state.isDemo,
@@ -592,9 +597,9 @@ extension MacCommandContext {
       isExporting: state.exporter.isExporting,
       isIndexing: state.isIndexing,
       isExportBlocked: state.exportPlanBlocker != nil,
-      hasRevealableExport: state.revealableExport != nil,
-      canGoToPreviousEvent: state.canJumpToEvent(direction: -1),
-      canGoToNextEvent: state.canJumpToEvent(direction: 1),
+      hasRevealableExport: (command == nil || command == .revealLastExport) && state.revealableExport != nil,
+      canGoToPreviousEvent: (command == nil || command == .previousEvent) && state.canJumpToEvent(direction: -1),
+      canGoToNextEvent: (command == nil || command == .nextEvent) && state.canJumpToEvent(direction: 1),
       isEventBrowserVisible: state.isEventBrowserVisible,
       // The field editor is an editable NSText while a search or time field has focus.
       isTextEditing: (keyWindow?.firstResponder as? NSText)?.isEditable == true,
@@ -610,6 +615,15 @@ struct MainApp {
 
   static func main() {
     let app = NSApplication.shared
+    #if DEBUG
+    // Hosted unit tests need the AppKit run loop. Opening the workspace would
+    // activate a window and start recovery of the user's earlier exports.
+    if ProcessInfo.processInfo.environment["TESCAM_UNIT_TEST_HOST"] == "1" {
+      app.setActivationPolicy(.accessory)
+      app.run()
+      return
+    }
+    #endif
     let delegate = AppDelegate()
     Self.delegate = delegate
     app.setActivationPolicy(.regular)
@@ -623,6 +637,8 @@ struct MainApp {
 private struct ApplicationLogView: View {
   @ObservedObject var logSink: DebugLogSink
   @ObservedObject var exporter: NativeExportController
+  /// The export log of an earlier launch, read once; an export replaces it.
+  @State private var earlierLog = ""
 
   var body: some View {
     // The window title names the view; the log reads as one selectable text area.
@@ -646,6 +662,7 @@ private struct ApplicationLogView: View {
     }
     .padding(TescamTheme.Spacing.l)
     .frame(minWidth: 720, minHeight: 520)
+    .onAppear { earlierLog = exporter.shownLogText }
   }
 
   private var logText: String {
@@ -654,7 +671,8 @@ private struct ApplicationLogView: View {
       "\(TescamFormatters.fullDateTime.string(from: event.timestamp)) [\(event.category)] \(event.message)"
     }
     sections.append(appEvents.isEmpty ? "Application log\nNo events yet." : "Application log\n" + appEvents.joined(separator: "\n"))
-    sections.append(exporter.log.isEmpty ? "Export log\nNo export log yet." : "Export log\n" + exporter.log)
+    let exportLog = exporter.log.isEmpty ? earlierLog : exporter.log
+    sections.append(exportLog.isEmpty ? "Export log\nNo export log yet." : "Export log\n" + exportLog)
     return sections.joined(separator: "\n\n")
   }
 }

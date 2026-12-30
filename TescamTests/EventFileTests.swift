@@ -210,27 +210,20 @@ struct EventFileTests {
     ISO8601DateFormatter().string(from: event.timestamp)
   }
 
-  @Test func aTriggerInARepeatedHourFollowsTheFootageOfTheFirstPass() async throws {
-    let event = try await repeatedHourEvent(clips: ["01-30-00": 60])
+  @Test(arguments: [
+    // Footage of the first pass.
+    (["01-30-00": 60], "2026-10-25T00:30:00Z"),
+    // Footage that ends before the trigger still decides by its nearest edge.
+    (["01-28-00": -60], "2026-10-25T00:30:00Z"),
+    // Footage of the second pass.
+    (["01-30-00": 3_660], "2026-10-25T01:30:00Z"),
+    // Both passes hold the trigger, at 01:30:00 on the first and 01:29:30 on the second.
+    (["01-30-00": 60, "01-29-30": 3_630], "2026-10-25T01:30:00Z"),
+  ] as [([String: Double], String)])
+  func aTriggerInARepeatedHourTakesItsPassFromTheFootage(clips: [String: Double], expected: String) async throws {
+    let event = try await repeatedHourEvent(clips: clips)
     #expect(event.hasRecordedTrigger)
-    #expect(utcTime(event) == "2026-10-25T00:30:00Z")
-  }
-
-  /// Footage that ends before the trigger still decides by its nearest edge.
-  @Test func aTriggerInARepeatedHourGoesToTheNearerFootage() async throws {
-    let event = try await repeatedHourEvent(clips: ["01-28-00": -60])
-    #expect(utcTime(event) == "2026-10-25T00:30:00Z")
-  }
-
-  @Test func aTriggerInARepeatedHourFollowsTheFootageOfTheSecondPass() async throws {
-    let event = try await repeatedHourEvent(clips: ["01-30-00": 3_660])
-    #expect(utcTime(event) == "2026-10-25T01:30:00Z")
-  }
-
-  /// Both passes hold the trigger: 01:30:00 of the first and 01:29:30 of the second.
-  @Test func aTriggerThatBothPassesHoldIsTheSecond() async throws {
-    let event = try await repeatedHourEvent(clips: ["01-30-00": 60, "01-29-30": 3_630])
-    #expect(utcTime(event) == "2026-10-25T01:30:00Z")
+    #expect(utcTime(event) == expected)
   }
 
   @Test func theWallTimeOfATriggerIsReadInTheZoneOfTheFootage() throws {
@@ -300,16 +293,5 @@ struct EventFileTests {
     }
     #expect(matches("07:13", "Asia/Tokyo") && !matches("22:13", "Asia/Tokyo"))
     #expect(matches("22:13", "UTC"))
-  }
-
-  @Test func theSourceSummaryFitsASmallRecording() {
-    let utc = TimeZone(identifier: "UTC")!
-    let start = Date(timeIntervalSince1970: 1_700_000_000)
-    #expect(SourceText.counts(spans: 1, clips: 1) == "1 clip, 1 file")
-    #expect(SourceText.counts(spans: 2, clips: 8) == "2 clips, 8 files")
-    #expect(SourceText.dateRange(from: start, to: start.addingTimeInterval(40), timeZone: utc) == "14 Nov 2023")
-    #expect(SourceText.dateRange(from: start, to: start.addingTimeInterval(86_400), timeZone: utc) == "14 Nov 2023 – 15 Nov 2023")
-    #expect(EventListText.count(1, query: " ", reason: "all") == "1 event")
-    #expect(EventListText.count(0, query: "x", reason: "all") == "0 matching events")
   }
 }

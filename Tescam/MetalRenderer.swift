@@ -40,6 +40,14 @@ nonisolated struct PreviewCacheStats: Equatable {
   var largestDecodedWidth = 0
   /// Widest image decoded for a scrub (reduced-size request); 0 if none.
   var largestInteractiveWidth = 0
+  /// Playback readers with a clip open, and those opened ahead for the next clip.
+  /// Cameras that are not drawn count too: they keep theirs.
+  var openReaders = 0
+  var preparedReaders = 0
+  /// The picture each camera last showed, drawn or not. One that is cached as well
+  /// is also in `retainedBytes`, so the two do not add up.
+  var shownTextures = 0
+  var shownBytes = 0
 }
 
 /// Size policy for decoded preview images. During playback and while a scrub is
@@ -124,10 +132,12 @@ nonisolated extension PreviewFrameCaching {
   }
 }
 
-/// What the exact path finds for one sample.
-nonisolated private enum PreviewImageAnswer {
-  /// `reduced` is true when the image was asked for in less than the native size.
-  case picture(CGImage, time: Double, reduced: Bool)
+/// What the exact path finds for one moment of a clip, shared by the paused preview and Save Picture.
+nonisolated enum PreviewImageAnswer {
+  /// `time` is the moment it is shown for and `recordedAt` where its sample starts: the
+  /// first picture of a clip is also shown a little early. `reduced` is true when the
+  /// image was asked for in less than the native size.
+  case picture(CGImage, time: Double, recordedAt: Double, reduced: Bool)
   /// The clip has no picture for this time.
   case gap
 }
@@ -146,7 +156,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   // Sequential-decode path (zero-copy AVAssetReader -> CVMetalTextureCache) used
   // during linear playback; the image-generator path below serves every paused,
   // seeked or scrubbed position exactly. nil when no Metal device was supplied (tests).
-  private let device: MTLDevice?
+  // The device itself is not stored: like the loader above, it was only kept as long as this cache.
   private let metalTextureCache: CVMetalTextureCache?
   private let makeSequentialDecoder: (() -> SequentialDecoding)?
   private var sequentialDecoders: [Camera: SequentialDecoding] = [:]
@@ -171,7 +181,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   // Bound the per-URL generator dictionary (previously unbounded — one
   // AVAssetImageGenerator per clip ever opened). ~2 clip-sets of 6 cameras.
   private let maxGenerators = 14
-  private let decodeQueue = DispatchQueue(label: "com.magrathean.Tescam.preview-cache", qos: .userInitiated, attributes: .concurrent)
+  private let decodeQueue: DispatchQueue
   private let cacheLock = NSLock()
   private let generatorLock = NSLock()
   // Identity of the recording the cache currently serves. A different epoch means
@@ -190,7 +200,10 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     var isFull: Bool { maxSize == .zero }
   }
   private var wantedByCamera: [Camera: DecodeRequest] = [:]
+  // The request a worker has taken. One that is only waiting for a worker is not in here.
   private var runningByCamera: [Camera: (key: PreviewFrameKey, full: Bool)] = [:]
+  // Cameras with a worker that is scheduled or at work.
+  private var workers: Set<Camera> = []
   private var runningTasks: [Camera: Task<Void, Never>] = [:]
   private var cancelGeneration: [Camera: Int] = [:]
   // Cameras whose running decode was told to stop (superseded or retired).
@@ -234,11 +247,14 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     textureLoader: MTKTextureLoader,
     device: MTLDevice? = nil,
     clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    decodeQueue: DispatchQueue = DispatchQueue(
+      label: "com.magrathean.Tescam.preview-cache", qos: .userInitiated, attributes: .concurrent
+    ),
     makeSequentialDecoder: (() -> SequentialDecoding)? = nil
   ) {
     self.textureLoader = textureLoader
+    self.decodeQueue = decodeQueue
     self.makeSequentialDecoder = makeSequentialDecoder
-    self.device = device
     self.clock = clock
     if let device {
       var cache: CVMetalTextureCache?
@@ -596,7 +612,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
       streamEnd: endedAt
     )
     if state == .live, snapshot.isPlaying, let failure, failure.path == url.path, failure.generation == snapshot.seekGeneration,
-       seconds >= failure.at + CameraPreviewState.normalEndGrace {
+       ExportSampleHold.reaches(seconds, end: failure.at + CameraPreviewState.normalEndGrace) {
       return .failed
     }
     return state == .live && isInHole ? .gap : state
@@ -685,7 +701,8 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     if !keepingShown { shownByCamera.removeAll() }
     if !keepingReaders {
       wantedByCamera.removeAll()
-      for camera in runningByCamera.keys { cancelGeneration[camera, default: 0] += 1 }
+      // The worker may have finished but its draw request may still be queued.
+      for camera in Camera.allCases { cancelGeneration[camera, default: 0] += 1 }
       for task in runningTasks.values { task.cancel() }
       cancelledRunning.formUnion(runningByCamera.keys)
     }
@@ -710,7 +727,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     generationChangedAt = -.infinity
     shownByCamera.removeAll()
     wantedByCamera.removeAll()
-    for camera in Array(cancelGeneration.keys) + Array(runningByCamera.keys) {
+    for camera in Camera.allCases {
       cancelGeneration[camera, default: 0] += 1
     }
     for task in runningTasks.values { task.cancel() }
@@ -779,10 +796,17 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     return displaySizes[camera]
   }
 
-  /// Counters since creation; `pendingJobs` and `retainedBytes` are current.
-  func stats() -> PreviewCacheStats {
+  /// Counters since creation; `pendingJobs`, `retainedBytes`, the readers and the shown
+  /// pictures are current. Main thread only, like everything that touches the readers.
+  @MainActor func stats() -> PreviewCacheStats {
+    let open = sequentialDecoders.values.filter { $0.currentURL != nil }.count
+    let prepared = standbyDecoders.values.filter { $0.currentURL != nil }.count
     cacheLock.lock(); defer { cacheLock.unlock() }
     var value = statsValue
+    value.openReaders = open
+    value.preparedReaders = prepared
+    value.shownTextures = shownByCamera.count
+    value.shownBytes = shownByCamera.values.reduce(0) { $0 + Self.textureByteSize($1.frame.texture) }
     value.pendingJobs = wantedByCamera.count + runningByCamera.count
     value.retainedBytes = cachedTextureBytes + inFlightImageBytes
     return value
@@ -811,17 +835,12 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     if wantedByCamera[camera] != nil { statsValue.droppedBeforeUpload += 1 }
     wantedByCamera[camera] = request
     statsValue.requests += 1
-    var startWorker = false
-    if let running = runningByCamera[camera] {
-      // Superseded by a different target: stop the decode that is running.
-      if running.key != request.key {
-        runningTasks[camera]?.cancel()
-        cancelledRunning.insert(camera)
-      }
-    } else {
-      runningByCamera[camera] = (request.key, request.isFull)
-      startWorker = true
+    // Superseded by a different target: stop the decode that is running.
+    if let running = runningByCamera[camera], running.key != request.key {
+      runningTasks[camera]?.cancel()
+      cancelledRunning.insert(camera)
     }
+    let startWorker = workers.insert(camera).inserted
     notePeaks()
     cacheLock.unlock()
 
@@ -835,6 +854,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     while true {
       cacheLock.lock()
       guard let request = wantedByCamera.removeValue(forKey: camera) else {
+        workers.remove(camera)
         runningByCamera[camera] = nil
         runningTasks[camera] = nil
         cancelledRunning.remove(camera)
@@ -849,11 +869,16 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     }
   }
 
+  /// Caller holds `cacheLock`.
+  private func isCurrent(_ camera: Camera, generation: Int, key: PreviewFrameKey) -> Bool {
+    cancelGeneration[camera, default: 0] == generation && activeEpoch == key.loadEpoch
+  }
+
   private func process(camera: Camera, request: DecodeRequest, generation: Int) {
     let key = request.key
-    let answer = copyPreviewImage(camera: camera, url: request.url, sampleIndex: key.sampleIndex, interval: request.interval, maxSize: request.maxSize)
+    let (answer, videoEnd) = copyPreviewImage(camera: camera, request: request, generation: generation)
     var decoded: (image: CGImage, actualTime: Double, reduced: Bool)?
-    if case .picture(let image, let time, let reduced)? = answer { decoded = (image, time, reduced) }
+    if case .picture(let image, let time, _, let reduced)? = answer { decoded = (image, time, reduced) }
     let imageBytes = decoded.map { $0.image.width * $0.image.height * 4 } ?? 0
 
     cacheLock.lock()
@@ -868,19 +893,16 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     }
     // A newer request, a seek that retired this camera, or new footage: this
     // image is obsolete, so it never reaches texture creation.
-    let obsolete = wantedByCamera[camera] != nil
-      || cancelGeneration[camera, default: 0] != generation
-      || key.loadEpoch != activeEpoch
+    let obsolete = wantedByCamera[camera] != nil || !isCurrent(camera, generation: generation, key: key)
     if obsolete {
       inFlightImageBytes -= imageBytes
       if decoded != nil { statsValue.droppedBeforeUpload += 1 }
       cacheLock.unlock()
       return
     }
-    cacheLock.unlock()
-
-    var stored = false
+    var frame: PreviewFrame?
     if let decoded {
+      cacheLock.unlock()
       // Texture creation runs here, on the worker: MTKTextureLoader is
       // thread-safe and the main thread only has to redraw.
       let began = ProcessInfo.processInfo.systemUptime
@@ -891,38 +913,56 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
       statsValue.uploadSeconds += spent
       if Thread.isMainThread { statsValue.mainThreadUploadSeconds += spent }
       inFlightImageBytes -= imageBytes
-      cacheLock.unlock()
       if let texture {
-        clearDecodeFailure(for: key)
-        // Stored under its own identity: a late completion can only ever be
-        // found by a request for the same recording, file and sample.
-        storeCachedFrame(
-          PreviewFrame(texture: texture, sampleTime: decoded.actualTime, sampleIndex: key.sampleIndex, owner: nil, isFullQuality: request.isFull || !decoded.reduced),
-          for: key
+        frame = PreviewFrame(
+          texture: texture, sampleTime: decoded.actualTime, sampleIndex: key.sampleIndex,
+          owner: nil, isFullQuality: request.isFull || !decoded.reduced
         )
-        stored = true
       }
     }
-    if case .gap? = answer {
-      cacheLock.lock()
-      if key.loadEpoch == activeEpoch { gapKeys.insert(key) }
+    // Uploading drops the lock. Publish every outcome under the same lock that
+    // retires requests, including a gap or failure that would suppress the next decode.
+    guard isCurrent(camera, generation: generation, key: key), wantedByCamera[camera] == nil else {
       cacheLock.unlock()
-    } else if !stored {
-      // Decode/upload failed: record it so the draw loop backs off instead of
-      // re-queuing this frame 30 times a second.
+      return
+    }
+    // Sound can make a file longer than its video.
+    if let videoEnd, streamEnds[key.path] == nil { streamEnds[key.path] = videoEnd }
+    if let frame {
+      failedFrameKeys.removeValue(forKey: key)
+      storeCachedFrame(frame, for: key)
+    } else if case .gap? = answer {
+      gapKeys.insert(key)
+    } else {
       recordDecodeFailure(for: key)
     }
+    cacheLock.unlock()
+
     let onReady = request.onReady
-    DispatchQueue.main.async { onReady() }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.cacheLock.withLock({ self.isCurrent(camera, generation: generation, key: key) }) else { return }
+      onReady()
+    }
   }
 
   /// Exact decode of one sample: zero tolerance, asked for in the middle of the
   /// sample's interval. The image is accepted only if the generator reports a
   /// time within one interval of the request, or if the file has no later sample
   /// before the request and that one still lasts (recordings with a dropped or long
-  /// frame). `maxSize` bounds the image (`.zero` = native size).
-  private func copyPreviewImage(camera: Camera, url: URL, sampleIndex: Int, interval: Double, maxSize: CGSize) -> PreviewImageAnswer? {
+  /// frame). `maxSize` bounds the image (`.zero` = native size). `videoEnd` is where the
+  /// file says its pictures end, unless the sample lies past the whole file.
+  private func copyPreviewImage(
+    camera: Camera, request: DecodeRequest, generation: Int
+  ) -> (answer: PreviewImageAnswer?, videoEnd: Double?) {
+    let url = request.url, interval = request.interval, maxSize = request.maxSize
+    let key = request.key
     generatorLock.lock()
+    // A release drops the cache lock before clearing the generators. Do not
+    // reopen a retired asset if this worker arrived after that clear.
+    guard cacheLock.withLock({ isCurrent(camera, generation: generation, key: key) }) else {
+      generatorLock.unlock()
+      return (nil, nil)
+    }
     let generator: PreviewImageGeneratorBox
     if let existing = fallbackGenerators[url] {
       generator = existing
@@ -940,15 +980,25 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     }
     generatorLock.unlock()
 
-    let requested = PreviewFrameTiming.requestTime(forSample: sampleIndex, interval: interval)
-    return BlockingLoad.value(started: { task in
+    let requested = PreviewFrameTiming.requestTime(forSample: key.sampleIndex, interval: interval)
+    let found: (answer: PreviewImageAnswer?, videoEnd: Double?)? = BlockingLoad.value(started: { task in
       // Registered so a newer request for this camera can cancel the decode.
       cacheLock.lock()
-      runningTasks[camera] = task
-      cacheLock.unlock()
+      if isCurrent(camera, generation: generation, key: key), !cancelledRunning.contains(camera) {
+        runningTasks[camera] = task
+        cacheLock.unlock()
+      } else {
+        cacheLock.unlock()
+        task.cancel()
+      }
     }) {
-      await generator.image(at: requested, interval: interval, maximumSize: maxSize)
+      let answer = await generator.image(at: requested, interval: interval, maximumSize: maxSize)
+      // Without a picture, and past the whole file, the clip is shorter than was said of
+      // it. That stays a failure, not a clip that ended.
+      let reachesTheMoment = if answer == nil { await generator.reaches(requested) } else { true }
+      return (answer: answer, videoEnd: reachesTheMoment ? await generator.videoEnd() : nil)
     }
+    return found ?? (answer: nil, videoEnd: nil)
   }
 
   private func cachedFrame(for key: PreviewFrameKey) -> PreviewFrame? {
@@ -957,11 +1007,8 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     return cachedFrames[key]
   }
 
+  /// Caller holds `cacheLock` and has checked that the decode is still wanted.
   private func storeCachedFrame(_ frame: PreviewFrame, for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    // Footage was replaced while this decode ran: its identity is gone.
-    guard key.loadEpoch == activeEpoch else { return }
     if let existing = cachedFrames[key] {
       // A scrub-sized image never replaces the native one of the same sample.
       if existing.isFullQuality && !frame.isFullQuality { return }
@@ -988,10 +1035,8 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     max(0, texture.width * texture.height * 4)
   }
 
+  /// Caller holds `cacheLock` and has checked the generation.
   private func recordDecodeFailure(for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    guard key.loadEpoch == activeEpoch else { return }
     failedFrameKeys[key] = Date()
     // Keep the failure map bounded; drop entries already past their backoff.
     if failedFrameKeys.count > 256 {
@@ -1011,34 +1056,19 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     guard let failedAt = recentDecodeFailure(for: key) else { return true }
     return Date().timeIntervalSince(failedAt) >= failedFrameRetryInterval
   }
-
-  private func clearDecodeFailure(for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    failedFrameKeys.removeValue(forKey: key)
-  }
 }
 
-private actor PreviewImageGeneratorBox {
-  /// Unsafe, because its `image(at:)` leaves the actor. Guarded by the one caller:
-  /// `drainDecodes` runs one request of a camera at a time and waits for its picture,
-  /// and a clip belongs to one camera, so the generator never serves two calls.
+/// Decides which picture a clip shows at one moment, if any.
+actor PreviewImageGeneratorBox {
+  /// Unsafe, because its `image(at:)` leaves the actor. Guarded by the callers: a saved
+  /// picture has a generator of its own. `drainDecodes` runs one request of a camera at a
+  /// time and waits for its picture, and a clip belongs to one camera. So a generator
+  /// never serves two calls.
   nonisolated(unsafe) private let generator: AVAssetImageGenerator
   private let asset: AVAsset
-  private var native: CGSize??
-  private var known: (firstPictureStart: Double, usualInterval: Double)?
-
-  /// Size of the images this asset yields (after the track transform).
-  private func nativeSize() async -> CGSize? {
-    if let native { return native }
-    var size: CGSize?
-    if let track = try? await asset.loadTracks(withMediaType: .video).first,
-       let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
-      size = PreviewOrientation.presentationSize(natural: natural, transform: transform)
-    }
-    native = .some(size)
-    return size
-  }
+  private var native: CGSize?
+  private var known: (firstPictureStart: Double, trackEnd: Double)?
+  private var measuredInterval: Double?
 
   init(asset: AVAsset) {
     self.asset = asset
@@ -1050,35 +1080,74 @@ private actor PreviewImageGeneratorBox {
     generator.requestedTimeToleranceAfter = .zero
   }
 
-  /// When the clip's first picture comes, and how long its pictures usually last.
-  private func timing() async -> (firstPictureStart: Double, usualInterval: Double) {
+  /// Sound can make the file longer than its pictures.
+  private func timing() async -> (firstPictureStart: Double, trackEnd: Double) {
     if let known { return known }
     let found = await ExportVideoTrack.find(in: asset)
-    let timing = (found?.firstPictureStart ?? 0, found?.usualInterval ?? 0)
+    var trackEnd = Double.infinity
+    if let track = found?.track {
+      if let range = try? await track.load(.timeRange), range.end.isNumeric {
+        trackEnd = range.end.seconds
+      }
+      if let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+        let size = PreviewOrientation.displayedSize(natural: natural, transform: transform)
+        native = size
+        // Image generation by preferred transform only handles quarter turns.
+        if size != .zero, PreviewOrientation.isOblique(transform),
+           let (step, range) = try? await track.load(.minFrameDuration, .timeRange) {
+          generator.appliesPreferredTrackTransform = false
+          generator.videoComposition = PreviewOrientation.composition(
+            track: track, natural: natural, transform: transform, size: size, minFrameDuration: step, timeRange: range
+          )
+        }
+      }
+    }
+    let timing = (found?.firstPictureStart ?? 0, trackEnd)
     known = timing
     return timing
+  }
+
+  /// Whether the file, with its sound, goes on to `seconds`.
+  func reaches(_ seconds: Double) async -> Bool {
+    guard let duration = try? await asset.load(.duration), duration.isNumeric else { return false }
+    return seconds < duration.seconds
+  }
+
+  /// Where the pictures end, as far as the file says.
+  func videoEnd() async -> Double? {
+    let end = await timing().trackEnd
+    return end.isFinite && end > 0 ? end : nil
   }
 
   /// The picture that an export shows at `seconds`: the sample covering that time, the
   /// first one a little early, or a gap where the last one has run out. Nil when it
   /// cannot be decoded.
   func image(at seconds: Double, interval: Double, maximumSize: CGSize) async -> PreviewImageAnswer? {
-    let (start, usualInterval) = await timing()
+    let (start, trackEnd) = await timing()
     let startsLater = seconds < start
     if startsLater, start > ExportSampleHold.normalEndGrace { return .gap }
-    let time = CMTime(seconds: startsLater ? start + interval / 2 : seconds, preferredTimescale: 6000)
+    // Within the grace after the end the last picture is held, as in an export.
+    let isHeldPastTheEnd = seconds >= trackEnd
+      && !ExportSampleHold.reaches(seconds, end: trackEnd + ExportSampleHold.normalEndGrace)
+    let covered = isHeldPastTheEnd ? max(start, trackEnd - interval / 2) : seconds
+    let time = CMTime(seconds: startsLater ? start + interval / 2 : covered, preferredTimescale: 6000)
     let bound = maximumSize == .zero
       ? CGSize.zero
-      : PreviewDecodeSize.effective(bound: maximumSize, native: await nativeSize())
+      : PreviewDecodeSize.effective(bound: maximumSize, native: native)
     generator.maximumSize = bound
     guard let result = try? await generator.image(at: time), result.actualTime.isValid else { return nil }
     let actual = result.actualTime.seconds
+    if time.seconds - actual > ExportSampleHold.normalEndGrace {
+      if measuredInterval == nil, let track = try? await asset.loadTracks(withMediaType: .video).first {
+        measuredInterval = ExportVideoTrack.pictureLength(of: track)
+      }
+      let length = measuredInterval ?? ExportSampleHold.fallbackInterval
+      if ExportSampleHold.reaches(time.seconds, end: actual + length + ExportSampleHold.normalEndGrace) { return .gap }
+    }
     if !PreviewFrameTiming.decodedFrameMatches(actual: actual, requested: time.seconds, interval: interval) {
       guard await sampleLasts(from: result.actualTime, until: time) else { return nil }
-      let lasts = max(interval, usualInterval, ExportSampleHold.fallbackInterval) + ExportSampleHold.normalEndGrace
-      if time.seconds >= actual + lasts { return .gap }
     }
-    return .picture(result.image, time: startsLater ? seconds : actual, reduced: bound != .zero)
+    return .picture(result.image, time: startsLater ? seconds : actual, recordedAt: actual, reduced: bound != .zero)
   }
 
   /// Whether the sample that starts at `start` is still the current one at `time`,
@@ -1297,7 +1366,7 @@ nonisolated final class SequentialCameraDecoder: SequentialDecoding, @unchecked 
         reader?.close()
         let next = ClipPictureReader(url: request.url, settings: ClipPictureReader.metalSettings, bound: request.maxSize)
         // Only the first picture of the clip may be shown early, not the first one after a seek.
-        next.open(at: request.seconds, countingFrom: 0)
+        next.open(at: request.seconds)
         reader = next
       }
     }
@@ -1422,7 +1491,8 @@ nonisolated enum SmallTileMips {
 /// size and sample it was built from, so a new frame, a seek, a source or
 /// profile change (different texture or size) always rebuilds, and a resize,
 /// focus or grid change needs no rebuild because the chain does not depend on
-/// the tile.
+/// the tile. A planned build reserves space at once. Only a successful GPU
+/// completion allows a later draw to use it without encoding another copy.
 nonisolated struct PausedMipLedger {
   struct Key: Equatable {
     let textureID: ObjectIdentifier
@@ -1434,6 +1504,9 @@ nonisolated struct PausedMipLedger {
   enum Action: Equatable { case reuse, build, linear }
 
   private(set) var keys: [Camera: Key] = [:]
+  /// The number of the build that made each chain, so a late failure cannot take
+  /// back a newer one.
+  private(set) var buildNumbers: [Camera: Int] = [:]
   private(set) var builds = 0
   private(set) var reuses = 0
   let byteLimit: Int
@@ -1446,25 +1519,97 @@ nonisolated struct PausedMipLedger {
   /// the camera's chain, so memory is held only while it is used.
   mutating func plan(camera: Camera, key: Key, paused: Bool, fullQuality: Bool, scale: Double?) -> Action {
     guard SmallTileMips.wantsMips(paused: paused, fullQuality: fullQuality, scale: scale) else {
-      keys[camera] = nil
+      removeAll(for: camera)
       return .linear
     }
-    if keys[camera] == key { reuses += 1; return .reuse }
-    keys[camera] = nil
+    if keys[camera] == key, buildNumbers[camera] == nil { reuses += 1; return .reuse }
+    removeAll(for: camera)
     let bytes = SmallTileMips.chainBytes(width: key.width, height: key.height)
     guard totalBytes + bytes <= byteLimit else { return .linear }
     keys[camera] = key
     builds += 1
+    buildNumbers[camera] = builds
     return .build
+  }
+
+  /// Completion of an older draw must neither approve nor undo a newer build.
+  mutating func finish(_ builds: [Camera: Int], succeeded: Bool) {
+    for (camera, number) in builds where buildNumbers[camera] == number {
+      buildNumbers[camera] = nil
+      if !succeeded { keys[camera] = nil }
+    }
   }
 
   /// Drops chains of cameras that are no longer drawn (layout or focus change).
   mutating func retain(only cameras: Set<Camera>) {
-    for camera in keys.keys where !cameras.contains(camera) { keys[camera] = nil }
+    for camera in keys.keys where !cameras.contains(camera) { removeAll(for: camera) }
   }
 
-  mutating func removeAll() { keys.removeAll() }
-  mutating func removeAll(for camera: Camera) { keys[camera] = nil }
+  mutating func removeAll() { keys.removeAll(); buildNumbers.removeAll() }
+  mutating func removeAll(for camera: Camera) { keys[camera] = nil; buildNumbers[camera] = nil }
+}
+
+/// The Metal objects that every draw of the preview needs. The system can refuse any of
+/// them, above all when memory is short. Then there is no preview, and the view says so.
+struct PreviewResources {
+  nonisolated enum Part: CaseIterable, Sendable {
+    case commandQueue, shaders, pipeline, sampler, trilinearSampler, vertexBuffer, blackTexture
+  }
+
+  let commandQueue: MTLCommandQueue
+  let pipeline: MTLRenderPipelineState
+  let sampler: MTLSamplerState
+  let trilinearSampler: MTLSamplerState
+  let vertexBuffer: MTLBuffer
+  let blackTexture: MTLTexture
+
+  /// `refused` is a part that a test takes away.
+  init?(device: MTLDevice, pixelFormat: MTLPixelFormat, refused: Part? = nil) {
+    func made<Value>(_ part: Part, _ make: () -> Value?) -> Value? { part == refused ? nil : make() }
+
+    guard let commandQueue = made(.commandQueue, { device.makeCommandQueue() }),
+          let library = made(.shaders, { MetalShaderLibrary.load(device: device) }),
+          let vertexFunction = library.makeFunction(name: "vertex_main"),
+          let fragmentFunction = library.makeFunction(name: "fragment_main") else { return nil }
+    let pipelineDesc = MTLRenderPipelineDescriptor()
+    pipelineDesc.vertexFunction = vertexFunction
+    pipelineDesc.fragmentFunction = fragmentFunction
+    pipelineDesc.colorAttachments[0].pixelFormat = pixelFormat
+
+    let samplerDesc = MTLSamplerDescriptor()
+    samplerDesc.minFilter = .linear
+    samplerDesc.magFilter = .linear
+    samplerDesc.sAddressMode = .clampToEdge
+    samplerDesc.tAddressMode = .clampToEdge
+    guard let pipeline = made(.pipeline, { try? device.makeRenderPipelineState(descriptor: pipelineDesc) }),
+          let sampler = made(.sampler, { device.makeSamplerState(descriptor: samplerDesc) }) else { return nil }
+    samplerDesc.mipFilter = .linear
+
+    let quad: [Float] = [
+      -1, -1, 0, 1,
+       1, -1, 1, 1,
+      -1,  1, 0, 0,
+       1, -1, 1, 1,
+       1,  1, 1, 0,
+      -1,  1, 0, 0
+    ]
+    let blackDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+    blackDesc.usage = [.shaderRead]
+    guard let trilinearSampler = made(.trilinearSampler, { device.makeSamplerState(descriptor: samplerDesc) }),
+          let vertexBuffer = made(.vertexBuffer, {
+            device.makeBuffer(bytes: quad, length: quad.count * MemoryLayout<Float>.size, options: [])
+          }),
+          let blackTexture = made(.blackTexture, { device.makeTexture(descriptor: blackDesc) }) else { return nil }
+    var blackPixel: [UInt8] = [0, 0, 0, 255]
+    blackTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &blackPixel, bytesPerRow: 4)
+
+    self.commandQueue = commandQueue
+    self.pipeline = pipeline
+    self.sampler = sampler
+    self.trilinearSampler = trilinearSampler
+    self.vertexBuffer = vertexBuffer
+    self.blackTexture = blackTexture
+  }
 }
 
 final class MetalRenderer: NSObject, MTKViewDelegate {
@@ -1494,14 +1639,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   /// Mip chains for paused, native-size frames in tiles under half size.
   /// Main thread only. `mipSources` keeps the source texture each chain was
   /// built from so its identity in the ledger cannot be reused by another texture.
-  private var mipLedger = PausedMipLedger()
-  private var mipTextures: [Camera: MTLTexture] = [:]
+  private(set) var mipLedger = PausedMipLedger()
+  private(set) var mipTextures: [Camera: MTLTexture] = [:]
   private var mipSources: [Camera: MTLTexture] = [:]
 
   /// Main thread only. Decides when the view draws; see `RedrawPolicy`.
   private(set) var redrawPolicy = RedrawPolicy()
   private(set) var drawCounters = DrawCounters()
-  private var retryPending = false
+  private(set) var retries = DrawRetries()
+
+  /// What a test makes unavailable to the next draws.
+  nonisolated enum DrawFault: Sendable { case drawable, commandBuffer, renderEncoder, completion }
+  var drawFault: DrawFault?
   /// Highest source frame rate on screen and the playback speed, for the draw cadence.
   var cadenceHint: (sourceFPS: Double?, speed: Double) = (nil, 1)
 
@@ -1518,7 +1667,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     }
     guard let view else { return }
     configure(view)
-    if wantsDraw { requestDraw(view) }
+    if wantsDraw {
+      retries.refresh()
+      requestDraw(view)
+    }
   }
 
   private func releaseMemory(keepingShown: Bool, keepingReaders: Bool) {
@@ -1562,70 +1714,36 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     #endif
   }
 
-  /// A draw that could not run (GPU backlog, no drawable) is retried once shortly,
-  /// so a change-driven view is not left showing the old image. Timed views retry on their own.
+  /// A draw that could not run (GPU backlog, no drawable, no command buffer) is tried
+  /// again shortly, a limited number of times (`DrawRetries`), so a change-driven view is
+  /// not left showing the old image. Timed views retry on their own.
   private func deferDraw(in view: MTKView) {
     drawCounters.deferred += 1
-    guard redrawPolicy.mode == .onDemand, !retryPending else { return }
-    retryPending = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self, weak view] in
-      guard let self, let view else { return }
-      self.retryPending = false
+    guard redrawPolicy.mode == .onDemand, let pause = retries.next() else { return }
+    let number = retries.number
+    DispatchQueue.main.asyncAfter(deadline: .now() + pause) { [weak self, weak view] in
+      guard let self, let view, self.retries.begin(number) else { return }
       if self.redrawPolicy.mode == .onDemand { self.requestDraw(view) }
     }
   }
 
-  init?(mtkView: MTKView, frameCache: PreviewFrameCaching? = nil) {
-    guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+  /// nil when the preview cannot be set up now. A later attempt can succeed.
+  init?(mtkView: MTKView, frameCache: PreviewFrameCaching? = nil, refused: PreviewResources.Part? = nil) {
+    guard let device = MTLCreateSystemDefaultDevice(),
+          let resources = PreviewResources(device: device, pixelFormat: .bgra8Unorm, refused: refused) else { return nil }
     self.device = device
     self.view = mtkView
-    guard let queue = device.makeCommandQueue() else { return nil }
-    self.commandQueue = queue
+    commandQueue = resources.commandQueue
+    pipeline = resources.pipeline
+    sampler = resources.sampler
+    trilinearSampler = resources.trilinearSampler
+    vertexBuffer = resources.vertexBuffer
+    blackTexture = resources.blackTexture
     self.frameCache = frameCache ?? PreviewFrameCache(textureLoader: MTKTextureLoader(device: device), device: device)
 
     mtkView.device = device
     mtkView.colorPixelFormat = .bgra8Unorm
     mtkView.framebufferOnly = false
-
-    guard let lib = MetalShaderLibrary.load(device: device),
-          let vertexFunc = lib.makeFunction(name: "vertex_main"),
-          let fragFunc = lib.makeFunction(name: "fragment_main") else { return nil }
-
-    let pipelineDesc = MTLRenderPipelineDescriptor()
-    pipelineDesc.vertexFunction = vertexFunc
-    pipelineDesc.fragmentFunction = fragFunc
-    pipelineDesc.colorAttachments[0].pixelFormat = mtkView.colorPixelFormat
-
-    do {
-      pipeline = try device.makeRenderPipelineState(descriptor: pipelineDesc)
-    } catch {
-      return nil
-    }
-
-    let samplerDesc = MTLSamplerDescriptor()
-    samplerDesc.minFilter = .linear
-    samplerDesc.magFilter = .linear
-    samplerDesc.sAddressMode = .clampToEdge
-    samplerDesc.tAddressMode = .clampToEdge
-    sampler = device.makeSamplerState(descriptor: samplerDesc)!
-    samplerDesc.mipFilter = .linear
-    trilinearSampler = device.makeSamplerState(descriptor: samplerDesc)!
-
-    let quad: [Float] = [
-      -1, -1, 0, 1,
-       1, -1, 1, 1,
-      -1,  1, 0, 0,
-       1, -1, 1, 1,
-       1,  1, 1, 0,
-      -1,  1, 0, 0
-    ]
-    vertexBuffer = device.makeBuffer(bytes: quad, length: quad.count * MemoryLayout<Float>.size, options: [])!
-
-    let blackDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
-    blackDesc.usage = [.shaderRead]
-    blackTexture = device.makeTexture(descriptor: blackDesc)!
-    var blackPixel: [UInt8] = [0, 0, 0, 255]
-    blackTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &blackPixel, bytesPerRow: 4)
 
     super.init()
     #if os(iOS)
@@ -1648,7 +1766,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       drawCounters.suppressed += 1
       return
     }
-    guard let drawable = view.currentDrawable,
+    guard drawFault != .drawable, let drawable = view.currentDrawable,
           let pass = view.currentRenderPassDescriptor else { deferDraw(in: view); return }
     // Skip this tick rather than block the main thread when the GPU is behind.
     guard inFlight.tryAcquire() else { deferDraw(in: view); return }
@@ -1691,13 +1809,19 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     reportStates(states)
 
-    guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
-    let mipped = prepareMips(viewports: viewports, paused: redrawPolicy.mode == .onDemand && !snapshot.isPlaying, commandBuffer: commandBuffer)
-    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+    guard drawFault != .commandBuffer, let commandBuffer = commandQueue.makeCommandBuffer() else { deferDraw(in: view); return }
+    let (mipped, builtMips) = prepareMips(
+      viewports: viewports, shownCameras: shownCameras, paused: redrawPolicy.mode == .onDemand && !snapshot.isPlaying, commandBuffer: commandBuffer
+    )
+    guard drawFault != .renderEncoder, let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+      // These commands never run, so the chains still hold what was in them before.
+      mipLedger.finish(builtMips, succeeded: false)
+      deferDraw(in: view)
+      return
+    }
 
     encoder.setRenderPipelineState(pipeline)
     encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
-    encoder.setFragmentSamplerState(sampler, index: 0)
 
     for (camera, tileViewport) in viewports {
       let mipTexture = mipped.contains(camera) ? mipTextures[camera] : nil
@@ -1730,7 +1854,23 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     // alive until the GPU has finished with it, however the cache, a seek, a
     // source switch or view teardown replaces it in the meantime.
     let owners: [AnyObject] = viewports.compactMap { lastFrames[$0.0]?.owner }
-    retainUntilCompletion(owners, gate: inFlight, on: MetalCommandBufferCompletion(commandBuffer: commandBuffer))
+    let completion = MetalCommandBufferCompletion(commandBuffer: commandBuffer)
+    retainUntilCompletion(owners, gate: inFlight, on: completion)
+    if redrawPolicy.mode == .onDemand {
+      let refused = drawFault == .completion
+      let submission = drawCounters.submitted + 1
+      commandBuffer.addCompletedHandler { [weak self] buffer in
+        let succeeded = buffer.status == .completed && !refused
+        guard !succeeded || !builtMips.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          self.mipLedger.finish(builtMips, succeeded: succeeded)
+          if !succeeded, self.drawCounters.submitted == submission, let view = self.view {
+            self.deferDraw(in: view)
+          }
+        }
+      }
+    }
     submitted = true
     commandBuffer.present(drawable)
     commandBuffer.commit()
@@ -1748,10 +1888,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
   /// Builds or reuses the mip chain of every paused, native-size frame drawn
   /// under half size, in the draw's own command buffer (one blit encoder, so no
-  /// extra render pass). Returns the cameras that sample their chain.
-  private func prepareMips(viewports: [(Camera, MTLViewport)], paused: Bool, commandBuffer: MTLCommandBuffer) -> Set<Camera> {
-    mipLedger.retain(only: Set(viewports.map { $0.0 }))
+  /// extra render pass). Returns the cameras that sample their chain, and the numbers
+  /// of the builds that count only if `commandBuffer` runs.
+  private func prepareMips(
+    viewports: [(Camera, MTLViewport)], shownCameras: Set<Camera>, paused: Bool, commandBuffer: MTLCommandBuffer
+  ) -> (sampling: Set<Camera>, built: [Camera: Int]) {
+    mipLedger.retain(only: shownCameras)
     var sampling: Set<Camera> = []
+    var built: [Camera: Int] = [:]
     var blit: MTLBlitCommandEncoder?
     for (camera, tile) in viewports {
       guard let frame = lastFrames[camera] else { mipLedger.removeAll(for: camera); continue }
@@ -1784,6 +1928,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         encoder.generateMipmaps(for: target)
         mipTextures[camera] = target
         mipSources[camera] = source
+        built[camera] = mipLedger.buildNumbers[camera]
         sampling.insert(camera)
       }
     }
@@ -1793,7 +1938,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       mipTextures[camera] = nil
       mipSources[camera] = nil
     }
-    return sampling
+    return (sampling, built)
   }
 
   private func reusableMipTexture(for camera: Camera, like source: MTLTexture) -> MTLTexture? {
@@ -1812,10 +1957,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   func previewViewports(in size: CGSize) -> [(Camera, MTLViewport)] {
     let width = max(1, Double(size.width))
     let height = max(1, Double(size.height))
-    let cameras = cameraOrder.filter { camera in
-      cameraOrder.contains(camera)
-    }
-    let visible = cameras.isEmpty ? Camera.hw3ClassicOrder : cameras
+    let visible = cameraOrder.isEmpty ? Camera.hw3ClassicOrder : cameraOrder
 
     switch previewLayoutMode {
     case .focus:

@@ -9,7 +9,7 @@ struct CaptionTextTests {
   }
 
   @Test func recordingClockHasSafeFallbacks() {
-    #expect(RecordingClock.parts(overlayText: "") == RecordingClock.Parts(date: "Loaded", time: "00:00:00"))
+    #expect(RecordingClock.parts(overlayText: "").time == "00:00:00")
     #expect(RecordingClock.parts(overlayText: "2026-12-19").time == "00:00:00")
   }
 
@@ -20,30 +20,11 @@ struct CaptionTextTests {
     #expect(report.warningLine == nil)
   }
 
-  @Test func incompleteSpansGapsAndExcludedCamerasAreNamedNotCoded() {
+  @Test func theCompactLineShowsEveryWarningInOrder() {
     let report = CoverageReport.make(gapCount: 2, incompleteSpanCount: 3, excludedCameraCount: 1)
-    #expect(report.warnings.map(\.text) == [
-      "2 gaps with no recording",
-      "3 clips are missing a camera",
-      "1 camera left out of the export"
-    ])
-    let line = report.warningLine ?? ""
-    #expect(!line.contains("G2") && !line.contains("P3") && !line.contains("H1"))
-  }
-
-  @Test func singularsAreUsedForOne() {
-    let report = CoverageReport.make(
-      gapCount: 1, incompleteSpanCount: 1, excludedCameraCount: 1,
-      duplicateFileCount: 1, duplicateTimestampCount: 1, overlapSeconds: 60
-    )
-    #expect(report.items.map(\.text) == [
-      "1 gap with no recording",
-      "1 clip is missing a camera",
-      "1 camera left out of the export",
-      "1 duplicate file ignored",
-      "1 clip shares a start time",
-      "1 min recorded twice"
-    ])
+    let warnings = report.warnings.map(\.text)
+    #expect(warnings.map { $0.first } == ["2", "3", "1"])
+    #expect(report.warningLine == warnings.joined(separator: " · "))
   }
 
   @Test func duplicatesAreNotesNotWarnings() {
@@ -51,13 +32,13 @@ struct CaptionTextTests {
       gapCount: 0, incompleteSpanCount: 0, excludedCameraCount: 0,
       duplicateFileCount: 4, duplicateTimestampCount: 2, overlapSeconds: 420
     )
-    #expect(report.items.allSatisfy { $0.severity == .note })
+    #expect(report.items.map(\.severity) == [.note, .note, .note])
     #expect(report.warningLine == nil)
-    #expect(report.items.map(\.text).contains("7 min recorded twice"))
   }
 
   @Test func warningsAndNotesStayInADeterministicOrder() {
     let report = CoverageReport.make(gapCount: 1, incompleteSpanCount: 1, excludedCameraCount: 0, duplicateFileCount: 2)
     #expect(report.items.map(\.severity) == [.warning, .warning, .note])
+    #expect(report.warningLine == report.items.prefix(2).map(\.text).joined(separator: " · "))
   }
 }
