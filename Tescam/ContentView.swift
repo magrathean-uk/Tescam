@@ -1179,6 +1179,31 @@ private struct IndexingScreen: View {
   }
 }
 
+/// In the middle of the picture when the graphics hardware gives no preview, so that the
+/// black cells are not taken for missing footage. It covers only what it needs.
+private struct PreviewUnavailableNotice: View {
+  let height: CGFloat
+  let tryAgain: () -> Void
+
+  var body: some View {
+    VStack(spacing: TescamTheme.Spacing.s) {
+      Text("Preview unavailable")
+        .font(.headline)
+      if height >= 220 {
+        Text("This device could not set up the video preview. The recordings are not affected.")
+          .font(.callout)
+          .multilineTextAlignment(.center)
+      }
+      Button("Try Again", action: tryAgain)
+        .buttonStyle(.bordered)
+    }
+    .padding(TescamTheme.Spacing.m)
+    .frame(maxWidth: 320)
+    .background(TescamTheme.Colors.footage)
+    .environment(\.colorScheme, .dark)
+  }
+}
+
 private struct PreviewPanelCard: View {
   @ObservedObject var state: AppState
   @ObservedObject var playbackUI: PlaybackUIState
@@ -1188,6 +1213,9 @@ private struct PreviewPanelCard: View {
   var showsCaptions = true
   /// Takes the tap on the picture instead of opening or closing a camera.
   var onPictureTap: (() -> Void)?
+  @State private var previewIsUnavailable = false
+  /// A new number makes a new preview view, which sets itself up again.
+  @State private var previewAttempt = 0
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1216,8 +1244,14 @@ private struct PreviewPanelCard: View {
                   previewLayoutMode: state.inspectedCamera == nil ? .grid : .focus,
                   focusedCamera: state.inspectedCamera,
                   naturalSizes: state.currentPreviewNaturalSizes,
-                  suspendForExport: state.exporter.isExporting
+                  suspendForExport: state.exporter.isExporting,
+                  onSetUp: { [attempt = previewAttempt] isAvailable in
+                    guard attempt == previewAttempt else { return }
+                    previewIsUnavailable = !isAvailable
+                    if !isAvailable { state.debugLog.record("the preview could not be set up", category: "preview") }
+                  }
                 )
+                .id(previewAttempt)
               }
             }
             .growing(from: zoomOrigin, whenChanged: state.inspectedCamera)
@@ -1225,6 +1259,15 @@ private struct PreviewPanelCard: View {
           )
 
         cameraTileOverlay(size: CGSize(width: proxy.size.width, height: height))
+
+        if previewIsUnavailable, !state.isDemo {
+          PreviewUnavailableNotice(height: height) { previewAttempt += 1 }
+            // Around the notice the picture's own taps and buttons work as always. On
+            // it a tap does what one on the picture does in full screen.
+            .contentShape(Rectangle())
+            .onTapGesture { onPictureTap?() }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
 
         if state.isDemo {
           // "All cameras" has the trailing corner while one camera is open.

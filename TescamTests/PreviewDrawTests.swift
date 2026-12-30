@@ -46,6 +46,18 @@ struct PreviewDrawTests {
     #expect(isOnRequest())
   }
 
+  /// Under memory pressure the system can refuse any of the Metal objects. That leaves
+  /// no preview instead of ending the app, and the next attempt works.
+  @Test(arguments: PreviewResources.Part.allCases)
+  func aRefusedMetalObjectLeavesNoPreviewAndTheNextAttemptWorks(part: PreviewResources.Part) throws {
+    let view = MTKView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), device: nil)
+    #expect(MetalRenderer(mtkView: view, refused: part) == nil)
+    let renderer = try #require(MetalRenderer(mtkView: view))
+    renderer.handle(.contentChanged)
+    renderer.draw(in: view)
+    #expect(renderer.drawCounters.submitted + renderer.drawCounters.deferred == 1)
+  }
+
   @Test func theViewReportsThatItsWindowIsNotShown() throws {
     let view = PlayerMTKView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), device: nil)
     let renderer = try #require(MetalRenderer(mtkView: view))

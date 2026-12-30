@@ -179,6 +179,9 @@ paused preview and the saved picture take the frame from the same code, so in a 
 When another recording has been opened before the frame was read, the picture is dropped without a
 panel or an error.
 
+When the system refuses the graphics objects of the preview, which can happen when memory is short, the
+picture area says **Preview unavailable** and offers **Try Again**. An export does not depend on it.
+
 The Demo has no footage: its tiles are placeholders, in the same grid, with the same names, and they
 open in the same way.
 
