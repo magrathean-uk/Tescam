@@ -401,14 +401,15 @@ nonisolated private final class DashcamMP4 {
     let timing: [Double]?
     switch findVideoTrack() {
     case .h264(let media, let samples, let entry):
+      format = UnitFormat(isH265: false, lengthSize: readLengthSize(entry: entry, configuration: "avcC", at: 4))
       timing = try? readDurations(media: media, samples: samples, avcEntry: entry)
     case .h265(let media, let samples, let entry):
-      format = UnitFormat(isH265: true, lengthSize: readHevcLengthSize(entry: entry))
+      format = UnitFormat(isH265: true, lengthSize: readLengthSize(entry: entry, configuration: "hvcC", at: 21))
       timing = try? readDurations(media: media, samples: samples)
     case .none:
       timing = nil
     }
-    guard let durations = timing else {
+    guard let durations = timing, !durations.isEmpty else {
       return try parseUntimedTimeline(in: mediaData, format: format, shouldStop: shouldStop)
     }
     var frames: [TelemetryFrame] = []
@@ -515,25 +516,41 @@ nonisolated private final class DashcamMP4 {
     guard frames.count < Self.maxFrames else { throw TelemetryParserError.tooManyReadings }
   }
 
+  /// Without durations a reading gets the nominal time of its picture, so a picture
+  /// that has no reading still takes its time. A clip that holds no picture this
+  /// parser can tell counts its readings instead.
   private func parseUntimedTimeline(
-    in mediaData: [Box],
+    in mediaData: MediaData,
     format: UnitFormat,
     shouldStop: () -> Bool
   ) throws -> TelemetryTimeline {
     var frames: [TelemetryFrame] = []
+    var pendingSei: SeiMetadata? = nil
+    var pictureCount = 0
     var hasUnknownUserData = false
+    func append(_ sei: SeiMetadata, at index: Int) throws {
+      try requireRoom(for: frames)
+      frames.append(TelemetryFrame(timestampMs: Double(index) * Self.nominalFrameMs, sei: sei, isTimeEstimated: true))
+    }
     let reachedEnd = try forEachUnit(in: mediaData, lengthSize: format.lengthSize, shouldStop: shouldStop) { offset, length, header in
       switch try readUnit(at: offset, length: length, header: header, isH265: format.isH265) {
-      case .telemetry(let sei?):
-        try requireRoom(for: frames)
-        let timestampMs = Double(frames.count) * Self.nominalFrameMs
-        frames.append(TelemetryFrame(timestampMs: timestampMs, sei: sei, isTimeEstimated: true))
+      case .telemetry(let sei):
+        pendingSei = sei
+        if pictureCount == 0, let sei { try append(sei, at: frames.count) }
+      case .picture:
+        // There are pictures after all, so the readings before the first one are not counted.
+        if pictureCount == 0 { frames.removeAll(keepingCapacity: true) }
+        if let sei = pendingSei { try append(sei, at: pictureCount) }
+        pictureCount += 1
+        pendingSei = nil
       case .unknownUserData:
         hasUnknownUserData = true
-      case .telemetry(nil), .picture, .other:
+      case .other:
         break
       }
     }
+    // The picture of the last reading can be cut off. The reading is whole and keeps its place.
+    if pictureCount > 0, let sei = pendingSei { try append(sei, at: pictureCount) }
     try requireKnownTelemetry(frames, hasUnknownUserData: hasUnknownUserData)
     return TelemetryTimeline(frames: frames, isComplete: reachedEnd)
   }
@@ -541,14 +558,15 @@ nonisolated private final class DashcamMP4 {
   /// Calls `body` with the place, length and first header byte of every unit. Only
   /// that byte is read here, so pictures cost nothing. A length that cannot be right ends
   /// the walk, and the result is false: the pictures after it could no longer be counted.
+  /// It is also false when there can be media data behind a box that could not be read.
   private func forEachUnit(
-    in mediaData: [Box],
+    in mediaData: MediaData,
     lengthSize: Int,
     shouldStop: () -> Bool,
     _ body: (_ offset: Int, _ length: Int, _ header: UInt8) throws -> Void
   ) throws -> Bool {
     var count = 0
-    for box in mediaData {
+    for box in mediaData.boxes {
       var reader = try SafeBinaryReader(bytes: bytes, offset: box.start, end: box.end)
       while reader.end - reader.offset >= lengthSize {
         if shouldStop() { throw TelemetryParserError.stopped }
@@ -560,8 +578,10 @@ nonisolated private final class DashcamMP4 {
         try body(offset, length, try reader.readUInt8())
         reader = try SafeBinaryReader(bytes: bytes, offset: offset + length, end: box.end)
       }
+      // An incomplete length field cannot rule out a missing reading.
+      guard reader.offset == reader.end else { return false }
     }
-    return true
+    return mediaData.isWhole
   }
 
   private enum VideoTrack {
@@ -593,12 +613,13 @@ nonisolated private final class DashcamMP4 {
     return h265
   }
 
-  /// The width of the unit lengths, from the hvcC box. A box that is missing or too
-  /// short counts as four bytes, the usual width; a wrong guess ends the walk early.
-  private func readHevcLengthSize(entry: Box) -> Int {
-    guard let hvcC = try? findBox(in: Box(start: entry.start + 78, end: entry.end), name: "hvcC"),
-          hvcC.end - hvcC.start > 21,
-          let value = try? readUInt8(at: hvcC.start + 21) else { return 4 }
+  /// The width of the unit lengths, from the byte at `place` of the avcC or hvcC box. A box
+  /// that is missing or too short counts as four bytes, the usual width; a wrong guess ends
+  /// the walk early. The times do not depend on it: a clip without them has a width too.
+  private func readLengthSize(entry: Box, configuration name: String, at place: Int) -> Int {
+    guard let box = try? findBox(in: Box(start: entry.start + 78, end: entry.end), name: name),
+          box.end - box.start > place,
+          let value = try? readUInt8(at: box.start + place) else { return 4 }
     return Int(value & 3) + 1
   }
 
@@ -606,14 +627,11 @@ nonisolated private final class DashcamMP4 {
   private func readDurations(media: Box, samples: Box, avcEntry entry: Box) throws -> [Double] {
     let avcC = try findBox(in: Box(start: entry.start + 78, end: entry.end), name: "avcC")
 
-    let o = avcC.start
-    _ = try readUInt8(at: o + 1) // profile
-
-    // Extract SPS/PPS length (unused but matches JS config layout)
-    var p = o + 6
-    let spsLen = Int(try readUInt16BE(at: p))
-    p += 2 + spsLen + 1
-    let _ = Int(try readUInt16BE(at: p))
+    // Neither length may come from a neighbouring box.
+    var sequence = try SafeBinaryReader(bytes: bytes, offset: avcC.start + 6, end: avcC.end)
+    let length = Int(try sequence.readUInt16BE())
+    var picture = try SafeBinaryReader(bytes: bytes, offset: sequence.offset + length + 1, end: avcC.end)
+    _ = try picture.readUInt16BE()
 
     return try readDurations(media: media, samples: samples)
   }
@@ -622,13 +640,10 @@ nonisolated private final class DashcamMP4 {
   /// the clip has pictures, and is empty in a file whose times are in fragments.
   private func readDurations(media: Box, samples: Box) throws -> [Double] {
     let mdhd = try findBox(in: media, name: "mdhd")
-    let mdhdVersion = try readUInt8(at: mdhd.start)
-    let timescale: UInt32
-    if mdhdVersion == 1 {
-      timescale = try readUInt32BE(at: mdhd.start + 20)
-    } else {
-      timescale = try readUInt32BE(at: mdhd.start + 12)
-    }
+    var header = try SafeBinaryReader(bytes: bytes, offset: mdhd.start, end: mdhd.end)
+    let place = try header.readUInt8() == 1 ? 20 : 12
+    var scale = try SafeBinaryReader(bytes: bytes, offset: mdhd.start + place, end: mdhd.end)
+    let timescale = try scale.readUInt32BE()
 
     // Without a time scale the durations mean nothing, so the clip counts as one without timing.
     guard timescale > 0 else { throw TelemetryParserError.missingTimeScale }
@@ -652,11 +667,17 @@ nonisolated private final class DashcamMP4 {
     return durations
   }
 
+  private struct MediaData {
+    let boxes: [Box]
+    /// False when a later box of the file could not be read, so there can have been more.
+    let isWhole: Bool
+  }
+
   /// Every media data box: a file recorded in fragments has one for each of them.
-  private func findMediaData() throws -> [Box] {
-    let boxes = try findBoxes(in: Box(start: 0, end: bytes.count), name: "mdat")
+  private func findMediaData() throws -> MediaData {
+    let (boxes, reachedEnd) = try walkBoxes(in: Box(start: 0, end: bytes.count), name: "mdat")
     guard !boxes.isEmpty else { throw TelemetryParserError.boxNotFound("mdat") }
-    return boxes
+    return MediaData(boxes: boxes, isWhole: reachedEnd)
   }
 
   private func findBox(in parent: Box, name: String) throws -> Box {
@@ -666,8 +687,13 @@ nonisolated private final class DashcamMP4 {
     return box
   }
 
-  /// Boxes after a damaged one cannot be found; those before it still count.
   private func findBoxes(in parent: Box, name: String, limit: Int = .max) throws -> [Box] {
+    try walkBoxes(in: parent, name: name, limit: limit).found
+  }
+
+  /// Boxes after a damaged one cannot be found; those before it still count, and
+  /// `reachedEnd` is false. It is also false when the file ends inside a box header.
+  private func walkBoxes(in parent: Box, name: String, limit: Int = .max) throws -> (found: [Box], reachedEnd: Bool) {
     var found: [Box] = []
     var walked = 0
     var reader = try SafeBinaryReader(bytes: bytes, offset: parent.start, end: parent.end)
@@ -677,15 +703,15 @@ nonisolated private final class DashcamMP4 {
         header = try reader.readMP4BoxHeader(parentEnd: parent.end)
       } catch {
         if found.isEmpty { throw error }
-        break
+        return (found, false)
       }
-      guard let header else { break }
+      guard let header else { return (found, reader.offset == parent.end) }
       walked += 1
       guard walked <= Self.maxBoxes else { throw TelemetryParserError.tooManyBoxes }
       if header.type == name { found.append(Box(start: header.contentStart, end: header.contentEnd)) }
       reader = try SafeBinaryReader(bytes: bytes, offset: header.boxEnd, end: parent.end)
     }
-    return found
+    return (found, true)
   }
 
   private func decodeSei(at start: Int, length: Int, framingStart: Int) throws -> SeiMetadata? {
@@ -723,16 +749,6 @@ nonisolated private final class DashcamMP4 {
   private func readUInt8(at offset: Int) throws -> UInt8 {
     var reader = try SafeBinaryReader(bytes: bytes, offset: offset)
     return try reader.readUInt8()
-  }
-
-  private func readUInt16BE(at offset: Int) throws -> UInt16 {
-    var reader = try SafeBinaryReader(bytes: bytes, offset: offset)
-    return try reader.readUInt16BE()
-  }
-
-  private func readUInt32BE(at offset: Int) throws -> UInt32 {
-    var reader = try SafeBinaryReader(bytes: bytes, offset: offset)
-    return try reader.readUInt32BE()
   }
 
 }

@@ -6,6 +6,8 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- Vehicle readings of H.264 clips with short unit lengths are read, and a clip with a part that cannot be read is named as incomplete, also when it gave no reading at all and the selection is a second or shorter.
+- In a clip without an index, as a power loss leaves it, a picture without a reading now takes its time too. The readings after it were shown and written to the evidence files too early.
 - The timeline of a recording shorter than one second ends where the footage ends, so a range can no longer be dragged past it.
 - Where recordings overlap, each end of the export range shows its own clock time while it is dragged, and the timeline names the right day around midnight.
 - On the Mac, closing the details popover with its Vehicle section open stops reading the telemetry of the clips that follow. It is read again when the popover opens.
