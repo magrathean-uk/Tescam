@@ -19,12 +19,14 @@ struct EngravedTelemetryTests {
   /// 2026-04-08 12:30:00 UTC.
   private let start = Date(timeIntervalSince1970: 1_775_651_400)
   private let size = CGSize(width: 640, height: 480)
+  /// The speed in the first second of a recording, so that others can make several that differ.
+  var firstSpeed: Float = 10
 
   private var firstSecond: SeiMetadata {
     var sei = SeiMetadata()
     sei.version = 1
     sei.gearState = .drive
-    sei.vehicleSpeedMps = 10
+    sei.vehicleSpeedMps = firstSpeed
     sei.acceleratorPedalPosition = 12
     sei.steeringWheelAngle = -12
     sei.latitudeDeg = 51.5
