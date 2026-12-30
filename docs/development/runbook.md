@@ -58,7 +58,7 @@ TESCAM_NO_SIGNING=1 script/build_and_run.sh
 
 `TESCAM_NO_SIGNING=1` turns signing off with the same build settings as the native workflow. Leave it out to sign with the project's team. An unsigned build has no sandbox entitlements, so it does not establish signed-app behaviour.
 
-Native tests that need something the computer lacks are shown as skipped, with the reason: a Metal device, a hardware encoder for H.265 and H.264, FFmpeg, or real recordings. Real recordings are private and have no default folder. Name one for a run, with the `TEST_RUNNER_` prefix that `xcodebuild` needs to pass a variable to the tests:
+Native tests that need something the computer lacks are shown as skipped, with the reason: a Metal device, a hardware encoder for H.265 and H.264, FFmpeg, or real recordings. `TEST_RUNNER_TESCAM_WITHOUT_METAL=1` shows on any Mac which tests are skipped without a Metal device. Real recordings are private and have no default folder. Name one for a run, with the `TEST_RUNNER_` prefix that `xcodebuild` needs to pass a variable to the tests:
 
 ```sh
 TEST_RUNNER_TESCAM_REAL_FOOTAGE_SOURCE=/path/to/recordings TEST_RUNNER_TESCAM_REAL_FOOTAGE_NATIVE_EXPORT=1 script/test_native.sh

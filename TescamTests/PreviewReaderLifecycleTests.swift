@@ -73,6 +73,7 @@ private final class RecordingCache: PreviewFrameCaching {
 }
 
 @MainActor
+@Suite(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
 struct PreviewReaderLifecycleTests {
   private final class Readers { var all: [FakeReader] = []; var deliver = true }
   private final class ManualClock { var now: TimeInterval = 100 }

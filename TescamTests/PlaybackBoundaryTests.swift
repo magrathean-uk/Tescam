@@ -331,15 +331,27 @@ struct PlaybackBoundaryTests {
 
   @Test func currentEventStillFollowsThePlayheadAndPublishesOnlyWhenItChanges() {
     let state = makeState(withEvents: true)
-    var changes = 0
-    let sink = state.$currentEvent.dropFirst().sink { _ in changes += 1 }
+    var published: [String?] = []
+    let sink = state.$currentEvent.dropFirst().sink { published.append($0?.id) }
     defer { sink.cancel() }
-    state.playback.onTimeUpdate?(10)
-    #expect(state.currentEvent?.id == "e0")
-    let after = changes
+    // The second event is at 60 s and counts as reached half a second before.
     for step in 0..<100 { state.playback.onTimeUpdate?(10 + Double(step) * 0.1) }
-    #expect(changes == after)            // same event: no republish
     state.playback.onTimeUpdate?(0)
+    state.playback.onTimeUpdate?(59.4)
     #expect(state.currentEvent?.id == "e0")
+    #expect(published == ["e0"])         // same event: no republish
+    for seconds in [59.5, 59.5, 59.9] { state.playback.onTimeUpdate?(seconds) }
+    #expect(state.currentEvent?.id == "e1")
+    #expect(published == ["e0", "e1"])
+    state.stepPlayback(by: 5)            // into the second clip
+    #expect(state.currentIndex == 1)
+    for seconds in [5.0, 5.0, 20] { state.playback.onTimeUpdate?(seconds) }
+    #expect(state.currentEvent?.id == "e1")
+    #expect(published == ["e0", "e1"])
+    state.stepPlayback(by: -20.6)        // back to 59.4 s
+    for seconds in [59.4, 59.4, 30] { state.playback.onTimeUpdate?(seconds) }
+    #expect(state.currentIndex == 0)
+    #expect(state.currentEvent?.id == "e0")
+    #expect(published == ["e0", "e1", "e0"])
   }
 }
