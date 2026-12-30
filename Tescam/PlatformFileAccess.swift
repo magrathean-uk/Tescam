@@ -277,17 +277,19 @@ enum PlatformFileAccess {
 /// One frame of a recording as a picture file, at the size the camera recorded.
 nonisolated enum CameraPicture {
   nonisolated enum Problem: LocalizedError {
-    case unreadable, notWritten
+    case noPicture, unreadable, notWritten
 
     var errorDescription: String? {
       switch self {
+      case .noPicture: return "The recording has no picture at this time."
       case .unreadable: return "The picture at this time could not be read from the recording."
       case .notWritten: return "The picture could not be written."
       }
     }
   }
 
-  /// The frame the preview shows at `seconds`, and where in the clip it starts.
+  /// The frame the paused preview shows at `seconds`, and where in the clip it starts.
+  /// The preview itself decides that, so where its tile is black nothing is saved.
   static func read(
     from clip: URL, at seconds: Double, frameRate: Double?, duration: Double?
   ) async throws -> (image: CGImage, seconds: Double) {
@@ -296,17 +298,17 @@ nonisolated enum CameraPicture {
     if let duration { index = min(index, PreviewFrameTiming.lastSampleIndex(duration: duration, interval: interval)) }
     let wanted = PreviewFrameTiming.requestTime(forSample: index, interval: interval)
 
-    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: clip))
-    generator.appliesPreferredTrackTransform = true
-    generator.requestedTimeToleranceBefore = .zero
-    generator.requestedTimeToleranceAfter = .zero
-    let result = try await generator.image(at: CMTime(seconds: wanted, preferredTimescale: 60_000))
-    let actual = result.actualTime.seconds
-    // The name gives the recording time, so a picture of another moment will not do.
-    guard actual.isFinite, PreviewFrameTiming.canHoldWhileCatchingUp(frameTime: actual, target: wanted) else {
-      throw Problem.unreadable
+    let generator = PreviewImageGeneratorBox(asset: SourceAsset.open(clip))
+    // The sample asked for lies inside the file. Whether the last picture is still held
+    // depends on the time itself, because sound can go on after the video.
+    if let videoEnd = await generator.videoEnd(), seconds >= videoEnd + ExportSampleHold.normalEndGrace {
+      throw Problem.noPicture
     }
-    return (result.image, actual)
+    switch await generator.image(at: wanted, interval: interval, maximumSize: .zero) {
+    case .picture(let image, _, let recordedAt, _)?: return (image, recordedAt)
+    case .gap?: throw Problem.noPicture
+    case nil: throw Problem.unreadable
+    }
   }
 
   static func writePNG(_ image: CGImage, to url: URL) throws {

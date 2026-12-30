@@ -228,6 +228,57 @@ struct ClipPictureReaderTests {
 
   // MARK: Preview
 
+  /// Where the tile is black, saving the picture must not hand out the one before the gap.
+  private func assertSavedPictures(
+    of url: URL, duration: Double, _ moments: [(seconds: Double, recordedAt: Double?)]
+  ) async throws {
+    for moment in moments {
+      do {
+        let saved = try await CameraPicture.read(from: url, at: moment.seconds, frameRate: 10, duration: duration)
+        let expected = try #require(moment.recordedAt, "a picture of \(saved.seconds) at \(moment.seconds)")
+        #expect(abs(saved.seconds - expected) < 0.01, "at \(moment.seconds)")
+        #expect(saved.image.width == Int(size.width) && saved.image.height == Int(size.height))
+      } catch let problem as CameraPicture.Problem {
+        #expect(moment.recordedAt == nil && problem == .noPicture, "\(problem) at \(moment.seconds)")
+      }
+    }
+  }
+
+  @Test func noPictureIsSavedInsideAHole() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let url = root.url.appendingPathComponent("hole.mov")
+    try await makeClipWithHole(at: url)
+    // The picture of 0.9 s is held for its own length and the grace, to 1.25 s.
+    try await assertSavedPictures(of: url, duration: 3, [
+      (0.52, 0.5), (0.95, 0.9), (1.15, 0.9), (1.45, nil), (1.6, nil), (1.85, nil), (2.02, 2), (2.95, 2.9)
+    ])
+  }
+
+  @Test func theFirstPictureIsSavedOnlyFromTheMomentItIsShown() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let late = root.url.appendingPathComponent("late.mov")
+    try await makeClip(at: late, seconds: 3) { $0 > 0.95 }
+    try await assertSavedPictures(of: late, duration: 3, [(0.05, nil), (0.6, nil), (1.02, 1)])
+    // Less than the grace: shown early, and named after its own moment.
+    let offset = root.url.appendingPathComponent("offset.mov")
+    try await makeClip(at: offset, seconds: 3) { $0 > 0.15 }
+    try await assertSavedPictures(of: offset, duration: 3, [(0.02, 0.2), (0.22, 0.2)])
+  }
+
+  @Test func aCameraThatEndsEarlySavesItsLastPictureWhileThatIsHeld() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let url = root.url.appendingPathComponent("short.mov")
+    try await makeClip(at: url, seconds: 2)
+    try await assertSavedPictures(of: url, duration: 2, [(1.95, 1.9), (2.1, 1.9)])
+    // Sound that goes on makes the file longer than its pictures.
+    // The hold ends 0.25 s after the pictures, not after the sound.
+    try await assertSavedPictures(of: url, duration: 2.2, [(2.05, 1.9), (2.15, 1.9), (2.24, 1.9), (2.25, nil), (2.26, nil), (2.4, nil)])
+    try await assertSavedPictures(of: url, duration: 2.5, [(2.15, 1.9), (2.4, nil), (2.7, nil)])
+  }
+
   private func makeDecoder() throws -> SequentialCameraDecoder {
     let device = try #require(MTLCreateSystemDefaultDevice())
     var textureCache: CVMetalTextureCache?
@@ -282,13 +333,31 @@ struct ClipPictureReaderTests {
     defer { try? root.remove() }
     let url = root.url.appendingPathComponent("hole.mov")
     try await makeClipWithHole(at: url)
+    try await assertPausedStates(of: url, duration: 3, [(0.95, .live), (1.6, .gap), (2.15, .live)])
+  }
+
+  @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
+  func aPausedViewEndsWithThePicturesNotWithTheSound() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let url = root.url.appendingPathComponent("short.mov")
+    try await makeClip(at: url, seconds: 2)
+    // The pictures stop at 2 s; the file, with its sound, at 2.2 s. A new cache each
+    // time, so that nothing is known of the clip before the first look.
+    try await assertPausedStates(of: url, duration: 2.2, [(2.15, .live)])
+    try await assertPausedStates(of: url, duration: 2.2, [(2.4, .ended)])
+  }
+
+  /// What a view paused at each moment settles on: a picture while it is live, else black.
+  private func assertPausedStates(
+    of url: URL, duration: Double, _ moments: [(seconds: Double, state: CameraPreviewState)]
+  ) async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let cache = PreviewFrameCache(textureLoader: MTKTextureLoader(device: device))
-    let moments: [(seconds: Double, state: CameraPreviewState)] = [(0.95, .live), (1.6, .gap), (2.15, .live)]
     for (generation, moment) in moments.enumerated() {
       let snapshot = PlaybackSnapshot(
         loadEpoch: 1, seekGeneration: generation + 1, itemSeconds: moment.seconds, isPlaying: false,
-        files: [.front: url], cameraDurations: [.front: 3], cameraFrameRates: [.front: 10]
+        files: [.front: url], cameraDurations: [.front: duration], cameraFrameRates: [.front: 10]
       )
       var frame: PreviewFrame?
       var state = CameraPreviewState.live
