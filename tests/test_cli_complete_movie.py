@@ -52,13 +52,19 @@ def packet_starts(path: Path) -> list:
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe required")
 class RealMovieTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with TemporaryDirectory() as directory:
+            good = Path(directory) / "good.mp4"
+            cls.data = write_clip(good)
+            cls.starts = tuple(packet_starts(good))
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.root = Path(temp.__enter__())
         self.addCleanup(temp.cleanup)
         self.good = self.root / "good.mp4"
-        self.data = write_clip(self.good)
-        self.starts = packet_starts(self.good)
+        self.good.write_bytes(self.data)
 
     def render(self, clips, runner=None, **options):
         collector, stderr = _EventCollector(), StringIO()

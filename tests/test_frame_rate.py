@@ -150,7 +150,10 @@ class RealTimestampTests(unittest.TestCase):
             clips, parts = [], []
             for index in range(12):
                 front = root / f"f{index}.mp4"
-                self.make(front, "30000/1001", 1.0)
+                if index == 0:
+                    self.make(front, "30000/1001", 1.0)
+                else:
+                    shutil.copyfile(clips[0][Camera.FRONT], front)
                 clips.append({Camera.FRONT: front})
                 parts.append(1.0)
             resolved, times = self.render(root, clips, parts)
