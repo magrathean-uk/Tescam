@@ -179,11 +179,16 @@ struct TelemetryReadingTests {
   }
 
   @Test func speedUnitsConvertFromMetresPerSecond() {
-    let model = TelemetryDisplayModel(sei: sei(speedMps: 10))
-    #expect(model.speedText(unit: .kilometersPerHour) == "36.0 km/h")
-    #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
+    var speedOnly = SeiMetadata()
+    speedOnly.vehicleSpeedMps = 10
+    for metadata in [speedOnly, sei(speedMps: 10)] {
+      let model = TelemetryDisplayModel(sei: metadata)
+      #expect(model.speedText(unit: .kilometersPerHour) == "36.0 km/h")
+      #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
+    }
     let reading = TelemetryReading.resolve(timeline: timeline([0], speedMps: 10), source: nil, localSeconds: 0)
     #expect(reading.speedLabel(unit: .kilometersPerHour) == "36.0 km/h")
+    #expect(reading.speedLabel(unit: .milesPerHour) == "22.4 mph")
   }
 
   @Test func theFirstSpeedUnitFollowsTheRegionUntilOneIsChosen() throws {

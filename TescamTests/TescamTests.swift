@@ -104,16 +104,6 @@ struct TescamTests {
     #expect(!state.applyTrimStartInput("banana"))
   }
 
-  @Test func telemetryDisplayModelFormatsSpeedUnits() async throws {
-    var metadata = SeiMetadata()
-    metadata.vehicleSpeedMps = 10
-
-    let model = TelemetryDisplayModel(sei: metadata)
-
-    #expect(model.speedText(unit: .kilometersPerHour) == "36.0 km/h")
-    #expect(model.speedText(unit: .milesPerHour) == "22.4 mph")
-  }
-
   @Test func telemetryDisplayModelFormatsDetailedDriveData() async throws {
     var metadata = SeiMetadata()
     metadata.vehicleSpeedMps = 13.4
