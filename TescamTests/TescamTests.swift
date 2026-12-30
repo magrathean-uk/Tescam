@@ -151,25 +151,19 @@ struct TescamTests {
     #expect(MacScreen.current(isIndexing: true, hasClips: true) == .loaded)
   }
 
-  // The two drawing tests show only that the window draws something at its usual size.
-  @Test @MainActor func theStartScreenDrawsWithoutAWindow() async throws {
+  // This shows only that the window draws something at its usual size.
+  @Test(arguments: [
+    (false, CGSize(width: 1100, height: 760)),
+    (true, CGSize(width: 1400, height: 900))
+  ])
+  @MainActor func theStartScreenAndLoadedDemoDrawWithoutAWindow(loadsDemo: Bool, size: CGSize) async throws {
     let state = AppState()
+    if loadsDemo { state.loadDemoTimeline() }
 
-    let snapshot = try renderContentViewSnapshot(state: state, size: CGSize(width: 1100, height: 760))
+    let snapshot = try renderContentViewSnapshot(state: state, size: size)
 
-    #expect(snapshot.pixelsWide >= 1100)
-    #expect(snapshot.pixelsHigh >= 760)
-    #expect(snapshotHasVisibleContent(snapshot))
-  }
-
-  @Test @MainActor func theLoadedDemoDrawsWithoutAWindow() async throws {
-    let state = AppState()
-    state.loadDemoTimeline()
-
-    let snapshot = try renderContentViewSnapshot(state: state, size: CGSize(width: 1400, height: 900))
-
-    #expect(snapshot.pixelsWide >= 1400)
-    #expect(snapshot.pixelsHigh >= 900)
+    #expect(snapshot.pixelsWide >= Int(size.width))
+    #expect(snapshot.pixelsHigh >= Int(size.height))
     #expect(snapshotHasVisibleContent(snapshot))
   }
   #endif

@@ -108,14 +108,15 @@ struct MacWorkspaceSizingTests {
     }
   }
 
-  @Test func theWindowFitsHalfOfAnOrdinaryScreen() {
-    let half = CGRect(x: 864, y: 90, width: 864, height: 930)
-    #expect(MacWindowGeometry.openingFrame(saved: half, screens: [screen]) == half)
-  }
-
-  @Test func aRememberedFrameOnAScreenIsKept() {
-    let saved = CGRect(x: 100, y: 80, width: 1300, height: 820)
-    #expect(MacWindowGeometry.openingFrame(saved: saved, screens: [screen]) == saved)
+  @Test func aRememberedFrameThatFitsItsScreenIsKept() {
+    let cases: [(name: String, saved: CGRect, screens: [CGRect])] = [
+      ("half of an ordinary screen", CGRect(x: 864, y: 90, width: 864, height: 930), [screen]),
+      ("an ordinary screen", CGRect(x: 100, y: 80, width: 1300, height: 820), [screen]),
+      ("the second display", CGRect(x: 1900, y: 60, width: 1400, height: 900), [screen, second])
+    ]
+    for (name, saved, screens) in cases {
+      #expect(MacWindowGeometry.openingFrame(saved: saved, screens: screens) == saved, "\(name)")
+    }
   }
 
   @Test func aFrameOnADisconnectedDisplayFallsBackToTheDefault() {
@@ -123,11 +124,6 @@ struct MacWorkspaceSizingTests {
     let f = MacWindowGeometry.openingFrame(saved: saved, screens: [screen])
     #expect(f.size == MacWindowGeometry.defaultSize)
     #expect(screen.contains(f))
-  }
-
-  @Test func aFrameOnTheSecondDisplayStaysThere() {
-    let saved = CGRect(x: 1900, y: 60, width: 1400, height: 900)
-    #expect(MacWindowGeometry.openingFrame(saved: saved, screens: [screen, second]) == saved)
   }
 
   @Test func aFrameHangingOffTheEdgeIsPulledBackOn() {
