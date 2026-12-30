@@ -1499,7 +1499,17 @@ final class AppState: ObservableObject {
         return failure(message)
       }
       let isComplete = failed.isEmpty
-      let place = isComplete ? try OriginalClips.finish(folder, as: name) : folder
+      let place: URL
+      do {
+        place = isComplete ? try OriginalClips.finish(folder, as: name) : folder
+      } catch {
+        // Every file is there and checked; only the folder keeps the name that says incomplete.
+        let count = files.count == 1 ? "The file was" : "All \(files.count) files were"
+        let outcome = FileManager.default.fileExists(atPath: folder.path)
+          ? "but the folder could not get its final name. Look in “\(folder.lastPathComponent)”."
+          : "but “\(folder.lastPathComponent)” can no longer be reached. The drive may have been disconnected."
+        return failure("\(count) copied and checked, \(outcome) \(error.localizedDescription)")
+      }
       let result = "\(files.count - failed.count) of \(files.count) files copied to “\(place.lastPathComponent)” and checked."
       guard !isComplete else { return .finished(message: result, isComplete: true) }
       return failure("\(result) Not copied: \(ExportEvidenceNotes.clipList(failed.map { $0.source.lastPathComponent })).")
