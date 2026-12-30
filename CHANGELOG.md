@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- Pausing sets the clock, the vehicle readings and the In and Out buttons to the picture on screen; they could be several frames behind it, most of all at 4x. iPhone and iPad also save that position when Tescam leaves the screen.
 - After a reload, the event list shows a picture that was replaced or repaired in the same folder; it could keep the earlier one, or none.
 - For small videos, the export controls showed the engraved telemetry panel less tall than it is drawn; the diagram and the stated size now match the video.
 - Vehicle readings of H.264 clips with short unit lengths are read, and a clip with a part that cannot be read is named as incomplete, also when it gave no reading at all and the selection is a second or shorter.

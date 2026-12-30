@@ -428,7 +428,7 @@ final class AppState: ObservableObject {
     )
   }
 
-  let playback = MultiCamPlaybackController()
+  let playback: MultiCamPlaybackController
   let exporter: NativeExportController
   static let allowedPlaybackRates: [Double] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
 
@@ -486,8 +486,12 @@ final class AppState: ObservableObject {
   /// Recomputation counts of the derived collections (test seam).
   var derivedWorkCounters: DerivedWorkCounters { derived.counters }
 
-  init(sourceStore: SourceStore = SourceStore(), scanRunner: ScanRunner? = nil) {
+  init(
+    sourceStore: SourceStore = SourceStore(), scanRunner: ScanRunner? = nil,
+    playback: MultiCamPlaybackController = MultiCamPlaybackController()
+  ) {
     self.sourceStore = sourceStore
+    self.playback = playback
     self.scanRunner = scanRunner
     exporter = NativeExportController(
       beginSourceAccess: { sourceStore.beginScanAccess(for: $0) },
@@ -1690,9 +1694,12 @@ final class AppState: ObservableObject {
   }
 
   /// iPhone and iPad may end the app at any time once it has left the foreground.
-  /// A drag that was under way gets no end of its own, so it ends here.
+  /// A drag that was under way gets no end of its own, so it ends here. Playback
+  /// stops too, so that a hidden video does not cost battery: after the end of a
+  /// seek, which can start it again, and before the position is saved.
   func leaveForeground() {
     endSeek()
+    playback.pause()
     if isDraggingTrim { endTrimDrag(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds) }
     saveSession()
   }
@@ -2176,6 +2183,7 @@ final class AppState: ObservableObject {
     if segmentChanged {
       playback.load(set: clipSets[clipIndex], startSeconds: local, sameRecording: !isNewRecording)
       playback.upcomingFiles = upcomingClipFiles()
+      playback.pauseLimit = PlaybackBoundary.pauseLimit(segmentDuration: segment.duration, next: nextTimelineSegment())
       debug("seek \(exact ? "exact" : "live") clip \(clipIndex) local=\(String(format: "%.2f", local))", category: "seek")
       if exact || isDemo {
         loadTelemetry(for: clipSets[clipIndex])
