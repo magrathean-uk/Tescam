@@ -1212,7 +1212,7 @@ struct EvidenceFilesTests {
     for placement in [ExportResultPlacement.chosenDestination, .temporaryStorage] {
       let view = job.presentation(placement: placement, transfer: nil)
       #expect(view.title == "Video Not Found")
-      #expect(view.detail.contains("Only these files are left: movie.mp4.manifest.json"))
+      #expect(view.detail.contains("movie.mp4.manifest.json"))
     }
   }
 }

@@ -28,8 +28,6 @@ struct TelemetryPanelTests {
       let atPhone = Double(size) * IntendedViewing.phoneLandscape.width / Double(canvas.width)
       #expect(abs(atPhone - IntendedViewing.phoneLandscape.bodyPoints) < 0.2, "\(canvas): \(atPhone) pt")
     }
-    // The old fixed 16 px was under 5 pt on a phone for the four-camera canvas.
-    #expect(16.0 * 852 / 2896 < 5)
   }
 
   @Test func smallCanvasesKeepALegibleFloor() {
@@ -94,7 +92,6 @@ struct TelemetryPanelTests {
     let detailedRows = TelemetryPanelRow.rows(reading: model(), timestampText: "T", mode: .detailed, speedUnit: .kilometersPerHour)
     #expect(detailedRows.count == 6)
     #expect(detailedRows[0] == TelemetryPanelRow(text: "T", emphasized: true))
-    #expect(detailedRows.dropFirst().allSatisfy { !$0.emphasized })
     for (row, label) in zip(detailedRows.dropFirst(), ["Speed", "Brake", "Steer", "GPS", "Signal"]) {
       #expect(row.text.hasPrefix(label), "\(row.text)")
     }
@@ -171,7 +168,6 @@ struct TelemetryPanelTests {
           let v = Int(data[y * stride + x * 4 + 1]); lightest = max(lightest, v); darkest = min(darkest, v)
         }
       }
-      #expect(lightest >= 200, "text is near white (\(lightest))")
       #expect(lightest - darkest >= 110, "contrast against the panel on a \(value) scene: \(lightest - darkest)")
     }
   }

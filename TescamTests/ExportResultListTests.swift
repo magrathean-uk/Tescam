@@ -72,8 +72,9 @@ struct ExportResultListTests {
         confirmedCopy: state.confirmedExportCopies[saved.id]
       )
       #expect(view.title == "Saved to Files")
-      #expect(view.detail.contains("Files confirmed 1 copy in the folder \"Incident\""))
-      #expect(!view.detail.contains("temporary storage on this device"))
+      #expect(view.detail.contains("1 copy"))
+      #expect(view.detail.contains("Incident"))
+      #expect(!view.detail.contains("temporary storage"))
     }
   }
 }

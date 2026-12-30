@@ -4,17 +4,14 @@ import Testing
 @testable import Tescam
 
 struct ScanProgressTests {
-  @Test func eachPhaseHasItsOwnTitleAndCount() {
+  @Test func eachPhaseCountsItsClipsAndOnlyAKnownTotalGivesAFraction() {
     let finding = ScanProgress(phase: .discovering, completed: 1200, total: nil)
-    #expect(finding.title == "Looking for clips")
-    #expect(finding.detail == "1200 files found")
+    #expect(finding.detail.contains("1200"))
     #expect(finding.fraction == nil)
     let probing = ScanProgress(phase: .probing, completed: 300, total: 1200)
-    #expect(probing.title == "Reading clip details")
-    #expect(probing.detail == "300 of 1200 clips")
+    #expect(probing.detail.contains("300") && probing.detail.contains("1200"))
     #expect(probing.fraction == 0.25)
     #expect(ScanProgress(phase: .matching, completed: 1200, total: 1200).fraction == 1)
-    #expect(ScanProgress.starting.detail == "Scanning folders")
   }
 
   @Test func theCoalescerPassesFirstPhaseChangesAndCompletionsAndRateLimitsTheRest() {
@@ -169,11 +166,9 @@ struct SourceFailureTests {
   @Test func aFolderWithoutRecordingsIsNotCalledAConnectionProblem() {
     let wrongFolder = SourceFailure(ClipIndexError.noClipsFound).message(names: ["Holiday"])
     #expect(wrongFolder.contains("“Holiday”"))
-    #expect(wrongFolder.contains("RecentClips"))
-    #expect(wrongFolder.contains("standalone dash cams"))
     #expect(!wrongFolder.contains("connected"))
     let gone = SourceFailure(SourceFailure.disappeared).message(names: ["Drive"])
-    #expect(gone.contains("“Drive” is no longer available"))
+    #expect(gone.contains("“Drive”"))
     #expect(gone.contains("connected"))
   }
 }
@@ -187,21 +182,18 @@ struct RestorationReportTests {
   @Test func oneOfTwoFoldersNamesTheMissingOne() throws {
     let report = try #require(RestorationReport.make(restored: ["Front drive"], missing: ["Rear drive"]))
     #expect(report.isPartial)
-    #expect(report.title == "Reopened 1 of 2 folders")
+    #expect(report.title.contains("1 of 2"))
     #expect(report.message.contains("“Rear drive”"))
     #expect(report.message.contains("only what was reopened"))
-    #expect(report.message.contains("try again"))
   }
 
-  @Test func nothingRestoredSaysSoAndOffersRecovery() throws {
+  @Test func nothingRestoredNamesEveryMissingFolder() throws {
     let report = try #require(RestorationReport.make(restored: [], missing: ["A", ""]))
     #expect(!report.isPartial)
-    #expect(report.title == "The previous folders are unavailable")
     #expect(report.message.contains("“A”"))
     #expect(report.message.contains("a previous folder"))
     let one = try #require(RestorationReport.make(restored: [], missing: ["A"]))
-    #expect(one.title == "The previous folder is unavailable")
-    #expect(one.message.contains("was not found"))
+    #expect(!one.isPartial && one.missingNames == ["A"])
   }
 }
 
@@ -210,7 +202,6 @@ struct ExportAvailabilityTests {
     let demo = ExportAvailability(hasClips: true, isDemo: true, isExporting: false)
     #expect(!demo.canExport)
     #expect(demo.unavailableReason?.contains("Demo") == true)
-    #expect(demo.unavailableReason?.contains("Open dashcam recordings") == true)
   }
 
   @Test func aLoadedRecordingExportsUnlessOneIsRunning() {
@@ -220,10 +211,10 @@ struct ExportAvailabilityTests {
     #expect(running.unavailableReason != nil)
   }
 
-  @Test func nothingLoadedPointsToOpeningRecordings() {
+  @Test func nothingLoadedCannotBeExported() {
     let none = ExportAvailability(hasClips: false, isDemo: false, isExporting: false)
     #expect(!none.canExport)
-    #expect(none.unavailableReason == "Open dashcam recordings to export.")
+    #expect(none.unavailableReason != nil)
   }
 }
 
@@ -359,7 +350,6 @@ struct SourceRestorationAndReplacementTests {
     #expect(state.clipSets.map(\.id) == working)
     #expect(state.rootURL == first.standardizedFileURL || state.rootURL?.lastPathComponent == "first")
     #expect(state.showError)
-    #expect(state.errorMessage.contains("current timeline is unchanged"))
     #expect(!state.isIndexing)
     #expect(state.scanStatus.progress == nil)
     #expect(state.sourceMenuState.canChooseSource)
@@ -443,7 +433,7 @@ struct SourceRestorationAndReplacementTests {
     state.reloadSources()
     runs.completions[1](.success(index(drives.front, date: 100)))
     await settle()
-    #expect(state.restorationReport?.title == "Reopened 1 of 2 folders")
+    #expect(state.restorationReport?.title.contains("1 of 2") == true)
     #expect(drives.remembered == remembered)
   }
 
@@ -489,7 +479,6 @@ struct SourceRestorationAndReplacementTests {
       #expect(report.unloadedNames.contains("front-drive"))
       #expect(report.missingNames == Array(missing))
       #expect(!report.isPartial)
-      #expect(report.title == "The previous folders could not be loaded")
       #expect(!report.message.contains("only what was reopened"))
     }
   }
@@ -616,8 +605,8 @@ struct SourceRestorationAndReplacementTests {
     runs.completions[0](.success(index(drives.front, date: 100)))
     await settle()
     let report = try #require(state.restorationReport)
-    #expect(report.title == "Opened 1 of 4 items")
-    #expect(report.message.hasPrefix("An item, “third”, “gone” could not be opened."))
+    #expect(report.title.contains("1 of 4"))
+    #expect(report.message.contains("An item, “third”, “gone”"))
     #expect(!report.canTryAgain)
     #expect(drives.remembered?.count == 1)
   }

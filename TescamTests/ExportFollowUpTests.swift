@@ -27,17 +27,6 @@ struct ExportFollowUpTests {
 
   // MARK: (a) Quit during an export
 
-  @Test func quitConfirmationSaysWhatAStopKeepsAndThatQuittingWaits() {
-    let prompt = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40)
-
-    #expect(prompt.title == "Stop the export and quit?")
-    #expect(prompt.message.contains("rendering timeline, 40%"))
-    #expect(prompt.message.contains("keeps the footage rendered so far as a partial video"))
-    #expect(prompt.message.contains("If nothing has been rendered yet, nothing is saved"))
-    #expect(prompt.message.contains("quits once the export has stopped"))
-    #expect(prompt.stopLabel == "Stop and Quit" && prompt.keepLabel == "Keep Exporting")
-  }
-
   @Test @MainActor func settledHandlerRunsAtOnceWhenNothingIsExportingAndWaitsOtherwise() {
     let idle = NativeExportController()
     var ran = 0

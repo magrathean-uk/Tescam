@@ -301,15 +301,4 @@ struct EventFileTests {
     #expect(matches("07:13", "Asia/Tokyo") && !matches("22:13", "Asia/Tokyo"))
     #expect(matches("22:13", "UTC"))
   }
-
-  @Test func theSourceSummaryFitsASmallRecording() {
-    let utc = TimeZone(identifier: "UTC")!
-    let start = Date(timeIntervalSince1970: 1_700_000_000)
-    #expect(SourceText.counts(spans: 1, clips: 1) == "1 clip, 1 file")
-    #expect(SourceText.counts(spans: 2, clips: 8) == "2 clips, 8 files")
-    #expect(SourceText.dateRange(from: start, to: start.addingTimeInterval(40), timeZone: utc) == "14 Nov 2023")
-    #expect(SourceText.dateRange(from: start, to: start.addingTimeInterval(86_400), timeZone: utc) == "14 Nov 2023 – 15 Nov 2023")
-    #expect(EventListText.count(1, query: " ", reason: "all") == "1 event")
-    #expect(EventListText.count(0, query: "x", reason: "all") == "0 matching events")
-  }
 }

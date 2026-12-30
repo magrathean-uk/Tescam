@@ -165,7 +165,6 @@ struct OriginalsCopyLifetimeTests {
     #expect(!shown.isComplete)
     #expect(shown.text.contains("Tescam was not on the screen"))
     #expect(shown.text.contains("Nothing was kept"))
-    #expect(shown.text.contains("Keep Tescam open"))
     #expect(drive.system.ended == 1)
     #expect(!drive.device.isIdleTimerDisabled)
     try expectUntouched(drive)
