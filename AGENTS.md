@@ -31,6 +31,12 @@ Run them from the repository root.
 
 Do not run `script/build_and_run.sh` while someone is using the app: it stops every running copy first.
 
+## Small changes
+
+- For `tescam_cli/`, run the matching `tests/test_*.py` module. For a shared rule, run `tests.test_domain_contract` and `TescamTests/DomainFixtureParityTests` as well.
+- For `Tescam/`, start with `ScanCoverageTests` for indexing, `TrimAlignmentTests` for selection, `PreviewFrameTimingTests` for playback, `ExportedMovieTests` for rendering or `EvidenceFilesTests` for evidence. Run the package tests for `Packages/TescamTelemetry/`.
+- A change of wording, colour or layout, or a tidy-up without a change in behaviour, gets no new test.
+
 ## What must stay true
 
 - Source recordings are never written, renamed or deleted, because they can be the only evidence of an incident.
