@@ -383,7 +383,7 @@ struct ExportCoverageTests {
   }
 
   /// Brightness at the centre of each camera's tile, per exported frame.
-  func tileBrightness(of movie: URL, plan: ExportPlan) throws -> [(time: Double, tiles: [Camera: Int])] {
+  func tileBrightness(of movie: URL, plan: ExportPlan) throws -> [MovieCheck.Tiles] {
     let asset = AVURLAsset(url: movie)
     let track = try #require(BlockingLoad.value { try? await asset.loadTracks(withMediaType: .video).first })
     let reader = try AVAssetReader(asset: asset)
@@ -393,7 +393,7 @@ struct ExportCoverageTests {
     )
     reader.add(output)
     #expect(reader.startReading())
-    var frames: [(time: Double, tiles: [Camera: Int])] = []
+    var frames: [MovieCheck.Tiles] = []
     while let sample = output.copyNextSampleBuffer() {
       guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
       CVPixelBufferLockBaseAddress(pixels, .readOnly)
@@ -426,12 +426,12 @@ struct ExportCoverageTests {
     let controller = NativeExportController.forTests()
     controller.exportFaults.forceCPUComposite = forceCPU
     controller.export(request: fixture.request)
-    _ = await waitForTerminalExport(controller)
+    try #require(await waitForTerminalExport(controller))
     #expect(controller.currentJob?.phase == .completed)
 
     let plan = try ExportPlan(request: fixture.request)
     let frames = try tileBrightness(of: fixture.request.outputURL, plan: plan)
-    #expect(frames.count > 10)
+    #expect(frames.count == 73)
     #expect((frames.last?.time ?? 0) > 1.9, "duration is preserved")
     let healthy: [Camera] = [.left_repeater, .right_repeater, .left_pillar, .right_pillar]
     for frame in frames {
@@ -440,18 +440,26 @@ struct ExportCoverageTests {
         #expect((frame.tiles[camera] ?? 0) > 60, "\(camera) at \(frame.time)")
       }
       // Both short cameras end at 1.0 s and are held for the 0.25 s end grace.
-      if frame.time < 0.85 {
+      if frame.time <= 1.2 {
         #expect((frame.tiles[.front] ?? 0) > 60, "front at \(frame.time)")
         #expect((frame.tiles[.back] ?? 0) > 60, "back at \(frame.time)")
       }
-      if frame.time > 1.4 {
+      if frame.time >= 1.3 {
         #expect((frame.tiles[.front] ?? 255) < 30, "front must be black at \(frame.time)")
         #expect((frame.tiles[.back] ?? 255) < 30, "back must be black at \(frame.time)")
       }
     }
+    // Pictures were read before, during and after the grace.
+    let grey = MovieCheck.grey(120)
+    let whole = Dictionary(uniqueKeysWithValues: healthy.map { ($0, grey) })
+    #expect(MovieCheck.problems(in: frames, at: [
+      (0.5, whole.merging([.front: grey, .back: grey]) { $1 }),
+      (1.2, whole.merging([.front: grey, .back: grey]) { $1 }),
+      (1.6, whole.merging([.front: MovieCheck.black, .back: MovieCheck.black]) { $1 }),
+      (1.95, whole.merging([.front: MovieCheck.black, .back: MovieCheck.black]) { $1 })
+    ]) == [])
+    controller.expectPath(forceCPU: forceCPU)
     let log = controller.log
-    // The path that was asked for composed every frame.
-    #expect(log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
     // The log names the cameras whose coverage was lost.
     #expect(log.contains("Back camera ended early: black from 0:01.3 to 0:02.0."))
     #expect(log.contains("Front camera in clip synthetic_0 ended at 1.0s of 2.0s; black in the video from 0:01.3 to 0:02.0."))
@@ -511,7 +519,7 @@ struct ExportCoverageTests {
         _ = await waitForTerminalExport(controller, timeout: 90)
         let job = try #require(controller.currentJob)
         #expect(job.phase == .completed, "\(name)")
-        #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "), "\(name)")
+        controller.expectPath(forceCPU: forceCPU)
 
         let manifestURL = EvidenceExporter.manifestURL(for: request.outputURL)
         let manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
@@ -585,7 +593,7 @@ struct ExportCoverageTests {
       controller.export(request: request)
       #expect(await waitForTerminalExport(controller, timeout: 90))
       #expect(controller.currentJob?.phase == .completed)
-      #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+      controller.expectPath(forceCPU: forceCPU)
 
       let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
       #expect(frames.count == 20)
@@ -674,13 +682,21 @@ struct ExportCoverageTests {
     )
     let controller = NativeExportController.forTests()
     controller.export(request: request)
-    _ = await waitForTerminalExport(controller)
+    try #require(await waitForTerminalExport(controller))
 
     let job = try #require(controller.currentJob)
     #expect(job.phase == .completed)
     #expect(job.missingFootage.count == 1)
     #expect(job.missingFootage.first?.hasPrefix("Front: black from 0:00.0 to 0:00.6") == true)
     let frames = try tileBrightness(of: request.outputURL, plan: try ExportPlan(request: request))
+    #expect(frames.count == 73)
+    let grey = MovieCheck.grey(120)
+    #expect(MovieCheck.problems(in: frames, at: [
+      (0, [.front: MovieCheck.black, .back: grey]),
+      (0.5, [.front: MovieCheck.black, .back: grey]),
+      (0.7, [.front: grey, .back: grey]),
+      (1.9, [.front: grey, .back: grey])
+    ]) == [])
     #expect(frames.allSatisfy { ($0.tiles[.back] ?? 0) > 60 }, "no black flash for an offset within the grace")
     #expect(frames.filter { $0.time < 0.5 }.allSatisfy { ($0.tiles[.front] ?? 255) < 30 })
     #expect(frames.filter { $0.time > 0.7 }.allSatisfy { ($0.tiles[.front] ?? 0) > 60 })

@@ -33,7 +33,8 @@ struct ClipPictureReaderTests {
       CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
-      memset(CVPixelBufferGetBaseAddress(buffer), Double(index) / 10 < lighterFrom ? 120 : 220, CVPixelBufferGetDataSize(buffer))
+      let level = Double(index) / 10 < lighterFrom ? MovieCheck.levelBeforeHole : MovieCheck.levelAfterHole
+      memset(CVPixelBufferGetBaseAddress(buffer), Int32(level), CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
       let time = CMTime(value: CMTimeValue(index), timescale: 10)
       try await writer.appendTestPicture(to: input) { adaptor.append(buffer, withPresentationTime: time) }
@@ -171,13 +172,13 @@ struct ClipPictureReaderTests {
 
   // MARK: Export
 
-  private func assertHoleIsReported(forceCPU: Bool) async throws {
+  private func assertHoleIsBlackAndReported(forceCPU: Bool) async throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let front = root.url.appendingPathComponent("front.mov")
     let back = root.url.appendingPathComponent("back.mov")
     try await makeClipWithHole(at: front)
-    try await makeClip(at: back, seconds: 3)
+    try await TestVideoCopies.write(at: back, duration: 3, size: size, fill: 120)
     let base = Date(timeIntervalSince1970: 1_775_650_200)
     let clip = ClipSet(
       timestamp: "hole", date: base, duration: 3, files: [.front: front, .back: back],
@@ -196,13 +197,16 @@ struct ClipPictureReaderTests {
       try #require(await waitForTerminalExport(controller))
       let job = try #require(controller.currentJob)
       try #require(job.phase == .completed)
-      #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+      controller.expectPath(forceCPU: forceCPU)
       #expect(job.missingFootage.count == 1)
       let span = start == 0 ? "0:01.3 to 0:02.0" : "0:00.0 to 0:00.2"
       #expect(job.missingFootage.first?.contains(span) == true)
       let frames = try ExportCoverageTests().tileBrightness(of: request.outputURL, plan: ExportPlan(request: request))
-      try #require(frames.count > 12)
-      #expect(frames.allSatisfy { ($0.tiles[.back] ?? 0) > 60 })
+      try #require(frames.count == (start == 0 ? 109 : 44))
+      if start == 0 {
+        #expect(MovieCheck.problems(in: frames, at: MovieCheck.momentsAroundAHole) == [])
+      }
+      #expect(frames.allSatisfy { MovieCheck.grey(120).contains($0.tiles[.back] ?? -1) })
       let first = try #require(frames.first?.tiles[.front])
       #expect(start == 0 ? (60..<170).contains(first) : first < 30)
       let inside = frames.filter { start + $0.time > 1.75 && start + $0.time < 1.96 }
@@ -215,11 +219,11 @@ struct ClipPictureReaderTests {
 
   @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
   func aHoleIsBlackAndReportedByTheGraphicsPath() async throws {
-    try await assertHoleIsReported(forceCPU: false)
+    try await assertHoleIsBlackAndReported(forceCPU: false)
   }
 
   @Test func aHoleIsBlackAndReportedByTheProcessorPath() async throws {
-    try await assertHoleIsReported(forceCPU: true)
+    try await assertHoleIsBlackAndReported(forceCPU: true)
   }
 
   /// Twenty-two holes of a quarter second, one in each second. The movie shows the

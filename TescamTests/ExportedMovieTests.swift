@@ -112,6 +112,12 @@ extension NativeExportController {
     controller.exportFaults.allowSoftwareEncoder = true
     return controller
   }
+
+  /// The path that was asked for drew every frame, and there were some.
+  @MainActor func expectPath(forceCPU: Bool, sourceLocation: SourceLocation = #_sourceLocation) {
+    let frames = ComposedFrames(log: log)
+    #expect(frames?.areAll(onCPU: forceCPU) == true, "\(String(describing: frames))", sourceLocation: sourceLocation)
+  }
 }
 
 /// An export driven like the app's own: the timeline selects the clips, the
@@ -148,8 +154,8 @@ struct TestExport {
   }
 
   /// Every frame was composed the way the test asked for.
-  func expectPath(forceCPU: Bool) {
-    #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+  func expectPath(forceCPU: Bool, sourceLocation: SourceLocation = #_sourceLocation) {
+    controller.expectPath(forceCPU: forceCPU, sourceLocation: sourceLocation)
   }
 
   /// The camera's cell in the movie, top-left origin.
@@ -258,13 +264,16 @@ struct ExportedMovieTests {
 
     let frontCell = try export.cell(.front), backCell = try export.cell(.back)
     let shown = try await MovieReader.pictures(of: output) {
-      (front: CodedPicture($0, in: frontCell), back: CodedPicture($0, in: backCell))
+      (seconds: $0.seconds, front: CodedPicture($0, in: frontCell), back: CodedPicture($0, in: backCell))
     }
     #expect(shown.map(\.back) == (0..<60).map { CodedPicture(clip: 2, frame: $0) })
     let slower = shown.map(\.front.frame)
     #expect(slower == slower.sorted())
     #expect(Set(slower) == Set(0..<48), "the slower camera repeats frames and loses none")
     #expect(shown.allSatisfy { $0.front.clip == 1 })
+    // Neither camera runs behind or ahead of the movie's clock.
+    #expect(MovieCheck.timingProblems(shown.map { ($0.seconds, $0.front.frame) }, sourceRate: 24) == [])
+    #expect(MovieCheck.timingProblems(shown.map { ($0.seconds, $0.back.frame) }, sourceRate: 30) == [])
     let length = try await MovieReader.seconds(of: output)
     #expect(abs(length - 2) <= 0.05)
   }
