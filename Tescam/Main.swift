@@ -551,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       menuItem.title = MacCommandAvailability.eventBrowserTitle(isVisible: state.isEventBrowserVisible)
     }
     guard let command = command(for: menuItem.action) else { return true }
-    return MacCommandAvailability.isEnabled(command, in: commandContext())
+    return MacCommandAvailability.isEnabled(command, in: commandContext(for: command))
   }
 
   private func command(for action: Selector?) -> MacCommand? {
@@ -581,15 +581,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
   }
 
-  private func commandContext() -> MacCommandContext {
-    MacCommandContext(state: state, mainWindow: window, keyWindow: NSApp.keyWindow)
+  private func commandContext(for command: MacCommand) -> MacCommandContext {
+    MacCommandContext(state: state, mainWindow: window, keyWindow: NSApp.keyWindow, for: command)
   }
 }
 
 extension MacCommandContext {
-  /// What the menu bar goes by: the state of the app and which window has the keys.
+  /// A command needs only its own event or export lookup. Omit it to check the whole menu.
   @MainActor
-  init(state: AppState, mainWindow: NSWindow?, keyWindow: NSWindow?) {
+  init(state: AppState, mainWindow: NSWindow?, keyWindow: NSWindow?, for command: MacCommand? = nil) {
     self.init(
       hasClips: !state.clipSets.isEmpty,
       isDemo: state.isDemo,
@@ -597,9 +597,9 @@ extension MacCommandContext {
       isExporting: state.exporter.isExporting,
       isIndexing: state.isIndexing,
       isExportBlocked: state.exportPlanBlocker != nil,
-      hasRevealableExport: state.revealableExport != nil,
-      canGoToPreviousEvent: state.canJumpToEvent(direction: -1),
-      canGoToNextEvent: state.canJumpToEvent(direction: 1),
+      hasRevealableExport: (command == nil || command == .revealLastExport) && state.revealableExport != nil,
+      canGoToPreviousEvent: (command == nil || command == .previousEvent) && state.canJumpToEvent(direction: -1),
+      canGoToNextEvent: (command == nil || command == .nextEvent) && state.canJumpToEvent(direction: 1),
       isEventBrowserVisible: state.isEventBrowserVisible,
       // The field editor is an editable NSText while a search or time field has focus.
       isTextEditing: (keyWindow?.firstResponder as? NSText)?.isEditable == true,
