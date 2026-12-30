@@ -147,8 +147,8 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
   otherwise sums up the movie. It opens the whole plan in a sheet, and it stays, dimmed, while a new
   plan is worked out, so the button does not move.
 - `TescamTheme` (Utils.swift) keeps the shared tokens: system grouped surfaces, the accent, the
-  10pt card radius used by the player card, and spacing. There are no custom `ButtonStyle`s;
-  `tests/test_codebase_invariants.py` keeps it that way. The project references sources
+  10pt card radius used by the player card, and spacing. The controls use system button styles.
+  The project references sources
   explicitly, so a new `.swift` file will not compile until it is registered in `project.pbxproj`
   for **both** app targets, the way `Utils.swift` is.
 
@@ -211,6 +211,5 @@ export. The log is shown before it can be shared, because it holds file names an
 - Keep the manual codec picker and the engrave-telemetry toggle; don't revert to an automatic-only design.
 - Register new Swift files in `project.pbxproj` for both `Tescam` (mac) and `Tescam iPad` targets.
 - `TescamTests/IOSWorkspaceSizingTests.swift` checks the choice of arrangement, and
-  `tests/test_codebase_invariants.py` pins the supported orientations, the folder document types and
-  the absence of custom `ButtonStyle`s and forced colour schemes. Neither looks at the screen: do
-  that after a layout change.
+  `tests/test_codebase_invariants.py` checks the folder document types. After a layout change, turn
+  the phone and resize the iPad window to check that the controls stay in reach.
