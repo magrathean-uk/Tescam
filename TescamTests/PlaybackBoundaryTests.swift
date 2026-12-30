@@ -202,6 +202,40 @@ struct PlaybackBoundaryTests {
     }
   }
 
+  @Test func everySeekShowsItsTimeOnce() {
+    let state = makeState(withEvents: true)
+    var shown: [Double] = []
+    let watch = state.playbackUI.$currentSeconds.dropFirst().sink { shown.append($0) }
+    defer {
+      watch.cancel()
+      state.playback.pause()
+    }
+    state.stepPlayback(by: 10)                   // opens clip 0
+    state.stepPlayback(by: 5)                    // inside the loaded clip
+    state.stepPlayback(by: 60)                   // into clip 1
+    state.jumpToEvent(state.eventSummaries[2])
+    state.restart()
+    #expect(shown == [10, 15, 75, 120, 0])
+
+    shown = []
+    state.beginSeek()
+    state.liveSeek(to: 65)
+    state.liveSeek(to: 66)
+    state.endSeek()
+    #expect(shown == [65, 66, 66])
+
+    shown = []
+    state.playback.onFinished?()                 // clip 1 ran out
+    #expect(shown == [120])
+    #expect(state.currentEvent?.id == "e2")
+    state.playback.onTimeUpdate?(5)              // the player is heard again
+    #expect(shown == [120, 125])
+
+    shown = []
+    state.loadDemoTimeline()
+    #expect(shown == [0])
+  }
+
   @Test func anotherClipOfTheSameRecordingKeepsWhatWasDecoded() {
     let state = makeState()
     state.stepPlayback(by: 10)

@@ -461,6 +461,8 @@ final class AppState: ObservableObject {
   private var currentSegmentStartSeconds: Double = 0
   private var currentSegmentClipIndex: Int?
   private var isUserSeeking = false
+  /// The player is being moved by `seekToGlobalTime`, which shows the new time itself.
+  private var isMovingPlayer = false
   private var wasPlayingBeforeSeek = false
   private var telemetryTimeline: TelemetryTimeline?
   private var telemetryURL: URL?
@@ -878,12 +880,7 @@ final class AppState: ObservableObject {
           // must not open it again by itself.
           self.sourceStore.beginOpening()
           self.rebuildTimeline()
-          self.setTrimRange(
-            startSeconds: 0,
-            endSeconds: self.totalDuration
-          )
           let playhead = isReopening ? self.restoreSession() : 0
-          self.currentSeconds = playhead
           self.seekToGlobalTime(playhead, exact: true)
           self.isIndexing = false
           self.debug(
@@ -1490,8 +1487,9 @@ final class AppState: ObservableObject {
 
   /// `choosingFolder` hands over the folder for the copy, or nil when none was chosen.
   func copyOriginalClips(choosingFolder: (@escaping (URL?) -> Void) -> Void) {
-    guard !isDemo, !sourceURLs.isEmpty, !selectedSetsForExport.isEmpty, !isCopyingOriginals else { return }
+    guard !isDemo, !sourceURLs.isEmpty, !isCopyingOriginals else { return }
     let sets = selectedSetsForExport
+    guard !sets.isEmpty else { return }
     let sources = sourceURLs
     let name = exportStore.originalsFolderName(start: trimStartDate, end: trimEndDate, timeZone: indexTimeZone)
     let cancel = AtomicFlag()
@@ -2034,13 +2032,14 @@ final class AppState: ObservableObject {
   }
 
   private func updateCurrentSeconds(localSeconds: Double) {
-    guard !isUserSeeking else { return }
+    guard !isUserSeeking, !isMovingPlayer else { return }
     let local = max(0, localSeconds)
     let global = min(totalDuration, currentSegmentStartSeconds + local)
     currentSeconds = global
     updateOverlayAndTelemetry(globalSeconds: global, clipIndex: currentSegmentClipIndex, localSeconds: local)
   }
 
+  /// Loads `clipSets` with the whole recording selected.
   private func rebuildTimeline() {
     guard !clipSets.isEmpty else {
       timelineStore.clear()
@@ -2180,6 +2179,9 @@ final class AppState: ObservableObject {
     let local = max(0, min(clamped - segment.startSeconds, segment.duration))
     if currentIndex != clipIndex { currentIndex = clipIndex }
 
+    // The player reports the new time at once. It is shown below, once the telemetry
+    // of the clip is chosen: until then the readings are those of the clip before.
+    isMovingPlayer = true
     if segmentChanged {
       playback.load(set: clipSets[clipIndex], startSeconds: local, sameRecording: !isNewRecording)
       playback.upcomingFiles = upcomingClipFiles()
@@ -2196,6 +2198,7 @@ final class AppState: ObservableObject {
       }
       playback.seek(to: local)
     }
+    isMovingPlayer = false
 
     currentSeconds = clamped
     updateOverlayAndTelemetry(globalSeconds: clamped, clipIndex: segment.clipIndex, localSeconds: local)
@@ -2448,7 +2451,7 @@ final class AppState: ObservableObject {
     guard var request = makeExportRequest(for: placeholder, preserveChosenFileURL: true) else {
       return nil
     }
-    request.protectedRecordings = clipSets.flatMap { $0.files.values }
+    request.protectedRecordings = Set(clipSets.flatMap { $0.files.values })
     exporter.holdSourceAccess(for: request)
     return request
   }
@@ -2475,7 +2478,7 @@ final class AppState: ObservableObject {
       request.replacesExistingFile = FileManager.default.fileExists(atPath: chosenURL.path)
     }
     // The source on screen may be another one by now; its recordings count too.
-    request.protectedRecordings += clipSets.flatMap { $0.files.values }
+    request.protectedRecordings.formUnion(clipSets.flatMap { $0.files.values })
     submitExport(request)
   }
 
@@ -2669,8 +2672,6 @@ final class AppState: ObservableObject {
     currentIndex = 0
     overlayText = formatDateTime(base)
     rebuildTimeline()
-    setTrimRange(startSeconds: 0, endSeconds: totalDuration)
-    currentSeconds = 0
     playbackNeedsReload = true
     seekToGlobalTime(0, exact: true)
   }

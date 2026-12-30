@@ -126,9 +126,12 @@ struct TrimStateTests {
   // MARK: Demo
 
   @Test func demoReadingsStayCurrentInEveryClip() {
-    let state = AppState()
+    let state = makeState(twoClips)
+    state.updateTrimRange(startSeconds: 5, endSeconds: 15)
     state.loadDemoTimeline()
     defer { state.playback.stop() }
+    #expect(state.trimStartSeconds == 0 && state.trimEndSeconds == state.totalDuration)
+    #expect(state.selectedSetsForExport.map(\.id) == state.clipSets.map(\.id))
     #expect(state.sourceURLs.isEmpty)
     #expect(state.totalDuration > 0 && state.camerasDetected.contains(.front))
     #expect(state.eventSummaries.count == state.clipSets.count && state.eventSummaries.count > 1)

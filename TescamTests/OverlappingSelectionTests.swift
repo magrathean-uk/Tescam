@@ -90,9 +90,23 @@ struct OverlappingSelectionTests {
   }
 
   @Test func fullRangeSelectsEveryClipInOrder() {
-    let store = loadedStore(overlappingSets(), start: 0, end: 120)
-    #expect(store.selectedSetsForExport.map(\.id) == ["a", "b"])
-    #expect(SelectedClipInterval.totalDuration(store.selectedIntervals) == 120)
+    var store = loadedStore(overlappingSets(), start: 10, end: 20)
+    let first = ClipSet(timestamp: "a", date: anchor, duration: 60, files: [:])
+    for offset in [40.0, 60, 600] {
+      let second = ClipSet(timestamp: "b", date: anchor.addingTimeInterval(offset), duration: 60, files: [:])
+      store.load(sets: [second, first])
+      #expect(store.selectedSetsForExport.map(\.id) == ["a", "b"])
+      #expect(store.trimStartSeconds == 0 && store.trimEndSeconds == 120)
+      #expect(store.trimStartDate == anchor && store.trimEndDate == anchor.addingTimeInterval(offset + 60))
+      #expect(SelectedClipInterval.totalDuration(store.selectedIntervals) == 120)
+      store.setTrimRange(startSeconds: 10, endSeconds: 20)
+    }
+    let repeated = ClipSet(timestamp: "a", date: anchor, duration: 30, files: [:])
+    store.load(sets: [first, repeated])
+    #expect(store.selectedIntervals.map(\.localEnd) == [60, 30])
+    #expect(store.selectedSetsForExport == [first, first])
+    store.load(sets: [])
+    #expect(store.selectedIntervals.isEmpty && store.trimEndSeconds == 0)
   }
 
   @Test func resolvingDropsUnknownClipsAndClampsToTheClip() {
