@@ -25,6 +25,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.
 - Stopping the command line while it checked clips could still start one more check and wait for it, on a slow drive for minutes. Nothing new starts now, and a check that does not end within three seconds is ended by force.
 - When a drive holds the same clip twice, Tescam and the command line use the larger of two equally long copies, so a copy that was cut off no longer wins over the whole one.
+- Stopping an export with engraved telemetry waited until the telemetry of the whole clip was read, which takes long on a slow drive. It now stops before the next unit and leaves the clip readable for a retry.
 - After Save to Files, Tescam compares the size of the saved video with its own copy before it deletes that one, and keeps it when they differ.
 - The command line stopped with an error, or left a frame out, when the range touched a clip for less than about half a frame. Such a clip now gives its one frame.
 - Exports of six-camera recordings from newer cars use less than half the memory for their frames, and an H.265 video is made smaller when the device cannot encode the full size.

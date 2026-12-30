@@ -245,4 +245,76 @@ struct EngravedTelemetryTests {
   @Test func theMovieCarriesThePanelOfEachMomentOnTheCPU() async throws {
     try await assertPanel(forceCPU: true)
   }
+
+  // MARK: Stopping while the telemetry is read
+
+  /// `forceCPU` for each path that this computer has.
+  nonisolated private static let paths = TestHardware.hasMetal ? [false, true] : [true]
+
+  /// Two clips of one second. The export is stopped just before the telemetry of clip
+  /// `number` is read, which on a slow drive can take long.
+  private func stoppedExport(in root: URL, beforeReading number: Int, forceCPU: Bool) async throws -> TestExport {
+    var sets: [ClipSet] = []
+    let source = root.appendingPathComponent("recordings", isDirectory: true)
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    for index in 0..<2 {
+      let url = source.appendingPathComponent("front-\(index).mov")
+      try await TestVideoCopies.write(at: url, duration: 1, size: size, fill: 90, framesPerSecond: 20)
+      sets.append(ClipSet(
+        timestamp: "\(index)", date: start.addingTimeInterval(Double(index)), duration: 1, files: [.front: url],
+        cameraDurations: [.front: 1], naturalSizes: [.front: size], cameraFrameRates: [.front: 20]
+      ))
+    }
+    let export = try TestExport(
+      sets: sets, cameras: [.front], from: 0, to: 2, output: root.appendingPathComponent("out.mp4"),
+      overlay: ExportOverlayOptions(telemetryHUD: true), evidenceRoots: [source]
+    )
+    let controller = export.controller
+    controller.exportFaults.forceCPUComposite = forceCPU
+    let clip = "front-\(number).mov"
+    controller.exportFaults.onTelemetryRead = { [weak controller] url in
+      guard let controller, url.lastPathComponent == clip else { return }
+      DispatchQueue.main.sync { controller.cancelExport() }
+    }
+    let stopped = LockedBox<[String]>([])
+    controller.exportFaults.onTelemetryReadStopped = { url in stopped.update { $0.append(url.lastPathComponent) } }
+    #expect(try await export.run().phase == .cancelled)
+    // The read itself ended; the export did not only stop after the whole of it.
+    #expect(stopped.value == [clip])
+    let manifest = EvidenceExporter.manifestURL(for: export.request.outputURL)
+    #expect(!FileManager.default.fileExists(atPath: manifest.path))
+    #expect(!FileManager.default.fileExists(atPath: export.request.outputURL.path))
+    #expect(!controller.log.contains("telemetry_incomplete"), "a stopped read says nothing about the clip")
+    return export
+  }
+
+  @Test(arguments: paths)
+  func stoppingInTheFirstReadLeavesNoVideoAndTheExportCanBeRepeated(forceCPU: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let export = try await stoppedExport(in: root.url, beforeReading: 0, forceCPU: forceCPU)
+    // The frame whose telemetry was being read is not in a partial video.
+    #expect(export.controller.currentJob?.savedOutputURLs.isEmpty == true)
+    #expect(export.controller.currentJob?.savedDuration == nil)
+
+    export.controller.exportFaults.onTelemetryRead = nil
+    #expect(try await export.run().phase == .completed)
+    export.expectPath(forceCPU: forceCPU)
+    #expect(FileManager.default.fileExists(atPath: EvidenceExporter.manifestURL(for: export.request.outputURL).path))
+  }
+
+  @Test(arguments: paths)
+  func stoppingInALaterReadKeepsTheFramesBeforeIt(forceCPU: Bool) async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let export = try await stoppedExport(in: root.url, beforeReading: 1, forceCPU: forceCPU)
+    let job = try #require(export.controller.currentJob)
+    let partial = try #require(job.savedOutputURLs.first)
+    let times = try await MovieReader.pictures(of: partial) { $0.seconds }
+    // At most the last prepared frame can still be waiting to be written.
+    #expect((19...20).contains(times.count))
+    #expect(times.enumerated().allSatisfy { abs($0.element - Double($0.offset) / 20) < 0.002 })
+    let length = try await MovieReader.seconds(of: partial)
+    #expect(abs(length - 1) < 0.06, "the first clip and nothing of the second: \(length)")
+  }
 }

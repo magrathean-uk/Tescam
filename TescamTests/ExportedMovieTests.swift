@@ -124,7 +124,8 @@ struct TestExport {
 
   init(
     sets: [ClipSet], cameras: Set<Camera>, from start: Double, to end: Double, preset: ExportPreset = .maxQualityH264,
-    output: URL, overlay: ExportOverlayOptions = ExportOverlayOptions(), timeZone: TimeZone = .current
+    output: URL, overlay: ExportOverlayOptions = ExportOverlayOptions(), timeZone: TimeZone = .current,
+    evidenceRoots: [URL] = []
   ) throws {
     var store = TimelineStore()
     store.load(sets: sets)
@@ -134,7 +135,8 @@ struct TestExport {
       sets: store.sets(for: intervals), outputURL: output, preset: preset, enabledCameras: cameras,
       overlayOptions: overlay, trimStartSeconds: start, trimEndSeconds: end,
       trimStartDate: store.trimStartDate, trimEndDate: store.trimEndDate, intervals: intervals,
-      selectedRangeText: "synthetic", partialClipCount: 0, evidenceTimeZone: timeZone
+      selectedRangeText: "synthetic", partialClipCount: 0, evidenceFiles: !evidenceRoots.isEmpty,
+      evidenceSourceRoots: evidenceRoots, evidenceTimeZone: timeZone
     )
     plan = try ExportPlan(request: request)
   }
