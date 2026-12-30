@@ -329,7 +329,6 @@ private struct IOSWorkspace: View {
           if isFullScreen { fullScreenPlayer }
         }
     }
-    .accessibilityIdentifier("loaded-screen")
     // The navigation bar carries the source menu and the events button; the wide
     // arrangement hides the bar and shows the same two controls above the transport.
     .toolbar {
@@ -727,6 +726,7 @@ private struct IOSWorkspace: View {
       }
     } header: {
       Text("Timeline")
+        .accessibilityIdentifier("loaded-screen")
     } footer: {
       Text("Whole recording: \(state.clockCoverageLine)")
         .font(.caption.monospacedDigit())
@@ -1135,6 +1135,7 @@ private struct OnboardingScreen: View {
       }
       ContentUnavailableView {
         Label("Open dashcam recordings", systemImage: "externaldrive")
+          .accessibilityIdentifier("onboarding-screen")
       } description: {
         #if os(iOS)
         Text("Plug the drive from your car into this device, then choose it in Files. You can also choose a copy of its folder. Tescam reads the RecentClips, SavedClips and SentryClips folders and keeps true clock time. Encrypted clips (EncryptedClips folder) must first be decrypted at dashcam.tesla.com.")
@@ -1166,7 +1167,6 @@ private struct OnboardingScreen: View {
       .font(.callout)
       .padding(.bottom, TescamTheme.Spacing.s)
     }
-    .accessibilityIdentifier("onboarding-screen")
   }
 
   private var demoButton: some View {

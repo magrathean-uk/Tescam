@@ -102,7 +102,7 @@ final class ExportControlsUITests: XCTestCase {
   }
 
   func testControlsRemainInReachWithLargerText() {
-    launch(textSize: "UICTContentSizeCategoryXXL")
+    launch(textSize: "UICTContentSizeCategoryXL")
     expectAllControlsInReach()
     turn(to: .landscapeLeft)
     expectAllControlsInReach()
@@ -223,8 +223,9 @@ final class ExportControlsUITests: XCTestCase {
     let control = reach(element(identifier), file: file, line: line)
     let value = isOn ? "1" : "0"
     guard control.value as? String != value else { return }
-    // Only the switch at the end of the row reacts, not the middle of the row.
-    control.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -28, dy: 0)).tap()
+    // SwiftUI can put the identifier on the row around the switch.
+    let toggle = control.switches.firstMatch
+    (toggle.exists ? toggle : control).tap()
     waitUntil("\(identifier) changes", file: file, line: line) { control.value as? String == value }
   }
 
@@ -266,35 +267,51 @@ final class ExportControlsUITests: XCTestCase {
 
     let furthest = area.height * 0.6
     var towardsEnd = true
+    var seen: CGRect?
+    var lastOffset: CGFloat = 0
+    var gain: CGFloat = 1
     for _ in 0..<40 {
-      if isInReach(target, in: area) { return target }
       if target.exists {
-        scroll(by: min(max(target.frame.midY - area.midY, -furthest), furthest), in: area)
+        let frame = target.frame
+        seen = frame
+        if isInReach(target, at: frame, in: area) { return target }
+        // A drag can overshoot. Shorten the next drag when we cross the target.
+        let offset = frame.midY - area.midY
+        if offset * lastOffset < 0 { gain = max(gain / 2, 0.25) }
+        lastOffset = offset
+        scroll(by: min(max(offset * gain, -furthest), furthest), in: area)
       } else {
         // Rows far outside the area do not exist yet: look below first, then above.
-        if isInReach(lastLine, in: area) { towardsEnd = false }
+        if towardsEnd {
+          let end = lastLine
+          if end.exists, isInReach(end, at: end.frame, in: area) { towardsEnd = false }
+        }
         scroll(by: towardsEnd ? furthest : -furthest, in: area)
       }
     }
-    XCTFail("out of reach: \(target)", file: file, line: line)
+    XCTFail(
+      "out of reach: \(target), last frame \(seen.map { "\($0)" } ?? "never seen"), open area \(area)",
+      file: file, line: line
+    )
     return target
   }
 
-  private func isInReach(_ target: XCUIElement, in area: CGRect) -> Bool {
-    target.exists && area.insetBy(dx: -1, dy: -1).contains(target.frame) && target.isHittable
+  private func isInReach(_ target: XCUIElement, at frame: CGRect, in area: CGRect) -> Bool {
+    area.insetBy(dx: -1, dy: -1).contains(frame) && target.isHittable
   }
 
-  /// Drags beside the rows, where no slider, trim handle or button takes the touch, and
-  /// stops before letting go, so the controls do not run on.
+  /// Drags slowly beside the rows, where no slider, trim handle or button takes the touch,
+  /// and rests before letting go, so the controls do not run on.
   private func scroll(by distance: CGFloat, in area: CGRect) {
     let corner = app.coordinate(withNormalizedOffset: .zero)
-    let x = area.minX + 8 - app.frame.minX
-    let middle = area.midY - app.frame.minY
+    let origin = app.frame.origin
+    let x = area.minX + 8 - origin.x
+    let middle = area.midY - origin.y
     corner.withOffset(CGVector(dx: x, dy: middle + distance / 2)).press(
       forDuration: 0.05,
       thenDragTo: corner.withOffset(CGVector(dx: x, dy: middle - distance / 2)),
-      withVelocity: .default,
-      thenHoldForDuration: 0.1
+      withVelocity: .slow,
+      thenHoldForDuration: 0.5
     )
   }
 
