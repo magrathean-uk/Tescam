@@ -173,6 +173,7 @@ private struct IOSContentView: View {
   @Environment(\.verticalSizeClass) private var verticalSizeClass
   /// What the user last chose for this orientation; nil follows the orientation.
   @State private var fullScreenChoice: Bool?
+  @State private var showsFinishedVideos = false
 
   var body: some View {
     // The outer reader sits outside the navigation stack, so its size plus insets
@@ -220,10 +221,10 @@ private struct IOSContentView: View {
       // own ignoresSafeArea.
       let hidesNavigationBar = decision.arrangement.isSideColumn || prefersFullScreen
       Group {
-        if state.isIndexing && state.clipSets.isEmpty {
+        if showsOnboarding {
+          OnboardingScreen(state: state) { showsFinishedVideos = true }
+        } else if !showsWorkspace {
           IndexingScreen(state: state, scan: state.scanStatus)
-        } else if state.clipSets.isEmpty {
-          OnboardingScreen(state: state)
         } else {
           IOSWorkspace(
             state: state,
@@ -247,6 +248,10 @@ private struct IOSContentView: View {
       .toolbarVisibility(hidesNavigationBar && showsWorkspace ? .hidden : .automatic, for: .navigationBar)
     }
     .background(TescamSceneBackground())
+    .navigationDestination(isPresented: $showsFinishedVideos) { FinishedVideosScreen(state: state) }
+    // The page belongs to the first screen: it never covers a scan, which can be
+    // cancelled, or the footage, whose controls list the same videos.
+    .onChange(of: showsOnboarding) { if !showsOnboarding { showsFinishedVideos = false } }
     .navigationTitle(navigationTitle)
     .navigationSubtitle(navigationSubtitle)
     .navigationBarTitleDisplayMode(.inline)
@@ -254,6 +259,10 @@ private struct IOSContentView: View {
 
   private var showsWorkspace: Bool {
     !state.clipSets.isEmpty
+  }
+
+  private var showsOnboarding: Bool {
+    !showsWorkspace && !state.isIndexing
   }
 
   /// What is open. The source menu beside it shows only a symbol in the bar.
@@ -1115,6 +1124,9 @@ struct MacTimelineWorkspace: View {
 
 private struct OnboardingScreen: View {
   @ObservedObject var state: AppState
+  #if os(iOS)
+  let showFinishedVideos: () -> Void
+  #endif
 
   var body: some View {
     VStack(spacing: 0) {
@@ -1135,11 +1147,15 @@ private struct OnboardingScreen: View {
           .disabled(state.exporter.isExporting)
           .accessibilityIdentifier("choose-folder")
 
-        Button("Try the Demo") { state.loadDemoTimeline() }
-          .buttonStyle(.bordered)
-          .disabled(state.exporter.isExporting)
-          .help("Sample footage to look around with. Demo is not a recording and cannot be exported.")
-          .accessibilityIdentifier("load-demo")
+        #if os(iOS)
+        // Side by side where they fit, so a phone held sideways needs no more height.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: TescamTheme.Spacing.m) { secondaryActions }
+          VStack(spacing: TescamTheme.Spacing.m) { secondaryActions }
+        }
+        #else
+        demoButton
+        #endif
       }
       .controlSize(.large)
 
@@ -1152,6 +1168,28 @@ private struct OnboardingScreen: View {
     }
     .accessibilityIdentifier("onboarding-screen")
   }
+
+  private var demoButton: some View {
+    Button("Try the Demo") { state.loadDemoTimeline() }
+      .buttonStyle(.bordered)
+      .disabled(state.exporter.isExporting)
+      .help("Sample footage to look around with. Demo is not a recording and cannot be exported.")
+      .accessibilityIdentifier("load-demo")
+  }
+
+  #if os(iOS)
+  /// Videos of an earlier launch can be waiting although no footage is open.
+  @ViewBuilder
+  private var secondaryActions: some View {
+    demoButton
+    let count = state.openableExports.count
+    if count > 0 {
+      Button("Finished Videos (\(count))", action: showFinishedVideos)
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("finished-videos")
+    }
+  }
+  #endif
 }
 
 private struct IndexingScreen: View {
@@ -2416,8 +2454,31 @@ private struct ExportPlanCaption: View {
   }
 }
 
-/// One finished video of this launch: a tap opens it again to save or share it,
-/// a swipe deletes it.
+/// The finished videos on a page of their own, for when no footage is open.
+private struct FinishedVideosScreen: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    let videos = state.openableExports
+    List {
+      if !videos.isEmpty {
+        Section {
+          ForEach(videos) { FinishedVideoRow(state: state, job: $0) }
+        } footer: {
+          Text("Open a video to save it to Files, share it or delete it. Unsaved videos are only in temporary storage on this device.")
+        }
+      }
+    }
+    .overlay {
+      if videos.isEmpty { ContentUnavailableView("No Finished Videos", systemImage: "film") }
+    }
+    .navigationTitle("Finished Videos")
+    .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+/// One finished video, of this launch or an earlier one: a tap opens it again to
+/// save or share it, a swipe deletes it.
 private struct FinishedVideoRow: View {
   @ObservedObject var state: AppState
   let job: ExportJobSnapshot
