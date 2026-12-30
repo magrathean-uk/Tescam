@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- A video that iPhone and iPad offer again after a relaunch no longer looks free of warnings. The result says that they were not kept, or points to the manifest when there is one.
 - Save picture could save the frame before a gap while the camera showed none. It now saves only what the paused camera shows, and says when the recording has no picture at that time.
 - A paused camera could stay black after a seek when the preview was drawn twice at that moment.
 - The command line compares every part with the planned number of frames and stops when one is short. It only compared the joined movie with its parts, so a short part went unnoticed.

@@ -1439,6 +1439,7 @@ final class NativeExportController: ObservableObject {
       isTerminal: true, canRevealOutput: true
     )
     job.evidenceFileURLs = companions
+    job.isFromEarlierLaunch = true
     return job
   }
 

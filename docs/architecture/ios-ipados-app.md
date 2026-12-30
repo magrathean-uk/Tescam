@@ -142,6 +142,8 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
   its unfinished folder and says why (`BackgroundTimeWatch`).
 - A movie waits in `tmp/tescam_export` until Files has returned copies of the same sizes and the result
   is closed, or until **Delete Video**. Finished movies of an earlier launch are offered again.
+  Their warnings end with the launch, so the result says that footage may be missing, or points to the
+  manifest when there is one.
 - The plan is worked out again when the app comes back on screen, so space freed in Settings counts.
 - The line under **Export video** says in words what blocks the export or what it warns about, and
   otherwise sums up the movie. It opens the whole plan in a sheet, and it stays, dimmed, while a new

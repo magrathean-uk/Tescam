@@ -1691,6 +1691,8 @@ struct ExportJobSnapshot: Identifiable {
   var incompleteTelemetry: [String] = []
   /// The export was stopped because the app left the screen (iPhone and iPad).
   var leftScreen = false
+  /// Found again after a relaunch. Only the files are known, not what the export reported.
+  var isFromEarlierLaunch = false
 
   /// The same export can run again: it failed, no whole movie was kept, and no
   /// partial one holds the chosen name.
@@ -1922,6 +1924,26 @@ extension ExportJobSnapshot {
     return ["The telemetry could not be read in full from: \(ExportEvidenceNotes.clipList(incompleteTelemetry))."]
   }
 
+  /// What cannot be told of a video from an earlier launch. An empty list of warnings
+  /// would otherwise read as a video without any.
+  private var earlierLaunchNotes: [String] {
+    guard isFromEarlierLaunch else { return [] }
+    let files = savedOutputURLs
+    guard files.contains(outputURL) else { return [] }
+    let origin = "This video is from an earlier launch of Tescam, and its warnings were not kept."
+    let companions = files.filter { $0 != outputURL }
+    // The manifest is written last and only for a whole video, so it settles both questions.
+    if companions.contains(where: { $0.lastPathComponent.lowercased().hasSuffix("manifest.json") }) {
+      return [origin + " Its manifest lists where footage is missing and which telemetry could not be read."]
+    }
+    var notes = [origin + " Footage may be missing from it. Watch it to the end before you rely on it."]
+    if phase == .completed { notes.append("It may also be shorter than the selection.") }
+    notes.append(companions.isEmpty
+      ? "No evidence files were found with this video."
+      : "The manifest is missing. The evidence files may be incomplete.")
+    return notes
+  }
+
   /// What a result file is, for the list of files in a result.
   func role(of url: URL) -> String {
     if url == outputURL { return "Video" }
@@ -1946,7 +1968,7 @@ extension ExportJobSnapshot {
       let text = text.trimmingCharacters(in: .newlines)
       var lines = text.isEmpty ? [] : [text]
       if listsFiles, !names.isEmpty { lines.append("\(temporary ? "Ready to save" : "Saved"): \(names.joined(separator: ", "))") }
-      if saved { lines += missingFootageLines + incompleteTelemetryLines + evidenceOmissionNotes }
+      if saved { lines += earlierLaunchNotes + missingFootageLines + incompleteTelemetryLines + evidenceOmissionNotes }
       if temporary, saved {
         if let confirmedCopy, confirmedCopy != transfer, let note = Self.transferNote(confirmedCopy) { lines.append(note) }
         if let note = Self.transferNote(transfer) { lines.append(note) }
