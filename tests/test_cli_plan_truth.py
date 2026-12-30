@@ -236,6 +236,53 @@ class PromptTests(unittest.TestCase):
         self.assertIn(f"Not a folder: {Path(root) / 'none'}", out)
 
 
+class InteractiveManifestTests(unittest.TestCase):
+    """The questions beside ``--dry-run-json``. They are really asked, so the text of ``input`` counts too."""
+
+    def ask(self, argv, answers):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        with patch("sys.stdin", Terminal("".join(f"{answer}\n" for answer in answers))):
+            return run_cli(argv)
+
+    def test_standard_output_holds_only_the_manifest(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            (Path(root) / "locked").mkdir()
+            wrong_first = [f"{root}/none", root, "no such profile", "", "no such time"]
+            for argv, answers in (
+                ([root, "--interactive", "--dry-run-json", "-"], [""] * 9),
+                (["--dry-run-json"], [root] + [""] * 8),  # no source, so the questions come by themselves
+                (["--dry-run-json"], wrong_first + [""] * 7),
+            ):
+                with self.subTest(argv=argv[-2:], answers=answers), deny_listing(Path(root) / "locked"):
+                    code, out, err = self.ask(argv, answers)
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)["schema_version"], 1)
+                    self.assertIn("locked", err)
+                    if answers[0].endswith("/none"):
+                        self.assertIn("none", err)
+
+            # With a file destination the questions still go to stdout.
+            (Path(root) / "locked").rmdir()
+            target = Path(root) / "plan.json"
+            code, out, err = self.ask([root, "--interactive", "--dry-run-json", str(target)], [""] * 9)
+            self.assertEqual((code, err), (0, ""))
+            self.assertTrue(out.strip())
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["schema_version"], 1)
+
+    def test_input_that_ends_early_writes_no_manifest(self):
+        with TemporaryDirectory() as root:
+            make_clip(Path(root), "2026-01-01_12-00-00", "front")
+            for extra in ([], ["--dry-run-json"]):
+                code, out, err = self.ask([root, "--interactive", *extra], ["", ""])
+                self.assertEqual(code, 130)
+                self.assertEqual(bool(out.strip()), not extra)
+                self.assertTrue(err.strip())
+
+
 class EventListTests(unittest.TestCase):
     def test_listing_needs_no_ffmpeg_and_names_unreadable_files(self):
         with TemporaryDirectory() as root:
@@ -434,12 +481,6 @@ class OptionTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["schema_version"], 1)
         for named in ("--pre", "--full-reasons", "x265 preset"):
             self.assertIn(named, err)
-
-    def test_input_that_ends_at_a_question_cancels(self):
-        with patch("builtins.input", side_effect=EOFError):
-            code, _, err = run_cli(["--interactive"])
-        self.assertEqual(code, 130)
-        self.assertIn("Cancelled", err)
 
     def test_version_is_printed_and_recorded(self):
         out = io.StringIO()
