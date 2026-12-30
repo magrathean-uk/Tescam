@@ -181,6 +181,7 @@ class PromptTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             make_clip(Path(root), "2026-01-01_12-00-00", "front")
             _, plan = self.prompt(root, OutputConflictPolicy.UNIQUE, FractionProbe())
+        self.assertEqual(plan.start_time, datetime(2026, 1, 1, 12, 0, 0))
         self.assertEqual(plan.end_time, datetime(2026, 1, 1, 12, 0, 59, 967000))
 
     def test_accepted_output_is_the_one_shown(self):
