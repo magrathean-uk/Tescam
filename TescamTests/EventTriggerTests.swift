@@ -161,6 +161,16 @@ struct EventTriggerTests {
     #expect(EventNavigation.target(visible: visible, triggers: table, current: byID["b"], playhead: 61, direction: -1)?.id == "a")
     #expect(EventNavigation.target(visible: visible, triggers: table, current: nil, playhead: 0, direction: 1)?.id == "a")
     #expect(EventNavigation.target(visible: visible, triggers: table, current: nil, playhead: 170, direction: 1) == nil)
+
+    // A and C have the same time, and B has no trigger in this table.
+    let tied = EventTriggerTable(entries: visible.map { .init(event: $0, seconds: 10, usedFallback: false) })
+    func target(_ time: Double, _ direction: Int) -> String? {
+      EventNavigation.target(visible: events, triggers: tied, current: nil, playhead: time, direction: direction)?.id
+    }
+    #expect(target(9, 1) == "c")
+    #expect(target(11, -1) == "a")
+    #expect(target(9.5, 1) == nil)
+    #expect(target(10.5, -1) == nil)
   }
 
   // MARK: labels
