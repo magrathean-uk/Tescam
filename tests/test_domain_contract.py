@@ -230,7 +230,7 @@ class _DecodeCheckProbe(_StubMediaProbe):
         return False
 
     def frame_count(self, ffprobe, media_path):
-        return 100 if media_path.parent.name == "parts" else 200
+        return 1500 if media_path.parent.name == "parts" else 3000  # 60 s and twice 60 s at 25 fps
 
 
 class _LoggingRunner:

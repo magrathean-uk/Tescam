@@ -18,6 +18,7 @@ from .clip_clock import Stretch
 from .composer import (
     SHORTEST_PASSAGE_SECONDS,
     CoverageGap,
+    IncompletePartError,
     RenderConcatStarted,
     RenderCoverageGaps,
     RenderEvent,
@@ -729,14 +730,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         occupied: list[Path] = []
         compose_plan = plan.to_compose_plan(workdir, media_probe, render_reporter=presenter)
+        keep_parts = plan.keep_workdir
         try:
             output = compose(
                 compose_plan, plan.output_conflict, plan.protected_sources, plan.output_base,
                 published=run_state.published, occupied=occupied,
             )
+        except IncompletePartError as error:
+            # Keep earlier footage for inspection, without a record authorising a join.
+            keep_parts = keep_parts or error.has_earlier_parts
+            raise
         finally:
-            # Complete parts took the whole encoding time and need only the last step.
-            if not plan.keep_workdir and workdir.exists() and not has_finished_parts(workdir):
+            if not keep_parts and workdir.exists() and not has_finished_parts(workdir):
                 shutil.rmtree(workdir, ignore_errors=True)
         presenter.print_done(
             output, workdir, workdir.exists(), planned_output=plan.output_file, occupied=occupied

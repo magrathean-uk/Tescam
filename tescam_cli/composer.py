@@ -710,7 +710,7 @@ def compose(
     meter = _ProgressMeter(reporter, frame_counts, plan.fps)
     runner = plan.ffmpeg_runner or FfmpegRunner(on_frame=meter.frames_written)
     key = _render_key(plan, clip_readability, untagged, file_starts, frame_counts)
-    finished = _find_finished_parts(plan.workdir, key)
+    finished = _find_finished_parts(plan.workdir, key, frame_counts)
     if finished is not None:
         emit_render_event(reporter, RenderPartsReused(folder=finished.folder))
         if finished.unreadable:
@@ -760,9 +760,11 @@ def compose(
         if logged_errors:
             warn_logged_errors("joining the parts", logged_errors)
         # FFmpeg leaves out a part that it cannot read and still ends normally.
-        _require_complete_join(
-            media_probe.frame_count(plan.ffprobe, temp_output_file), finished.frames, bool(logged_errors)
-        )
+        joined = media_probe.frame_count(plan.ffprobe, temp_output_file)
+        if _is_short(joined, sum(frame_counts)) and None in finished.frames:
+            # The short part may be the one that could not be counted: a new run must not reuse it.
+            (finished.folder / FINISHED_RECORD).unlink(missing_ok=True)
+        _require_complete_join(joined, sum(frame_counts), bool(logged_errors))
     (finished.folder / FINISHED_RECORD).unlink(missing_ok=True)
     return published[0]
 
@@ -821,6 +823,14 @@ class _ProgressMeter:
                 remaining_seconds=(total - done) / rate,
             ),
         )
+
+
+class IncompletePartError(RuntimeError):
+    """A part fell short of the plan. The others can still hold usable footage."""
+
+    def __init__(self, message: str, *, has_earlier_parts: bool):
+        super().__init__(message)
+        self.has_earlier_parts = has_earlier_parts
 
 
 def _render_parts(
@@ -921,7 +931,14 @@ def _render_parts(
             report_gaps(new_holes)
             render()
             _require_clips(clips_in_use)
-        finished.frames.append(media_probe.frame_count(plan.ffprobe, part_path))
+        frames = media_probe.frame_count(plan.ffprobe, part_path)
+        if _is_short(frames, frame_counts[index - 1]):
+            raise IncompletePartError(
+                f"Part {index}/{len(plan.selected_sets)} (clip {selected.clip_set.timestamp}) is incomplete: "
+                f"it has {frames} of {frame_counts[index - 1]} frames. Nothing was published.",
+                has_earlier_parts=bool(finished.paths),
+            )
+        finished.frames.append(frames)
         finished.paths.append(part_path)
         if index < len(seconds):
             sizes = [_size_of(path) for path in finished.paths]
@@ -998,15 +1015,20 @@ def _record_finished_parts(finished: _FinishedParts, key: str) -> None:
     (finished.folder / FINISHED_RECORD).write_text(json.dumps(record), encoding="ascii")
 
 
-def _find_finished_parts(workdir: Path, key: str) -> Optional[_FinishedParts]:
+def _find_finished_parts(workdir: Path, key: str, frame_counts: Sequence[int]) -> Optional[_FinishedParts]:
     """The complete parts of an earlier run of exactly this render."""
     for path in sorted(workdir.glob(f"run_*/{FINISHED_RECORD}")):
         try:
             record = json.loads(path.read_text(encoding="ascii"))
-            if record["key"] != key:
+            if record["key"] != key or len(record["parts"]) != len(frame_counts):
                 continue
             parts = [path.parent / "parts" / Path(part["name"]).name for part in record["parts"]]
+            if len(set(parts)) != len(parts) or not all(part.is_file() for part in parts):
+                continue
             if [_size_of(part) for part in parts] != [part["size"] for part in record["parts"]]:
+                continue
+            # An earlier version did not compare a part with the plan.
+            if any(_is_short(part["frames"], planned) for part, planned in zip(record["parts"], frame_counts)):
                 continue
             return _FinishedParts(
                 folder=path.parent,
@@ -1031,17 +1053,25 @@ def _clips_in_use(plan: ComposePlan, selected: SelectedSet, clip_readability: Di
     return [path for path in paths if path is not None and clip_readability.get(path, False)]
 
 
-def _require_complete_join(joined: Optional[int], parts: Sequence[Optional[int]], errors_logged: bool) -> None:
-    """Stop before publication when the joined movie holds less than its parts."""
-    if joined is None or None in parts:
+def _is_short(frames: Optional[int], planned: int) -> bool:
+    """Whether a part lacks frames of the plan. Black cells are frames as well.
+
+    A part whose frames cannot be counted passes here; the count of the joined movie
+    still shows what it lacks.
+    """
+    return frames is not None and frames < planned
+
+
+def _require_complete_join(joined: Optional[int], planned: int, errors_logged: bool) -> None:
+    """Stop before publication when the joined movie holds less than the plan."""
+    if joined is None:
         if not errors_logged:
             return
         problem = "FFmpeg logged errors and the result could not be checked"
     else:
-        expected = sum(count or 0 for count in parts)
-        if joined >= expected:
+        if joined >= planned:
             return
-        problem = f"it has {joined} of {expected} frames"
+        problem = f"it has {joined} of {planned} frames"
     raise RuntimeError(f"The parts could not be joined into a complete movie: {problem}. Nothing was published.")
 
 
@@ -1069,14 +1099,16 @@ def part_frame_counts(durations: Sequence[float], fps: float) -> List[int]:
     36.027 fps). Each part instead gets the difference of the rounded
     cumulative frame positions: the join of N parts is within half a frame of
     the selected total, and no part is longer than its own duration plus one
-    frame. Rule: round half up, every part at least one frame.
+    frame. Rule: round half up, every part at least one frame. A position that is half
+    a frame apart from rounding noise counts as half: otherwise the noise could
+    ask a clip for one frame more than it has.
     """
     counts: List[int] = []
     cumulative = 0.0
     emitted = 0
     for duration in durations:
         cumulative += max(0.0, duration)
-        target = int(cumulative * fps + 0.5)
+        target = int(cumulative * fps + 0.5 + 1e-6)
         count = max(1, target - emitted)
         counts.append(count)
         emitted += count
@@ -1160,12 +1192,13 @@ def build_part_command(
                 [
                     "-f",
                     "lavfi",
-                    "-t",
-                    _fmt_float(selected.duration),
                     "-r",
                     fps_text,
                     "-i",
-                    f"color=size={cell.width}x{cell.height}:rate={fps_text}:color=black",
+                    # ``-t`` would round to the nearest frame. The source itself makes every
+                    # frame that begins before the end, like the one behind a real clip.
+                    f"color=size={cell.width}x{cell.height}:rate={fps_text}:color=black"
+                    f":duration={_fmt_float(selected.trim_end - selected.trim_start)}",
                 ]
             )
         label = f"v{input_index}"
@@ -1219,11 +1252,9 @@ def build_part_command(
                 )
             )
         else:
-            filter_parts.append(
-                "[{}:v]trim=start={}:end={},setpts=PTS-STARTPTS,{}[{}]".format(
-                    input_index, trim_start, trim_end, fit, label
-                )
-            )
+            # As long as the part, counted from its start: cut out of the clip set's time,
+            # it could lack a frame, which nothing makes up for when every cell is black.
+            filter_parts.append("[{}:v]setpts=PTS-STARTPTS,{}[{}]".format(input_index, fit, label))
 
     layout_tokens = []
     for camera in plan.layout.cameras:

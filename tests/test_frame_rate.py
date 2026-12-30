@@ -1,6 +1,7 @@
 """Frame-rate rule (#39): shared fixture, CLI plan exposure, real timestamps."""
 from __future__ import annotations
 
+import math
 import json
 import shutil
 import subprocess
@@ -56,6 +57,16 @@ class PartFrameCountTests(unittest.TestCase):
                     for count in counts:
                         self.assertGreaterEqual(count, 1)
                         self.assertLessEqual(abs(count - part * fps), 1.0 + 1e-6)
+
+    def test_rounding_noise_never_asks_a_clip_for_a_frame_it_lacks(self):
+        # 0.58 s at 25 fps end on half a frame, so noise in the sum decided about the next part.
+        self.assertEqual(part_frame_counts([0.58, 60.0, 60.0], 25.0), [15, 1500, 1500])
+        for fps in (24.0, 25.0, 30.0, 60.0):
+            for hundredths in range(1, 1000):
+                durations = [hundredths / 100, 60.0, 60.0, 59.9]
+                for duration, count in zip(durations, part_frame_counts(durations, fps)):
+                    # A source of this length has a frame at 0, 1/fps, 2/fps ... before its end.
+                    self.assertLessEqual(count, math.ceil(round(duration * fps, 6)), (fps, durations))
 
     def test_uneven_parts_never_drift_and_tiny_parts_keep_one_frame(self):
         durations = [0.004, 1.3, 7.77, 0.2, 60.0]

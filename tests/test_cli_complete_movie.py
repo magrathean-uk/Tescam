@@ -1,5 +1,6 @@
 """What a damaged clip or a lost part does to the finished movie."""
 from contextlib import redirect_stderr
+from dataclasses import replace
 from datetime import datetime, timedelta
 from io import StringIO
 import os
@@ -98,6 +99,52 @@ class RealMovieTests(unittest.TestCase):
         previous.write_bytes(b"the previous movie")
         with self.assertRaisesRegex(RuntimeError, "has 100 of 300 frames"):
             self.render([(self.good, self.good)] * 3, LosesAPart(), output_conflict=OutputConflictPolicy.OVERWRITE)
+        self.assertEqual(previous.read_bytes(), b"the previous movie")
+        self.assertEqual(list(self.root.glob(".*")), [])
+
+    def test_a_part_with_only_black_cells_has_every_planned_frame(self):
+        # 1.5 s to 4 s at 25 fps begin on half a frame: 63 frames are planned for the first part.
+        missing = self.root / "missing.mp4"
+        plan = _front_and_back_plan(
+            self.root, [(missing, missing), (self.good, self.good)], 4.0,
+            ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
+        )
+        plan.selected_sets[0] = replace(plan.selected_sets[0], trim_start=1.5)
+        with redirect_stderr(StringIO()):
+            compose(plan)
+        self.assertEqual(MediaProbe().frame_count(Path(FFPROBE), self.root / "out.mp4"), 163)
+
+    def test_a_black_part_has_the_frame_that_begins_just_before_its_end(self):
+        # 14.4 and 50.2 frames make 65 in all, so the second part gets 51 of them.
+        missing = self.root / "missing.mp4"
+        plan = _front_and_back_plan(
+            self.root, [(self.good, self.good), (missing, missing)], 4.0,
+            ffmpeg=Path(FFMPEG), ffprobe=Path(FFPROBE), media_probe=MediaProbe(),
+        )
+        plan.selected_sets[0] = replace(plan.selected_sets[0], trim_end=0.576)
+        plan.selected_sets[1] = replace(plan.selected_sets[1], trim_end=2.008)
+        with redirect_stderr(StringIO()):
+            compose(plan)
+        self.assertEqual(MediaProbe().frame_count(Path(FFPROBE), self.root / "out.mp4"), 65)
+
+    def test_a_part_one_frame_short_stops_the_run_and_keeps_the_previous_movie(self):
+        class LosesAFrame(FfmpegRunner):
+            parts = 0
+
+            def run(self, args, cwd=None):
+                args = list(args)
+                if "concat" not in args:
+                    self.parts += 1
+                    if self.parts == 2:
+                        args[args.index("-frames:v") + 1] = "99"
+                return super().run(args, cwd)
+
+        previous = self.root / "out.mp4"
+        previous.write_bytes(b"the previous movie")
+        runner = LosesAFrame()
+        with self.assertRaisesRegex(RuntimeError, r"Part 2/3 \(clip .*\) is incomplete: it has 99 of 100 frames"):
+            self.render([(self.good, self.good)] * 3, runner, output_conflict=OutputConflictPolicy.OVERWRITE)
+        self.assertEqual(runner.parts, 2)
         self.assertEqual(previous.read_bytes(), b"the previous movie")
         self.assertEqual(list(self.root.glob(".*")), [])
 

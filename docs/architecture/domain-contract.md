@@ -111,7 +111,7 @@ Both renderers resolve one constant export rate for the whole movie with the sam
 - With no accepted rate the export uses 36.027 fps, the Tesla nominal rate. The app no longer falls back to 30.
 - The CLI dry-run manifest keeps `fps` and adds a `frame_rate` object (`fps`, `source` of `metadata` or `default`, `mixed`, `accepted_rates`, `ignored_sources`, `policy`). Schema version stays 1.
 
-Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path. The app rounds the length of the whole movie up to a whole frame, the CLI rounds it half up: 10 s at 36.027 fps are 361 frames in the app and 360 on the command line.
+Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). A part or a joined movie with fewer frames than that is not published; black cells are frames as well. The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path. The app rounds the length of the whole movie up to a whole frame, the CLI rounds it half up: 10 s at 36.027 fps are 361 frames in the app and 360 on the command line.
 
 ## Camera endpoints
 
