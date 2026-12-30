@@ -46,6 +46,43 @@ struct ScanCoverageTests {
     #expect(report.warningLine == "1 folder could not be read: locked · 1 clock jump · 1 min without clips")
   }
 
+  /// The error of a scan that opens nothing, or nil when it opens something.
+  private func failure(of source: URL) -> SourceFailure? {
+    do {
+      _ = try ClipIndexer.index(inputURLs: [source], probe: Self.probe())
+      return nil
+    } catch {
+      return SourceFailure(error)
+    }
+  }
+
+  @Test func aSourceWithoutUsableClipsSaysWhetherSomethingCouldNotBeRead() throws {
+    let root = try TemporaryDirectory.make()
+    let source = root.url.appendingPathComponent("drive", isDirectory: true)
+    let locked = source.appendingPathComponent("locked", isDirectory: true)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+      try? root.remove()
+    }
+    try write(["notes.txt"], in: source)
+    #expect(failure(of: source) == .noRecordings)
+
+    try write(["2026-05-01_12-01-00-front.mp4"], in: locked)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+    guard case .noReadableRecordings(let unreadable) = failure(of: source) else {
+      Issue.record("a folder that could not be read was not reported")
+      return
+    }
+    #expect(unreadable.map(\.url.lastPathComponent) == ["locked"])
+    #expect(unreadable.allSatisfy { $0.isFolder })
+
+    // With encrypted clips the message is about those, and still says that others may exist.
+    let encrypted = source.appendingPathComponent("EncryptedClips", isDirectory: true)
+    try write(["2026-05-01_12-02-00-front.mp4"], in: encrypted)
+    #expect(failure(of: source) == .onlyEncryptedClips(count: 1, isPartial: true))
+    #expect(failure(of: encrypted) == .onlyEncryptedClips(count: 1, isPartial: false))
+  }
+
   @Test func aFolderInsideAnotherChosenFolderIsCountedOnce() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }

@@ -22,7 +22,7 @@ YYYY-MM-DD_HH-MM-SS-CAMERA.(mp4|mov)
 
 The timestamp is parsed with `yyyy-MM-dd_HH-mm-ss` / `%Y-%m-%d_%H-%M-%S`; **Recording time** below says which instant it means. The `CAMERA` token is normalized using the rules in **Camera vocabulary** above. Files with unsupported extensions, hidden path components or other names are ignored. Hidden path components are any relative path segment beginning with `.`. A video whose name has the form above but an impossible date or an unknown camera is left out and counted (`rejected_name_count`).
 
-A folder or file that cannot be read does not stop the scan. It is reported with the reason (in the app's coverage list and log, on the command line's standard error) and counted (`unreadable_item_count`). As long as there is one, the app does not call missing time "not recorded", because it may be recorded there.
+A folder or file that cannot be read does not stop the scan. It is reported with the reason (in the app's coverage list and log, on the command line's standard error) and counted (`unreadable_item_count`). As long as there is one, the app does not call missing time "not recorded", because it may be recorded there. A source without any recording then does not open, and the message says that something could not be read (the app names two folders and two files and counts the others) instead of only that there are no recordings.
 
 A file is listed once, also when one chosen source lies inside another.
 

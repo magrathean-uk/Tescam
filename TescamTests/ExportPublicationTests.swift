@@ -207,7 +207,9 @@ struct ExportPublicationTests {
     try FileManager.default.createDirectory(at: event, withIntermediateDirectories: true)
     let duplicate = root.url.appendingPathComponent("2026-01-01_12-00-00-front.mp4")
     let eventMovie = event.appendingPathComponent("event.mp4")
-    for file in [duplicate, eventMovie] {
+    // An unknown camera is rejected by the scanner but still belongs to the recording.
+    let unknown = root.url.appendingPathComponent("2026-01-01_12-00-00-Front-Bumper.MoV")
+    for file in [duplicate, unknown, eventMovie] {
       try old.write(to: file)
       let controller = NativeExportController.forTests()
       controller.export(request: request(output: file, roots: [source], replaces: true))

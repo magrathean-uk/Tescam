@@ -24,7 +24,9 @@ struct ScanProgressTests {
     #expect(emit(probe(2), 0.11))            // interval elapsed
     #expect(!emit(probe(3), 0.12))
     #expect(emit(probe(100), 0.13))          // completion is never held back
-    #expect(emit(ScanProgress(phase: .matching, completed: 0, total: 100), 0.14))   // phase change
+    #expect(!emit(probe(99), 1))             // a delayed worker
+    #expect(emit(ScanProgress(phase: .matching, completed: 0, total: 100), 1.01))
+    #expect(!emit(probe(100), 2))            // the previous phase cannot restart
   }
 
   @Test func aLargeScanReachesTheScreenAtABoundedRate() {
@@ -53,23 +55,91 @@ struct ScanProgressTests {
     #expect(received.value.first?.completed == 0)
   }
 
+  /// The worker that delivers 1 is held up while others report 2 and the last clip.
+  @Test func aSlowDeliveryIsNotOvertakenAndHoldsUpNobody() {
+    let received = LockedBox<[Int]>([])
+    let isDelivering = DispatchSemaphore(value: 0)
+    let mayGoOn = DispatchSemaphore(value: 0)
+    let reporter = ScanProgressReporter(minimumInterval: 0, sink: { progress in
+      if progress.completed == 1 {
+        isDelivering.signal()
+        _ = mayGoOn.wait(timeout: .now() + 10)
+      }
+      received.update { $0.append(progress.completed) }
+    })
+    func report(_ done: Int) { reporter.report(ScanProgress(phase: .probing, completed: done, total: 3)) }
+    let worker = DispatchGroup()
+    DispatchQueue.global().async(group: worker) {
+      reporter.report(ScanProgress(phase: .probing, completed: 1, total: 3))
+    }
+    #expect(isDelivering.wait(timeout: .now() + 10) == .success)
+    report(2)
+    report(3)
+    #expect(received.value == [])      // both came back although 1 is still under way
+    mayGoOn.signal()
+    #expect(worker.wait(timeout: .now() + 10) == .success)
+    #expect(received.value == [1, 2, 3])
+  }
+
+  @Test func nothingIsDeliveredAfterACancellation() {
+    let isCancelled = LockedBox(false)
+    let received = LockedBox<[Int]>([])
+    let reporter = LockedBox<ScanProgressReporter?>(nil)
+    reporter.update {
+      $0 = ScanProgressReporter(minimumInterval: 0, isCancelled: { isCancelled.value }, sink: { progress in
+        received.update { $0.append(progress.completed) }
+        // The next report is already waiting when the scan is cancelled.
+        reporter.value?.report(ScanProgress(phase: .probing, completed: 2, total: 3))
+        isCancelled.update { $0 = true }
+      })
+    }
+    reporter.value?.report(ScanProgress(phase: .probing, completed: 1, total: 3))
+    reporter.value?.report(ScanProgress(phase: .probing, completed: 3, total: 3))
+    #expect(received.value == [1])
+    reporter.update { $0 = nil }
+  }
+
   @Test func theIndexerReportsProbingForEveryClipInOrder() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
-    for second in 0..<3 {
+    let folder = root.url.appendingPathComponent("drive", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for second in 0..<12 {
       let name = String(format: "2024-01-01_10-00-%02d-front.mp4", second)
-      try Data().write(to: root.url.appendingPathComponent(name))
+      try Data("clip".utf8).write(to: folder.appendingPathComponent(name))
     }
-    let phases = LockedBox<[ScanProgress]>([])
-    _ = try? ClipIndexer.index(inputURLs: [root.url], phase: { progress in
-      phases.update { $0.append(progress) }
-    })
-    let seen = phases.value
-    #expect(!seen.isEmpty)
-    #expect(seen.map(\.phase) == seen.map(\.phase).sorted())             // discovery, probing, matching
-    let probing = seen.filter { $0.phase == .probing }
-    #expect(probing.first?.total == 3)
-    #expect(probing.last?.completed == 3)                               // the probe completion is reported
+    let cache = ClipDetailsCache(fileURL: root.url.appendingPathComponent("details.json"))
+    let probed = LockedBox(0)
+
+    func scan() throws -> (index: ClipIndex, counts: [Int]) {
+      let phases = LockedBox<[ScanProgress]>([])
+      let index = try ClipIndexer.index(inputURLs: [folder], phase: { progress in
+        phases.update { $0.append(progress) }
+      }, clipDetails: cache, probe: { _ in
+        probed.update { $0 += 1 }
+        return ClipAssetProbe(duration: 12, naturalSize: CGSize(width: 1448, height: 938), frameRate: 36)
+      })
+      let seen = phases.value
+      #expect(seen.map(\.phase) == seen.map(\.phase).sorted())
+      let probing = seen.filter { $0.phase == .probing }
+      #expect(probing.first?.total == 12)
+      return (index, probing.map(\.completed))
+    }
+
+    let clean = try scan()
+    #expect(probed.value == 12)
+    let cached = try scan()
+    #expect(probed.value == 12)
+    for counts in [clean.counts, cached.counts] {
+      #expect(counts == counts.sorted())
+      #expect(counts.first == 0)
+      #expect(counts.last == 12)
+      #expect(counts.filter { $0 == 12 }.count == 1)
+    }
+    #expect(cached.index.sets.map(\.id) == clean.index.sets.map(\.id))
+    #expect(cached.index.sets.map(\.files) == clean.index.sets.map(\.files))
+    #expect(cached.index.sets.map(\.cameraDurations) == clean.index.sets.map(\.cameraDurations))
+    #expect(cached.index.notes == clean.index.notes)
   }
 
   @Test func aCancelledScanStopsBeforeItMatchesClips() throws {
@@ -79,15 +149,18 @@ struct ScanProgressTests {
       let name = String(format: "2024-01-01_10-00-%02d-front.mp4", second)
       try Data().write(to: root.url.appendingPathComponent(name))
     }
-    let scan = SourceScan()
-    let phases = LockedBox<[ScanPhase]>([])
-    #expect(throws: CancellationError.self) {
-      _ = try ClipIndexer.index(inputURLs: [root.url], phase: { progress in
-        phases.update { $0.append(progress.phase) }
-        if progress.phase == .probing { scan.cancel() }
-      }, isCancelled: { scan.isCancelled })
+    for cancelledPhase in [ScanPhase.probing, .matching] {
+      let scan = SourceScan()
+      let phases = LockedBox<[ScanPhase]>([])
+      #expect(throws: CancellationError.self) {
+        _ = try ClipIndexer.index(inputURLs: [root.url], phase: { progress in
+          phases.update { $0.append(progress.phase) }
+          if progress.phase == cancelledPhase { scan.cancel() }
+        }, isCancelled: { scan.isCancelled }, probe: { _ in .unreadable })
+      }
+      #expect(phases.value.last == cancelledPhase)
+      #expect(phases.value.filter { $0 == cancelledPhase }.count == 1)
     }
-    #expect(phases.value == [.probing])
   }
 }
 

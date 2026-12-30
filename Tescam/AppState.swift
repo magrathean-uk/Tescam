@@ -873,30 +873,36 @@ final class AppState: ObservableObject {
           if encrypted > 0 {
             self.debug("encrypted clips left out: \(encrypted)", category: "index")
           }
-          for item in index.notes.unreadableItems.prefix(50) {
-            self.debug("could not read \(item.url.path): \(item.reason)", category: "index")
-          }
+          self.logUnreadable(index.notes.unreadableItems)
         case .failure(let error):
           self.sourceStore.endScanAccess(scanAccess)
           self.sourceStore.abandonOpening()
           self.isIndexing = false
           let names = normalizedSources.map(\.lastPathComponent)
+          let failure = SourceFailure(error)
           if purpose == .restoration && self.clipSets.isEmpty {
             // Nobody asked for this scan just now: the start screen says what became of it.
             self.restorationReport = RestorationReport(
               restoredNames: [], missingNames: missingNames, unloadedNames: names,
               unrememberedNames: self.sourceStore.unrememberedNames(),
-              encryptedFailure: SourceFailure(error).encryptedOnly
+              encryptedFailure: failure.encryptedOnly, unreadableItems: failure.unreadableItems
             )
           } else {
             self.reportSourceError(
-              SourceFailure(error).message(names: names)
+              failure.message(names: names)
                 + (replacesRunningScan ? " The scan that was running before was stopped." : "")
             )
           }
           self.debug("index failed: \(error.localizedDescription)", category: "index")
+          self.logUnreadable(failure.unreadableItems)
         }
       }
+    }
+  }
+
+  private func logUnreadable(_ items: [UnreadableSourceItem]) {
+    for item in items.prefix(50) {
+      debug("could not read \(item.url.path): \(item.reason)", category: "index")
     }
   }
 

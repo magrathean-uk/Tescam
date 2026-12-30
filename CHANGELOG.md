@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- A folder without usable clips in which something could not be read is no longer called a folder without recordings: Tescam names what it could not read. While a folder is scanned, the count of clips no longer goes back.
 - A file that holds only sound no longer lengthens the timeline or the command line's movie; it counts as a clip that cannot be read.
 - The result of an export points to the manifest only when one was written, and no longer says that a recording had no telemetry or position after its CSV or GPX file was moved.
 - Stopping while the evidence files are written no longer promises that none are left: a telemetry CSV or GPX track can stay without its manifest.

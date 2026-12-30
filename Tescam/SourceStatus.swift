@@ -48,7 +48,8 @@ nonisolated struct ScanProgress: Equatable {
 
 /// Decides which progress reports reach the screen. A scan of thousands of clips
 /// reports far faster than the screen can use; this passes a report when the phase
-/// changes, when a phase completes, and otherwise at most once per interval.
+/// changes, when a phase completes, and otherwise at most once per interval. A report
+/// that is behind the last one, from a worker that was overtaken, is dropped.
 nonisolated struct ScanProgressCoalescer {
   var minimumInterval: TimeInterval
   private var last: (progress: ScanProgress, time: TimeInterval)?
@@ -62,7 +63,8 @@ nonisolated struct ScanProgressCoalescer {
       last = (progress, now)
       return true
     }
-    if progress == previous.progress { return false }
+    if progress == previous.progress || progress.phase < previous.progress.phase { return false }
+    if progress.phase == previous.progress.phase, progress.completed < previous.progress.completed { return false }
     let phaseChanged = progress.phase != previous.progress.phase
     let finished = progress.total.map { progress.completed >= $0 } ?? false
     guard phaseChanged || finished || now - previous.time >= minimumInterval else { return false }
@@ -72,27 +74,50 @@ nonisolated struct ScanProgressCoalescer {
 }
 
 /// Thread-safe front for the coalescer: the indexer reports from background queues.
+/// The sink gets one report at a time, in order, and is never called under the lock:
+/// whoever finds no delivery under way delivers, also what the others add meanwhile.
+/// Nothing is delivered once the scan is cancelled.
 nonisolated final class ScanProgressReporter: @unchecked Sendable {
   private let lock = NSLock()
   private var coalescer: ScanProgressCoalescer
   private let sink: @Sendable (ScanProgress) -> Void
   private let clock: @Sendable () -> TimeInterval
+  private let isCancelled: @Sendable () -> Bool
+  private var waiting: [ScanProgress] = []
+  private var isDelivering = false
 
   init(
     minimumInterval: TimeInterval = 0.1,
     clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    isCancelled: @escaping @Sendable () -> Bool = { false },
     sink: @escaping @Sendable (ScanProgress) -> Void
   ) {
     coalescer = ScanProgressCoalescer(minimumInterval: minimumInterval)
     self.clock = clock
+    self.isCancelled = isCancelled
     self.sink = sink
   }
 
   func report(_ progress: ScanProgress) {
     lock.lock()
-    let emit = coalescer.shouldEmit(progress, now: clock())
+    if coalescer.shouldEmit(progress, now: clock()) { waiting.append(progress) }
+    let delivers = !isDelivering && !waiting.isEmpty
+    if delivers { isDelivering = true }
     lock.unlock()
-    if emit { sink(progress) }
+    guard delivers else { return }
+    while let next = nextWaiting() {
+      if !isCancelled() { sink(next) }
+    }
+  }
+
+  /// nil, which ends the delivery, when nothing is waiting any more.
+  private func nextWaiting() -> ScanProgress? {
+    lock.lock(); defer { lock.unlock() }
+    guard !waiting.isEmpty else {
+      isDelivering = false
+      return nil
+    }
+    return waiting.removeFirst()
   }
 }
 
@@ -158,6 +183,8 @@ nonisolated enum EncryptedClipsText {
 nonisolated enum SourceFailure: Error, Equatable {
   /// The scan went through and no file is named like a car recording.
   case noRecordings
+  /// The scan found no recording, but these items could not be read and may hold some.
+  case noReadableRecordings(unreadable: [UnreadableSourceItem])
   /// The source holds recordings, and every one that could make a timeline is encrypted.
   /// `isPartial` when something in it could not be read, so there may be others.
   case onlyEncryptedClips(count: Int, isPartial: Bool)
@@ -171,12 +198,19 @@ nonisolated enum SourceFailure: Error, Equatable {
     return nil
   }
 
+  /// The items of `noReadableRecordings`, otherwise none.
+  var unreadableItems: [UnreadableSourceItem] {
+    if case .noReadableRecordings(let unreadable) = self { return unreadable }
+    return []
+  }
+
   init(_ error: Error) {
     if let failure = error as? SourceFailure {
       self = failure
     } else if let indexError = error as? ClipIndexError {
       switch indexError {
       case .noClipsFound: self = .noRecordings
+      case .noReadableClips(let unreadable): self = .noReadableRecordings(unreadable: unreadable)
       case .onlyEncryptedClips(let count, let isPartial): self = .onlyEncryptedClips(count: count, isPartial: isPartial)
       }
     } else {
@@ -189,6 +223,9 @@ nonisolated enum SourceFailure: Error, Equatable {
     switch self {
     case .noRecordings:
       return "No car recordings found in \(list). Choose the drive itself or the folder that contains RecentClips, SavedClips or SentryClips. Recordings from standalone dash cams are not supported."
+    case .noReadableRecordings(let unreadable):
+      let what = CoverageReport.unreadableTexts(unreadable, namingSome: true).joined(separator: " and ")
+      return "Tescam found no car recordings in \(list), but \(what). Recordings may be there. Check that the drive is connected and that you have permission to open \(unreadable.count == 1 ? "this item" : "these items"), then try again."
     case .onlyEncryptedClips(let count, let isPartial):
       let clips = "\(count) \(count == 1 ? "clip" : "clips")"
       let found = isPartial
@@ -240,6 +277,8 @@ nonisolated struct RestorationReport: Equatable {
   /// Set to `onlyEncryptedClips` when the unloaded folders hold encrypted recordings,
   /// so the drive is not at fault.
   var encryptedFailure: SourceFailure?
+  /// What could not be read in the unloaded folders, when no recording was found in them.
+  var unreadableItems: [UnreadableSourceItem] = []
   private var unloadedAreEncrypted: Bool { encryptedFailure != nil }
 
   /// nil when every folder of the last choice came back and can come back next time.
@@ -314,6 +353,7 @@ nonisolated struct RestorationReport: Equatable {
       } else if !unloadedNames.isEmpty {
         let verb = unloadedNames.count == 1 ? "was" : "were"
         parts.append("\(SourceNames.list(unloadedNames)) \(verb) found, but no recordings could be loaded.")
+        parts += CoverageReport.unreadableTexts(unreadableItems, namingSome: true).map { $0 + "." }
       }
       if !missingNames.isEmpty {
         let verb = missingNames.count == 1 ? "was" : "were"

@@ -61,14 +61,7 @@ nonisolated struct CoverageReport: Equatable {
     notes: ScanNotes = ScanNotes()
   ) -> CoverageReport {
     var items: [Item] = []
-    let unreadableFolders = notes.unreadableItems.filter(\.isFolder)
-    let unreadableFiles = notes.unreadableItems.filter { !$0.isFolder }
-    if !unreadableFolders.isEmpty {
-      items.append(Item(severity: .warning, text: unreadableText(unreadableFolders, one: "folder", many: "folders")))
-    }
-    if !unreadableFiles.isEmpty {
-      items.append(Item(severity: .warning, text: unreadableText(unreadableFiles, one: "file", many: "files")))
-    }
+    items += unreadableTexts(notes.unreadableItems).map { Item(severity: .warning, text: $0) }
     if notes.encryptedClipCount > 0 {
       let n = notes.encryptedClipCount
       items.append(Item(severity: .warning, text: "\(n) encrypted \(n == 1 ? "clip" : "clips") left out"))
@@ -161,10 +154,22 @@ nonisolated struct CoverageReport: Equatable {
     return CoverageReport(items: items)
   }
 
-  /// Names up to two of the items; a longer list is in the log.
-  private static func unreadableText(_ unreadable: [UnreadableSourceItem], one: String, many: String) -> String {
+  /// What the scan could not read: one text for the folders and one for the files, if any.
+  /// Each names up to two items; for more, `namingSome` still names two instead of only counting.
+  static func unreadableTexts(_ unreadable: [UnreadableSourceItem], namingSome: Bool = false) -> [String] {
+    let folders = unreadable.filter(\.isFolder)
+    let files = unreadable.filter { !$0.isFolder }
+    return (folders.isEmpty ? [] : [unreadableText(folders, one: "folder", many: "folders", namingSome: namingSome)])
+      + (files.isEmpty ? [] : [unreadableText(files, one: "file", many: "files", namingSome: namingSome)])
+  }
+
+  /// The local log includes details for the first fifty items.
+  private static func unreadableText(
+    _ unreadable: [UnreadableSourceItem], one: String, many: String, namingSome: Bool
+  ) -> String {
     let count = "\(unreadable.count) \(unreadable.count == 1 ? one : many) could not be read"
-    guard unreadable.count <= 2 else { return count }
-    return count + ": " + unreadable.map(\.url.lastPathComponent).joined(separator: ", ")
+    guard unreadable.count <= 2 || namingSome else { return count }
+    let names = unreadable.prefix(2).map(\.url.lastPathComponent).joined(separator: ", ")
+    return "\(count): \(names)" + (unreadable.count > 2 ? " and \(unreadable.count - 2) more" : "")
   }
 }
