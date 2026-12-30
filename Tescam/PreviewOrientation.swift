@@ -89,7 +89,33 @@ nonisolated enum PreviewOrientation {
     settings: [String: Any],
     bound: CGSize = .zero
   ) -> (output: AVAssetReaderOutput, reduced: Bool) {
-    guard let geometry = loadGeometry(track) else {
+    let geometry = BlockingLoad.value(from: track) { await readGeometry($0) }
+    return makeReaderOutput(track: track, geometry: geometry, settings: settings, bound: bound)
+  }
+
+  /// The same for an export, which gives up on a track that does not answer.
+  static func makeReaderOutput(
+    track: AVAssetTrack,
+    settings: [String: Any],
+    bound: CGSize,
+    url: URL,
+    wait: ExportWait?
+  ) throws -> (output: AVAssetReaderOutput, reduced: Bool) {
+    let geometry = try BlockingLoad.value(from: track, .geometry, of: url, within: wait) { await readGeometry($0) }
+    return makeReaderOutput(track: track, geometry: geometry, settings: settings, bound: bound)
+  }
+
+  private typealias Geometry = (
+    stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange
+  )
+
+  private static func makeReaderOutput(
+    track: AVAssetTrack,
+    geometry: Geometry?,
+    settings: [String: Any],
+    bound: CGSize
+  ) -> (output: AVAssetReaderOutput, reduced: Bool) {
+    guard let geometry else {
       return (AVAssetReaderTrackOutput(track: track, outputSettings: settings), false)
     }
     let native = presentationSize(natural: geometry.natural, transform: geometry.transform)
@@ -152,17 +178,15 @@ nonisolated enum PreviewOrientation {
     )
   }
 
-  private static func loadGeometry(_ track: AVAssetTrack) -> (stored: CGSize, natural: CGSize, transform: CGAffineTransform, minFrameDuration: CMTime, timeRange: CMTimeRange)? {
-    BlockingLoad.value(from: track) { track in
-      guard let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange, .formatDescriptions) else { return nil }
-      var stored = loaded.0
-      if let description = loaded.4.first {
-        let dimensions = CMVideoFormatDescriptionGetDimensions(description)
-        if dimensions.width > 0, dimensions.height > 0 {
-          stored = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
-        }
+  private static func readGeometry(_ track: AVAssetTrack) async -> Geometry? {
+    guard let loaded = try? await track.load(.naturalSize, .preferredTransform, .minFrameDuration, .timeRange, .formatDescriptions) else { return nil }
+    var stored = loaded.0
+    if let description = loaded.4.first {
+      let dimensions = CMVideoFormatDescriptionGetDimensions(description)
+      if dimensions.width > 0, dimensions.height > 0 {
+        stored = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
       }
-      return (stored, loaded.0, loaded.1, loaded.2, loaded.3)
     }
+    return (stored, loaded.0, loaded.1, loaded.2, loaded.3)
   }
 }

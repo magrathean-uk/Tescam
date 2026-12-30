@@ -290,6 +290,9 @@ nonisolated final class NativeMovieStaging {
   private var movieConsumed = false
   private var cleaned = false
   private let note: ExportFolderNote?
+  /// Keep the locks until exit so a second copy of the app cannot remove a
+  /// folder still owned by the writer.
+  private static let abandonedNotes = LockedBox<[ExportFolderNote]>([])
 
   /// With `noteDirectory`, the next launch can remove the folder after a crash, and
   /// the folder around it when the app `madeParent` for this export.
@@ -400,6 +403,16 @@ nonisolated final class NativeMovieStaging {
     ])
   }
 
+  /// For a writer that did not finish: nothing here is touched again. The folder and
+  /// its note, which stays locked while the app runs, are left for a later launch.
+  func abandon() {
+    guard !cleaned else { return }
+    cleaned = true
+    guard let note else { return }
+    note.keepForNextLaunch()
+    Self.abandonedNotes.update { $0.append(note) }
+  }
+
   func cleanup() {
     // Do not revisit names after publication or an earlier cleanup.
     guard !cleaned else { return }
@@ -462,6 +475,49 @@ nonisolated final class LockedBox<Value>: @unchecked Sendable {
   func update(_ change: (inout Value) -> Void) { lock.withLock { change(&stored) } }
 }
 
+/// How long an export waits for what the system has not answered. Only exports have
+/// these limits, and they are for the export and decode threads.
+nonisolated struct ExportWait: Sendable {
+  let loadLimit: Duration
+  /// One deadline covers all cameras and closing the movie after Stop.
+  let stopGrace: Duration
+  let stoppedAt: LockedBox<ContinuousClock.Instant?>
+  /// A test may hold a load before it answers.
+  var hold: (@Sendable (ExportLoad, URL) async -> Void)?
+
+  enum Expiry { case unanswered, stopped }
+
+  /// Nil once `answered` is signalled. Without a `limit` only Stop ends the wait.
+  func expiry(of answered: DispatchSemaphore, limit: Duration?) -> Expiry? {
+    let clock = ContinuousClock()
+    let loadEnd = limit.map { clock.now.advanced(by: $0) }
+    while answered.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
+      let now = clock.now
+      if let stop = stoppedAt.value {
+        if now >= stop.advanced(by: stopGrace) { return .stopped }
+      } else if let loadEnd, now >= loadEnd {
+        return .unanswered
+      }
+    }
+    return nil
+  }
+}
+
+/// What an export loads from a file.
+nonisolated enum ExportLoad: Sendable {
+  case videoTrack, geometry, frameRate, duration
+}
+
+/// A recording whose load did not answer. It may well be there, so this is not a
+/// missing camera.
+nonisolated struct ExportSourceStalled: LocalizedError {
+  let url: URL
+
+  var errorDescription: String? {
+    "\(url.lastPathComponent) did not respond, so the export was stopped. Check the drive it is on and repeat the export."
+  }
+}
+
 /// Waits for what the system hands out only asynchronously. For the threads that
 /// decode and export: the main thread must never wait here.
 nonisolated enum BlockingLoad {
@@ -491,8 +547,46 @@ nonisolated enum BlockingLoad {
     return value { await load(lent.subject) }
   }
 
+  /// With `wait`, gives up on a load that does not answer: it throws
+  /// `ExportSourceStalled`, or after Stop the writer's `Cancelled`. A late answer
+  /// is dropped.
+  static func value<Value>(
+    _ kind: ExportLoad, of url: URL, within wait: ExportWait?,
+    _ load: @escaping @Sendable () async -> Value?
+  ) throws -> Value? {
+    guard let wait else { return value(load) }
+    let finished = DispatchSemaphore(value: 0)
+    let result = LockedBox<Value?>(nil)
+    let task = Task.detached(priority: .userInitiated) {
+      defer { finished.signal() }
+      await wait.hold?(kind, url)
+      guard !Task.isCancelled else { return }
+      let loaded = await load()
+      result.update { $0 = loaded }
+    }
+    switch wait.expiry(of: finished, limit: wait.loadLimit) {
+    case nil:
+      return result.value
+    case .unanswered:
+      task.cancel()
+      throw ExportSourceStalled(url: url)
+    case .stopped:
+      task.cancel()
+      throw NativeMovieWriter.Cancelled()
+    }
+  }
+
+  static func value<Subject, Value>(
+    from subject: Subject, _ kind: ExportLoad, of url: URL, within wait: ExportWait?,
+    _ load: @escaping @Sendable (Subject) async -> Value?
+  ) throws -> Value? {
+    let lent = Lent(subject: subject)
+    return try value(kind, of: url, within: wait) { await load(lent.subject) }
+  }
+
   /// Unchecked, because the wait is the guard: the caller stands still until the
-  /// load has finished, so only one of the two uses the subject at any time.
+  /// load has finished, so only one of the two uses the subject at any time. A
+  /// caller that gives up on a load does not use the subject again.
   private struct Lent<Subject>: @unchecked Sendable {
     let subject: Subject
   }
@@ -1119,11 +1213,8 @@ final class NativeExportController: ObservableObject {
   private let fm = FileManager.default
   private var activeSession: MutableExportSession?
   private var settleHandlers: [() -> Void] = []
-  nonisolated private let cancelFlag = AtomicFlag()
-  nonisolated private var cancelRequested: Bool {
-    get { cancelFlag.value }
-    set { cancelFlag.value = newValue }
-  }
+  nonisolated private let stoppedAt = LockedBox<ContinuousClock.Instant?>(nil)
+  nonisolated private var cancelRequested: Bool { stoppedAt.value != nil }
   // Test seam for deterministic collision and cancellation timing. It runs on the
   // export thread, and an export keeps the one that was set when it started.
   var exportTestHook: (@Sendable (String) throws -> Void)?
@@ -1272,7 +1363,7 @@ final class NativeExportController: ObservableObject {
     )
 
     activeSession = session
-    cancelRequested = false
+    stoppedAt.update { $0 = nil }
     leftScreen.value = false
     startLog()
     // The log can be shared, so it names files but never the folders they are in.
@@ -1383,7 +1474,7 @@ final class NativeExportController: ObservableObject {
   /// become terminal. Asking again, or when nothing runs, changes nothing.
   func cancelExport() {
     guard isExporting, !cancelRequested else { return }
-    cancelRequested = true
+    stoppedAt.update { $0 = .now }
     appendLog("\nCancel requested.\n")
     debug("cancel requested", category: "export")
     updateSession { $0.cancelRequested = true }
@@ -1569,7 +1660,7 @@ final class NativeExportController: ObservableObject {
       }
       let staging = try NativeMovieStaging(
         destination: plan.outputURL, replacesExistingFile: request.replacesExistingFile,
-        madeParent: request.createdOutputFolder, noteDirectory: ExportFolderNote.defaultDirectory
+        madeParent: request.createdOutputFolder, noteDirectory: seams.faults.noteDirectory ?? ExportFolderNote.defaultDirectory
       )
       defer { staging.cleanup() }
       runOnMain { self.keepScreenAwake() }
@@ -1641,7 +1732,19 @@ final class NativeExportController: ObservableObject {
       // hardcoded 30. Tesla HW3 footage is 24/36 fps depending on firmware; a
       // 30 fps clock duplicates (24->30) or drops (36->30) ~1 frame in 6 and
       // wastes encode on the duplicates. Rule: `ExportFrameRate`.
-      let frameRate = self.resolveExportFrameRate(for: plan)
+      let wait = ExportWait(
+        loadLimit: seams.faults.loadLimit, stopGrace: seams.faults.stopGrace,
+        stoppedAt: self.stoppedAt, hold: seams.faults.holdLoad
+      )
+      let frameRate: ExportFrameRate.Resolution
+      do {
+        frameRate = try self.resolveExportFrameRate(for: plan, wait: wait)
+      } catch is NativeMovieWriter.Cancelled {
+        throw ExportError.cancelled
+      } catch {
+        throw ExportError.encoding(error.localizedDescription)
+      }
+      if cancelRequested { throw ExportError.cancelled }
       let fps = frameRate.fps
       appendLog("Render fps: \(String(format: "%.3f", fps)) (\(frameRate.summary))\n")
       let writer = try NativeMovieWriter(
@@ -1651,6 +1754,7 @@ final class NativeExportController: ObservableObject {
       writer.testHoldAfterAppends = seams.faults.writerNotReadyAfterFrames
       writer.testDriveFullAfterAppends = seams.faults.driveFullAfterFrames
       writer.testDriveFullAtFinish = seams.faults.driveFullAtFinish
+      writer.testHoldFinish = seams.faults.holdFinish
       writer.onWait = { try? seams.hook?("writerWaiting") }
       writer.onHold = { try? seams.hook?("writerHeld") }
       try writer.start()
@@ -1677,6 +1781,7 @@ final class NativeExportController: ObservableObject {
         usage: evidence?.usage
       )
       composer.faults = seams.faults
+      composer.wait = wait
       composer.onPoolGrowth = { cap in
         self.appendLog("Frame buffers: none came back for a second, so up to \(cap) may be in use now.\n")
       }
@@ -1698,7 +1803,7 @@ final class NativeExportController: ObservableObject {
       // Ends the render before its last frame and keeps what there is.
       func stopEarly(after error: Error) throws {
         try self.stopRender(
-          after: error, seams: seams, writer: writer, staging: staging, plan: plan, request: request,
+          after: error, seams: seams, wait: wait, writer: writer, staging: staging, plan: plan, request: request,
           frameProvider: frameProvider, stats: composer.stats, renderedSeconds: Double(renderedFrames) / fps
         )
       }
@@ -1797,7 +1902,10 @@ final class NativeExportController: ObservableObject {
       }
 
       do {
-        try writer.finishWriting()
+        try writer.finishWriting(wait: wait)
+      } catch let stalled as NativeMovieWriter.Stalled {
+        staging.abandon()
+        throw ExportError.partialNotSaved(stalled.localizedDescription)
       } catch {
         try stopEarly(after: error)
         return
@@ -1880,6 +1988,7 @@ final class NativeExportController: ObservableObject {
   nonisolated private func stopRender(
     after error: Error,
     seams: TestSeams,
+    wait: ExportWait,
     writer: NativeMovieWriter,
     staging: NativeMovieStaging,
     plan: ExportPlan,
@@ -1895,12 +2004,15 @@ final class NativeExportController: ObservableObject {
       writer.cancel()
       throw failure.map(ExportError.encoding) ?? ExportError.cancelled
     }
+    let writtenDuration: Double?
     do {
       let wasOpen = writer.isWriting
       var closingError: Error?
       if wasOpen {
         do {
-          try writer.finishWriting()
+          try writer.finishWriting(wait: wait)
+        } catch let stalled as NativeMovieWriter.Stalled {
+          throw stalled
         } catch {
           closingError = error
           appendLog("The partial movie could not be closed: \(error.localizedDescription)\n")
@@ -1908,16 +2020,20 @@ final class NativeExportController: ObservableObject {
       }
       // After a failure, also one while closing, the file plays up to its last whole
       // piece. Without a first piece it cannot be played.
-      if !wasOpen || closingError != nil, Self.movieDuration(at: staging.movieURL) == nil {
+      writtenDuration = Self.movieDuration(at: staging.movieURL, wait: wait)
+      if !wasOpen || closingError != nil, writtenDuration == nil {
         throw closingError ?? writer.failure ?? error
       }
       try seams.hook?("beforePublish")
+    } catch let stalled as NativeMovieWriter.Stalled {
+      staging.abandon()
+      throw ExportError.partialNotSaved([failure, stalled.localizedDescription].compactMap { $0 }.joined(separator: " "))
     } catch {
       writer.cancel()
       throw failure.map(ExportError.encoding) ?? ExportError.partialNotSaved(error.localizedDescription)
     }
     // What was written, read from the file; the frame count is the fallback.
-    let savedDuration = Self.movieDuration(at: staging.movieURL) ?? renderedSeconds
+    let savedDuration = writtenDuration ?? renderedSeconds
     let last = frameProvider.context(for: max(0, savedDuration - 0.001))
     let name = PartialMovieName.make(
       for: plan.outputURL,
@@ -2275,16 +2391,19 @@ final class NativeExportController: ObservableObject {
   /// `ExportFrameRate` and the domain contract. Matching the footage's own
   /// rate keeps duplicated and skipped samples to a minimum: slower sources
   /// repeat a sample, none is dropped.
-  nonisolated private func resolveExportFrameRate(for plan: ExportPlan) -> ExportFrameRate.Resolution {
+  nonisolated private func resolveExportFrameRate(
+    for plan: ExportPlan, wait: ExportWait
+  ) throws -> ExportFrameRate.Resolution {
     var rates: [Double?] = []
     let cameras = plan.cameraOrder.filter { plan.enabledCameras.contains($0) }
     for set in plan.sets {
       for camera in cameras {
+        if cancelRequested { throw NativeMovieWriter.Cancelled() }
         guard let url = set.files[camera], !set.unreadableCameras.contains(camera) else { continue }
         if let indexed = set.frameRate(for: camera) {
           rates.append(indexed)
         } else {
-          rates.append(Self.probeNominalFrameRate(url: url))
+          rates.append(try Self.probeNominalFrameRate(url: url, wait: wait))
         }
       }
     }
@@ -2292,17 +2411,18 @@ final class NativeExportController: ObservableObject {
   }
 
   /// Duration of the movie file as written, in seconds.
-  nonisolated fileprivate static func movieDuration(at url: URL) -> Double? {
+  nonisolated fileprivate static func movieDuration(at url: URL, wait: ExportWait? = nil) -> Double? {
     let asset = AVURLAsset(url: url)
-    return BlockingLoad.value {
+    // A load that does not answer says as little as one that failed.
+    return try? BlockingLoad.value(.duration, of: url, within: wait) {
       guard let duration = try? await asset.load(.duration), duration.isNumeric, duration.seconds > 0 else { return nil }
       return duration.seconds
     }
   }
 
-  nonisolated private static func probeNominalFrameRate(url: URL) -> Double? {
+  nonisolated private static func probeNominalFrameRate(url: URL, wait: ExportWait) throws -> Double? {
     let asset = SourceAsset.open(url)
-    return BlockingLoad.value {
+    return try BlockingLoad.value(.frameRate, of: url, within: wait) {
       guard let track = try? await asset.loadTracks(withMediaType: .video).first,
             let rate = try? await track.load(.nominalFrameRate), rate > 0 else { return nil }
       return Double(rate)
@@ -2408,7 +2528,7 @@ final class NativeExportController: ObservableObject {
       guard values?.isDirectory == true else { continue }
       let modified = values?.contentModificationDate ?? .distantPast
       if now.timeIntervalSince(modified) > Self.staleWorkdirAge {
-        try? fm.removeItem(at: entry)
+        _ = rmdir(entry.path)
       }
     }
   }
@@ -2881,6 +3001,10 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
   private let settings: [String: Any]
   private let bound: CGSize
   private let leadIn: Double
+  /// The limits of an export; the preview has none.
+  private let wait: ExportWait?
+  /// Why the clip was given up while loading. That says nothing about the clip.
+  private(set) var interruption: Error?
   private var videoTrack: AVAssetTrack?
   private var reader: AVAssetReader?
   private var output: AVAssetReaderOutput?
@@ -2902,7 +3026,8 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
 
   /// `bound` limits the size of the pictures (`.zero` = the clip's own size).
   /// Reading starts `leadIn` seconds before the wanted time.
-  init(url: URL, settings: [String: Any], bound: CGSize = .zero, leadIn: Double = 0) {
+  init(url: URL, settings: [String: Any], bound: CGSize = .zero, leadIn: Double = 0, wait: ExportWait? = nil) {
+    self.wait = wait
     self.url = url
     self.settings = settings
     self.bound = bound
@@ -2917,11 +3042,27 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
     hold = ExportSampleHold()
     defer { isUnreadable = reader == nil }
     let asset = SourceAsset.open(url)
-    guard let (track, pictureStart, usualInterval) = ExportVideoTrack.load(from: asset),
+    let found: ExportVideoTrack.Found?
+    do {
+      found = try ExportVideoTrack.load(from: asset, wait: wait)
+    } catch {
+      interruption = error
+      return
+    }
+    guard let (track, pictureStart, usualInterval) = found,
           let newReader = try? AVAssetReader(asset: asset) else { return }
     firstPictureStart = pictureStart
     // Upright pictures whatever the track's transform: orientation is applied once, here.
-    let (newOutput, reduced) = PreviewOrientation.makeReaderOutput(track: track, settings: settings, bound: bound)
+    let made: (output: AVAssetReaderOutput, reduced: Bool)
+    do {
+      made = try PreviewOrientation.makeReaderOutput(
+        track: track, settings: settings, bound: bound, url: url, wait: wait
+      )
+    } catch {
+      interruption = error
+      return
+    }
+    let (newOutput, reduced) = made
     newOutput.alwaysCopiesSampleData = false
     guard newReader.canAdd(newOutput) else { return }
     newReader.add(newOutput)
@@ -3038,11 +3179,12 @@ nonisolated private final class SequentialExportDecoder<Picture>: @unchecked Sen
   private(set) var loss: ExportSourceLoss?
   /// What the reader reported when it could not open or finish the clip.
   var failure: String? { reader.failure }
+  var interruption: Error? { reader.interruption }
 
-  init(url: URL, settings: [String: Any], convert: @escaping (CVPixelBuffer) -> Picture?) {
+  init(url: URL, settings: [String: Any], wait: ExportWait?, convert: @escaping (CVPixelBuffer) -> Picture?) {
     // Opened in the middle of a clip with this lead, the decoder holds the same
     // picture as one that has read all of it, also just after the clip's last sample.
-    reader = ClipPictureReader(url: url, settings: settings, leadIn: 0.5)
+    reader = ClipPictureReader(url: url, settings: settings, leadIn: 0.5, wait: wait)
     self.convert = convert
   }
 
@@ -3170,8 +3312,8 @@ nonisolated enum ExportVideoTrack {
   typealias Found = (track: AVAssetTrack, firstPictureStart: Double, usualInterval: Double?)
 
   /// Blocks while the file is read: call it from a decode or export thread.
-  static func load(from asset: AVURLAsset) -> Found? {
-    BlockingLoad.value { await find(in: asset) }
+  static func load(from asset: AVURLAsset, wait: ExportWait?) throws -> Found? {
+    try BlockingLoad.value(.videoTrack, of: asset.url, within: wait) { await find(in: asset) }
   }
 
   static func find(in asset: AVAsset) async -> Found? {
@@ -3587,9 +3729,10 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
   func composite(
     requests: [FrameImageRequest],
     into outputBuffer: CVPixelBuffer,
+    wait: ExportWait?,
     injectFailure: Bool = false,
     onSourceBlack: (FrameImageRequest, ExportSourceLoss, String?) -> Void = { _, _, _ in }
-  ) -> PendingMetalComposite? {
+  ) throws -> PendingMetalComposite? {
     let width = CVPixelBufferGetWidth(outputBuffer)
     let height = CVPixelBufferGetHeight(outputBuffer)
     var cvTarget: CVMetalTexture?
@@ -3608,7 +3751,9 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
 
     let decoderRequests: [(decoder: SequentialExportDecoder<DecodedMetalFrame>, request: FrameImageRequest)] = requests.map { request in
       let decoder = decoders[request.url] ?? {
-        let d = SequentialExportDecoder(url: request.url, settings: ClipPictureReader.metalSettings) { [textureCache] in
+        let d = SequentialExportDecoder(
+          url: request.url, settings: ClipPictureReader.metalSettings, wait: wait
+        ) { [textureCache] in
           DecodedMetalFrame($0, cache: textureCache)
         }
         decoders[request.url] = d
@@ -3645,6 +3790,7 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
         // black cell on the CPU path too, so sending the whole grid there every
         // frame would only double the decoders. Keep the grid on the GPU and
         // say which source lost coverage; never hold its last picture.
+        if let interruption = item.decoder.interruption { throw interruption }
         if let loss = item.decoder.loss {
           onSourceBlack(item.request, loss, item.decoder.failure)
           continue
@@ -3927,6 +4073,15 @@ nonisolated struct ExportFaultInjection: Sendable {
   var driveFullAfterFrames: Int?
   /// The writer takes every frame and fails for lack of space when it closes the file.
   var driveFullAtFinish = false
+  /// A disposable home for the recovery notes of a test.
+  var noteDirectory: URL?
+  /// A source deadline and the grace period after Stop. Tests shorten them.
+  var loadLimit = Duration.seconds(60)
+  var stopGrace = Duration.seconds(15)
+  /// Runs before a load of the export answers.
+  var holdLoad: (@Sendable (ExportLoad, URL) async -> Void)?
+  /// Takes the writer's answer that the file is finished, to give it late or never.
+  var holdFinish: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
   /// Take a software encoder where the computer has no hardware one, as a virtual
   /// Mac does. The app itself always asks for hardware.
   var allowSoftwareEncoder = false
@@ -3954,6 +4109,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   private static let framesBeforeRelease = 12
   private var framesSinceFallback = 0
   var stats = ExportRenderStats()
+  var wait: ExportWait?
   var faults = ExportFaultInjection() {
     didSet {
       guard let start = faults.initialPoolCap else { return }
@@ -4103,9 +4259,10 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 
     if !faults.forceCPUComposite, let metalCompositor {
       defer { stats.peakConcurrentDecodes = metalCompositor.peakConcurrentDecodes }
-      if let composite = metalCompositor.composite(
+      if let composite = try metalCompositor.composite(
         requests: metalRequests,
         into: buffer,
+        wait: wait,
         injectFailure: faults.failGPUFrames.contains(frameNumber),
         onSourceBlack: { [weak self] request, loss, detail in
           self?.recordSourceLoss(request, loss, detail: detail, set: set, movieSeconds: movieSeconds)
@@ -4232,7 +4389,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
     context.fill(CGRect(origin: .zero, size: layout.canvasSize))
 
-    let images = images(for: imageRequests, set: set, movieSeconds: movieSeconds)
+    let images = try images(for: imageRequests, set: set, movieSeconds: movieSeconds)
     stats.openCPUDecoders = exportDecoders.count
     if let missingSource { throw ExportSourceMissing(url: missingSource) }
     if let lost = imageRequests.first(where: { required.contains($0.camera) && images[$0.camera] == nil }) {
@@ -4339,7 +4496,9 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     }
   }
 
-  private func images(for requests: [FrameImageRequest], set: ClipSet?, movieSeconds: Double) -> [Camera: CGImage] {
+  private func images(
+    for requests: [FrameImageRequest], set: ClipSet?, movieSeconds: Double
+  ) throws -> [Camera: CGImage] {
     // Release decoders for clips the render has advanced past, also where every
     // camera has ended and nothing is asked for.
     let activeURLs = Set(requests.map(\.url))
@@ -4357,7 +4516,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       camerasByURL[request.url, default: []].append(request.camera)
       if exportDecoders[request.url] == nil {
         exportDecoders[request.url] = SequentialExportDecoder(
-          url: request.url, settings: ClipPictureReader.pixelSettings, convert: ExportImage.make
+          url: request.url, settings: ClipPictureReader.pixelSettings, wait: wait, convert: ExportImage.make
         )
       }
     }
@@ -4374,6 +4533,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       }
     }
     group.wait()
+    // Before any loss is recorded: a load that was given up is not a missing picture.
+    if let interruption = exportDecoders.values.lazy.compactMap(\.interruption).first { throw interruption }
     let imageByURL = decoded.value
     var lossByURL: [URL: (loss: ExportSourceLoss, detail: String?)] = [:]
     for url in secondsByURL.keys {
@@ -4480,6 +4641,10 @@ nonisolated private final class NativeMovieWriter {
   private let input: AVAssetWriterInput
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
   private let frameRate: Double
+  /// Keep the encoder alive until its callback, even when Stop has already
+  /// returned. The callback can release its own writer and do nothing else.
+  private static let finishing = LockedBox<[UUID: NativeMovieWriter]>([:])
+  private var isStalled = false
 
   /// The movie is written in pieces of this length, so that a file that is cut off,
   /// because the drive is full or the system stopped the encoder, still plays up to
@@ -4558,6 +4723,12 @@ nonisolated private final class NativeMovieWriter {
   }
 
   struct Cancelled: Error {}
+  /// The file was not finished in the time Stop allows.
+  nonisolated struct Stalled: LocalizedError {
+    var errorDescription: String? {
+      "The encoder did not finish in time. Tescam left the unfinished file in its temporary folder."
+    }
+  }
 
   /// Whether the file can still be finished: true until the writer fails or is cancelled.
   var isWriting: Bool { writer.status == .writing }
@@ -4571,6 +4742,7 @@ nonisolated private final class NativeMovieWriter {
   /// Test seams: the drive is full after this many appends, or when the file is closed.
   var testDriveFullAfterAppends: Int?
   var testDriveFullAtFinish = false
+  var testHoldFinish: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
   private var appendedFrames = 0
 
   /// Leaves the writer as a full drive does: it takes nothing more, and its file ends
@@ -4627,20 +4799,32 @@ nonisolated private final class NativeMovieWriter {
     return waitSeconds
   }
 
-  func finishWriting() throws {
+  /// Without Stop it takes as long as it takes.
+  func finishWriting(wait: ExportWait) throws {
     if testDriveFullAtFinish { throw failForFullDrive() }
     input.markAsFinished()
-    let group = DispatchGroup()
-    group.enter()
-    writer.finishWriting { group.leave() }
-    group.wait()
+    let finished = DispatchSemaphore(value: 0)
+    let id = UUID()
+    Self.finishing.update { $0[id] = self }
+    let answer: @Sendable () -> Void = {
+      NativeMovieWriter.finishing.update { $0[id] = nil }
+      finished.signal()
+    }
+    let hold = testHoldFinish
+    writer.finishWriting {
+      if let hold { hold(answer) } else { answer() }
+    }
+    if wait.expiry(of: finished, limit: nil) != nil {
+      isStalled = true
+      throw Stalled()
+    }
     if let error = writer.error { throw error }
   }
 
   /// Tears the writer down on failure, releasing the encoder session and
   /// discarding the incomplete file. Safe to call from any state.
   func cancel() {
-    if writer.status == .writing {
+    if !isStalled, writer.status == .writing {
       writer.cancelWriting()
     }
   }

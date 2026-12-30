@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import Foundation
 import Testing
 @testable import Tescam
@@ -11,6 +12,188 @@ struct ExportSettlingTests {
     var running: UUID?
     var phases: [ExportJobPhase?] = []
     var toldBeforeTheStop = 0
+  }
+
+  /// Holds back answers of the system until it is opened.
+  nonisolated private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var answers: [@Sendable () -> Void] = []
+
+    var heldAnswers: Int { lock.withLock { answers.count } }
+
+    func pass() async {
+      await withCheckedContinuation { continuation in
+        let passes = lock.withLock {
+          if !isOpen { waiting.append(continuation) }
+          return isOpen
+        }
+        if passes { continuation.resume() }
+      }
+    }
+
+    func keep(_ answer: @escaping @Sendable () -> Void) {
+      lock.withLock { answers.append(answer) }
+    }
+
+    func open() {
+      let held = lock.withLock {
+        isOpen = true
+        defer { waiting = []; answers = [] }
+        return (waiting, answers)
+      }
+      held.0.forEach { $0.resume() }
+      held.1.forEach { $0() }
+    }
+  }
+
+  private static func stagingFolders(in root: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(ExportLeftovers.folderPrefix) }
+  }
+
+  @Test(arguments: [(ExportLoad.videoTrack, false), (ExportLoad.videoTrack, true), (ExportLoad.geometry, false)])
+  func aLoadThatDoesNotAnswerFailsTheExportAndKeepsAPartial(load: ExportLoad, onCPU: Bool) async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 2, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let gate = Gate()
+    defer { gate.open() }
+    let controller = NativeExportController.forTests()
+    controller.exportFaults.forceCPUComposite = onCPU
+    controller.exportFaults.loadLimit = .seconds(1)
+    controller.exportFaults.holdLoad = { kind, url in
+      if kind == load, url.lastPathComponent.hasPrefix("synthetic_1-") { await gate.pass() }
+    }
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .failed)
+    #expect(job.failureReason?.contains("did not respond") == true, "\(job.failureReason ?? "")")
+    #expect(job.missingFootage.isEmpty, "a load that was given up is not a missing camera")
+    let partial = try #require(job.savedOutputURLs.first)
+    #expect(partial.lastPathComponent.contains("partial"))
+    let seconds = try await MovieReader.seconds(of: partial)
+    #expect(abs(seconds - 1) < 0.09)
+    #expect(job.evidenceFileURLs.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    #expect(try Self.stagingFolders(in: fixture.root.url).isEmpty)
+
+    // The late answer changes nothing.
+    gate.open()
+    #expect(controller.currentJob?.phase == .failed)
+    #expect(controller.exportHistory.count == 1)
+  }
+
+  @Test func leavingTheScreenStopsAStalledFirstLoadBeforeAnyOutput() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let gate = Gate()
+    defer { gate.open() }
+    let controller = NativeExportController.forTests()
+    controller.exportFaults.stopGrace = .milliseconds(200)
+    controller.exportFaults.holdLoad = { [weak controller] kind, _ in
+      guard kind == .videoTrack else { return }
+      await controller?.stopForBackground()
+      await gate.pass()
+    }
+    controller.export(request: fixture.request)
+    try #require(await waitForTerminalExport(controller, timeout: 20))
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .cancelled && job.leftScreen)
+    #expect(job.savedOutputURLs.isEmpty && job.evidenceFileURLs.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    #expect(try Self.stagingFolders(in: fixture.root.url).isEmpty)
+  }
+
+  @Test func aWriterThatFinishesLateWithoutStopIsWaitedFor() async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let controller = NativeExportController.forTests()
+    controller.exportFaults.stopGrace = .milliseconds(50)
+    controller.exportFaults.holdFinish = { answer in
+      DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(250), execute: answer)
+    }
+    controller.export(request: fixture.request)
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+
+    #expect(controller.currentJob?.phase == .completed)
+    #expect(FileManager.default.fileExists(atPath: fixture.outputURL.path))
+  }
+
+  @Test(arguments: [false, true])
+  func aWriterStalledAfterStopSavesNothingAndItsStagingIsLeftAlone(whileRendering: Bool) async throws {
+    let fixture = try await ExportMemoryTests.Fixture.make(sets: 1, seconds: 1)
+    defer { try? fixture.root.remove() }
+    let gate = Gate()
+    defer { gate.open() }
+    let controller = NativeExportController.forTests()
+    let directory = fixture.root.url.appendingPathComponent("notes", isDirectory: true)
+    controller.exportFaults.noteDirectory = directory
+    controller.exportFaults.stopGrace = .milliseconds(250)
+    controller.exportFaults.holdFinish = { [weak controller] answer in
+      gate.keep(answer)
+      DispatchQueue.main.async { [weak controller] in controller?.cancelExport() }
+    }
+    var request = fixture.request
+    let previous = Data("existing result".utf8)
+    if whileRendering {
+      // A source error sends the writer down the partial path. Stop during that finish.
+      controller.exportTestHook = { stage in
+        if stage == "afterFirstFrame" { throw CocoaError(.fileReadUnknown) }
+      }
+      try previous.write(to: fixture.outputURL)
+      request.replacesExistingFile = true
+    }
+    var told = 0
+    controller.export(request: request)
+    controller.whenSettled { told += 1 }
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .cancelled)
+    #expect(job.failureReason?.contains("could not be saved") == true)
+    #expect(!job.canRevealOutput && job.savedOutputURLs.isEmpty)
+    #expect(gate.heldAnswers == 1)
+    #expect(job.evidenceFileURLs.isEmpty && controller.exportHistory.isEmpty)
+    if whileRendering {
+      #expect(try Data(contentsOf: fixture.outputURL) == previous)
+    } else {
+      #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path))
+    }
+    let folders = try Self.stagingFolders(in: fixture.root.url)
+    let folder = try #require(folders.first)
+    #expect(folders.count == 1)
+    let staging = fixture.root.url.appendingPathComponent(folder)
+    let files = try FileManager.default.contentsOfDirectory(atPath: staging.path).sorted()
+    #expect(!files.isEmpty)
+
+    // The note for the next launch is there and still locked.
+    let notes = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    try #require(notes.count == 1)
+    let note = notes[0]
+    let contents = try JSONDecoder().decode(ExportFolderNote.Contents.self, from: Data(contentsOf: note))
+    #expect(URL(fileURLWithPath: contents.folder).lastPathComponent == folder && contents.isReported)
+    let descriptor = open(note.path, O_RDONLY | O_EXLOCK | O_NONBLOCK)
+    #expect(descriptor < 0)
+    if descriptor >= 0 { close(descriptor) }
+
+    // A cleanup pass skips the busy folder even after the late answer.
+    gate.open()
+    #expect(ExportLeftovers.remove(in: directory).isEmpty)
+    controller.exportFaults.holdFinish = nil
+    controller.exportTestHook = nil
+    controller.retry(job)
+    #expect(await waitForTerminalExport(controller, timeout: 60))
+    #expect(controller.currentJob?.phase == .completed)
+    #expect(told == 1)
+    #expect(controller.exportHistory.map(\.outputURL) == [fixture.outputURL])
+    let seconds = try await MovieReader.seconds(of: fixture.outputURL)
+    #expect(abs(seconds - 1) <= 0.05)
+    #expect(try Self.stagingFolders(in: fixture.root.url) == [folder])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path).sorted() == files)
+    #expect(FileManager.default.fileExists(atPath: note.path))
   }
 
   @Test func anExportStartedDuringAnotherIsRefused() async throws {

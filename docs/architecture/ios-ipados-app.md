@@ -145,8 +145,10 @@ Since the iOS 27 design pass (December 2026) the chrome is the system's own, on 
   the progress and asks once before it stops.
 - An export needs the app on screen: iOS allows no GPU work in the background. When the app leaves
   the screen, `stopForBackground` asks for background time and ends the export through the same path
-  as a stop, so the footage rendered so far is kept as a partial movie. The sheet says this while the
-  export runs, and the result gives the reason. Evidence files of a finished movie go on in that time.
+  as a stop. It tries to keep the footage rendered so far as a partial movie. Outstanding loads and the
+  writer have up to 15 seconds from Stop to answer. If the writer misses that deadline, its work folder
+  stays separate from Finished Videos and the result says no partial movie was saved. Evidence files of
+  a finished movie go on in background time.
   The movie is written in pieces (`NativeMovieWriter.pieceSeconds`), so it also plays up to the last
   whole piece when iOS stops the encoder first or the storage is full. A finished movie is in one piece.
 - Copying original clips keeps the screen awake (`ScreenAwake`, one count of holders). When the app

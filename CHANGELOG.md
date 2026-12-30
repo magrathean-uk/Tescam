@@ -19,6 +19,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - On a small Mac screen the controls below the player scroll when they need more room. Closing the Vehicle details stops reading ahead until the readings are needed again.
 - Telemetry stays in time when a picture has several slices or a damaged recording has no index. The reader also recognises short H.264 length fields. Incomplete readings are identified even on a short selection with no usable readings.
 - The export plan shows how much of the engraved panel fits on a small video. A stop request can interrupt the telemetry read while the panel is being prepared.
+- A source that takes over a minute to answer stops the export. After Stop, Tescam allows a load or the video encoder up to 15 seconds to answer. A movie the encoder could not finish stays out of your results.
 - A long export can keep a partial video if the drive fills or the encoder stops. Up to about ten seconds of recent footage may be lost. A failure in the first few seconds can still leave no video.
 - Six-camera exports need less frame memory. For both H.265 and H.264 the app tries a picture before rendering and reduces the size if the device cannot encode the full grid.
 - Each export attempt has its own log, including one blocked before it starts. The result lists the files actually written, including a CSV or GPX left by a stopped export. Telemetry CSV rows preserve folder names with line breaks or punctuation followed by a combining accent.
