@@ -226,9 +226,11 @@ def _matching_lines(handle, pattern: "re.Pattern[str]") -> tuple[str, ...]:
     return tuple(found[:STDERR_MATCHES_KEPT])
 
 
+_CONTROL_TRANSLATION = {code: "?" for code in range(32) if code not in (9, 10)}
+
+
 def _printable_text(raw: bytes) -> str:
-    text = raw.decode("utf-8", errors="replace")
-    return "".join(ch if ch >= " " or ch in "\n\t" else "?" for ch in text)
+    return raw.decode("utf-8", errors="replace").translate(_CONTROL_TRANSLATION)
 
 
 def _safe_command(argv: Sequence[str], max_chars: int = 300) -> str:
