@@ -615,6 +615,15 @@ struct MainApp {
 
   static func main() {
     let app = NSApplication.shared
+    #if DEBUG
+    // Hosted unit tests need the AppKit run loop. Opening the workspace would
+    // activate a window and start recovery of the user's earlier exports.
+    if ProcessInfo.processInfo.environment["TESCAM_UNIT_TEST_HOST"] == "1" {
+      app.setActivationPolicy(.accessory)
+      app.run()
+      return
+    }
+    #endif
     let delegate = AppDelegate()
     Self.delegate = delegate
     app.setActivationPolicy(.regular)

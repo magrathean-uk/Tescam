@@ -78,7 +78,9 @@ fi
 # The mobile tests run on both devices, one after the other.
 SCHEME="Tescam"
 DESTINATION_ARGS=(-destination 'platform=macOS')
-if [[ "$TEST_SELECTOR" == TescamMobileUITests* ]]; then
+if [[ "$TEST_SELECTOR" == TescamTests* ]]; then
+  export TEST_RUNNER_TESCAM_UNIT_TEST_HOST=1
+elif [[ "$TEST_SELECTOR" == TescamMobileUITests* ]]; then
   SCHEME="Tescam iPad"
   DESTINATION_ARGS=(
     -destination "platform=iOS Simulator,name=${TESCAM_PHONE_SIM:-iPhone 17}"
