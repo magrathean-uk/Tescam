@@ -4,6 +4,8 @@ set -euo pipefail
 usage() {
   printf 'Usage: %s [TEST_SELECTOR]\n' "$0"
   printf '%s\n' 'Default: TescamTests. To run a specific UI test, pass TescamUITests/Class/testMethod.'
+  printf '%s\n' 'TescamMobileUITests runs the iPhone and iPad app in two simulators, a phone and a tablet.'
+  printf '%s\n' 'Name others with TESCAM_PHONE_SIM and TESCAM_PAD_SIM.'
 }
 
 if (( $# > 1 )); then
@@ -17,7 +19,7 @@ case "$TEST_SELECTOR" in
     usage
     exit 0
     ;;
-  TescamTests|TescamTests/*|TescamUITests|TescamUITests/*) ;;
+  TescamTests|TescamTests/*|TescamUITests|TescamUITests/*|TescamMobileUITests|TescamMobileUITests/*) ;;
   *)
     usage >&2
     exit 2
@@ -73,12 +75,24 @@ if [[ "${TESCAM_NO_SIGNING:-0}" == 1 ]]; then
   SIGNING_ARGS=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM=)
 fi
 
+# The mobile tests run on both devices, one after the other.
+SCHEME="Tescam"
+DESTINATION_ARGS=(-destination 'platform=macOS')
+if [[ "$TEST_SELECTOR" == TescamMobileUITests* ]]; then
+  SCHEME="Tescam iPad"
+  DESTINATION_ARGS=(
+    -destination "platform=iOS Simulator,name=${TESCAM_PHONE_SIM:-iPhone 17}"
+    -destination "platform=iOS Simulator,name=${TESCAM_PAD_SIM:-iPad Pro 11-inch (M5)}"
+    -disable-concurrent-destination-testing
+  )
+fi
+
 xcodebuild \
   -project Tescam.xcodeproj \
-  -scheme Tescam \
+  -scheme "$SCHEME" \
   -configuration Debug \
   -derivedDataPath "$DERIVED_DATA" \
-  -destination 'platform=macOS' \
+  "${DESTINATION_ARGS[@]}" \
   -parallel-testing-enabled NO \
   -maximum-parallel-testing-workers 1 \
   ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"} \

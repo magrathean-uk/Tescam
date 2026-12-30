@@ -78,7 +78,9 @@ struct ExportRequestTests {
     #expect(state.applyTrimEdit(startSeconds: 1, endSeconds: 3))
     state.toggleExportCamera(.back, isEnabled: false)
     state.exportPreset = .maxQualityH264
-    state.exportOverlayOptions.telemetryHUD = true
+    let previous = state.exportOverlayOptions
+    defer { state.exportOverlayOptions = previous }
+    state.exportOverlayOptions = ExportOverlayOptions(telemetryHUD: true, telemetryHUDMode: .minimal, speedUnit: .milesPerHour)
     #expect(state.exportPlanKey.preset == .maxQualityH264)
 
     let request = try evidenceRequest(of: state)
@@ -97,7 +99,7 @@ struct ExportRequestTests {
     #expect(request.enabledCameras == [.front, .left_repeater, .right_repeater])
     #expect(request.partialClipCount == 1)
     #expect(request.preset == .maxQualityH264)
-    #expect(request.overlayOptions.telemetryHUD)
+    #expect(request.overlayOptions == state.exportOverlayOptions)
     #expect(request.evidenceFiles)
     #expect(request.evidenceTelemetry)
     #expect(request.evidenceSourceRoots == state.sourceURLs)

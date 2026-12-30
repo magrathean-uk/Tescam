@@ -111,6 +111,13 @@
 			remoteGlobalIDString = 508F32852F35259D005B7A80;
 			remoteInfo = Tescam;
 		};
+		192000012F8A00000000000A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 508F327E2F35259D005B7A80 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 58E24B27F497D1031AA1F4F7;
+			remoteInfo = "Tescam iPad";
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
@@ -120,6 +127,7 @@
 		508F32862F35259D005B7A80 /* Tescam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tescam.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		508F32952F35259E005B7A80 /* TescamTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TescamTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		508F329F2F35259E005B7A80 /* TescamUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TescamUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		192000012F8A000000000001 /* TescamMobileUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TescamMobileUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		50C685392F3526330073314B /* LICENSES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = LICENSES.md; sourceTree = "<group>"; };
 		6D3E91B7C2F04A58E1077A01 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		50C6853D2F3526330073314B /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
@@ -180,6 +188,13 @@
 			path = TescamUITests;
 			sourceTree = "<group>";
 		};
+		192000012F8A000000000002 /* TescamMobileUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			path = TescamMobileUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -215,6 +230,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		192000012F8A000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -224,6 +246,7 @@
 				50C685492F3526330073314B /* Tescam */,
 				508F32982F35259E005B7A80 /* TescamTests */,
 				508F32A22F35259E005B7A80 /* TescamUITests */,
+				192000012F8A000000000002 /* TescamMobileUITests */,
 				508F32872F35259D005B7A80 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -234,6 +257,7 @@
 				508F32862F35259D005B7A80 /* Tescam.app */,
 				508F32952F35259E005B7A80 /* TescamTests.xctest */,
 				508F329F2F35259E005B7A80 /* TescamUITests.xctest */,
+				192000012F8A000000000001 /* TescamMobileUITests.xctest */,
 				3027438A524246CA2FBF0C46 /* Tescam.app */,
 			);
 			name = Products;
@@ -386,6 +410,27 @@
 			productReference = 3027438A524246CA2FBF0C46 /* Tescam.app */;
 			productType = "com.apple.product-type.application";
 		};
+		192000012F8A000000000006 /* TescamMobileUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 192000012F8A000000000007 /* Build configuration list for PBXNativeTarget "TescamMobileUITests" */;
+			buildPhases = (
+				192000012F8A000000000003 /* Sources */,
+				192000012F8A000000000004 /* Frameworks */,
+				192000012F8A000000000005 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				192000012F8A00000000000B /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				192000012F8A000000000002 /* TescamMobileUITests */,
+			);
+			name = TescamMobileUITests;
+			productName = TescamMobileUITests;
+			productReference = 192000012F8A000000000001 /* TescamMobileUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -406,6 +451,10 @@
 					508F329E2F35259E005B7A80 = {
 						CreatedOnToolsVersion = 26.2;
 						TestTargetID = 508F32852F35259D005B7A80;
+					};
+					192000012F8A000000000006 = {
+						CreatedOnToolsVersion = 26.2;
+						TestTargetID = 58E24B27F497D1031AA1F4F7;
 					};
 				};
 			};
@@ -431,6 +480,7 @@
 				508F32942F35259E005B7A80 /* TescamTests */,
 				508F329E2F35259E005B7A80 /* TescamUITests */,
 				58E24B27F497D1031AA1F4F7 /* Tescam iPad */,
+				192000012F8A000000000006 /* TescamMobileUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -467,6 +517,13 @@
 				0FBCA1102A1866E4782AE742 /* LICENSES.md in Resources */,
 				6D3E91B7C2F04A58E1077A02 /* PrivacyInfo.xcprivacy in Resources */,
 				43856EFDACD28E283764B079 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		192000012F8A000000000005 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -578,6 +635,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		192000012F8A000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -590,6 +654,11 @@
 			isa = PBXTargetDependency;
 			target = 508F32852F35259D005B7A80 /* Tescam */;
 			targetProxy = 508F32A02F35259E005B7A80 /* PBXContainerItemProxy */;
+		};
+		192000012F8A00000000000B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 58E24B27F497D1031AA1F4F7 /* Tescam iPad */;
+			targetProxy = 192000012F8A00000000000A /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -955,6 +1024,51 @@
 			};
 			name = Release;
 		};
+		192000012F8A000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 15;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 2027.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TescamMobileUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = "Tescam iPad";
+			};
+			name = Debug;
+		};
+		192000012F8A000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 15;
+				DEVELOPMENT_TEAM = NPSQV9WYS5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 2027.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.magrathean.TescamMobileUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = "Tescam iPad";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -999,6 +1113,15 @@
 			buildConfigurations = (
 				74419CE3A25A1A34F5D83ACC /* Release */,
 				2A0143647DEFD0372DEAC353 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		192000012F8A000000000007 /* Build configuration list for PBXNativeTarget "TescamMobileUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				192000012F8A000000000008 /* Debug */,
+				192000012F8A000000000009 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -406,7 +406,9 @@ final class AppState: ObservableObject {
     telemetryHUDMode: TelemetryPanelDefaults.mode(),
     speedUnit: TelemetryPanelDefaults.speedUnit()
   ) {
-    didSet { TelemetryPanelDefaults.store(exportOverlayOptions, replacing: oldValue) }
+    didSet {
+      if !Self.isInterfaceTest { TelemetryPanelDefaults.store(exportOverlayOptions, replacing: oldValue) }
+    }
   }
   /// Opt-in evidence files (a manifest with SHA-256 hashes) written next to each
   /// export. Persisted; off by default.
