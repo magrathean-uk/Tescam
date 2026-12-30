@@ -45,12 +45,12 @@ Caps: input at most 1 MiB (campaign `max_len` 65536). The parser caps its durati
   its own files and refuses a folder that holds anything else, so it cannot delete a corpus; `--seeds`, `--regressions` and
   `--expected` write to other places.
 - `dicts/mp4_telemetry.dict`, `campaign.tsv` (`target workers max_len timeout_s rss_mb`; workers are the plan weights, 3 for
-  `mp4_telemetry`), `build.sh`, `smoke.sh`, `install-toolchain.sh`, `Containerfile` and `apptainer.def`.
+  `mp4_telemetry`), `build.sh`, `provenance.py`, `smoke.sh`, `install-toolchain.sh`, `Containerfile` and `apptainer.def`.
 - `patches/`: product fixes that are not merged yet; none at present.
 
 ## Build and run
-On Linux with Swift 6.4 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its twin), from the
-root of the repository:
+On Linux with Python 3 and Swift 6.4 or later, or inside the image from `fuzz/Containerfile` (`apptainer.def` is its
+twin), from the root of the repository:
 ```
 export FZ=<output folder>          # build products, logs and crash files
 bash fuzz/build.sh
@@ -58,7 +58,14 @@ bash fuzz/smoke.sh                 # 60 s, taskset -c 0-1
 ```
 If no such compiler is found, the build script installs one under `FUZZ_SWIFT_ROOT`, which needs the network. The build
 itself needs none: the only dependency is the local product package. While `patches/` holds no patch file, the script
-builds the product source as it is and `$FZ/bin/VARIANT` says `product`; see `patches/README.md` for the other case.
+builds the product source as it is; see `patches/README.md` for the other case.
+
+`FUZZ_TARGETS="mp4_telemetry"` (or `mp4_dump`) builds only that binary and leaves the other one alone. Next to each binary,
+`$FZ/bin/<target>.build.json` says what it was built from: the variant (`product` or `patched`), digests of the sources and
+of the binary, and the compiler. The smoke run and the replay end with 2 when a binary is missing, has no record or no longer
+matches the sources of the checkout; build it again then. A target that fails to build leaves no binary behind.
+A later target that was never attempted keeps its binary and record. Concurrent builds need different `FZ` folders
+because they would otherwise share SwiftPM scratch directories and output binaries.
 
 The smoke run ends with 0 only when every target ran and found nothing, with 1 for a crash or an empty run and with 2
 when it could not start. Each run keeps its crash files in a new folder, `$FZ/crashes/<target>/<time>-<process>`.
