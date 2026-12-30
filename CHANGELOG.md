@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- An export cannot replace any file in the folder of a source that was opened after the export was prepared, nor can its retry or the renaming of its partial video.
 - A typed clock time in a gap of a second or less between two clips is refused, like in a longer gap; it moved the range to other footage.
 - A clock time typed for the hour that comes twice in autumn finds the pass that was recorded. When both were, Tescam says so and gives the two positions; a time that the clocks skipped in spring is refused.
 - A time typed in the In or Out field and not applied yet no longer carries over to the next recording that is opened.

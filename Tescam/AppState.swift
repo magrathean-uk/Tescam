@@ -507,6 +507,9 @@ final class AppState: ObservableObject {
     exporter.onPartialNeedsName = { [weak self] job in
       DispatchQueue.main.async { self?.offerPartialName(for: job) }
     }
+    exporter.protectLoadedSource = { [weak self] request in
+      self?.protectLoadedSource(in: &request)
+    }
     // Of the exporter only the start and end of a job, its sheet and the finished
     // results reach the whole UI. The export sheet observes the progress itself.
     exporter.$currentJob
@@ -781,7 +784,7 @@ final class AppState: ObservableObject {
     let scanAccess = sourceStore.beginScanAccess(for: normalizedSources)
 
     isIndexing = true
-    let scan = SourceScan()
+    let scan = SourceScan(sources: normalizedSources)
     activeScan = scan
     scanStatus.progress = .starting
     scan.setHandler { [weak self, weak scan] progress in
@@ -2460,7 +2463,7 @@ final class AppState: ObservableObject {
     guard var request = makeExportRequest(for: placeholder, preserveChosenFileURL: true) else {
       return nil
     }
-    request.protectedRecordings = Set(clipSets.flatMap { $0.files.values })
+    protectLoadedSource(in: &request)
     exporter.holdSourceAccess(for: request)
     return request
   }
@@ -2486,9 +2489,20 @@ final class AppState: ObservableObject {
       request.outputURL = chosenURL
       request.replacesExistingFile = FileManager.default.fileExists(atPath: chosenURL.path)
     }
-    // The source on screen may be another one by now; its recordings count too.
-    request.protectedRecordings.formUnion(clipSets.flatMap { $0.files.values })
     submitExport(request)
+  }
+
+  /// A scan started before export can finish while the movie is rendering.
+  /// Protect its sources as well as the ones on screen. Only the original
+  /// selection belongs in the evidence.
+  private func protectLoadedSource(in request: inout ExportRequest) {
+    request.protectedRecordings.formUnion(clipSets.flatMap { $0.files.values })
+    request.protectedFolders.formUnion(loadedSourceRoots)
+    if let activeScan { request.protectedFolders.formUnion(activeScan.sources) }
+  }
+
+  private var loadedSourceRoots: [URL] {
+    sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs
   }
 
   private func reportEmptyExportRange() {
@@ -2539,7 +2553,7 @@ final class AppState: ObservableObject {
       partialClipCount: partialSelectedSetCount,
       evidenceFiles: evidenceFilesEnabled,
       evidenceTelemetry: evidenceTelemetryEnabled,
-      evidenceSourceRoots: sourceURLs.isEmpty ? (rootURL.map { [$0] } ?? []) : sourceURLs,
+      evidenceSourceRoots: loadedSourceRoots,
       evidenceTimeZone: indexTimeZone,
       preserveChosenFileURL: preserveChosenFileURL
     )

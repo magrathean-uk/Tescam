@@ -517,7 +517,7 @@ nonisolated enum ExportDestinationCheck {
   /// Why the destination can never be used, or nil. Recordings are recognised by
   /// file identity, so another spelling of the path or a link is caught as well.
   /// A scan leaves out duplicates and other sources are not loaded, so no file with
-  /// a recording's name and no file inside the source is replaced either.
+  /// a recording's name and no file inside a loaded source is replaced either.
   static func recordingConflict(for request: ExportRequest) -> String? {
     guard let destination = identity(of: request.outputURL) else { return nil }
     let recordings = request.protectedRecordings.union(request.sets.flatMap { $0.files.values })
@@ -528,14 +528,16 @@ nonisolated enum ExportDestinationCheck {
     if ClipIndexer.isRecordingName(request.outputURL.lastPathComponent) {
       return "The file to replace has the name of a recording. Choose another name."
     }
-    if isInside(request.evidenceSourceRoots, file: request.outputURL) {
+    let roots = request.protectedFolders.union(request.evidenceSourceRoots)
+    if isInside(roots, file: request.outputURL, identity: destination) {
       return "The file to replace is in the folder of the source recordings. Choose another name or folder."
     }
     return nil
   }
 
-  private static func isInside(_ roots: [URL], file: URL) -> Bool {
+  private static func isInside(_ roots: Set<URL>, file: URL, identity destination: FileIdentity) -> Bool {
     let folders = roots.compactMap { identity(of: $0) }
+    if folders.contains(destination) { return true }
     var path = file.deletingLastPathComponent().resolvingSymlinksInPath().path
     while true {
       if let folder = identity(of: URL(fileURLWithPath: path)), folders.contains(folder) { return true }
@@ -1105,6 +1107,9 @@ final class NativeExportController: ObservableObject {
   weak var debugLog: DebugLogSink?
   /// Called when a partial movie had to take the name chosen for the whole one.
   var onPartialNeedsName: ((ExportJobSnapshot) -> Void)?
+  /// Adds the source that is loaded by now to what a request made earlier must not
+  /// replace. Asked before a retry and before a partial movie is renamed.
+  var protectLoadedSource: ((inout ExportRequest) -> Void)?
 
   var isExporting: Bool {
     guard let currentJob else { return false }
@@ -1221,15 +1226,18 @@ final class NativeExportController: ObservableObject {
     ExportPreflightSummary(blockingIssues: [ExportIssue(message: message, isBlocking: true)], warnings: [])
   }
 
-  func export(request: ExportRequest) {
+  func export(request selection: ExportRequest) {
     guard !isExporting else {
       // One export at a time: a second one gives back what it took and does not start.
-      guard request.id != currentJob?.request.id else { return }
-      debug("refused \(request.outputURL.lastPathComponent): an export is running", category: "export")
-      removeUnusedFolder(of: request)
-      releaseSourceAccess(for: request)
+      guard selection.id != currentJob?.request.id else { return }
+      debug("refused \(selection.outputURL.lastPathComponent): an export is running", category: "export")
+      removeUnusedFolder(of: selection)
+      releaseSourceAccess(for: selection)
       return
     }
+    var protected = selection
+    protectLoadedSource?(&protected)
+    let request = protected
     holdSourceAccess(for: request)
     cleanupStaleTempDirectories()
     beginOutputScope(for: request.outputURL)
@@ -2236,13 +2244,18 @@ final class NativeExportController: ObservableObject {
   func movePartial(_ job: ExportJobSnapshot, to url: URL) throws {
     guard url.standardizedFileURL != job.outputURL.standardizedFileURL else { return }
     var request = job.request
+    protectLoadedSource?(&request)
     request.outputURL = url
     request.replacesExistingFile = fm.fileExists(atPath: url.path)
     if let problem = ExportDestinationCheck.recordingConflict(for: request) ?? ExportDestinationCheck.occupiedMessage(for: request) {
       throw ExportError.preparation(problem)
     }
     // Another drive needs a copy, which never replaces a file.
-    if rename(job.outputURL.path, url.path) != 0 { try fm.moveItem(at: job.outputURL, to: url) }
+    if request.replacesExistingFile {
+      if rename(job.outputURL.path, url.path) != 0 { try fm.moveItem(at: job.outputURL, to: url) }
+    } else if ExclusiveMove.move(from: job.outputURL, to: url) != 0 {
+      try fm.moveItem(at: job.outputURL, to: url)
+    }
     // A movie that found no place had stayed in the hidden folder it was rendered in.
     let folder = job.outputURL.deletingLastPathComponent()
     if folder.lastPathComponent.hasPrefix(ExportLeftovers.folderPrefix) { _ = rmdir(folder.path) }

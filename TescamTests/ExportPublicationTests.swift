@@ -421,6 +421,146 @@ struct ExportPublicationTests {
     state.shutdownForTermination()
   }
 
+  /// The app over the sources a and b, each loaded with `load`. Beside its clip each
+  /// folder holds `other.mp4`, which was not indexed and does not look like a recording,
+  /// so only the protection of the whole folder covers it.
+  private struct TwoSources {
+    let root: TemporaryDirectory
+    let folders: [URL]
+    let others: [URL]
+    let suite: String
+    let state: AppState
+    let completions: Box<[(Result<ClipIndex, Error>) -> Void]>
+  }
+
+  private func twoSources() async throws -> TwoSources {
+    let root = try TemporaryDirectory.make()
+    let folders = ["a", "b"].map { root.url.appendingPathComponent($0, isDirectory: true) }
+    let others = folders.map { $0.appendingPathComponent("SavedClips/other.mp4") }
+    for (folder, other) in zip(folders, others) {
+      try FileManager.default.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try await TestVideoCopies.write(
+        at: folder.appendingPathComponent("synthetic.mp4"), duration: 1, size: CGSize(width: 160, height: 120), fill: 110
+      )
+      try old.write(to: other)
+    }
+    let suite = "TescamTests.publication.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let store = SourceStore(
+      userDefaults: defaults, bookmarkCreationOptions: [], bookmarkResolutionOptions: [],
+      startSecurityScopedAccess: { _ in true }, stopSecurityScopedAccess: { _ in }
+    )
+    let completions = Box<[(Result<ClipIndex, Error>) -> Void]>([])
+    let state = AppState(sourceStore: store, scanRunner: { _, finish in completions.value.append(finish) })
+    state.exporter.exportFaults.allowSoftwareEncoder = true
+    return TwoSources(root: root, folders: folders, others: others, suite: suite, state: state, completions: completions)
+  }
+
+  private func load(_ number: Int, in app: TwoSources) async throws {
+    app.state.indexSources([app.folders[number]])
+    try await finishLoad(number, in: app)
+  }
+
+  private func finishLoad(_ number: Int, in app: TwoSources) async throws {
+    let folder = app.folders[number]
+    let finish = try #require(app.completions.value.last)
+    finish(.success(index(folder, date: 100 * Double(number + 1))))
+    await settle()
+    try #require(app.state.clipSets.map(\.timestamp) == [folder.lastPathComponent])
+    app.state.exportPreset = .maxQualityH264
+  }
+
+  private func close(_ app: TwoSources) {
+    app.state.shutdownForTermination()
+    UserDefaults(suiteName: app.suite)?.removePersistentDomain(forName: app.suite)
+    try? app.root.remove()
+  }
+
+  @Test func aSourceLoadedBehindTheSavePanelIsProtectedAsAWhole() async throws {
+    let app = try await twoSources()
+    defer { close(app) }
+    let state = app.state
+    try await load(0, in: app)
+    // Confirm one destination before the second scan completes and three afterwards.
+    let pending = try #require(state.prepareExport())
+    let prepared = try (0..<3).map { _ in try #require(state.prepareExport()) }
+    let describedRoots = prepared[0].evidenceSourceRoots
+    #expect(describedRoots.map(\.lastPathComponent) == ["a"])
+    state.indexSources([app.folders[1]])
+    try #require(state.isIndexing)
+    state.startPreparedExport(pending, at: app.others[1], inFolder: false)
+    #expect(state.exporter.currentJob?.isBlocked == true)
+    #expect(await waitForTerminalExport(state.exporter))
+    #expect(try Data(contentsOf: app.others[1]) == old)
+    try await finishLoad(1, in: app)
+
+    for (request, other) in zip(prepared, app.others) {
+      state.startPreparedExport(request, at: other, inFolder: false)
+      #expect(state.exporter.currentJob?.isBlocked == true, "\(other.path)")
+      // Without the protection an export runs here: let it end before the next one.
+      #expect(await waitForTerminalExport(state.exporter))
+      #expect(try Data(contentsOf: other) == old)
+    }
+
+    // An ordinary file is still replaced, and the export describes its own source.
+    let movie = app.root.url.appendingPathComponent("movie.mp4")
+    try old.write(to: movie)
+    state.startPreparedExport(prepared[2], at: movie, inFolder: false)
+    #expect(await waitForTerminalExport(state.exporter))
+    let job = try #require(state.exporter.currentJob)
+    #expect(job.phase == .completed)
+    #expect(job.request.sets.map(\.timestamp) == ["a"])
+    #expect(job.request.evidenceSourceRoots == describedRoots)
+    #expect(try Data(contentsOf: movie) != old)
+  }
+
+  /// A partial movie is renamed, and a failed export repeated, with the request made
+  /// before; the source may be another one by then.
+  @Test func aSourceLoadedAfterAnExportIsProtectedFromItsNewNameAndItsRetry() async throws {
+    let app = try await twoSources()
+    defer { close(app) }
+    let state = app.state
+    try await load(0, in: app)
+    let movie = app.root.url.appendingPathComponent("movie.mp4")
+    let controller = state.exporter
+    controller.onPartialNeedsName = nil
+    controller.exportTestHook = { [weak controller] stage in
+      if stage == "afterFirstFrame" {
+        DispatchQueue.main.sync { [weak controller] in controller?.cancelExport() }
+      }
+    }
+    state.startPreparedExport(try #require(state.prepareExport()), at: movie, inFolder: false)
+    #expect(await waitForTerminalExport(controller))
+    controller.exportTestHook = nil
+    let saved = try #require(controller.currentJob)
+    try #require(saved.phase == .cancelled && saved.savedDuration != nil)
+    let partial = try Data(contentsOf: saved.outputURL)
+    #expect(!partial.isEmpty)
+
+    // The file to replace lies in a folder that is not loaded yet.
+    state.exporter.exportFaults.driveFullAfterFrames = 5
+    state.startPreparedExport(try #require(state.prepareExport()), at: app.others[1], inFolder: false)
+    #expect(await waitForTerminalExport(state.exporter))
+    let failed = try #require(state.exporter.currentJob)
+    #expect(failed.canRetry)
+    state.exporter.exportFaults.driveFullAfterFrames = nil
+
+    try await load(1, in: app)
+    state.exporter.retry(failed)
+    #expect(state.exporter.currentJob?.isBlocked == true)
+    #expect(await waitForTerminalExport(state.exporter))
+    for other in app.others {
+      #expect(throws: (any Error).self, "\(other.path)") { try state.exporter.movePartial(saved, to: other) }
+      #expect(try Data(contentsOf: other) == old)
+    }
+
+    let renamed = app.root.url.appendingPathComponent("renamed.mp4")
+    try old.write(to: renamed)
+    try state.exporter.movePartial(saved, to: renamed)
+    #expect(!FileManager.default.fileExists(atPath: saved.outputURL.path))
+    #expect(try Data(contentsOf: renamed) == partial)
+  }
+
   // MARK: Logs
 
   @Test func theInAppLogChangesOnlyOnTheMainThread() async throws {

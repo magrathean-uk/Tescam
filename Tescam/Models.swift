@@ -728,6 +728,9 @@ nonisolated struct ExportRequest: Identifiable {
   /// Recordings the export must not replace, besides the clips in `sets`:
   /// the loaded source also holds clips outside the selected range.
   var protectedRecordings: Set<URL> = []
+  /// A scan may change the loaded sources after the selection was made.
+  /// These additional roots are for destination checks only.
+  var protectedFolders: Set<URL> = []
   /// The app made the folder of `outputURL` for this export alone.
   var createdOutputFolder = false
 

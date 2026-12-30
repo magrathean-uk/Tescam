@@ -127,6 +127,11 @@ nonisolated final class SourceScan: @unchecked Sendable {
   private let lock = NSLock()
   private var handler: (@Sendable (ScanProgress) -> Void)?
   private var cancelled = false
+  let sources: [URL]
+
+  init(sources: [URL] = []) {
+    self.sources = sources
+  }
 
   var isCancelled: Bool {
     lock.lock(); defer { lock.unlock() }
