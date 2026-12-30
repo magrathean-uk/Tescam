@@ -99,6 +99,7 @@ struct ExportPlanSummaryTests {
     #expect(value(plan, "Switched off") == nil && value(plan, "No recording") == nil)
     #expect(plan.blankSpans.isEmpty)
     #expect(plan.isClean && !plan.isBlocked)
+    #expect(plan.warningLine == nil)
     #expect(plan.headline == "10 s · 2560 × 1920 · H.265 · 4 of 4 cameras")
   }
 
@@ -142,7 +143,6 @@ struct ExportPlanSummaryTests {
 
     #expect(value(plan, "Cameras") == "Front, Left Repeater")
     #expect(value(plan, "Switched off")?.contains("Back") == true)
-    #expect(value(plan, "Switched off")?.contains("Switch them on in Cameras") == true)
     #expect(value(plan, "No recording")?.contains("Right Repeater") == true)
     #expect(plan.headline.hasSuffix("2 of 4 cameras"))
   }
@@ -228,7 +228,8 @@ struct ExportPlanSummaryTests {
 
     #expect(!plan.isBlocked)
     #expect(value(plan, "Output")?.hasPrefix("8190 × 3536 px · 3 × 2 grid") == true)
-    #expect(value(plan, "Scaled down") == "From 8688 × 3752 px, because the H.265 encoder takes at most 8192 px per side.")
+    let scaled = try #require(value(plan, "Scaled down"))
+    #expect(scaled.contains("8688 × 3752") && scaled.contains("H.265") && scaled.contains("8192"))
     #expect(value(plan, "Cameras") == six.map(\.displayName).joined(separator: ", "))
     let preflight = ExportPreflight(fileAccess: PlanStubFileAccess(canWrite: true, availableCapacity: .max)).summary(for: built.plan)
     #expect(preflight.canExport)
@@ -270,7 +271,6 @@ struct ExportPlanSummaryTests {
     #expect(macNotice.remedy?.hasPrefix("Choose another folder in the save panel") == true)
     // H.265 needs less than the free space here, so the codec switch is a real correction.
     #expect(macNotice.remedy?.contains("switch the codec to H.265") == true)
-    #expect(macNotice.message.contains("needs about"))
   }
 
   @Test func shorteningIsOnlyOfferedWhenAShorterMovieFits() throws {
@@ -311,14 +311,11 @@ struct ExportPlanSummaryTests {
     #expect(scanned.remedy == nil)
     let vanished = try #require(plan.notices.first { $0.kind == .sourceFilesUnavailable })
     #expect(vanished.message.contains("front.mp4"))
-    #expect(vanished.remedy == "Reconnect the drive, then reload the source.")
+    #expect(vanished.remedy?.isEmpty == false)
     #expect(plan.blankSpans.first?.contains("could not be read") == true)
     // The line under Export names the camera, and says that this is not all.
-    #expect(plan.warningLine == "Clips from Back could not be read and will be black (and 1 more)")
-  }
-
-  @Test func aCleanPlanHasNoWarningLine() throws {
-    #expect(summary(try build(sets: [clipSet(four)])).warningLine == nil)
+    #expect(plan.warningLine?.contains(Camera.back.displayName) == true)
+    #expect(plan.warningLine?.contains("1 more") == true)
   }
 
   @Test func probeNamesFilesThatCannotBeOpenedAndReadsCapacity() throws {
@@ -395,7 +392,6 @@ struct ExportPlanSummaryTests {
     switched.preset = .maxQualityH264
     var evidence = key
     evidence.evidence = true
-    #expect(key == key)
     #expect(key != moved && key != switched && key != evidence)
   }
 

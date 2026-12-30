@@ -203,6 +203,7 @@ struct TrimAlignmentTests {
 
     state.currentSeconds = 12
     #expect(state.setTrimStartAtPlayhead())
+    #expect(state.trimStartSeconds == 12 && state.trimEndSeconds == 120)
     state.currentSeconds = 18
     #expect(state.setTrimEndAtPlayhead())
     #expect(state.trimStartSeconds == 12 && state.trimEndSeconds == 18)

@@ -137,7 +137,6 @@ struct ExportMemoryTests {
     _ = await waitForTerminalExport(controller)
     let job = try #require(controller.currentJob)
     #expect(job.phase == .cancelled)
-    #expect(job.phase != .completed)
     // The render scope has exited (its defer drained any pending GPU frame
     // before publishing the stats).
     _ = try await stats(of: controller)

@@ -129,8 +129,12 @@ struct TrimStateTests {
     let state = AppState()
     state.loadDemoTimeline()
     defer { state.playback.stop() }
+    #expect(state.sourceURLs.isEmpty)
+    #expect(state.totalDuration > 0 && state.camerasDetected.contains(.front))
+    #expect(state.eventSummaries.count == state.clipSets.count && state.eventSummaries.count > 1)
     #expect(state.telemetryReading.status == .current)
-    for event in [state.eventSummaries[1], state.eventSummaries[2], state.eventSummaries[0]] {
+    let events = state.eventSummaries
+    for event in events.dropFirst() + events.prefix(1) {
       state.jumpToEvent(event)
       #expect(state.telemetryReading.status == .current)
       #expect(state.telemetryModel != nil)

@@ -47,29 +47,6 @@ struct ExportCancellationTests {
     #expect(view.showsCancel && view.cancelEnabled)
   }
 
-  @Test func stopRequestShowsPendingStateNotATerminalTitle() {
-    let view = snapshot(cancelRequested: true).presentation
-    #expect(view.title == "Stopping Export")
-    #expect(view.bar == .indeterminate)
-    #expect(view.showsCancel && !view.cancelEnabled)
-    #expect(!view.title.contains("Cancelled"))
-    #expect(!view.detail.contains("partial video was saved"))
-  }
-
-  @Test func blockedJobHasNoBarReasonAndWayBack() {
-    var job = snapshot(phase: .failed, terminal: true, reason: "Select at least one camera to export.")
-    job.isBlocked = true
-    job.progress = 0
-    let view = job.presentation
-    #expect(view.title == "Export Blocked")
-    #expect(view.bar == .none)
-    #expect(view.detail.contains("Select at least one camera to export."))
-    #expect(view.detail.contains("No video was created."))
-    #expect(!view.showsCancel)
-    #expect(job.statusDismissLabel == "Back to export settings")
-    #expect(job.savedOutputURLs.isEmpty)
-  }
-
   @Test func onlyAFailureThatLeavesTheChosenNameFreeCanBeTriedAgain() {
     let output = URL(fileURLWithPath: "/tmp/never.mp4")
     #expect(snapshot(phase: .failed, terminal: true).canRetry)
@@ -125,8 +102,6 @@ struct ExportCancellationTests {
 
   // MARK: Driven exports
 
-  private func request(_ fixture: ExportMemoryTests.Fixture) -> ExportRequest { fixture.request }
-
   private func duration(of url: URL) async throws -> Double {
     try await AVURLAsset(url: url).load(.duration).seconds
   }
@@ -177,6 +152,9 @@ struct ExportCancellationTests {
 
     let pending = try #require(capture.pending)
     #expect(!pending.isTerminal && pending.cancelRequested)
+    #expect(pending.presentation.bar == .indeterminate)
+    #expect(pending.presentation.showsCancel && !pending.presentation.cancelEnabled)
+    #expect(!pending.presentation.detail.contains("partial video was saved"))
     #expect(pending.phase != .cancelled && pending.phase != .completed)
     #expect(pending.presentation.title == "Stopping Export")
     #expect(capture.pendingAgain?.phase == pending.phase)
@@ -215,7 +193,8 @@ struct ExportCancellationTests {
     #expect(!FileManager.default.fileExists(atPath: fixture.outputURL.path), "the chosen name promises the whole range")
     #expect(job.canRevealOutput)
     let partial = try #require(job.savedOutputURLs.first)
-    #expect(partial.lastPathComponent.contains("partial"))
+    #expect(partial.lastPathComponent.hasPrefix("out_partial_"))
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path).contains { $0.hasPrefix(".tescam-export-") })
     #expect(job.presentation.title == "Partial Video Saved")
     let saved = try #require(job.savedDuration)
     let onDisk = try await duration(of: partial)
@@ -250,6 +229,8 @@ struct ExportCancellationTests {
     #expect(job.presentation.title == "Export Complete")
     #expect(job.presentation.detail.contains("stop request arrived after the video was finished"))
     #expect(job.savedOutputURLs == [fixture.outputURL])
+    #expect(job.canRevealOutput && job.failureReason == nil)
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: fixture.root.url.path).contains { $0.hasPrefix(".tescam-export-") })
     let onDisk = try await duration(of: fixture.outputURL)
     #expect(onDisk > 0.9, "the whole second, not a partial: \(onDisk)")
     #expect(job.savedDuration == nil)
@@ -278,7 +259,7 @@ struct ExportCancellationTests {
     let date = try #require(teslaTimestampDate(stamp))
     let size = CGSize(width: 160, height: 120)
     let clip = recordings.appendingPathComponent("\(stamp)-front.mov")
-    try await makeVideo(at: clip, duration: 1, size: size, fill: 90)
+    try await TestVideoCopies.write(at: clip, duration: 1, size: size, fill: 90)
     return ExportRequest(
       sets: [ClipSet(timestamp: stamp, date: date, duration: 1, files: [.front: clip],
                      cameraDurations: [.front: 1], naturalSizes: [.front: size])],

@@ -79,6 +79,7 @@ struct ExportRequestTests {
     state.toggleExportCamera(.back, isEnabled: false)
     state.exportPreset = .maxQualityH264
     state.exportOverlayOptions.telemetryHUD = true
+    #expect(state.exportPlanKey.preset == .maxQualityH264)
 
     let request = try evidenceRequest(of: state)
     state.exporter.releaseSourceAccess(for: request)

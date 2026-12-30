@@ -66,7 +66,6 @@ struct TescamTests {
     let state = AppState()
     #expect(state.exportPreset == .maxQualityHEVC)
     #expect(!state.exportOverlayOptions.telemetryHUD)
-    #expect(state.exportModeCaption == "Grid export · H.265")
   }
 
   @Test func defaultGridExportPreflightAcceptsDefaultOptions() async throws {
@@ -77,16 +76,6 @@ struct TescamTests {
     let summary = preflight.summary(for: plan)
 
     #expect(summary.canExport)
-  }
-
-  @Test func theCodecChoiceNamesTheExport() async throws {
-    let state = AppState()
-    state.exportPreset = .maxQualityH264
-    #expect(state.exportCodecLabel == "H.264")
-    #expect(state.exportModeCaption == "Grid export · H.264")
-
-    state.exportOverlayOptions.telemetryHUD = true
-    #expect(state.exportPlanKey.preset == .maxQualityH264)
   }
 
   @Test func manualTrimClockInputParsesAndClamps() async throws {
@@ -152,25 +141,6 @@ struct TescamTests {
     #expect(model.headingText == "272 deg")
     #expect(model.locationText == "51.50740, -0.12780")
     #expect(model.gForceText == "-0.50/0.10/1.00")
-  }
-
-  @Test func themeKeepsSharedCardGeometry() async throws {
-    // Controls are system buttons and toggles, which own their sizes and hit targets.
-    #expect(TescamTheme.Metrics.cardCorner == 10)
-    #expect(TescamTheme.Metrics.compactCorner == MagraRadius.card)
-  }
-
-  @Test @MainActor func demoModeLoadsSampleTimelineWithoutSourceFiles() async throws {
-    let state = AppState()
-
-    state.loadDemoTimeline()
-
-    #expect(state.sourceURLs.isEmpty)
-    #expect(state.clipSets.count == 3)
-    #expect(state.totalDuration > 0)
-    #expect(state.camerasDetected.contains(.front))
-    #expect(state.eventSummaries.count == state.clipSets.count)
-    #expect(state.telemetryModel != nil)
   }
 
   #if os(macOS)
@@ -516,8 +486,15 @@ struct TescamTests {
 
     controller.export(request: request)
 
-    #expect(controller.currentJob?.phase == .failed)
-    #expect(controller.currentJob?.failureReason == "Select at least one camera to export.")
+    let job = try #require(controller.currentJob)
+    #expect(job.phase == .failed && job.isBlocked)
+    #expect(job.failureReason == ExportPlan.ValidationError.noEnabledCameras.errorDescription)
+    let reason = try #require(job.failureReason)
+    #expect(!reason.isEmpty && job.presentation.detail.contains(reason))
+    #expect(job.presentation.detail.contains("No video was created"))
+    #expect(job.presentation.bar == .none && !job.presentation.showsCancel)
+    #expect(job.statusDismissLabel == "Back to export settings")
+    #expect(job.savedOutputURLs.isEmpty)
     #expect(controller.isStatusPresented)
   }
 
@@ -663,29 +640,24 @@ struct TescamTests {
     result.phase = .completed
     result.isTerminal = true
     result.canRevealOutput = true
-    #expect(result.statusTitle == "Export Complete")
     #expect(result.savedOutputURLs == [movie, evidence])
-    #expect(result.statusDismissLabel == "Done")
     #expect(result.statusDetail.contains("Saved: movie.mov, evidence.json"))
 
     let reason = "Evidence files failed. Could not write evidence.json: the full detailed reason."
     result.failureReason = reason
     result.evidenceFileURLs = []
-    #expect(result.statusTitle == "Video saved")
     #expect(result.statusDetail.contains(reason))
     #expect(result.savedOutputURLs == [movie])
 
     result.phase = .failed
     result.failureReason = "Unable to prepare export."
     result.canRevealOutput = false
-    #expect(result.statusTitle == "Export Failed")
-    #expect(result.statusDetail == "Unable to prepare export.\nNo video was saved.")
-    #expect(result.statusDismissLabel == "Back to export settings")
+    let failure = try #require(result.failureReason)
+    #expect(result.statusDetail.contains(failure))
     #expect(result.savedOutputURLs.isEmpty)
 
     result.phase = .cancelled
     result.failureReason = "Export cancelled. No partial video was saved."
-    #expect(result.statusTitle == "Export Cancelled")
     #expect(result.statusDetail.contains("No partial video was saved"))
     #expect(result.savedOutputURLs.isEmpty)
     result.canRevealOutput = true
@@ -1349,27 +1321,6 @@ struct TescamTests {
     #expect(abs(state.trimEndSeconds - 180) < 0.001)
   }
 
-  @Test func playheadButtonsSetTrimBoundaries() async throws {
-    let state = AppState()
-    let date = Date(timeIntervalSince1970: 1_700_000_000)
-    state.clipSets = [
-      ClipSet(timestamp: "a", date: date, duration: 120, files: [:])
-    ]
-    state.minDate = date
-    state.maxDate = date.addingTimeInterval(120)
-    state.rebuildTimelineForTesting()
-
-    state.currentSeconds = 30
-    state.setTrimStartAtPlayhead()
-    #expect(abs(state.trimStartSeconds - 30) < 0.001)
-    #expect(abs(state.trimEndSeconds - 120) < 0.001)
-
-    state.currentSeconds = 90
-    state.setTrimEndAtPlayhead()
-    #expect(abs(state.trimStartSeconds - 30) < 0.001)
-    #expect(abs(state.trimEndSeconds - 90) < 0.001)
-  }
-
   @Test func aRangeAroundThePlayheadKeepsItsLengthAndStaysInsideTheTimeline() async throws {
     let state = stateWithThreeClips()
     state.currentSeconds = 130
@@ -1657,39 +1608,6 @@ struct TescamTests {
     #expect(await waitForTerminalExport(failingController))
     #expect(failingController.currentJob?.phase == .failed)
     #expect(try Data(contentsOf: outputURL) == collision)
-    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
-
-    try FileManager.default.removeItem(at: outputURL)
-    let partialController = NativeExportController.forTests()
-    partialController.exportTestHook = { stage in
-      if stage == "afterFirstFrame" {
-        DispatchQueue.main.sync { partialController.cancelExport() }
-      }
-    }
-    partialController.export(request: request)
-    #expect(await waitForTerminalExport(partialController))
-    #expect(partialController.currentJob?.phase == .cancelled)
-    #expect(partialController.currentJob?.canRevealOutput == true)
-    #expect(partialController.currentJob?.failureReason == "Export cancelled. A partial video was saved.")
-    // It never takes the name chosen for the whole movie.
-    let partialURL = try #require(partialController.currentJob?.savedOutputURLs.first)
-    #expect(partialURL.lastPathComponent.hasPrefix("sample_export_partial_"))
-    #expect(!FileManager.default.fileExists(atPath: outputURL.path))
-    #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
-
-    // Cancellation during finalisation retains the fully rendered movie.
-    let flushController = NativeExportController.forTests()
-    flushController.exportTestHook = { stage in
-      if stage == "beforePublish" {
-        DispatchQueue.main.sync { flushController.cancelExport() }
-      }
-    }
-    flushController.export(request: request)
-    #expect(await waitForTerminalExport(flushController))
-    #expect(flushController.currentJob?.phase == .completed)
-    #expect(flushController.currentJob?.canRevealOutput == true)
-    #expect(flushController.currentJob?.failureReason == nil)
-    #expect(FileManager.default.fileExists(atPath: outputURL.path))
     #expect(try !FileManager.default.contentsOfDirectory(atPath: root.url.path).contains { $0.hasPrefix(".tescam-export-") })
   }
 

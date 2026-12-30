@@ -217,7 +217,7 @@ struct OverlappingSelectionTests {
     var sets: [ClipSet] = []
     for (id, offset, fill) in [("a", 0.0, UInt8(40)), ("b", 2.0, UInt8(210))] {
       let url = root.url.appendingPathComponent("\(id)-front.mov")
-      try await makeVideo(at: url, duration: 4, size: size, fill: fill)
+      try await TestVideoCopies.write(at: url, duration: 4, size: size, fill: fill)
       sets.append(ClipSet(
         timestamp: id, date: anchor.addingTimeInterval(offset), duration: 4,
         files: [.front: url], cameraDurations: [.front: 4], naturalSizes: [.front: size]
