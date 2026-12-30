@@ -694,7 +694,8 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     if !keepingShown { shownByCamera.removeAll() }
     if !keepingReaders {
       wantedByCamera.removeAll()
-      for camera in runningByCamera.keys { cancelGeneration[camera, default: 0] += 1 }
+      // The worker may have finished but its draw request may still be queued.
+      for camera in Camera.allCases { cancelGeneration[camera, default: 0] += 1 }
       for task in runningTasks.values { task.cancel() }
       cancelledRunning.formUnion(runningByCamera.keys)
     }
@@ -719,7 +720,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     generationChangedAt = -.infinity
     shownByCamera.removeAll()
     wantedByCamera.removeAll()
-    for camera in Array(cancelGeneration.keys) + Array(runningByCamera.keys) {
+    for camera in Camera.allCases {
       cancelGeneration[camera, default: 0] += 1
     }
     for task in runningTasks.values { task.cancel() }
@@ -854,17 +855,19 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     }
   }
 
+  /// Caller holds `cacheLock`.
+  private func isCurrent(_ camera: Camera, generation: Int, key: PreviewFrameKey) -> Bool {
+    cancelGeneration[camera, default: 0] == generation && activeEpoch == key.loadEpoch
+  }
+
   private func process(camera: Camera, request: DecodeRequest, generation: Int) {
     let key = request.key
-    let (answer, videoEnd) = copyPreviewImage(camera: camera, url: request.url, sampleIndex: key.sampleIndex, interval: request.interval, maxSize: request.maxSize)
+    let (answer, videoEnd) = copyPreviewImage(camera: camera, request: request, generation: generation)
     var decoded: (image: CGImage, actualTime: Double, reduced: Bool)?
     if case .picture(let image, let time, _, let reduced)? = answer { decoded = (image, time, reduced) }
     let imageBytes = decoded.map { $0.image.width * $0.image.height * 4 } ?? 0
 
     cacheLock.lock()
-    // Sound can make a file longer than its video. The sample asked for is one inside
-    // the file, so the time itself has to be held against where the pictures end.
-    if let videoEnd, key.loadEpoch == activeEpoch, streamEnds[key.path] == nil { streamEnds[key.path] = videoEnd }
     if decoded != nil {
       statsValue.decodes += 1
       statsValue.largestDecodedWidth = max(statsValue.largestDecodedWidth, decoded?.image.width ?? 0)
@@ -876,19 +879,16 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     }
     // A newer request, a seek that retired this camera, or new footage: this
     // image is obsolete, so it never reaches texture creation.
-    let obsolete = wantedByCamera[camera] != nil
-      || cancelGeneration[camera, default: 0] != generation
-      || key.loadEpoch != activeEpoch
+    let obsolete = wantedByCamera[camera] != nil || !isCurrent(camera, generation: generation, key: key)
     if obsolete {
       inFlightImageBytes -= imageBytes
       if decoded != nil { statsValue.droppedBeforeUpload += 1 }
       cacheLock.unlock()
       return
     }
-    cacheLock.unlock()
-
-    var stored = false
+    var frame: PreviewFrame?
     if let decoded {
+      cacheLock.unlock()
       // Texture creation runs here, on the worker: MTKTextureLoader is
       // thread-safe and the main thread only has to redraw.
       let began = ProcessInfo.processInfo.systemUptime
@@ -899,29 +899,36 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
       statsValue.uploadSeconds += spent
       if Thread.isMainThread { statsValue.mainThreadUploadSeconds += spent }
       inFlightImageBytes -= imageBytes
-      cacheLock.unlock()
       if let texture {
-        clearDecodeFailure(for: key)
-        // Stored under its own identity: a late completion can only ever be
-        // found by a request for the same recording, file and sample.
-        storeCachedFrame(
-          PreviewFrame(texture: texture, sampleTime: decoded.actualTime, sampleIndex: key.sampleIndex, owner: nil, isFullQuality: request.isFull || !decoded.reduced),
-          for: key
+        frame = PreviewFrame(
+          texture: texture, sampleTime: decoded.actualTime, sampleIndex: key.sampleIndex,
+          owner: nil, isFullQuality: request.isFull || !decoded.reduced
         )
-        stored = true
       }
     }
-    if case .gap? = answer {
-      cacheLock.lock()
-      if key.loadEpoch == activeEpoch { gapKeys.insert(key) }
+    // Uploading drops the lock. Publish every outcome under the same lock that
+    // retires requests, including a gap or failure that would suppress the next decode.
+    guard isCurrent(camera, generation: generation, key: key), wantedByCamera[camera] == nil else {
       cacheLock.unlock()
-    } else if !stored {
-      // Decode/upload failed: record it so the draw loop backs off instead of
-      // re-queuing this frame 30 times a second.
+      return
+    }
+    // Sound can make a file longer than its video.
+    if let videoEnd, streamEnds[key.path] == nil { streamEnds[key.path] = videoEnd }
+    if let frame {
+      failedFrameKeys.removeValue(forKey: key)
+      storeCachedFrame(frame, for: key)
+    } else if case .gap? = answer {
+      gapKeys.insert(key)
+    } else {
       recordDecodeFailure(for: key)
     }
+    cacheLock.unlock()
+
     let onReady = request.onReady
-    DispatchQueue.main.async { onReady() }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.cacheLock.withLock({ self.isCurrent(camera, generation: generation, key: key) }) else { return }
+      onReady()
+    }
   }
 
   /// Exact decode of one sample: zero tolerance, asked for in the middle of the
@@ -931,9 +938,17 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   /// frame). `maxSize` bounds the image (`.zero` = native size). `videoEnd` is where the
   /// file says its pictures end, unless the sample lies past the whole file.
   private func copyPreviewImage(
-    camera: Camera, url: URL, sampleIndex: Int, interval: Double, maxSize: CGSize
+    camera: Camera, request: DecodeRequest, generation: Int
   ) -> (answer: PreviewImageAnswer?, videoEnd: Double?) {
+    let url = request.url, interval = request.interval, maxSize = request.maxSize
+    let key = request.key
     generatorLock.lock()
+    // A release drops the cache lock before clearing the generators. Do not
+    // reopen a retired asset if this worker arrived after that clear.
+    guard cacheLock.withLock({ isCurrent(camera, generation: generation, key: key) }) else {
+      generatorLock.unlock()
+      return (nil, nil)
+    }
     let generator: PreviewImageGeneratorBox
     if let existing = fallbackGenerators[url] {
       generator = existing
@@ -951,12 +966,17 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     }
     generatorLock.unlock()
 
-    let requested = PreviewFrameTiming.requestTime(forSample: sampleIndex, interval: interval)
+    let requested = PreviewFrameTiming.requestTime(forSample: key.sampleIndex, interval: interval)
     let found: (answer: PreviewImageAnswer?, videoEnd: Double?)? = BlockingLoad.value(started: { task in
       // Registered so a newer request for this camera can cancel the decode.
       cacheLock.lock()
-      runningTasks[camera] = task
-      cacheLock.unlock()
+      if isCurrent(camera, generation: generation, key: key), !cancelledRunning.contains(camera) {
+        runningTasks[camera] = task
+        cacheLock.unlock()
+      } else {
+        cacheLock.unlock()
+        task.cancel()
+      }
     }) {
       let answer = await generator.image(at: requested, interval: interval, maximumSize: maxSize)
       // Without a picture, and past the whole file, the clip is shorter than was said of
@@ -973,11 +993,8 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     return cachedFrames[key]
   }
 
+  /// Caller holds `cacheLock` and has checked that the decode is still wanted.
   private func storeCachedFrame(_ frame: PreviewFrame, for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    // Footage was replaced while this decode ran: its identity is gone.
-    guard key.loadEpoch == activeEpoch else { return }
     if let existing = cachedFrames[key] {
       // A scrub-sized image never replaces the native one of the same sample.
       if existing.isFullQuality && !frame.isFullQuality { return }
@@ -1004,10 +1021,8 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     max(0, texture.width * texture.height * 4)
   }
 
+  /// Caller holds `cacheLock` and has checked the generation.
   private func recordDecodeFailure(for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    guard key.loadEpoch == activeEpoch else { return }
     failedFrameKeys[key] = Date()
     // Keep the failure map bounded; drop entries already past their backoff.
     if failedFrameKeys.count > 256 {
@@ -1026,12 +1041,6 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   private func mayDecode(_ key: PreviewFrameKey) -> Bool {
     guard let failedAt = recentDecodeFailure(for: key) else { return true }
     return Date().timeIntervalSince(failedAt) >= failedFrameRetryInterval
-  }
-
-  private func clearDecodeFailure(for key: PreviewFrameKey) {
-    cacheLock.lock()
-    defer { cacheLock.unlock() }
-    failedFrameKeys.removeValue(forKey: key)
   }
 }
 

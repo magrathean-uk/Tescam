@@ -33,6 +33,35 @@ private final class FakeReader: SequentialDecoding {
   func tearDown() { currentURL = nil }
 }
 
+/// Holds its first upload, with the texture already made, until the test lets it go on.
+private final class HeldLoader: MTKTextureLoader, @unchecked Sendable {
+  private struct UploadRefused: Swift.Error {}
+  private let lock = NSLock()
+  private let gate = DispatchSemaphore(value: 0)
+  private var held = false
+  private var refuses = false
+
+  var isHolding: Bool { lock.withLock { held } }
+
+  func letGo(refusing: Bool) {
+    lock.withLock { refuses = refusing }
+    gate.signal()
+  }
+
+  override func newTexture(cgImage: CGImage, options: [MTKTextureLoader.Option: Any]? = nil) throws -> any MTLTexture {
+    let texture = try super.newTexture(cgImage: cgImage, options: options)
+    let isFirst = lock.withLock {
+      defer { held = true }
+      return !held
+    }
+    guard isFirst else { return texture }
+    // The limit only keeps a failed test from blocking the worker for ever.
+    _ = gate.wait(timeout: .now() + 60)
+    if lock.withLock({ refuses }) { throw UploadRefused() }
+    return texture
+  }
+}
+
 private final class RecordingCache: PreviewFrameCaching {
   struct Release: Equatable { let keepingShown: Bool; let keepingReaders: Bool }
   private(set) var releases: [Release] = []
@@ -73,7 +102,7 @@ struct PreviewReaderLifecycleTests {
 
   private func makeClip(in dir: TemporaryDirectory, named name: String = "front.mov") async throws -> URL {
     let url = dir.url.appendingPathComponent(name)
-    try await makeVideo(at: url, duration: 2, size: CGSize(width: 320, height: 240))   // 10 fps
+    try await TestVideoCopies.write(at: url, duration: 2, size: CGSize(width: 320, height: 240))   // 10 fps
     return url
   }
 
@@ -239,6 +268,50 @@ struct PreviewReaderLifecycleTests {
     #expect(cache.frame(for: .front, snapshot: atRest, onReady: {}) == nil)
     let again = try await settle(cache, atRest) { _ in true }
     #expect(again != nil)                                            // decoded again
+  }
+
+  enum Suspension: CaseIterable { case export, background, hidden }
+
+  /// Neither the bytes nor the outcome of an upload may arrive after the memory was given
+  /// back: behind an export or in the background nothing would drop them again.
+  @Test(arguments: Suspension.allCases, [false, true])
+  func anUploadThatEndsAfterTheReleaseLeavesNothing(_ suspension: Suspension, refused: Bool) async throws {
+    @MainActor final class Calls { var ready = 0 }
+    let dir = try TemporaryDirectory.make()
+    defer { try? dir.remove() }
+    let url = try await makeClip(in: dir)
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let loader = HeldLoader(device: device)
+    defer { loader.letGo(refusing: false) }
+    let cache = PreviewFrameCache(textureLoader: loader)
+    let renderer = try #require(MetalRenderer(mtkView: MTKView(), frameCache: cache))
+    let atRest = snapshot(0.55, url, playing: false, duration: 2, frameRate: 10)
+    let calls = Calls()
+    #expect(cache.frame(for: .front, snapshot: atRest, onReady: { calls.ready += 1 }) == nil)
+    for _ in 0..<400 where !loader.isHolding { try await Task.sleep(nanoseconds: 25_000_000) }
+    try #require(loader.isHolding)
+    #expect(cache.frame(for: .front, snapshot: atRest, onReady: { calls.ready += 1 }) == nil)
+    #expect(cache.stats().requests == 1 && cache.stats().pendingJobs == 1)
+    #expect(cache.stats().retainedBytes > 0)                         // the image being uploaded
+
+    switch suspension {
+    case .export: renderer.handle(.exporting(true))
+    case .hidden: renderer.handle(.visible(false))
+    // What the renderer does when an iPhone or iPad app enters the background.
+    case .background: cache.releaseMemory(keepingShown: false, keepingReaders: false)
+    }
+    loader.letGo(refusing: refused)
+    for _ in 0..<400 where cache.stats().pendingJobs > 0 { try await Task.sleep(nanoseconds: 25_000_000) }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
+
+    #expect(cache.stats().pendingJobs == 0)
+    #expect(cache.stats().uploads == 1)                              // the upload did run to its end
+    #expect(cache.stats().retainedBytes == 0)
+    #expect(calls.ready == 0)
+    #expect(cache.previewState(for: .front, snapshot: atRest) == .live)   // no failure on record
+    #expect(cache.frame(for: .front, snapshot: atRest, onReady: {}) == nil)
+    let again = try await settle(cache, atRest) { _ in true }
+    #expect(again?.sampleIndex == 5)                                 // decoded again
   }
 
   @Test func hidingAndExportingReleaseTheMemoryWithoutADraw() throws {
