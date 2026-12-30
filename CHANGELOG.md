@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- A paused picture in a small tile could stay wrong after the graphics hardware refused one draw. It is now drawn again, and the attempts end when the hardware stays unavailable.
 - When the system refuses the graphics memory for the preview, the app no longer quits. It says that the preview is unavailable and offers to try again.
 - An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late, or an hour early when another folder held a larger copy of its recording.
 - A folder without usable clips in which something could not be read is no longer called a folder without recordings: Tescam names what it could not read. While a folder is scanned, the count of clips no longer goes back.

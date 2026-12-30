@@ -92,6 +92,33 @@ struct RedrawPolicyTests {
     _ = p.apply(.playing(true))
     #expect(!draws(&p, .playing(true)))
   }
+
+  @Test func failedDrawsAreTriedAgainMoreAndMoreSeldomAndThenNotAtAll() {
+    var retries = DrawRetries()
+    var pauses: [TimeInterval] = []
+    while let pause = retries.next(), pauses.count < 100 {
+      #expect(retries.isPending && retries.next() == nil, "one at a time")
+      pauses.append(pause)
+      let began = retries.begin(retries.number)
+      #expect(began)
+    }
+    #expect(pauses.count == DrawRetries.limit)
+    #expect(pauses == pauses.sorted() && (pauses.first ?? 1) < (pauses.last ?? 0))
+    #expect((pauses.first ?? 1) > 0 && (pauses.last ?? 2) <= 1)
+    #expect(pauses.reduce(0, +) < 5)
+    #expect(retries.next() == nil && !retries.isPending)
+
+    retries.refresh()
+    #expect(retries.next() == pauses.first, "a new picture is worth new attempts")
+    let old = retries.number
+    retries.refresh()
+    #expect(retries.next() == pauses.first)
+    // The old pause ends while the new one runs: it draws nothing and frees no place.
+    let oldBegan = retries.begin(old)
+    #expect(!oldBegan && retries.isPending)
+    let newBegan = retries.begin(retries.number)
+    #expect(newBegan && !retries.isPending)
+  }
 }
 
 /// What the one draw requested by a pause shows.

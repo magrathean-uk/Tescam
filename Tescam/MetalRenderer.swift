@@ -1467,7 +1467,8 @@ nonisolated enum SmallTileMips {
 /// size and sample it was built from, so a new frame, a seek, a source or
 /// profile change (different texture or size) always rebuilds, and a resize,
 /// focus or grid change needs no rebuild because the chain does not depend on
-/// the tile.
+/// the tile. A planned build reserves space at once. Only a successful GPU
+/// completion allows a later draw to use it without encoding another copy.
 nonisolated struct PausedMipLedger {
   struct Key: Equatable {
     let textureID: ObjectIdentifier
@@ -1479,6 +1480,9 @@ nonisolated struct PausedMipLedger {
   enum Action: Equatable { case reuse, build, linear }
 
   private(set) var keys: [Camera: Key] = [:]
+  /// The number of the build that made each chain, so a late failure cannot take
+  /// back a newer one.
+  private(set) var buildNumbers: [Camera: Int] = [:]
   private(set) var builds = 0
   private(set) var reuses = 0
   let byteLimit: Int
@@ -1491,25 +1495,34 @@ nonisolated struct PausedMipLedger {
   /// the camera's chain, so memory is held only while it is used.
   mutating func plan(camera: Camera, key: Key, paused: Bool, fullQuality: Bool, scale: Double?) -> Action {
     guard SmallTileMips.wantsMips(paused: paused, fullQuality: fullQuality, scale: scale) else {
-      keys[camera] = nil
+      removeAll(for: camera)
       return .linear
     }
-    if keys[camera] == key { reuses += 1; return .reuse }
-    keys[camera] = nil
+    if keys[camera] == key, buildNumbers[camera] == nil { reuses += 1; return .reuse }
+    removeAll(for: camera)
     let bytes = SmallTileMips.chainBytes(width: key.width, height: key.height)
     guard totalBytes + bytes <= byteLimit else { return .linear }
     keys[camera] = key
     builds += 1
+    buildNumbers[camera] = builds
     return .build
+  }
+
+  /// Completion of an older draw must neither approve nor undo a newer build.
+  mutating func finish(_ builds: [Camera: Int], succeeded: Bool) {
+    for (camera, number) in builds where buildNumbers[camera] == number {
+      buildNumbers[camera] = nil
+      if !succeeded { keys[camera] = nil }
+    }
   }
 
   /// Drops chains of cameras that are no longer drawn (layout or focus change).
   mutating func retain(only cameras: Set<Camera>) {
-    for camera in keys.keys where !cameras.contains(camera) { keys[camera] = nil }
+    for camera in keys.keys where !cameras.contains(camera) { removeAll(for: camera) }
   }
 
-  mutating func removeAll() { keys.removeAll() }
-  mutating func removeAll(for camera: Camera) { keys[camera] = nil }
+  mutating func removeAll() { keys.removeAll(); buildNumbers.removeAll() }
+  mutating func removeAll(for camera: Camera) { keys[camera] = nil; buildNumbers[camera] = nil }
 }
 
 /// The Metal objects that every draw of the preview needs. The system can refuse any of
@@ -1602,14 +1615,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   /// Mip chains for paused, native-size frames in tiles under half size.
   /// Main thread only. `mipSources` keeps the source texture each chain was
   /// built from so its identity in the ledger cannot be reused by another texture.
-  private var mipLedger = PausedMipLedger()
-  private var mipTextures: [Camera: MTLTexture] = [:]
+  private(set) var mipLedger = PausedMipLedger()
+  private(set) var mipTextures: [Camera: MTLTexture] = [:]
   private var mipSources: [Camera: MTLTexture] = [:]
 
   /// Main thread only. Decides when the view draws; see `RedrawPolicy`.
   private(set) var redrawPolicy = RedrawPolicy()
   private(set) var drawCounters = DrawCounters()
-  private var retryPending = false
+  private(set) var retries = DrawRetries()
+
+  /// What a test makes unavailable to the next draws.
+  nonisolated enum DrawFault: Sendable { case drawable, commandBuffer, renderEncoder, completion }
+  var drawFault: DrawFault?
   /// Highest source frame rate on screen and the playback speed, for the draw cadence.
   var cadenceHint: (sourceFPS: Double?, speed: Double) = (nil, 1)
 
@@ -1626,7 +1643,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     }
     guard let view else { return }
     configure(view)
-    if wantsDraw { requestDraw(view) }
+    if wantsDraw {
+      retries.refresh()
+      requestDraw(view)
+    }
   }
 
   private func releaseMemory(keepingShown: Bool, keepingReaders: Bool) {
@@ -1670,15 +1690,15 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     #endif
   }
 
-  /// A draw that could not run (GPU backlog, no drawable) is retried once shortly,
-  /// so a change-driven view is not left showing the old image. Timed views retry on their own.
+  /// A draw that could not run (GPU backlog, no drawable, no command buffer) is tried
+  /// again shortly, a limited number of times (`DrawRetries`), so a change-driven view is
+  /// not left showing the old image. Timed views retry on their own.
   private func deferDraw(in view: MTKView) {
     drawCounters.deferred += 1
-    guard redrawPolicy.mode == .onDemand, !retryPending else { return }
-    retryPending = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self, weak view] in
-      guard let self, let view else { return }
-      self.retryPending = false
+    guard redrawPolicy.mode == .onDemand, let pause = retries.next() else { return }
+    let number = retries.number
+    DispatchQueue.main.asyncAfter(deadline: .now() + pause) { [weak self, weak view] in
+      guard let self, let view, self.retries.begin(number) else { return }
       if self.redrawPolicy.mode == .onDemand { self.requestDraw(view) }
     }
   }
@@ -1722,7 +1742,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       drawCounters.suppressed += 1
       return
     }
-    guard let drawable = view.currentDrawable,
+    guard drawFault != .drawable, let drawable = view.currentDrawable,
           let pass = view.currentRenderPassDescriptor else { deferDraw(in: view); return }
     // Skip this tick rather than block the main thread when the GPU is behind.
     guard inFlight.tryAcquire() else { deferDraw(in: view); return }
@@ -1765,9 +1785,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     reportStates(states)
 
-    guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
-    let mipped = prepareMips(viewports: viewports, shownCameras: shownCameras, paused: redrawPolicy.mode == .onDemand && !snapshot.isPlaying, commandBuffer: commandBuffer)
-    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+    guard drawFault != .commandBuffer, let commandBuffer = commandQueue.makeCommandBuffer() else { deferDraw(in: view); return }
+    let (mipped, builtMips) = prepareMips(
+      viewports: viewports, shownCameras: shownCameras, paused: redrawPolicy.mode == .onDemand && !snapshot.isPlaying, commandBuffer: commandBuffer
+    )
+    guard drawFault != .renderEncoder, let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+      // These commands never run, so the chains still hold what was in them before.
+      mipLedger.finish(builtMips, succeeded: false)
+      deferDraw(in: view)
+      return
+    }
 
     encoder.setRenderPipelineState(pipeline)
     encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
@@ -1803,7 +1830,23 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     // alive until the GPU has finished with it, however the cache, a seek, a
     // source switch or view teardown replaces it in the meantime.
     let owners: [AnyObject] = viewports.compactMap { lastFrames[$0.0]?.owner }
-    retainUntilCompletion(owners, gate: inFlight, on: MetalCommandBufferCompletion(commandBuffer: commandBuffer))
+    let completion = MetalCommandBufferCompletion(commandBuffer: commandBuffer)
+    retainUntilCompletion(owners, gate: inFlight, on: completion)
+    if redrawPolicy.mode == .onDemand {
+      let refused = drawFault == .completion
+      let submission = drawCounters.submitted + 1
+      commandBuffer.addCompletedHandler { [weak self] buffer in
+        let succeeded = buffer.status == .completed && !refused
+        guard !succeeded || !builtMips.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          self.mipLedger.finish(builtMips, succeeded: succeeded)
+          if !succeeded, self.drawCounters.submitted == submission, let view = self.view {
+            self.deferDraw(in: view)
+          }
+        }
+      }
+    }
     submitted = true
     commandBuffer.present(drawable)
     commandBuffer.commit()
@@ -1821,12 +1864,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
   /// Builds or reuses the mip chain of every paused, native-size frame drawn
   /// under half size, in the draw's own command buffer (one blit encoder, so no
-  /// extra render pass). Returns the cameras that sample their chain.
+  /// extra render pass). Returns the cameras that sample their chain, and the numbers
+  /// of the builds that count only if `commandBuffer` runs.
   private func prepareMips(
     viewports: [(Camera, MTLViewport)], shownCameras: Set<Camera>, paused: Bool, commandBuffer: MTLCommandBuffer
-  ) -> Set<Camera> {
+  ) -> (sampling: Set<Camera>, built: [Camera: Int]) {
     mipLedger.retain(only: shownCameras)
     var sampling: Set<Camera> = []
+    var built: [Camera: Int] = [:]
     var blit: MTLBlitCommandEncoder?
     for (camera, tile) in viewports {
       guard let frame = lastFrames[camera] else { mipLedger.removeAll(for: camera); continue }
@@ -1859,6 +1904,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         encoder.generateMipmaps(for: target)
         mipTextures[camera] = target
         mipSources[camera] = source
+        built[camera] = mipLedger.buildNumbers[camera]
         sampling.insert(camera)
       }
     }
@@ -1868,7 +1914,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
       mipTextures[camera] = nil
       mipSources[camera] = nil
     }
-    return sampling
+    return (sampling, built)
   }
 
   private func reusableMipTexture(for camera: Camera, like source: MTLTexture) -> MTLTexture? {
