@@ -3486,7 +3486,6 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
     "serial"
   }
 
-  let device: MTLDevice
   private let commandQueue: MTLCommandQueue
   private let pipeline: MTLRenderPipelineState
   private let sampler: MTLSamplerState
@@ -3534,7 +3533,6 @@ nonisolated private final class MetalExportCompositor: @unchecked Sendable {
     var cache: CVMetalTextureCache?
     guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache) == kCVReturnSuccess, let cache else { return nil }
 
-    self.device = device
     self.commandQueue = queue
     self.pipeline = pipeline
     self.sampler = sampler
