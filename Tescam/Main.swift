@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       phaseLabel: job?.phaseLabel ?? "exporting",
       progressPercent: Int(((job?.progress ?? 0) * 100).rounded()),
       writesEvidence: job?.request.evidenceFiles ?? false,
+      writesTelemetry: job?.request.evidenceTelemetry ?? false,
       movieIsComplete: job?.movieIsComplete ?? false
     )
     guard asks(prompt, first: prompt.stopLabel, second: prompt.keepLabel) else { return .terminateCancel }
@@ -176,7 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
   private func askAgainWhenOverdue(quit: @escaping () -> Void) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
       guard let self, self.state.exporter.isExporting else { return }
-      let prompt = ExportQuitPrompt.overdue(movieIsComplete: self.state.exporter.currentJob?.movieIsComplete ?? false)
+      let job = self.state.exporter.currentJob
+      let prompt = ExportQuitPrompt.overdue(
+        movieIsComplete: job?.movieIsComplete ?? false, writesTelemetry: job?.request.evidenceTelemetry ?? false
+      )
       self.isAskingToWait = true
       let answer = self.answer(to: prompt, first: prompt.keepLabel, second: prompt.stopLabel)
       self.isAskingToWait = false

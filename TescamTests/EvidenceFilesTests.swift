@@ -672,6 +672,30 @@ struct EvidenceFilesTests {
       try clearFamily()
     }
 
+    // A stop before the first file leaves only the video.
+    var beforeAny: [URL] = []
+    #expect(throws: EvidenceError.cancelled) {
+      try writeEvidence(input, used: used, shouldCancel: { true }, onPublished: { beforeAny.append($0) })
+    }
+    #expect(beforeAny.isEmpty)
+    #expect(family.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    #expect(try Data(contentsOf: output) == movie)
+    #expect(try noTemps())
+
+    // A stop after the manifest is too late: the set is whole.
+    var all: [URL] = []
+    let written = try writeEvidence(
+      input, used: used, shouldCancel: { FileManager.default.fileExists(atPath: family[2].path) }, onPublished: { all.append($0) }
+    )
+    #expect(written == family)
+    #expect(all == family)
+    #expect(try json(family[2])["companion_files"] != nil)
+    #expect(try Data(contentsOf: output) == movie)
+    let companions = try family.prefix(2).map { try Data(contentsOf: $0) }
+    #expect(companions.allSatisfy { !$0.isEmpty })
+    #expect(try noTemps())
+    try clearFamily()
+
     // Cancel after each companion leaves the published prefix and no manifest.
     for index in 0..<2 {
       var published: [URL] = []
@@ -681,7 +705,11 @@ struct EvidenceFilesTests {
         }, onPublished: { published.append($0) })
       }
       #expect(published == Array(family.prefix(index + 1)))
-      #expect(!FileManager.default.fileExists(atPath: family[2].path))
+      // The callback alone cannot prove that a published file survived the stop.
+      for n in 0...index {
+        #expect(try Data(contentsOf: family[n]) == companions[n])
+      }
+      #expect(family.map { FileManager.default.fileExists(atPath: $0.path) } == family.indices.map { $0 <= index })
       #expect(try Data(contentsOf: output) == movie)
       #expect(try noTemps())
       try clearFamily()
@@ -761,29 +789,6 @@ struct EvidenceFilesTests {
     let fingerprint = try FileHasher.fingerprint(of: front)
     #expect(telemetrySources[0]["sha256"] as? String == fingerprint.sha256)
     #expect(telemetrySources[0]["bytes"] as? Int == Int(fingerprint.byteCount))
-  }
-
-  @Test func cancellationAfterManifestPublicationKeepsCommittedFamily() throws {
-    let root = try TemporaryDirectory.make()
-    defer { try? root.remove() }
-    var sei = SeiMetadata()
-    sei.latitudeDeg = 51.5
-    sei.longitudeDeg = -0.12
-    let clip = root.url.appendingPathComponent("c-front.mp4")
-    try makeMp4WithTeslaSei(metadata: sei).write(to: clip)
-    let start = Date(timeIntervalSince1970: 1_775_650_200)
-    let output = root.url.appendingPathComponent("cancel.mp4")
-    try Data("video".utf8).write(to: output)
-    let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: clip])]
-    let manifestURL = EvidenceExporter.manifestURL(for: output)
-    let written = try writeEvidence(
-      evidenceInput(output: output, sets: sets, cameras: [.front], root: root.url, start: start),
-      used: [(clip, .front, start)],
-      shouldCancel: { FileManager.default.fileExists(atPath: manifestURL.path) }
-    )
-    #expect(written == [EvidenceExporter.csvURL(for: output), EvidenceExporter.gpxURL(for: output), manifestURL])
-    #expect(try json(manifestURL)["companion_files"] != nil)
-    #expect(try Data(contentsOf: output) == Data("video".utf8))
   }
 
   @Test func exportWithEvidenceOptionWritesManifestMatchingFilesOnDisk() async throws {
@@ -1187,12 +1192,14 @@ struct EvidenceFilesTests {
 
   // MARK: What the export sheet and the quit prompt say
 
-  private func snapshot(output: URL, phase: ExportJobPhase, isTerminal: Bool) -> ExportJobSnapshot {
+  private func snapshot(
+    output: URL, phase: ExportJobPhase, isTerminal: Bool, telemetry: Bool = false
+  ) -> ExportJobSnapshot {
     let start = Date(timeIntervalSince1970: 1_775_650_200)
     let request = ExportRequest(
       sets: [], outputURL: output, preset: .maxQualityHEVC, enabledCameras: [.front],
       trimStartSeconds: 0, trimEndSeconds: 10, trimStartDate: start, trimEndDate: start.addingTimeInterval(10),
-      selectedRangeText: "range", partialClipCount: 0, evidenceFiles: true
+      selectedRangeText: "range", partialClipCount: 0, evidenceFiles: true, evidenceTelemetry: telemetry
     )
     return ExportJobSnapshot(
       id: UUID(), request: request, phase: phase, progress: 0.9, phaseLabel: "Checking source clips", startedAt: start,
@@ -1203,25 +1210,30 @@ struct EvidenceFilesTests {
   }
 
   @Test func stopTextsFollowWhatAStopWouldKeep() {
-    var job = snapshot(output: URL(fileURLWithPath: "/tmp/never.mp4"), phase: .renderingParts, isTerminal: false)
-    #expect(job.presentation.detail.contains("as a partial video"))
-    #expect(job.presentation.detail.contains("No evidence files are written if you stop."))
-    job.evidenceUnreadableClips = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
-    #expect(job.presentation.detail.contains("no hash for: a.mp4, b.mp4, c.mp4 and 1 more."))
-
-    job.phase = .finishing
-    job.movieIsComplete = true
-    #expect(job.presentation.detail.contains("The video is complete. Stopping now leaves it without evidence files."))
-    #expect(!job.presentation.detail.contains("partial"))
-
-    let rendering = ExportQuitPrompt.make(phaseLabel: "Rendering timeline", progressPercent: 40, writesEvidence: true)
-    #expect(rendering.message.contains("as a partial video"))
-    #expect(rendering.message.contains("No evidence files are written if you stop."))
-    let evidence = ExportQuitPrompt.make(
-      phaseLabel: "Checking source clips", progressPercent: 95, writesEvidence: true, movieIsComplete: true
-    )
-    #expect(evidence.message.contains("Stopping now leaves it without evidence files."))
-    #expect(!evidence.message.contains("partial"))
+    let url = URL(fileURLWithPath: "/tmp/never.mp4")
+    var rendering = snapshot(output: url, phase: .renderingParts, isTerminal: false)
+    let quit = ExportQuitPrompt.make(phaseLabel: "Rendering", progressPercent: 40, writesEvidence: true)
+    for text in [rendering.presentation.detail, quit.message] {
+      #expect(text.contains("partial") && text.contains("No evidence"))
+    }
+    #expect(ExportQuitPrompt.overdue(movieIsComplete: false).message.contains("partial"))
+    rendering.evidenceUnreadableClips = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+    #expect(rendering.presentation.detail.contains("no hash"))
+    for includeTelemetry in [false, true] {
+      var job = snapshot(output: url, phase: .finishing, isTerminal: false, telemetry: includeTelemetry)
+      job.movieIsComplete = true
+      let prompt = ExportQuitPrompt.make(
+        phaseLabel: "Checking", progressPercent: 95, writesEvidence: true,
+        writesTelemetry: includeTelemetry, movieIsComplete: true
+      )
+      let overdue = ExportQuitPrompt.overdue(movieIsComplete: true, writesTelemetry: includeTelemetry)
+      for text in [job.presentation.detail, prompt.message, overdue.message] {
+        #expect(text.contains("video is complete") && !text.contains("partial"))
+        #expect(text.contains("manifest") && !text.contains("without evidence"))
+        #expect(text.contains("CSV") == includeTelemetry)
+        #expect(text.contains("GPX") == includeTelemetry)
+      }
+    }
   }
 
   @Test func aResultWithoutItsMovieIsNotAFinishedExport() throws {

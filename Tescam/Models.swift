@@ -1730,11 +1730,11 @@ nonisolated struct ExportQuitPrompt: Equatable {
 
   static func make(
     phaseLabel: String, progressPercent: Int,
-    writesEvidence: Bool = false, movieIsComplete: Bool = false
+    writesEvidence: Bool = false, writesTelemetry: Bool = false, movieIsComplete: Bool = false
   ) -> ExportQuitPrompt {
     var message = "An export is still running (\(phaseLabel.lowercased()), \(progressPercent)%). "
     if movieIsComplete {
-      message += ExportEvidenceNotes.stopKeepsWholeMovie
+      message += ExportEvidenceNotes.stopKeepsWholeMovie(writesTelemetry: writesTelemetry)
     } else {
       message += "Stopping keeps the footage rendered so far as a partial video at the place you chose. "
         + "If nothing has been rendered yet, nothing is saved."
@@ -1755,11 +1755,11 @@ nonisolated struct ExportQuitPrompt: Equatable {
   )
 
   /// Asked when a stopped export has not settled for a long time.
-  static func overdue(movieIsComplete: Bool) -> ExportQuitPrompt {
+  static func overdue(movieIsComplete: Bool, writesTelemetry: Bool = false) -> ExportQuitPrompt {
     ExportQuitPrompt(
       title: "The export has not stopped yet",
       message: "The drive may be slow or not responding. " + (movieIsComplete
-        ? "The video is complete. If you quit now, it has no evidence files."
+        ? "The video is complete. If you quit now, \(ExportEvidenceNotes.incompleteEvidence(writesTelemetry: writesTelemetry))"
         : "If you quit now, the partial video is not saved."),
       stopLabel: "Quit Now", keepLabel: "Keep Waiting"
     )
@@ -1815,7 +1815,16 @@ nonisolated enum ExportTransferOutcome: Equatable {
 }
 
 nonisolated enum ExportEvidenceNotes {
-  static let stopKeepsWholeMovie = "The video is complete. Stopping now leaves it without evidence files."
+  /// The files are published one by one and never taken back, the manifest last.
+  /// Without route and driving data the manifest is the only one.
+  static func incompleteEvidence(writesTelemetry: Bool) -> String {
+    writesTelemetry
+      ? "its evidence files may be incomplete. A telemetry CSV or GPX track can remain without the manifest."
+      : "its manifest may not be written."
+  }
+  static func stopKeepsWholeMovie(writesTelemetry: Bool) -> String {
+    "The video is complete. If you stop now, \(incompleteEvidence(writesTelemetry: writesTelemetry))"
+  }
   static let stopWritesNone = "No evidence files are written if you stop."
 
   /// "a.mp4, b.mp4, c.mp4 and 2 more".
@@ -2010,7 +2019,7 @@ extension ExportJobSnapshot {
         lines.append("Could not be read to the end, so the evidence files will have no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).\(movieIsComplete ? "" : " Cancel the export if you need it.")")
       }
       if movieIsComplete {
-        lines.append(ExportEvidenceNotes.stopKeepsWholeMovie)
+        lines.append(ExportEvidenceNotes.stopKeepsWholeMovie(writesTelemetry: request.evidenceTelemetry))
       } else {
         var stop = "Stopping keeps the footage rendered so far as a partial video. If nothing has been rendered yet, nothing is saved."
         if request.evidenceFiles { stop += " " + ExportEvidenceNotes.stopWritesNone }
