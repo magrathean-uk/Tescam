@@ -60,7 +60,8 @@ nonisolated struct TelemetryPanelGeometry: Equatable {
   /// Panel for `rows`. `measure(row, size)` is the text's width at that size.
   /// Reserves the measured width and the rows' height; if that would pass
   /// 45 % of the canvas width or 36 % of its height, text shrinks (not below
-  /// the floor) and anything still too wide is truncated at draw time.
+  /// the floor) and anything still too wide is truncated at draw time. Rows
+  /// are never dropped, so at the floor the panel may be taller than its share.
   static func make(
     canvas: CGSize,
     rows: [TelemetryPanelRow],
@@ -109,17 +110,13 @@ nonisolated struct TelemetryPanelGeometry: Equatable {
   /// The most a panel for `rowCount` rows can take, anchored where the real
   /// panel is anchored (top left). The UI can show this region before
   /// engraving; the drawn panel always lies inside it and shares its corner.
+  /// It is the drawn layout with rows of no width: text that is wide can only
+  /// shrink the panel's height further, and its width stops at the cap.
   static func indicativeBounds(canvas: CGSize, rowCount: Int, viewing: IntendedViewing = .phoneLandscape) -> CGRect {
-    let size = baseBodySize(canvas: canvas, viewing: viewing)
-    let title = (size * 1.19).rounded()
-    let padding = (size * 0.75).rounded()
-    let step = (size * 1.5).rounded()
-    let margin = margin(canvas: canvas, viewing: viewing)
-    let height = min(padding * 2 + step * CGFloat(max(1, rowCount)) - (step - title), canvas.height * maxHeightFraction)
-    return CGRect(
-      x: margin, y: max(margin, canvas.height - margin - height),
-      width: canvas.width * maxWidthFraction, height: height
-    )
+    let rows = Array(repeating: TelemetryPanelRow(text: "", emphasized: false), count: max(1, rowCount))
+    var bounds = make(canvas: canvas, rows: rows, viewing: viewing) { _, _ in 0 }.panel
+    bounds.size.width = canvas.width * maxWidthFraction
+    return bounds
   }
 }
 

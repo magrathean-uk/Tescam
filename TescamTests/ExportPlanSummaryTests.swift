@@ -363,7 +363,7 @@ struct ExportPlanSummaryTests {
     #expect(value(hashesOnly, "Evidence files")?.contains("UTC+00:00") == true)
   }
 
-  @Test func telemetryPlacementIsTheIndicativeBoundsFromTheTopLeft() {
+  @Test func telemetryPlacementIsTheIndicativeBoundsFromTheTopLeft() throws {
     let canvas = CGSize(width: 3840, height: 1920)
     let detailed = ExportPlanSummary.telemetryPlacement(canvas: canvas, mode: .detailed)
     let minimal = ExportPlanSummary.telemetryPlacement(canvas: canvas, mode: .minimal)
@@ -380,6 +380,18 @@ struct ExportPlanSummaryTests {
       #expect(detailed.maxX <= 1 && detailed.maxY <= 1)
     }
     #expect(ExportPlanSummary.telemetryPlacement(canvas: .zero, mode: .detailed) == nil)
+    for height in [180.0, 141, 140, 120, 60] {
+      let canvas = CGSize(width: 320, height: height)
+      for mode in [ExportTelemetryHUDMode.detailed, .minimal] {
+        let placement = try #require(ExportPlanSummary.telemetryPlacement(canvas: canvas, mode: mode))
+        #expect(placement.minX >= 0 && placement.minY >= 0 && placement.maxX <= 1 && placement.maxY <= 1, "\(height) \(mode): \(placement)")
+      }
+    }
+    // Only rows above the bottom margin and below the top edge are visible.
+    let shortCanvas = CGSize(width: 320, height: 120)
+    let short = try #require(ExportPlanSummary.telemetryPlacement(canvas: shortCanvas, mode: .detailed))
+    let visible = shortCanvas.height - TelemetryPanelGeometry.margin(canvas: shortCanvas, viewing: .phoneLandscape)
+    #expect(short.minY == 0 && abs(short.height * shortCanvas.height - visible) < 1e-6)
   }
 
   // MARK: Settings recalculate

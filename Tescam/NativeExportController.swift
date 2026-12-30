@@ -842,10 +842,13 @@ nonisolated struct ExportPlanSummary: Equatable {
   }
 
   /// Where the telemetry panel would sit, as fractions of the movie (origin at
-  /// the top left, y down) - the #31 indicative bounds, ready to draw.
+  /// the top left, y down) - the #31 indicative bounds, ready to draw. On a
+  /// movie too short for all the rows, only the part that lies on the picture.
   static func telemetryPlacement(canvas: CGSize, mode: ExportTelemetryHUDMode) -> CGRect? {
     guard canvas.width > 0, canvas.height > 0 else { return nil }
     let bounds = TelemetryPanelGeometry.indicativeBounds(canvas: canvas, rowCount: mode.indicativeRowCount)
+      .intersection(CGRect(origin: .zero, size: canvas))
+    guard !bounds.isEmpty else { return nil }
     return CGRect(
       x: bounds.minX / canvas.width,
       y: (canvas.height - bounds.maxY) / canvas.height,
@@ -908,9 +911,14 @@ nonisolated struct ExportPlanSummary: Equatable {
 
     let overlay = plan.overlayOptions
     if overlay.telemetryHUD {
-      let placement = telemetryPlacement(canvas: canvas, mode: overlay.telemetryHUDMode)
-      let size = placement.map { "up to \(Int(($0.width * canvas.width).rounded())) × \(Int(($0.height * canvas.height).rounded())) px" } ?? ""
-      rows.append(Row(title: "Telemetry", value: "Engraved in the top left corner, \(size)."))
+      if let placement = telemetryPlacement(canvas: canvas, mode: overlay.telemetryHUDMode) {
+        let width = Int((placement.width * canvas.width).rounded())
+        let height = Int((placement.height * canvas.height).rounded())
+        let warning = placement.minY == 0 ? " The top rows may be cut off." : ""
+        rows.append(Row(title: "Telemetry", value: "Engraved in the top left corner, up to \(width) × \(height) px.\(warning)"))
+      } else {
+        rows.append(Row(title: "Telemetry", value: "The picture is too small to show the telemetry panel."))
+      }
     } else {
       rows.append(Row(title: "Telemetry", value: "Not engraved."))
     }
