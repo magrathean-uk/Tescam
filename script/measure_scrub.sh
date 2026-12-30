@@ -5,6 +5,9 @@
 #   script/measure_scrub.sh --make <new folder> [clip seconds]
 #
 # The Xcode products folder supplies the compiled packages (build the app once first).
+# Ends with status 1, after the whole report, when the picture after the drag never came,
+# was wrong or lost a camera, and with status 2 when nothing was measured. HARNESS_SEED chooses another sequence of jumps (default 1),
+# HARNESS_CLIP_SECONDS says how long the clips are (default 120).
 # TESCAM_HARNESS_RENDERER points at another MetalRenderer.swift to compare against.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,7 +20,10 @@ if [ "${1:-}" = "--make" ]; then
   done
   exit 0
 fi
-products="${TESCAM_PRODUCTS:?set TESCAM_PRODUCTS to the Xcode Build/Products/Debug folder}"
+products="${TESCAM_PRODUCTS:-}"
+[ -n "$products" ] || { echo "set TESCAM_PRODUCTS to the Xcode Build/Products/Debug folder" >&2; exit 2; }
+# Whatever stops the script before the measurement is no result of it.
+trap 'exit 2' ERR
 work="${TESCAM_HARNESS_BUILD:-$root/build/harness}"
 mkdir -p "$work"
 # Every app source except the entry points, so a new file never has to be named here.
