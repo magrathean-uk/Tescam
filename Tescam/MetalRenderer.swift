@@ -1692,12 +1692,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     reportStates(states)
 
     guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
-    let mipped = prepareMips(viewports: viewports, paused: redrawPolicy.mode == .onDemand && !snapshot.isPlaying, commandBuffer: commandBuffer)
+    let mipped = prepareMips(viewports: viewports, shownCameras: shownCameras, paused: redrawPolicy.mode == .onDemand && !snapshot.isPlaying, commandBuffer: commandBuffer)
     guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
     encoder.setRenderPipelineState(pipeline)
     encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
-    encoder.setFragmentSamplerState(sampler, index: 0)
 
     for (camera, tileViewport) in viewports {
       let mipTexture = mipped.contains(camera) ? mipTextures[camera] : nil
@@ -1749,8 +1748,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   /// Builds or reuses the mip chain of every paused, native-size frame drawn
   /// under half size, in the draw's own command buffer (one blit encoder, so no
   /// extra render pass). Returns the cameras that sample their chain.
-  private func prepareMips(viewports: [(Camera, MTLViewport)], paused: Bool, commandBuffer: MTLCommandBuffer) -> Set<Camera> {
-    mipLedger.retain(only: Set(viewports.map { $0.0 }))
+  private func prepareMips(
+    viewports: [(Camera, MTLViewport)], shownCameras: Set<Camera>, paused: Bool, commandBuffer: MTLCommandBuffer
+  ) -> Set<Camera> {
+    mipLedger.retain(only: shownCameras)
     var sampling: Set<Camera> = []
     var blit: MTLBlitCommandEncoder?
     for (camera, tile) in viewports {
@@ -1812,10 +1813,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
   func previewViewports(in size: CGSize) -> [(Camera, MTLViewport)] {
     let width = max(1, Double(size.width))
     let height = max(1, Double(size.height))
-    let cameras = cameraOrder.filter { camera in
-      cameraOrder.contains(camera)
-    }
-    let visible = cameras.isEmpty ? Camera.hw3ClassicOrder : cameras
+    let visible = cameraOrder.isEmpty ? Camera.hw3ClassicOrder : cameraOrder
 
     switch previewLayoutMode {
     case .focus:
