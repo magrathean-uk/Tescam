@@ -1785,7 +1785,6 @@ final class NativeExportController: ObservableObject {
       composer.onPoolGrowth = { cap in
         self.appendLog("Frame buffers: none came back for a second, so up to \(cap) may be in use now.\n")
       }
-      composer.frameDuration = 1 / fps
       let shouldCancel = { self.cancelRequested }
       composer.shouldCancel = shouldCancel
       defer {
@@ -1842,7 +1841,8 @@ final class NativeExportController: ObservableObject {
             let nextFrame = try composer.makePendingFrameBuffer(
               at: context.localSeconds,
               set: context.set,
-              presentationTime: CMTime(seconds: renderSeconds, preferredTimescale: 600)
+              presentationTime: CMTime(seconds: renderSeconds, preferredTimescale: 600),
+              endTime: CMTime(seconds: Double(frameIndex + 1) / fps, preferredTimescale: 600)
             )
             renderMetrics.recordPrepare(prepareStarted.duration(to: .now))
             if let pendingFrame {
@@ -4124,8 +4124,6 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   private var poolCap: FramePoolCap
   /// Told the new cap each time it grows, for the export log.
   var onPoolGrowth: ((Int) -> Void)?
-  /// How long one frame of the movie is shown.
-  var frameDuration = 0.0
   /// Asked during every wait and during the read of a clip's telemetry. Once it is
   /// true, the frame ends with `NativeMovieWriter.Cancelled`.
   var shouldCancel: () -> Bool = { false }
@@ -4191,10 +4189,12 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     return "composite=coregraphics decode=cpu"
   }
 
+  /// `endTime` is when the movie shows the next frame.
   func makePendingFrameBuffer(
     at localSeconds: Double,
     set: ClipSet?,
-    presentationTime: CMTime
+    presentationTime: CMTime,
+    endTime: CMTime
   ) throws -> PendingFrameBuffer {
     let width = Int(layout.canvasSize.width.rounded(.up))
     let height = Int(layout.canvasSize.height.rounded(.up))
@@ -4259,7 +4259,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 
     let frameNumber = composedFrames
     composedFrames += 1
-    let movieSeconds = presentationTime.seconds
+    // Both times are on the writer's clock, so a lost frame ends where the next one starts.
+    let movieSpan = presentationTime.seconds..<endTime.seconds
 
     if !faults.forceCPUComposite, let metalCompositor {
       defer { stats.peakConcurrentDecodes = metalCompositor.peakConcurrentDecodes }
@@ -4269,7 +4270,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
         wait: wait,
         injectFailure: faults.failGPUFrames.contains(frameNumber),
         onSourceBlack: { [weak self] request, loss, detail in
-          self?.recordSourceLoss(request, loss, detail: detail, set: set, movieSeconds: movieSeconds)
+          self?.recordSourceLoss(request, loss, detail: detail, set: set, movieSpan: movieSpan)
         }
       ) {
         if let missingSource {
@@ -4294,7 +4295,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
               }
               try self.renderOnCPU(
                 buffer: buffer, width: width, height: height, imageRequests: imageRequests,
-                set: set, localSeconds: localSeconds, movieSeconds: movieSeconds, required: composite.cameras
+                set: set, localSeconds: localSeconds, movieSpan: movieSpan, required: composite.cameras
               )
               return
             }
@@ -4315,7 +4316,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     // CPU path: CoreGraphics composite + overlay.
     try renderOnCPU(
       buffer: buffer, width: width, height: height, imageRequests: imageRequests,
-      set: set, localSeconds: localSeconds, movieSeconds: movieSeconds
+      set: set, localSeconds: localSeconds, movieSpan: movieSpan
     )
     return PendingFrameBuffer(buffer: buffer, presentationTime: presentationTime, complete: {})
   }
@@ -4323,7 +4324,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   /// The plan already reports missing or unreadable cameras and the time
   /// beyond an indexed end. Keep every other black stretch in the result.
   fileprivate func recordSourceLoss(
-    _ request: FrameImageRequest, _ loss: ExportSourceLoss, detail: String?, set: ClipSet?, movieSeconds: Double
+    _ request: FrameImageRequest, _ loss: ExportSourceLoss, detail: String?, set: ClipSet?, movieSpan: Range<Double>
   ) {
     switch loss {
     case .unreadable, .failed:
@@ -4347,8 +4348,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
       expectedEnd: expectedEnd,
       clipSeconds: request.seconds,
       detail: detail,
-      start: movieSeconds,
-      end: movieSeconds + frameDuration
+      start: movieSpan.lowerBound,
+      end: movieSpan.upperBound
     ))
   }
 
@@ -4365,7 +4366,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   /// them would show a black cell for a recording that is fine, so it throws.
   private func renderOnCPU(
     buffer: CVPixelBuffer, width: Int, height: Int, imageRequests: [FrameImageRequest],
-    set: ClipSet?, localSeconds: Double, movieSeconds: Double,
+    set: ClipSet?, localSeconds: Double, movieSpan: Range<Double>,
     required: Set<Camera> = []
   ) throws {
     stats.cpuFrames += 1
@@ -4393,7 +4394,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
     context.fill(CGRect(origin: .zero, size: layout.canvasSize))
 
-    let images = try images(for: imageRequests, set: set, movieSeconds: movieSeconds)
+    let images = try images(for: imageRequests, set: set, movieSpan: movieSpan)
     stats.openCPUDecoders = exportDecoders.count
     if let missingSource { throw ExportSourceMissing(url: missingSource) }
     if let lost = imageRequests.first(where: { required.contains($0.camera) && images[$0.camera] == nil }) {
@@ -4501,7 +4502,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   }
 
   private func images(
-    for requests: [FrameImageRequest], set: ClipSet?, movieSeconds: Double
+    for requests: [FrameImageRequest], set: ClipSet?, movieSpan: Range<Double>
   ) throws -> [Camera: CGImage] {
     // Release decoders for clips the render has advanced past, also where every
     // camera has ended and nothing is asked for.
@@ -4551,7 +4552,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     stats.peakRetainedImages = max(stats.peakRetainedImages, imageByURL.count)
     for request in requests {
       if let lost = lossByURL[request.url] {
-        recordSourceLoss(request, lost.loss, detail: lost.detail, set: set, movieSeconds: movieSeconds)
+        recordSourceLoss(request, lost.loss, detail: lost.detail, set: set, movieSpan: movieSpan)
       }
     }
 
