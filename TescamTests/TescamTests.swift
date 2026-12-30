@@ -1626,7 +1626,8 @@ struct TescamTests {
       (camera, root.url.appendingPathComponent("\(timestamp)-\(camera.rawValue).mov"))
     })
     for (camera, url) in files {
-      try await makeVideo(at: url, duration: duration, size: tileSize, fill: try #require(fills[camera]))
+      let fill = try #require(fills[camera])
+      try await makeVideo(at: url, duration: duration, size: tileSize, fill: fill)
     }
 
     let outputURL = root.url.appendingPathComponent("hw3-grid.mp4")

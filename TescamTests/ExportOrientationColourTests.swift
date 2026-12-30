@@ -329,7 +329,8 @@ struct ExportOrientationColourTests {
     var shown: [Camera: CGSize] = [:]
     for (camera, name) in assignments {
       let variant = try #require(Self.variants[name])
-      files[camera] = try Self.makeMarksClip(variant, marker: try #require(Self.markers[camera]), in: dir.url)
+      let marker = try #require(Self.markers[camera])
+      files[camera] = try Self.makeMarksClip(variant, marker: marker, in: dir.url)
       shown[camera] = variant.shown
     }
     let output = dir.url.appendingPathComponent("out.mp4")
