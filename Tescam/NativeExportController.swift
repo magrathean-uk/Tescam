@@ -3747,8 +3747,8 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   let layout: TimelineFrameLayout
   let enabledCameras: Set<Camera>
   let overlayOptions: ExportOverlayOptions
-  /// Zone of the burned-in clock: the footage's index-time zone.
-  let timeZone: TimeZone
+  /// Only an engraved export needs a clock in the footage's time zone.
+  private let engravedClock: EngravedClock?
   private var exportDecoders: [URL: SequentialExportDecoder<CGImage>] = [:]
   /// After a fallback the CPU decoders stay open for this many frames of the GPU
   /// path, so that failures in a row do not open the clips again each time.
@@ -3790,7 +3790,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     usage: EvidenceSourceUsage? = nil
   ) {
     self.usage = usage
-    self.timeZone = timeZone
+    self.engravedClock = overlayOptions.telemetryHUD ? EngravedClock(timeZone: timeZone) : nil
     self.layout = layout
     self.enabledCameras = enabledCameras
     self.overlayOptions = overlayOptions
@@ -4080,7 +4080,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
   }
 
   private func drawOverlay(in context: CGContext, set: ClipSet?, localSeconds: Double) {
-    guard let set, overlayOptions.telemetryHUD else { return }
+    guard let set, let engravedClock else { return }
     // The same source choice as the preview and the evidence files.
     let choice = TelemetrySource.choose(for: set)
     _ = usage?.recordOverlaySource(for: set)
@@ -4094,7 +4094,7 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
     }
     let rows = TelemetryPanelRow.rows(
       reading: reading,
-      timestampText: EngravedClock.text(set.date.addingTimeInterval(max(0, localSeconds)), timeZone: timeZone),
+      timestampText: engravedClock.text(set.date.addingTimeInterval(max(0, localSeconds))),
       mode: overlayOptions.telemetryHUDMode,
       speedUnit: overlayOptions.speedUnit
     )
@@ -4202,9 +4202,15 @@ nonisolated private final class TimelineFrameComposer: @unchecked Sendable {
 /// The burned-in clock is the footage's own (index-time) zone, not the device's
 /// current one, so it matches the evidence files after a zone change. The offset
 /// tells the two passes of the hour apart that comes twice in autumn.
-nonisolated enum EngravedClock {
-  static func text(_ date: Date, timeZone: TimeZone) -> String {
-    TelemetryClock.formatter("yyyy-MM-dd  HH:mm:ss xxx", timeZone: timeZone).string(from: date)
+nonisolated struct EngravedClock {
+  private let formatter: DateFormatter
+
+  init(timeZone: TimeZone) {
+    formatter = TelemetryClock.formatter("yyyy-MM-dd  HH:mm:ss xxx", timeZone: timeZone)
+  }
+
+  func text(_ date: Date) -> String {
+    formatter.string(from: date)
   }
 }
 

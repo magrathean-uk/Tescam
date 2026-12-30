@@ -149,7 +149,7 @@ struct EngravedTelemetryTests {
     let timeline = TelemetryTimeline(frames: [TelemetryFrame(timestampMs: seconds * 1000, sei: sei)])
     return TelemetryPanelRow.rows(
       reading: .resolve(timeline: timeline, source: nil, localSeconds: seconds),
-      timestampText: EngravedClock.text(start.addingTimeInterval(seconds), timeZone: timeZone),
+      timestampText: EngravedClock(timeZone: timeZone).text(start.addingTimeInterval(seconds)),
       mode: .detailed, speedUnit: .kilometersPerHour
     )
   }
