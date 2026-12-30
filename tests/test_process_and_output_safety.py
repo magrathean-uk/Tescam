@@ -6,7 +6,7 @@ import os
 import signal
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import Barrier
 from unittest.mock import patch
 from tempfile import TemporaryDirectory as _TemporaryDirectory
@@ -14,6 +14,7 @@ import sys
 import unittest
 
 from tests.test_cli import FakeMediaProbe, FakeRunner
+from tescam_cli import ffmpeg_tools
 from tescam_cli.cli import RunOptions, RunPlanBuilder, prompt_run_options
 from tescam_cli.cli import main
 from tescam_cli.concat_safety import UnsafeConcatPath, ffconcat_path, validate_ffconcat_path
@@ -449,7 +450,8 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
 
     def test_ffconcat_path_escapes_quotes_and_rejects_newlines(self):
         with TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "clip with 'quote'.mp4"
+            name = "clip with 'quote'.mp4" if os.name == "nt" else r"clip with 'quote' and one\two.mp4"
+            path = Path(temp_dir) / name
             path.write_bytes(b"x")
             escaped = ffconcat_path(path)
             # A literal single quote must be emitted as the 4-char ffmpeg
@@ -465,6 +467,22 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
             bad = Path(temp_dir) / "bad\nname.mp4"
             with self.assertRaises(UnsafeConcatPath):
                 validate_ffconcat_path(bad)
+
+            if os.name != "nt":
+                link = Path(temp_dir) / "link"
+                link.symlink_to(bad)
+                with self.assertRaises(UnsafeConcatPath):
+                    ffconcat_path(link)
+
+        class WindowsPath(PureWindowsPath):
+            def resolve(self):
+                return self
+
+        for convert in (ffconcat_path, ffmpeg_tools.ffconcat_path):
+            self.assertEqual(
+                convert(WindowsPath(r"C:\Users\O'Brien\my clips\part.mp4")), r"C:/Users/O'\''Brien/my clips/part.mp4"
+            )
+            self.assertEqual(convert(WindowsPath(r"\\server\share\part.mp4")), "//server/share/part.mp4")
 
 
 if __name__ == "__main__":

@@ -15,7 +15,11 @@ def validate_ffconcat_path(path: Path) -> None:
 
 def ffconcat_path(path: Path) -> str:
     validate_ffconcat_path(path)
-    text = str(path.resolve()).replace("\\", "/")
+    # On Windows this turns the separators into slashes. Elsewhere a backslash is an
+    # ordinary character of a name and must stay, or FFmpeg looks for another file.
+    resolved = path.resolve()
+    validate_ffconcat_path(resolved)
+    text = resolved.as_posix()
     # The path is written wrapped in single quotes (``file '...'``) by the
     # concat-list writer, so a literal single quote must be emitted as the
     # four-character sequence ``'\''`` (close-quote, escaped-quote, reopen).

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from itertools import accumulate
 from pathlib import Path
-from tempfile import gettempdir, mkdtemp
+from tempfile import NamedTemporaryFile, gettempdir, mkdtemp
 from typing import (
     Callable, Collection, Dict, Hashable, Iterable, List, Optional, Protocol, Sequence, Tuple, TypeVar, Union,
 )
@@ -727,8 +727,11 @@ def compose(
     part_sizes = [_size_of(path) for path in finished.paths]
     _require_space(plan.workdir, target.parent, part_sizes, done=1.0, left=0.0)
 
-    concat_file = finished.folder / "concat.txt"
-    with concat_file.open("w", encoding="utf-8", newline="\n") as handle:
+    # A saved run can be joined again. Give each attempt its own list.
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=finished.folder, prefix="concat_", suffix=".txt", delete=False,
+    ) as handle:
+        concat_file = Path(handle.name)
         for part_path in finished.paths:
             handle.write(f"file '{ffconcat_path(part_path)}'\n")
 
