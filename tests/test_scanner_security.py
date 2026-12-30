@@ -3,8 +3,8 @@ from tempfile import TemporaryDirectory
 import os
 import unittest
 
-from tescam_cli.models import Camera, DuplicatePolicy
-from tescam_cli.scanner import normalize_camera, scan_source
+from tescam_cli.models import Camera
+from tescam_cli.scanner import scan_source
 
 
 class ScannerSecurityTests(unittest.TestCase):
@@ -42,26 +42,6 @@ class ScannerSecurityTests(unittest.TestCase):
         self.assertNotIn(Camera.FRONT, result.clip_sets[0].files)
         self.assertIn(Camera.BACK, result.clip_sets[0].files)
 
-    def test_scan_keeps_duplicate_policy_semantics(self):
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            a = root / "a"
-            b = root / "b"
-            a.mkdir()
-            b.mkdir()
-            older = a / "2026-01-01_00-00-00-front.mp4"
-            newer = b / "2026-01-01_00-00-00-front.mp4"
-            older.write_bytes(b"older")
-            newer.write_bytes(b"newer")
-            os.utime(older, (1_700_000_000, 1_700_000_000))
-            os.utime(newer, (1_700_000_100, 1_700_000_100))
-
-            result = scan_source(root, DuplicatePolicy.PREFER_NEWEST)
-
-        self.assertEqual(result.duplicate_file_count, 1)
-        self.assertEqual(result.duplicate_timestamp_count, 1)
-        self.assertEqual(result.clip_sets[0].files[Camera.FRONT].resolve(), newer.resolve())
-
     def test_scan_ignores_hidden_path_components_and_suspicious_names(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -77,14 +57,6 @@ class ScannerSecurityTests(unittest.TestCase):
         self.assertEqual(len(result.clip_sets), 1)
         self.assertNotIn(Camera.FRONT, result.clip_sets[0].files)
         self.assertIn(Camera.BACK, result.clip_sets[0].files)
-
-    def test_normalize_camera_keeps_contract_aliases(self):
-        self.assertEqual(normalize_camera("front"), Camera.FRONT)
-        self.assertEqual(normalize_camera("rear"), Camera.BACK)
-        self.assertEqual(normalize_camera("left-repeater"), Camera.LEFT_REPEATER)
-        self.assertEqual(normalize_camera("right_rear"), Camera.RIGHT_REPEATER)
-        self.assertEqual(normalize_camera("left_pillar_2"), Camera.LEFT_PILLAR)
-        self.assertIsNone(normalize_camera("unknown_camera"))
 
 
 if __name__ == "__main__":

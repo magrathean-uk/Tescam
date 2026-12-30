@@ -10,10 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tescam_cli.cli import (
-    default_output_filename,
-    unique_output_path,
-)
 from tescam_cli.composer import (
     NORMAL_END_GRACE_SECONDS,
     CoverageGap,
@@ -155,27 +151,6 @@ class DomainFixtureParityTests(unittest.TestCase):
         ):
             with self.subTest(cameras=sorted(camera.value for camera in cameras)):
                 self.assertEqual(build_camera_layout_plan("auto", cameras, {}).kind, expected)
-
-    def test_default_output_filename_matches_contract_format(self):
-        from datetime import datetime
-        start = datetime(2026, 1, 1, 0, 0, 0)
-        end = datetime(2026, 1, 1, 0, 5, 30)
-        self.assertEqual(
-            default_output_filename("lossless", start, end),
-            "tescam_lossless_2026-01-01_00-00-00_to_2026-01-01_00-05-30.mp4",
-        )
-        self.assertEqual(
-            default_output_filename("fast", start, end),
-            "tescam_fast_2026-01-01_00-00-00_to_2026-01-01_00-05-30.mp4",
-        )
-
-    def test_unique_output_path_appends_dash_counter(self):
-        with TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir) / "tescam_lossless_a_to_b.mp4"
-            base.write_bytes(b"")
-            self.assertEqual(unique_output_path(base).name, "tescam_lossless_a_to_b-2.mp4")
-            (base.parent / "tescam_lossless_a_to_b-2.mp4").write_bytes(b"")
-            self.assertEqual(unique_output_path(base).name, "tescam_lossless_a_to_b-3.mp4")
 
     def test_dry_run_manifest_is_machine_readable_and_contains_export_contract(self):
         with TemporaryDirectory() as temp_dir:

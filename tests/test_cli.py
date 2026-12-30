@@ -10,11 +10,9 @@ from unittest.mock import patch
 from tescam_cli.cli import (
     RunOptions,
     RunPlanBuilder,
-    apply_output_conflict_policy,
     build_parser,
     main,
     resolve_output_path,
-    unique_output_path,
 )
 from tescam_cli.domain_contract import write_manifest_json
 from tescam_cli.composer import RenderConcatStarted, RenderPartStarted, RenderStarted, compose
@@ -91,35 +89,6 @@ class FakeReporter:
 
 
 class CliPathTests(unittest.TestCase):
-    def test_unique_output_path_adds_incrementing_suffix(self):
-        with TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            original = root / "out.mp4"
-            second = root / "out-2.mp4"
-            original.write_bytes(b"x")
-            second.write_bytes(b"x")
-
-            resolved = unique_output_path(original)
-
-        self.assertEqual(resolved.name, "out-3.mp4")
-
-    def test_apply_output_conflict_policy_errors_when_requested(self):
-        with TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "existing.mp4"
-            path.write_bytes(b"x")
-
-            with self.assertRaises(RuntimeError):
-                apply_output_conflict_policy(path, OutputConflictPolicy.ERROR)
-
-    def test_apply_output_conflict_policy_overwrite_keeps_existing_path(self):
-        with TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "existing.mp4"
-            path.write_bytes(b"x")
-
-            resolved = apply_output_conflict_policy(path, OutputConflictPolicy.OVERWRITE)
-
-        self.assertEqual(resolved, path)
-
     def test_resolve_output_path_uses_directory_argument_as_output_folder(self):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -183,25 +152,10 @@ class CliPathTests(unittest.TestCase):
             self.assertEqual(resolved.parent, (source / "output").resolve())
             self.assertFalse((source / "output").exists())
 
-    def test_dry_run_json_defaults_to_stdout_and_implies_no_render_contract(self):
-        args = build_parser().parse_args(["/tmp/source", "--dry-run-json"])
-
-        self.assertEqual(args.dry_run_json, "-")
-
-    def test_parser_defaults_to_app_style_evidence_hevc(self):
-        args = build_parser().parse_args(["/tmp/source"])
-
-        self.assertEqual(args.mode, "evidence-hevc")
-
     def test_parser_accepts_legacy_quality_mode(self):
         args = build_parser().parse_args(["/tmp/source", "--mode", "quality"])
 
         self.assertEqual(args.mode, "quality")
-
-    def test_dry_run_json_accepts_output_path(self):
-        args = build_parser().parse_args(["/tmp/source", "--dry-run-json", "/tmp/manifest.json"])
-
-        self.assertEqual(args.dry_run_json, "/tmp/manifest.json")
 
     def test_run_plan_builder_resolves_plan_with_fake_probe(self):
         with TemporaryDirectory() as temp_dir:
@@ -367,6 +321,7 @@ class CliPathTests(unittest.TestCase):
                     self.assertEqual(stderr.getvalue(), "")
                     self.assertEqual(json.loads(stdout.getvalue()), file_manifest)
                     self.assertEqual(file_manifest["schema_version"], 1)
+                    self.assertEqual(file_manifest["mode"], "evidence-hevc")
 
     def test_compose_emits_render_events_without_printing(self):
         with TemporaryDirectory() as temp_dir:

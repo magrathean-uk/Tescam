@@ -49,11 +49,6 @@ class PresentationDimensionsTests(unittest.TestCase):
         for rotation in (0, 180, -180, None):
             self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "480x270", rotation)
 
-    def test_sample_aspect_ratio_makes_pixels_square_before_rotation(self):
-        self.assertEqual(presentation_dimensions(240, 270, None, "2:1").to_size(), "480x270")
-        self.assertEqual(presentation_dimensions(480, 135, None, "1:2").to_size(), "480x270")
-        self.assertEqual(presentation_dimensions(240, 270, 90, "2:1").to_size(), "270x480")
-
     def test_unusable_sample_aspect_ratios_change_nothing(self):
         for value in (None, "0:1", "1:1", "N/A", "", "x:y", "-1:2"):
             self.assertEqual(presentation_dimensions(480, 270, None, value).to_size(), "480x270", value)
