@@ -474,7 +474,8 @@ final class AppState: ObservableObject {
   /// recording's files, which must be replaced even if the first segment looks
   /// identical (same index, offset and duration).
   private var playbackNeedsReload = false
-  private var eventsRevision = 0
+  /// Successful scans replace the events and clips, even at the same paths.
+  private(set) var eventsRevision = 0
   private(set) var clipSetsRevision = 0
   private let derived = DerivedBrowsingCache()
   #if os(macOS)

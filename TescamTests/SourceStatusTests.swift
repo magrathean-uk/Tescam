@@ -222,16 +222,37 @@ struct ClipDetailsCacheTests {
     #expect(nextLaunch.probe(for: new) != nil)
   }
 
-  @Test func theFileHoldsNoMoreThanItsLimit() throws {
+  @Test func repeatedScansRememberNoMoreUsedClipsThanTheLimit() throws {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let file = root.url.appendingPathComponent("details.json")
-    let clips = try (0..<3).map { try clip(in: root.url, $0) }
     let cache = ClipDetailsCache(fileURL: file, entryLimit: 2)
-    for url in clips { cache.keep(probe, for: try #require(ClipDetailsCache.Key(url))) }
-    cache.save()
+    var clips: [URL] = []
+    for scan in 0..<4 {
+      let scanned = try (0..<2).map { try clip(in: root.url.appendingPathComponent("drive \(scan)"), $0) }
+      clips += scanned
+      for url in scanned { cache.keep(probe, for: try #require(ClipDetailsCache.Key(url))) }
+      cache.save()
+      #expect(cache.usedCount == 2)
+    }
+
     let reread = ClipDetailsCache(fileURL: file)
-    #expect(clips.filter { reread.probe(for: $0) != nil }.count == 2)
+    let retained = clips.filter { cache.probe(for: $0) != nil }
+    #expect(retained.count == 2)
+    #expect(clips.filter { reread.probe(for: $0) != nil } == retained)
+    let held = try #require(retained.first)
+    cache.keepOnlyUsed()
+    #expect(cache.probe(for: held) != nil)
+    #expect(cache.usedCount == 2)
+    // Keep the same URL, including any metadata that Foundation cached on it.
+    let before = try #require(ClipDetailsCache.Key(held))
+    _ = try held.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+    try Data("a longer clip".utf8).write(to: held)
+    let after = try #require(ClipDetailsCache.Key(held))
+    #expect(after != before)
+    #expect(after == ClipDetailsCache.Key(URL(fileURLWithPath: held.path)))
+    #expect(cache.probe(for: held) == nil)
+    #expect(cache.usedCount == 2)
   }
 }
 
