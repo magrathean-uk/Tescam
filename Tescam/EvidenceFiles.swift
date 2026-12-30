@@ -1331,8 +1331,14 @@ nonisolated enum EvidenceExporter {
       let recorded = Set(input.sets.flatMap { $0.files.keys })
       let enabled = Set(input.cameras)
       // A camera whose every clip was unreadable was black throughout.
+      var unreadableURLs: [Camera: Set<URL>] = [:]
+      for set in input.sets {
+        for camera in set.unreadableCameras {
+          if let url = set.files[camera] { unreadableURLs[camera, default: []].insert(url) }
+        }
+      }
       let shown = Set(usage.entries.filter { entry in
-        !input.sets.contains { $0.files[entry.camera] == entry.url && $0.unreadableCameras.contains(entry.camera) }
+        unreadableURLs[entry.camera]?.contains(entry.url) != true
       }.map(\.camera))
       let leftOut = input.layoutCameras.map { recorded.intersection(enabled).subtracting($0).subtracting(shown) } ?? []
       func names(_ cameras: Set<Camera>) -> [String] { cameras.map(\.rawValue).sorted() }

@@ -1047,15 +1047,23 @@ struct EvidenceFilesTests {
     let bad = root.url.appendingPathComponent("t-back.mp4") // not there, like a clip a failing stick cannot give
     let output = root.url.appendingPathComponent("out.mp4")
     try Data("video".utf8).write(to: output)
-    let sets = [ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: good, .back: bad])]
-    let input = evidenceInput(output: output, sets: sets, cameras: [.front, .back], root: root.url, start: start)
+    let later = start.addingTimeInterval(5)
+    let damaged = root.url.appendingPathComponent("u-front.mp4")
+    try Data("damaged".utf8).write(to: damaged)
+    let sets = [
+      ClipSet(timestamp: "t", date: start, duration: 5, files: [.front: good, .back: bad], unreadableCameras: [.back]),
+      ClipSet(timestamp: "u", date: later, duration: 5, files: [.front: damaged], unreadableCameras: [.front])
+    ]
+    let input = evidenceInput(output: output, sets: sets, cameras: [.front, .back], root: root.url, start: start, seconds: 10)
 
     let prepared = try EvidenceExporter.prepare(input)
     #expect(prepared.unreadableNames == ["t-back.mp4"])
-    let written = try writeEvidence(input, used: [(good, .front, start), (bad, .back, start)])
+    let written = try writeEvidence(input, used: [(good, .front, start), (bad, .back, start), (damaged, .front, later)])
     let manifest = try json(try #require(written.last))
+    // Front had one usable picture source. Both files could still be hashed.
+    #expect(manifest["cameras_in_movie"] as? [String] == ["front"])
     let sources = try #require(manifest["source_clips"] as? [[String: Any]])
-    #expect(sources.map { $0["path"] as? String } == ["t-front.mp4"])
+    #expect(sources.map { $0["path"] as? String } == ["t-front.mp4", "u-front.mp4"])
     let unreadable = try #require(manifest["unreadable_clips"] as? [[String: Any]])
     #expect(unreadable.count == 1)
     #expect(unreadable.first?["path"] as? String == "t-back.mp4")
