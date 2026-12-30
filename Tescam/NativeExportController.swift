@@ -87,7 +87,11 @@ nonisolated struct ExportPlan {
   var canvasSize: CGSize { layout.canvasSize }
   /// The canvas before it was scaled down for the encoder; nil when it was not.
   var fullCanvasSize: CGSize? { layout.fullCanvasSize }
-  var tileSize: CGSize { layout.tileSize }
+  /// Diagnostic size only. Probing missing metadata can open the clips, so
+  /// keep it out of normal planning and encoder size retries.
+  var tileSize: CGSize {
+    TimelineFrameSizeProbe(sets: sets).tileSize(for: layout.tileCameras)
+  }
   var cameraOrder: [Camera] { layout.cameraOrder }
   var boundsByCamera: [Camera: CGRect] { layout.boundsByCamera }
 
@@ -2625,7 +2629,7 @@ nonisolated private struct TimelineFrameProvider {
 
 nonisolated private struct TimelineFrameLayout {
   let plan: CameraLayoutPlan
-  let tileSize: CGSize
+  let tileCameras: [Camera]
   /// Core Graphics coordinates have their origin at the lower left.
   let boundsByCamera: [Camera: CGRect]
   /// Metal viewports have their origin at the upper left.
@@ -2683,7 +2687,7 @@ nonisolated private struct TimelineFrameLayout {
 
     return TimelineFrameLayout(
       plan: plan,
-      tileSize: probe.tileSize(for: sizedCells.isEmpty ? plan.renderOrder : sizedCells),
+      tileCameras: sizedCells.isEmpty ? plan.renderOrder : sizedCells,
       boundsByCamera: bounds,
       metalBoundsByCamera: metalBounds
     )
