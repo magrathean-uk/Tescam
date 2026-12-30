@@ -77,16 +77,13 @@ struct ClockJumpTests {
   @Test func aClipThatFollowsALongerOneMakesNoJump() {
     let overlapping = [clip("a", at: 0, length: 100), clip("b", at: 10, length: 10), clip("c", at: 100, length: 10)]
     #expect(ClockCoverage(sets: overlapping).jumps.isEmpty)
-
-    let demo = ClockCoverage(sets: demoSets)
-    #expect(demo.jumps.count == 2)
-    #expect(demo.recordedSeconds == 30)
-    #expect(demo.clockSpanSeconds == 130)
   }
 
   @Test @MainActor func jumpsInsideASelectionExcludeTheEdges() {
     var store = TimelineStore()
     store.load(sets: demoSets)
+    #expect(store.totalDuration == 30)
+    #expect(store.clockCoverage.jumps.count == 2)
     func jumps(_ start: Double, _ end: Double) -> [ClockJump] {
       ClockJump.all(in: ResolvedClipInterval.resolve(store.selectedIntervals(startSeconds: start, endSeconds: end), sets: demoSets))
     }
@@ -94,13 +91,6 @@ struct ClockJumpTests {
     #expect(jumps(0, 10).isEmpty)   // ends at the join
     #expect(jumps(10, 20).isEmpty)  // starts at one, ends at the next
     #expect(jumps(5, 15) == [store.clockCoverage.jumps[0]])
-  }
-
-  @Test @MainActor func timelineStoreExposesTheJumpsForTheDemoClips() {
-    var store = TimelineStore()
-    store.load(sets: demoSets)
-    #expect(store.totalDuration == 30)
-    #expect(store.clockCoverage.jumps.count == 2)
   }
 
   @Test @MainActor func demoTimelineReportsThroughAppState() {

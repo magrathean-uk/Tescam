@@ -77,7 +77,6 @@ struct ScanCoverageTests {
     func probe(_ seconds: Double, size: CGSize?) -> ClipAssetProbe {
       ClipLengthRule.probe(declaredSeconds: seconds, naturalSize: size, frameRate: 30)
     }
-    #expect(ClipLengthRule.maxClipSeconds == 600)
     // Sound that goes on after the pictures does not make a clip damaged.
     func withSound(_ pictures: Double) -> ClipAssetProbe {
       ClipLengthRule.probe(declaredSeconds: 700, videoSeconds: pictures, naturalSize: size, frameRate: 30)

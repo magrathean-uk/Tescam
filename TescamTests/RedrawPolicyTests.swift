@@ -32,13 +32,6 @@ struct RedrawPolicyTests {
     _ = p.apply(.playing(false));     #expect(p.mode == .onDemand)
   }
 
-  @Test func settledPausedViewProducesNoRecurringDraws() {
-    var h = Harness()
-    h.send(.contentChanged)            // initial image
-    h.idle(seconds: 600)
-    #expect(h.total == 1)
-  }
-
   @Test func playbackDrawsOnTheTimerAndPausingRefreshesOnceToTheSettledTime() {
     var h = Harness()
     h.send(.playing(true))

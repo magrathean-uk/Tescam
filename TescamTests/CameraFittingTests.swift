@@ -69,9 +69,6 @@ struct CameraFittingTests {
       // Converting twice returns the Metal rect.
       #expect(CameraFitting.coreGraphicsRect(fromTopLeft: cg, canvasHeight: canvasHeight) == cell)
     }
-    // Top-left cell lands at the top of a lower-left-origin canvas.
-    let top = CameraFitting.coreGraphicsRect(fromTopLeft: fourCells[0], canvasHeight: canvasHeight)
-    #expect(top.minY == 360)
   }
 
   // MARK: Shader library

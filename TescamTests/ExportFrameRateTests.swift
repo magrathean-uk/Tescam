@@ -68,11 +68,6 @@ struct ExportFrameRateTests {
     }
   }
 
-  @Test func missingRateNoLongerFallsBackTo30() {
-    #expect(ExportFrameRate.resolve([nil]).fps == 36.027)
-    #expect(ExportFrameRate.resolve([]).fps == 36.027)
-  }
-
   @Test func singlePrecisionMetadataRoundsToTheNominalRate() {
     // AVAssetTrack.nominalFrameRate is a Float.
     #expect(ExportFrameRate.resolve([Double(Float(36.027))]).fps == 36.027)

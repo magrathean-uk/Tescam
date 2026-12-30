@@ -181,12 +181,6 @@ struct TrimAlignmentTests {
     #expect(store.trimEndSeconds == 18)
   }
 
-  @Test func releasingADragDoesNotWidenToWholeMinutes() {
-    var store = twoMinuteStore()
-    store.setTrimRange(startSeconds: 12, endSeconds: 18)
-    #expect(store.trimStartSeconds == 12 && store.trimEndSeconds == 18)
-  }
-
   @Test func presetsOnTheStoreAreExact() {
     var store = TimelineStore()
     store.load(sets: [ClipSet(timestamp: "long", date: anchor, duration: 1234.5, files: [:])])

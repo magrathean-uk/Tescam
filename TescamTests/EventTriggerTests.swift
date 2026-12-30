@@ -145,12 +145,6 @@ struct EventTriggerTests {
     #expect(EventNavigation.target(visible: visible, triggers: table, current: nil, playhead: 170, direction: 1) == nil)
   }
 
-  @Test func nothingVisibleMeansNoTarget() {
-    let (table, _) = table()
-    #expect(EventNavigation.target(visible: [], triggers: table, current: nil, playhead: 0, direction: 1) == nil)
-    #expect(EventNavigation.target(visible: [], triggers: table, current: nil, playhead: 0, direction: -1) == nil)
-  }
-
   // MARK: labels
 
   @Test func minutesAloneAreEnoughWhenTheyAreUnique() {

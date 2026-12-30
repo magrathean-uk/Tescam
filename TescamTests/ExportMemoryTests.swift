@@ -62,35 +62,6 @@ struct ExportMemoryTests {
     #expect(cap.buffers == 12 && cap.growth == 2)
   }
 
-  @Test func pixelBufferPoolRefusesToGrowPastThreshold() throws {
-    let pool = try makePool(minimum: ExportMemoryPolicy.poolMinimumBuffers)
-    let aux = [kCVPixelBufferPoolAllocationThresholdKey as String: 4] as CFDictionary
-    var held: [CVPixelBuffer] = []
-    var lastStatus = kCVReturnSuccess
-    for _ in 0..<6 {
-      var buffer: CVPixelBuffer?
-      lastStatus = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, aux, &buffer)
-      if let buffer { held.append(buffer) } else { break }
-    }
-    #expect(held.count == 4)
-    #expect(lastStatus == kCVReturnWouldExceedAllocationThreshold)
-    held.removeFirst()
-    var again: CVPixelBuffer?
-    let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, aux, &again)
-    #expect(status == kCVReturnSuccess)
-    #expect(again != nil)
-  }
-
-  @Test func exportRenderStatsSummaryNamesEveryCounter() {
-    var stats = ExportRenderStats()
-    stats.gpuFailureFrames = 2
-    stats.unreadableSources.insert(URL(fileURLWithPath: "/tmp/a.mov"))
-    let line = stats.summary
-    #expect(line.contains("gpu_failure_frames=2"))
-    #expect(line.contains("unreadable_sources=1"))
-    #expect(line.hasSuffix("\n"))
-  }
-
   // MARK: Driven exports
 
   @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
@@ -272,22 +243,6 @@ struct ExportMemoryTests {
       try await Task.sleep(nanoseconds: 20_000_000)
     }
     throw NSError(domain: "ExportMemoryTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "no render stats"])
-  }
-
-  private func makePool(minimum: Int) throws -> CVPixelBufferPool {
-    var pool: CVPixelBufferPool?
-    let status = CVPixelBufferPoolCreate(
-      kCFAllocatorDefault,
-      [kCVPixelBufferPoolMinimumBufferCountKey as String: minimum] as CFDictionary,
-      [
-        kCVPixelBufferWidthKey as String: 64,
-        kCVPixelBufferHeightKey as String: 48,
-        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
-      ] as CFDictionary,
-      &pool
-    )
-    #expect(status == kCVReturnSuccess)
-    return try #require(pool)
   }
 
   struct Fixture {

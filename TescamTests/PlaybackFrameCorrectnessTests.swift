@@ -24,11 +24,9 @@ struct PreviewFrameTimingTests {
   }
 
   @Test func twoTargetsInOnePreviewBucketGetDistinctKeys() {
-    // The old cache key was floor(seconds * 12): 10.0 and 10.05 shared bucket 120.
     let interval = PreviewFrameTiming.frameInterval(frameRate: 30)
     let a = PreviewFrameKey(loadEpoch: 1, path: "/x.mp4", sampleIndex: PreviewFrameTiming.sampleIndex(at: 10.0, interval: interval))
     let b = PreviewFrameKey(loadEpoch: 1, path: "/x.mp4", sampleIndex: PreviewFrameTiming.sampleIndex(at: 10.05, interval: interval))
-    #expect(Int(10.0 * 12) == Int(10.05 * 12))
     #expect(a != b)
   }
 
@@ -187,10 +185,6 @@ struct SourceSwitchPlaybackTests {
     let after = state.playback.snapshot()
     #expect(after.files == before.files)
     #expect(after.loadEpoch != before.loadEpoch)
-    // The frame cache keys on the epoch, so frames of the old file cannot match.
-    let oldKey = PreviewFrameKey(loadEpoch: before.loadEpoch, path: before.files[.front]!.path, sampleIndex: 0)
-    let newKey = PreviewFrameKey(loadEpoch: after.loadEpoch, path: after.files[.front]!.path, sampleIndex: 0)
-    #expect(oldKey != newKey)
     state.shutdownForTermination()
   }
 

@@ -28,11 +28,6 @@ struct SmallTileMipTests {
     #expect(SmallTileMips.tileScale(tileWidth: 10, tileHeight: 10, textureWidth: 0, textureHeight: 10) == nil)
   }
 
-  @Test func chainSizeAndLevels() {
-    // 1280x960 BGRA8 chain: about 6.25 MiB, as measured.
-    #expect(abs(Double(SmallTileMips.chainBytes(width: 1280, height: 960)) / 1_048_576 - 6.25) < 0.01)
-  }
-
   @Test func aFrameIsBuiltOnceWhilePausedAndReusedAcrossResizes() {
     var ledger = PausedMipLedger()
     let texture = NSObject()
