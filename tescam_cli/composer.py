@@ -933,27 +933,36 @@ def _render_parts(
             logged_errors = render()
         # FFmpeg can end normally although an input went away while it was reading.
         _require_clips(clips_in_use)
+        step = f"part {index}/{len(plan.selected_sets)} (clip {selected.clip_set.timestamp})"
         if logged_errors:
-            warn_logged_errors(
-                f"part {index}/{len(plan.selected_sets)} (clip {selected.clip_set.timestamp})", logged_errors
-            )
+            warn_logged_errors(step, logged_errors)
             suspects = clips_in_use
         else:
             suspects = _clips_with_lost_pictures(plan.ffprobe, clips_in_use, clip_durations, media_probe)
-        ends = collect_decoded_ends(plan.ffprobe, suspects, media_probe)
-        decoded_ends.update(ends)
         # Pictures that are stored but do not decode leave a hole as well. The part
-        # shows a still picture there, so it is rendered once more.
-        holes.update(_collect_holes(plan.ffprobe, ends, media_probe.decoded_holes))
-        same = set(known_holes)  # nearly all of them, and there can be thousands
-        new_holes = [
-            gap for gap in hole_gaps(selected, plan.layout.cameras, holes, offset)
-            if gap not in same and not _already_reported(gap, known_holes)
-        ]
-        if new_holes:
+        # shows a still picture there, so it is rendered again. Each attempt
+        # can add gaps for a new camera only. This bounds the number of retries.
+        examined: set[Path] = set()
+        while unexamined := [path for path in suspects if path not in examined]:
+            examined.update(unexamined)
+            ends = collect_decoded_ends(plan.ffprobe, unexamined, media_probe)
+            decoded_ends.update(ends)
+            holes.update(_collect_holes(plan.ffprobe, ends, media_probe.decoded_holes))
+            same = set(known_holes)  # nearly all of them, and there can be thousands
+            new_holes = [
+                gap for gap in hole_gaps(selected, plan.layout.cameras, holes, offset)
+                if gap not in same and not _already_reported(gap, known_holes)
+            ]
+            if not new_holes:
+                break
+            known_holes.extend(new_holes)
             report_gaps(new_holes)
-            render()
+            logged_errors = render()
             _require_clips(clips_in_use)
+            if not logged_errors:
+                break
+            warn_logged_errors(f"{step}, rendered again without the lost pictures", logged_errors)
+            suspects = clips_in_use
         frames = media_probe.frame_count(plan.ffprobe, part_path)
         if _is_short(frames, frame_counts[index - 1]):
             raise IncompletePartError(

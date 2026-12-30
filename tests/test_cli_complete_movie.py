@@ -13,7 +13,7 @@ from unittest.mock import patch
 from tests.test_cli import FakeMediaProbe
 from tests.test_cli_render_failures import PartRunner, TemporaryDirectory, make_source, run_main
 from tests.test_domain_contract import _EventCollector, _front_and_back_plan
-from tests.test_export_endpoints import tile_brightness
+from tests.test_export_endpoints import frame_brightness, tile_brightness
 from tescam_cli.cli import RunPlanBuilder, dataset_range, prompt_run_options
 from tescam_cli.composer import (
     RenderCoverageGaps,
@@ -79,6 +79,7 @@ class RealMovieTests(unittest.TestCase):
                 compose(plan, **options)
         finally:
             self.events = collector.events
+            self.render_stderr = stderr.getvalue()
             self.gaps = [
                 (gap.camera, gap.reason, round(gap.start, 2), round(gap.end, 2))
                 for event in collector.events if isinstance(event, RenderCoverageGaps) for gap in event.gaps
@@ -212,6 +213,40 @@ class RealMovieTests(unittest.TestCase):
                 for at, shown in ((5.1, True), (5.4, False), (6.8, False), (7.1, True)):
                     levels = [tile_brightness(self.root / "out.mp4", at, cell) > 40 for cell in cells]
                     self.assertEqual(levels, [True, shown], at)
+
+    def test_a_loss_found_by_the_second_render_is_black_in_the_movie(self):
+        """FFmpeg logs nothing in the first render, and only the front clip looks incomplete."""
+        front, back = self.root / "front.mp4", self.root / "back.mp4"
+        for path, first, last in ((front, 25, 50), (back, 50, 75)):
+            path.write_bytes(self.data[: self.starts[first]] + bytes(self.starts[last] - self.starts[first])
+                             + self.data[self.starts[last]:])
+        before = front.read_bytes(), back.read_bytes()
+        logged = []
+
+        class QuietAtFirst(FfmpegRunner):
+            def run(self, args, cwd=None):
+                errors = super().run(args, cwd)
+                if "concat" in args:
+                    return errors
+                logged.append(errors)
+                return errors if len(logged) > 1 else []
+
+        with patch.object(MediaProbe, "lost_pictures", lambda _self, _ffprobe, path: path == front):
+            self.assertEqual(self.render([(front, back)], QuietAtFirst()), 100)
+        self.assertEqual(len(logged), 3)
+        self.assertTrue(logged[1])
+        self.assertEqual(self.render_stderr.count("part 1/1"), sum(bool(errors) for errors in logged[1:]))
+        self.assertIn("rendered again", self.render_stderr)
+        self.assertEqual(self.gaps, [(Camera.FRONT, "hole", 1.25, 2.0), (Camera.BACK, "hole", 2.25, 3.0)])
+        cells = CellSpec(64, 48, 0, 0), CellSpec(64, 48, 64, 0)
+        for camera, cell in enumerate(cells):
+            levels = frame_brightness(self.root / "out.mp4", cell)
+            self.assertEqual(len(levels), 100)
+            for index, value in enumerate(levels):
+                black = 1.25 + camera <= index / 25 < 2 + camera
+                self.assertEqual(value < 40, black, (camera, index))
+        self.assertEqual(list(self.root.glob(".*")), [])
+        self.assertEqual((front.read_bytes(), back.read_bytes()), before)
 
     def test_a_list_of_files_under_a_clip_name_is_not_followed(self):
         back = self.root / "back.mp4"

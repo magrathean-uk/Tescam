@@ -17,6 +17,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - The command line compares every part with the planned number of frames and stops when one is short. It only compared the joined movie with its parts, so a short part went unnoticed.
 - The command line covered good pictures with black after the hundredth gap in one clip, and FFmpeg could refuse a clip with fewer. Every picture between two gaps is now in the movie.
 - A long export is no longer lost when the drive fills up or the device stops the encoder. What was written up to about ten seconds before is kept as a partial video; an export that fails in its first seconds still leaves nothing.
+- When the command line rendered a part again because pictures did not decode, it kept FFmpeg's errors of that second render to itself. It now reports them, looks at the other cameras of the part as well, and shows what they lost as black.
 - An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late.
 - iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.
 - Stopping the command line while it checked clips could still start one more check and wait for it, on a slow drive for minutes. Nothing new starts now, and a check that does not end within three seconds is ended by force.
