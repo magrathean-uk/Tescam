@@ -1949,6 +1949,7 @@ private struct TimelineExportCard: View {
         .labelsHidden()
         .pickerStyle(.menu)
         .fixedSize()
+        .accessibilityIdentifier("codec-menu")
       } else {
         codecPickerField
       }

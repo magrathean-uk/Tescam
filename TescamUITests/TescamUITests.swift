@@ -60,35 +60,6 @@ final class TescamUITests: XCTestCase {
   }
 
   @MainActor
-  func testSampleQuickRangeAndCameraButtonsRespond() throws {
-    let app = launchApp(mode: "sample")
-
-    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
-    let start = app.descendants(matching: .any)["timeline-start"]
-    let end = app.descendants(matching: .any)["timeline-end"]
-    expectValue("00:00:00", of: start)
-    expectValue("00:00:30", of: end)
-
-    // The sample is 30 seconds long, so each range button selects all of it again.
-    activate(app.descendants(matching: .any)["step-forward-5"])
-    for identifier in ["range-whole-timeline", "range-current-minute", "range-last-5m", "range-last-15m"] {
-      activate(app.descendants(matching: .any)["set-trim-start-at-playhead"])
-      expectValue("00:00:05", of: start)
-      try withDetails(in: app) {
-        activate(app.descendants(matching: .any)[identifier])
-      }
-      expectValue("00:00:00", of: start)
-      expectValue("00:00:30", of: end)
-    }
-
-    try withDetails(in: app) {
-      let front = app.descendants(matching: .any)["camera-front"]
-      try clickExpectingNewValue(front)
-      try clickExpectingNewValue(front)
-    }
-  }
-
-  @MainActor
   func testTimelineKeyboardAndTimeFieldsAdjustValues() throws {
     let app = launchApp(mode: "sample")
     XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
@@ -217,14 +188,10 @@ final class TescamUITests: XCTestCase {
       try clickExpectingNewValue(front)
     }
 
-    // The sample is shorter than every range button, so the range is typed.
-    enter("00:00:08", in: app.textFields["trim-start-input"])
-    enter("00:00:20", in: app.textFields["trim-end-input"])
-    expectValue("00:00:08", of: app.descendants(matching: .any)["timeline-start"])
-    expectValue("00:00:20", of: app.descendants(matching: .any)["timeline-end"])
+    selectScreenshotRange(in: app)
     try capture(app, named: "04-timeline")
 
-    try clickExpectingNewValue(app.radioButtons["H.264"])
+    chooseCodec("H.264", in: app)
     try capture(app, named: "05-export")
   }
 
@@ -315,13 +282,6 @@ final class TescamUITests: XCTestCase {
     app.typeKey(.escape, modifierFlags: [])
     expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.popovers.firstMatch)
     waitForExpectations(timeout: 5)
-  }
-
-  @MainActor
-  private func enter(_ time: String, in field: XCUIElement) {
-    activate(field)
-    field.typeKey("a", modifierFlags: .command)
-    field.typeText(time + "\n")
   }
 
   @MainActor

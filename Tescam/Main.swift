@@ -54,7 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
       MacWindowGeometry.openingFrame(saved: saved, screens: NSScreen.screens.map(\.visibleFrame)),
       display: false
     )
-    window.setFrameAutosaveName(frameName)
+    // The size that an interface test sets is not the user's.
+    if !AppState.isInterfaceTest { window.setFrameAutosaveName(frameName) }
 
     NSApp.setActivationPolicy(.regular)
 

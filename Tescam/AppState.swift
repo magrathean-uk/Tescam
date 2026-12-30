@@ -288,6 +288,15 @@ struct ExportStore {
 }
 
 final class AppState: ObservableObject {
+  /// Interface tests use their own window size and evidence switches.
+  static var isInterfaceTest: Bool {
+    #if DEBUG
+    ProcessInfo.processInfo.environment[DebugEnvironment.uiTestMode] != nil
+    #else
+    false
+    #endif
+  }
+
   private enum DebugEnvironment {
     static let source = "TESCAM_DEBUG_SOURCE"
     static let exportDirectory = "TESCAM_DEBUG_EXPORT_DIR"
@@ -391,14 +400,18 @@ final class AppState: ObservableObject {
   }
   /// Opt-in evidence files (a manifest with SHA-256 hashes) written next to each
   /// export. Persisted; off by default.
-  @Published var evidenceFilesEnabled: Bool = UserDefaults.standard.bool(forKey: AppState.evidenceFilesDefaultsKey) {
-    didSet { UserDefaults.standard.set(evidenceFilesEnabled, forKey: Self.evidenceFilesDefaultsKey) }
+  @Published var evidenceFilesEnabled = !AppState.isInterfaceTest && UserDefaults.standard.bool(forKey: AppState.evidenceFilesDefaultsKey) {
+    didSet {
+      if !Self.isInterfaceTest { UserDefaults.standard.set(evidenceFilesEnabled, forKey: Self.evidenceFilesDefaultsKey) }
+    }
   }
   static let evidenceFilesDefaultsKey = "tescam.exportEvidenceFiles"
   /// Adds the telemetry CSV and GPX track, which hold the route and driving data,
   /// to the evidence files. A choice of its own; persisted, off by default.
-  @Published var evidenceTelemetryEnabled: Bool = UserDefaults.standard.bool(forKey: AppState.evidenceTelemetryDefaultsKey) {
-    didSet { UserDefaults.standard.set(evidenceTelemetryEnabled, forKey: Self.evidenceTelemetryDefaultsKey) }
+  @Published var evidenceTelemetryEnabled = !AppState.isInterfaceTest && UserDefaults.standard.bool(forKey: AppState.evidenceTelemetryDefaultsKey) {
+    didSet {
+      if !Self.isInterfaceTest { UserDefaults.standard.set(evidenceTelemetryEnabled, forKey: Self.evidenceTelemetryDefaultsKey) }
+    }
   }
   static let evidenceTelemetryDefaultsKey = "tescam.exportEvidenceTelemetry"
 
@@ -1132,7 +1145,7 @@ final class AppState: ObservableObject {
     debug("export open save panel: \(selectedRangeDescription)", category: "export")
 
 #if DEBUG
-    let isAutomatedTest = ProcessInfo.processInfo.environment[DebugEnvironment.uiTestMode] != nil
+    let isAutomatedTest = Self.isInterfaceTest
     if isAutomatedTest, let debugOutputURL = debugOutputURL() {
       exportRange(to: debugOutputURL)
       return
