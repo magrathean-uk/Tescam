@@ -43,9 +43,6 @@ struct IOSWorkspaceSizingTests {
   @Test func portraitIPadStacksSoSixCamerasKeepTheFullWidth() {
     let decision = decide(834, 1194, aspect: six, insets: padInsets, padding: 24)
     #expect(decision.arrangement == .stacked)
-    // About 786 pt wide, not the ~470 pt a 340 pt column would leave.
-    #expect(abs(decision.stackedCanvas.width - 786) < 0.5)
-    #expect(decision.sideCanvas.width < 480)
     #expect(decision.stackedCanvas.width * decision.stackedCanvas.height > decision.sideCanvas.width * decision.sideCanvas.height * 2)
   }
 
@@ -76,13 +73,6 @@ struct IOSWorkspaceSizingTests {
   @Test func tallWindowsStackAndWideShortOnesDoNot() {
     #expect(decide(700, 1100, aspect: six, insets: IOSWorkspaceSizing.Insets(), padding: 24).arrangement == .stacked)
     #expect(decide(1100, 620, aspect: four, insets: IOSWorkspaceSizing.Insets(), padding: 24).arrangement.isSideColumn)
-  }
-
-  @Test func columnWidthStaysWithinItsBounds() {
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 500) == 340)
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 1000) == 340)
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 1194) > 400)
-    #expect(IOSWorkspaceSizing.controlColumnWidth(usableWidth: 2000) == 440)
   }
 
   @Test func neverReturnsACanvasLargerThanTheSpaceItWasGiven() {

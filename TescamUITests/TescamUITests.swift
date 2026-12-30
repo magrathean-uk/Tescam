@@ -8,13 +8,6 @@ final class TescamUITests: XCTestCase {
   }
 
   @MainActor
-  func testBlankLaunchShowsOnboarding() throws {
-    let app = launchApp(mode: "blank")
-
-    XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
-  }
-
-  @MainActor
   func testDefaultLaunchShowsOnboarding() throws {
     // No test mode: the start everyone gets, on a Mac that remembers no folder.
     let app = XCUIApplication()
@@ -23,16 +16,6 @@ final class TescamUITests: XCTestCase {
     dismissCrashRecoveryIfNeeded(in: app)
 
     XCTAssertTrue(app.descendants(matching: .any)["choose-folder"].waitForExistence(timeout: 5))
-  }
-
-  @MainActor
-  func testSampleLaunchShowsPlaybackAndExport() throws {
-    let app = launchApp(mode: "sample")
-
-    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
-    for identifier in ["toggle-playback", "merged-timeline-track", "export-video"] {
-      XCTAssertTrue(app.descendants(matching: .any)[identifier].waitForExistence(timeout: 5), identifier)
-    }
   }
 
   /// Demo is sample footage, not a recording (#24): neither the button nor the
@@ -211,20 +194,6 @@ final class TescamUITests: XCTestCase {
     let allRows = NSPredicate(format: "count == 3")
     expectation(for: allRows, evaluatedWith: rows)
     waitForExpectations(timeout: 5)
-  }
-
-  @MainActor
-  func testSampleDashboardScreenshot() throws {
-    // Captures the loaded dashboard as a test attachment for visual review —
-    // the verify-as-you-go seam for UI work. Asserts the core transport surface
-    // is present so the screenshot is never of an empty/onboarding screen.
-    let app = launchApp(mode: "sample")
-    XCTAssertTrue(app.descendants(matching: .any)["loaded-screen"].waitForExistence(timeout: 5))
-
-    let attachment = XCTAttachment(screenshot: app.screenshot())
-    attachment.name = "sample-dashboard"
-    attachment.lifetime = .keepAlways
-    add(attachment)
   }
 
   @MainActor

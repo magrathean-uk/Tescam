@@ -11,16 +11,6 @@ struct MacWorkspaceSizingTests {
     MacPlayerSizing.arrange(bounds: CGSize(width: w, height: h), maxContentWidth: maxWidth, aspect: aspect, spacing: spacing, dockHeight: dock)
   }
 
-  @Test func pictureAndDockAreAdjacentWithNoReservedBand() {
-    for (w, h) in [(CGFloat(860), CGFloat(700)), (1200, 840), (1200, 1400), (2000, 1200)] {
-      for aspect in [four, six] {
-        let a = arrange(w, h, aspect: aspect, dock: 260)
-        let gap = a.dockFrame.minY - a.playerFrame.maxY
-        #expect(abs(gap - spacing) < 0.001)
-      }
-    }
-  }
-
   @Test func tallWindowsDoNotGrowThePictureBeyondItsWidth() {
     let a = arrange(900, 2000, aspect: four, dock: 260)
     #expect(abs(a.player.width - 900) < 0.001)

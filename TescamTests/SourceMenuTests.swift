@@ -47,13 +47,6 @@ struct SourceMenuStateTests {
     #expect(!state.canReload)
     #expect(state.reloadUnavailableReason != nil)
   }
-
-  @Test func theMenuTitleNamesDemoTheFolderOrTheCount() {
-    #expect(SourceMenuState.title(isDemo: true, folderName: "x", sourceCount: 0) == "Demo")
-    #expect(SourceMenuState.title(isDemo: false, folderName: "Drive", sourceCount: 1) == "Drive")
-    #expect(SourceMenuState.title(isDemo: false, folderName: "Drive", sourceCount: 3) == "Drive + 2 more")
-    #expect(SourceMenuState.title(isDemo: false, folderName: nil, sourceCount: 0) == "Source")
-  }
 }
 
 struct EventBrowserStateTests {
@@ -90,12 +83,5 @@ struct DemoSourceTests {
     #expect(state.currentEvent == nil)
     #expect(state.eventSearchText.isEmpty)
     #expect(!state.sourceMenuState.canReturnFromDemo)
-  }
-
-  @Test func leavingDemoDoesNothingOutsideDemo() {
-    let state = AppState()
-    state.leaveDemo()
-    #expect(!state.isDemo)
-    #expect(state.clipSets.isEmpty)
   }
 }

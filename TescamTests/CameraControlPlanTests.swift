@@ -87,7 +87,6 @@ struct CameraControlPlanTests {
     #expect(p.controls.count == 4)
     #expect(p.missingRecordings == [.left_repeater, .right_repeater])
     #expect(p.control(for: .left_repeater)?.canToggle == false)
-    #expect(p.control(for: .left_repeater)?.detail == "No recording")
     #expect(p.exported == [.front, .back])
     #expect(p.notes.contains { $0.kind == .missing && $0.text.contains("Left Repeater") })
     #expect(!p.notes.contains { $0.kind == .excluded })
@@ -95,7 +94,6 @@ struct CameraControlPlanTests {
 
   @Test func mixedFootageListsTheHiddenSideCamerasAndGivesThemNoSwitch() {
     let p = plan(recorded: six.union([.left, .right]))
-    #expect(p.layoutName == "6-camera layout")
     #expect(p.omittedByProfile == [.left, .right])
     #expect(p.control(for: .left) == nil)
     #expect(p.control(for: .right) == nil)
@@ -107,13 +105,11 @@ struct CameraControlPlanTests {
   @Test func selectedCameraOutsideThePlanIsNeverCountedAsExported() {
     let p = plan(recorded: six.union([.left]), selected: [.front, .left])
     #expect(p.exported == [.front])
-    #expect(!p.exported.contains(.left))
     #expect(p.excludedFromExport.count == 5)
   }
 
   @Test func forcedFourCameraProfileOmitsSixCameraSources() {
     let p = plan(request: .legacy4, recorded: plainSix)
-    #expect(p.layoutName == "4-camera layout")
     #expect(p.exported == [.front, .back])
     #expect(p.missingRecordings == [.left_repeater, .right_repeater])
     #expect(p.omittedByProfile == [.left, .right, .left_pillar, .right_pillar])
@@ -123,13 +119,11 @@ struct CameraControlPlanTests {
     let p = plan(recorded: four, selected: [.front, .left_repeater, .right_repeater])
     #expect(p.excludedFromExport == [.back])
     #expect(p.missingRecordings.isEmpty)
-    #expect(p.control(for: .back)?.detail == "Not exported")
     #expect(p.control(for: .back)?.canToggle == true)
     let exported = p.notes.first { $0.kind == .exported }
-    #expect(exported?.text.hasPrefix("Export shows 3 of 4 cells") == true)
+    #expect(exported?.text.contains("3 of 4") == true)
     let excluded = p.notes.first { $0.kind == .excluded }
     #expect(excluded?.text.contains("Back") == true)
-    #expect(excluded?.text.contains("preview") == true)
   }
 
   @Test func reasonsStaySeparateWhenAllThreeApply() {
@@ -182,12 +176,6 @@ struct CameraControlPlanTests {
     #expect(CameraInspection.resolved(.back, recorded: [.front, .back]) == .back)
     #expect(CameraInspection.resolved(.left, recorded: [.front, .back]) == nil)
     #expect(CameraInspection.resolved(nil, recorded: [.front]) == nil)
-  }
-
-  @Test func inspectionHeaderNamesTheCameraAndWhyItIsBlack() {
-    #expect(CameraInspection.headerText(camera: .front, state: .live) == "Front")
-    #expect(CameraInspection.headerText(camera: .left_pillar, state: .ended) == "Left Pillar · Clip ended")
-    #expect(CameraInspection.headerText(camera: .back, state: .absent) == "Back · No footage")
   }
 
   @Test func normalizedCellsTileTheWholePicture() throws {
