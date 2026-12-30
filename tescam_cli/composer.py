@@ -175,6 +175,7 @@ def coverage_gaps(
     Adjacent gaps of one camera and reason are merged.
     """
     gaps: List[CoverageGap] = []
+    latest: Dict[Tuple[Camera, str], int] = {}
     offset = 0.0
     late = {
         path: [PictureHole(-1.0, 0.0, start)]
@@ -201,16 +202,13 @@ def coverage_gaps(
                 continue
             start = offset + (black_from - selected.trim_start)
             end = offset + part
-            merged = False
-            for index in range(len(gaps) - 1, -1, -1):
-                candidate = gaps[index]
-                if candidate.camera == camera and candidate.reason == reason and start <= candidate.end + 0.001:
-                    gaps[index] = CoverageGap(
-                        camera, candidate.clip_timestamp, candidate.start, max(candidate.end, end), reason
-                    )
-                    merged = True
-                    break
-            if not merged:
+            # Parts follow each other, so an earlier gap of this kind ends before the latest one.
+            index = latest.get((camera, reason))
+            if index is not None and start <= gaps[index].end + 0.001:
+                known = gaps[index]
+                gaps[index] = CoverageGap(camera, known.clip_timestamp, known.start, max(known.end, end), reason)
+            else:
+                latest[camera, reason] = len(gaps)
                 gaps.append(CoverageGap(camera, selected.clip_set.timestamp, start, end, reason))
         offset += part
     return sorted(gaps, key=lambda gap: (gap.start, gap.camera.value))
@@ -997,9 +995,8 @@ def _render_parts(
             {**clip_readability, **{path: end > 0.0 for path, end in decoded_ends.items()}},
             {**clip_durations, **decoded_ends},
         )
-        report_gaps([
-            gap for gap in decoded_gaps if not _already_reported(gap, [*reported_gaps, *finished.gaps])
-        ])
+        known = [*reported_gaps, *finished.gaps]
+        report_gaps([gap for gap in decoded_gaps if not _already_reported(gap, known)])
     return finished
 
 
