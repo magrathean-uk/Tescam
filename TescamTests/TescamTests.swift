@@ -1533,26 +1533,12 @@ struct TescamTests {
     let clipDate = try #require(teslaTimestampDate(timestamp))
     let duration: Double = 2.0
 
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-front.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-rear.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-left_repeater.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
-    try await makeVideo(
-      at: root.url.appendingPathComponent("\(timestamp)-right_repeater.mov"),
-      duration: duration,
-      size: CGSize(width: 1280, height: 960)
-    )
+    for camera in ["front", "rear", "left_repeater", "right_repeater"] {
+      try await TestVideoCopies.write(
+        at: root.url.appendingPathComponent("\(timestamp)-\(camera).mov"),
+        duration: duration, size: CGSize(width: 1280, height: 960)
+      )
+    }
 
     let index = try await indexClipsOffMain(inputURLs: [root.url])
 
@@ -1580,7 +1566,7 @@ struct TescamTests {
     ]
 
     for camera in cameras {
-      try await makeVideo(
+      try await TestVideoCopies.write(
         at: root.url.appendingPathComponent("\(timestamp)-\(camera).mov"),
         duration: duration,
         size: CGSize(width: 1920, height: 1080)
@@ -1786,7 +1772,7 @@ struct TescamTests {
     ]
 
     for url in files.values {
-      try await makeVideo(at: url, duration: duration, size: size)
+      try await TestVideoCopies.write(at: url, duration: duration, size: size)
     }
 
     let outputURL = root.url.appendingPathComponent("hw4_export.mp4")
@@ -2130,6 +2116,39 @@ private func firstFrameLumaByCamera(
     let red = Int(baseAddress.load(fromByteOffset: offset + 2, as: UInt8.self))
     return (camera, UInt8((red + green + blue) / 3))
   })
+}
+
+/// Identical plain clips share an encode. Each test gets separate files that it can damage or remove.
+@MainActor
+enum TestVideoCopies {
+  private struct Clip: Hashable {
+    let duration: Double
+    let width: CGFloat
+    let height: CGFloat
+    let fill: UInt8?
+  }
+
+  private static var clips: [Clip: Task<Data, Error>] = [:]
+
+  static func write(at url: URL, duration: Double, size: CGSize, fill: UInt8? = nil) async throws {
+    let clip = Clip(duration: duration, width: size.width, height: size.height, fill: fill)
+    if let existing = clips[clip] {
+      let bytes = try await existing.value
+      try bytes.write(to: url, options: .withoutOverwriting)
+      return
+    }
+    let encoding = Task {
+      try await makeVideo(at: url, duration: duration, size: size, fill: fill)
+      return try Data(contentsOf: url)
+    }
+    clips[clip] = encoding
+    do {
+      _ = try await encoding.value
+    } catch {
+      clips[clip] = nil
+      throw error
+    }
+  }
 }
 
 /// Draws over a filled BGRA picture: frame number, first row, bytes in a row.

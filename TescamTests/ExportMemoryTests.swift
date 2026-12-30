@@ -272,7 +272,7 @@ struct ExportMemoryTests {
           if corrupt.contains(camera) {
             try Data("not a movie".utf8).write(to: url)
           } else {
-            try await makeVideo(at: url, duration: seconds, size: size, fill: 120)
+            try await TestVideoCopies.write(at: url, duration: seconds, size: size, fill: 120)
           }
           files[camera] = url
         }

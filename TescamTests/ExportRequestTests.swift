@@ -118,7 +118,7 @@ struct ExportRequestTests {
     let sets = [0, 1].map { clipSet(recordings, minute: $0, duration: 1, cameras: recorded) }
     // The first minute is dark grey, the second light grey.
     for (set, fill) in zip(sets, [UInt8(110), 210]) {
-      for url in set.files.values { try await makeVideo(at: url, duration: 1, size: size, fill: fill) }
+      for url in set.files.values { try await TestVideoCopies.write(at: url, duration: 1, size: size, fill: fill) }
     }
 
     let state = try await openedState(recordings, sets: sets, defaults: defaults)

@@ -258,7 +258,7 @@ struct ExportCoverageTests {
       for camera in Camera.hw4SixCamOrder {
         let url = root.url.appendingPathComponent("clip-\(camera.rawValue).mov")
         let actual: Double = (camera == .front || camera == .back) ? 1 : 2
-        try await makeVideo(at: url, duration: actual, size: size, fill: 120)
+        try await TestVideoCopies.write(at: url, duration: actual, size: size, fill: 120)
         files[camera] = url
         durations[camera] = camera == .back ? 1 : 2
       }
