@@ -181,8 +181,11 @@ final class ClipIndexer {
       let zoneClock = ClipClock(timeZone: timeZone)
       let clock = ClipClock.thatNamed(clips.map(\.wall), timeZone: timeZone)
       var groups: [ClipSetKey: [NamedClip]] = [:]
+      var recordings: [(file: URL, setID: String)] = []
+      recordings.reserveCapacity(clips.count)
       for (clip, key) in zip(clips, clipSetKeys(for: clips, clock: clock)) {
         groups[key, default: []].append(clip)
+        recordings.append((clip.url, key.setID))
       }
       var sets: [ClipSet] = []
       sets.reserveCapacity(groups.count)
@@ -248,7 +251,7 @@ final class ClipIndexer {
           overlapSeconds: overlapSeconds(in: sets)
         ),
         timeZone: clock.timeZone,
-        events: TelemetryProcessor.buildEventSummaries(recordings: clipURLs, sets: sets, timeZone: clock.timeZone),
+        events: TelemetryProcessor.buildEventSummaries(recordings: recordings, sets: sets, timeZone: clock.timeZone),
         notes: notes
       )
     }

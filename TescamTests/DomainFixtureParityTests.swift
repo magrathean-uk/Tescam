@@ -83,6 +83,8 @@ struct DomainFixtureParityTests {
     let folder: String
     let timestamp: String?
     let reason: String?
+    /// Only in cases with a time zone.
+    let appTriggerUtc: String?
   }
 
   private struct RangeCases: Decodable {
@@ -154,14 +156,18 @@ struct DomainFixtureParityTests {
     return decoder
   }
 
-  /// Runs `body` with every case and the folder its files were written to.
-  private func forEachCase(_ body: (Case, URL) throws -> Void) throws {
+  /// Runs `body` with every case that `applies` and the folder its files were written to.
+  /// Nothing is written for the others.
+  private func forEachCase(
+    where applies: (Case) -> Bool = { _ in true }, _ body: (Case, URL) throws -> Void
+  ) throws {
     let urls = try FileManager.default.contentsOfDirectory(
       at: Self.fixtures.appendingPathComponent("cases", isDirectory: true), includingPropertiesForKeys: nil
     ).filter { $0.pathExtension == "json" }
-    #expect(urls.count >= 4)
+    #expect(urls.count >= 23)
     for url in urls {
       let item = try decoder().decode(Case.self, from: Data(contentsOf: url))
+      guard applies(item) else { continue }
       let root = try TemporaryDirectory.make()
       defer { try? root.remove() }
       for file in item.files {
@@ -247,14 +253,14 @@ struct DomainFixtureParityTests {
 
   @Test func clipSetsStartAtTheSameInstants() throws {
     var checked = 0
-    try forEachCase { item, root in
-      guard let expected = item.expectedTime else { return }
+    try forEachCase(where: { $0.expectedTime != nil }) { item, root in
+      let expected = try #require(item.expectedTime)
       checked += 1
       let formatter = ISO8601DateFormatter()
       let starts = try scan(item, at: root).sets.map { formatter.string(from: $0.date) }
       #expect(starts == expected.startUtc, "\(item.name)")
     }
-    #expect(checked >= 3)
+    #expect(checked >= 6)
   }
 
   /// The whole timeline, selected through the store that the export uses.
@@ -387,8 +393,8 @@ struct DomainFixtureParityTests {
 
   @Test func recordedEventsMatch() throws {
     var checked = 0
-    try forEachCase { item, root in
-      guard let expected = item.expectedEvents else { return }
+    try forEachCase(where: { $0.expectedEvents != nil }) { item, root in
+      let expected = try #require(item.expectedEvents)
       checked += 1
       let index = try scan(item, at: root)
       let events = index.events
@@ -396,15 +402,30 @@ struct DomainFixtureParityTests {
       formatter.locale = Locale(identifier: "en_US_POSIX")
       formatter.timeZone = index.timeZone
       formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+      let instants = ISO8601DateFormatter()
+      var triggers = 0
       for event in expected {
         let folder = root.appendingPathComponent(event.folder).standardizedFileURL.path
+        let hasRecording = item.files.contains {
+          root.appendingPathComponent($0.path).deletingLastPathComponent().standardizedFileURL.path == folder
+        }
+        guard hasRecording else {
+          #expect(event.appTriggerUtc == nil)
+          #expect(!events.contains { $0.folderURL?.standardizedFileURL.path == folder })
+          continue
+        }
+        if event.timestamp != nil { triggers += 1 }
         let actual = try #require(events.first { $0.folderURL?.standardizedFileURL.path == folder })
         #expect(actual.reason == event.reason)
         #expect((actual.hasRecordedTrigger ? formatter.string(from: actual.timestamp) : nil) == event.timestamp)
+        if item.timeZone != nil && event.timestamp != nil {
+          let trigger = try #require(event.appTriggerUtc)
+          #expect(instants.string(from: actual.timestamp) == trigger, "\(item.name), \(event.folder)")
+        }
       }
-      #expect(events.filter(\.hasRecordedTrigger).count == expected.filter { $0.timestamp != nil }.count)
+      #expect(events.filter(\.hasRecordedTrigger).count == triggers)
     }
-    #expect(checked >= 1)
+    #expect(checked >= 4)
   }
 
   private func rounded(_ value: Double) -> Double {

@@ -83,10 +83,15 @@ class DomainFixtureParityTests(unittest.TestCase):
     def test_shared_cases_hold_for_the_command_line(self):
         regen = _load_regen_module()
         cases = sorted(FIXTURE_DIR.glob("*.json"))
-        self.assertGreaterEqual(len(cases), 4)
+        self.assertGreaterEqual(len(cases), 23)
         for fixture_path in cases:
             committed = json.loads(fixture_path.read_text(encoding="utf-8"))
             actual = regen.regenerate({key: value for key, value in committed.items() if not key.startswith("expected_")})
+            # Removing both optional blocks once must give the same result as a clean regeneration.
+            if fixture_path.stem == "sound_without_video":
+                edited = {**committed, "expected_events": [], "expected_time": {}}
+                self.assertEqual(regen.regenerate(edited), actual)
+                self.assertEqual(regen.regenerate({**edited, "event_files": []}), {**actual, "event_files": [], "expected_events": []})
             self.assertEqual(set(actual), set(committed), fixture_path.name)
             for block in (key for key in committed if key.startswith("expected_")):
                 with self.subTest(fixture=fixture_path.name, block=block):

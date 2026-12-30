@@ -105,24 +105,40 @@ class ClockChangeRangeTests(unittest.TestCase):
             code, out, err = run_cli([temp_dir, "--dry-run", *options])
         return code, out, err
 
-    def test_an_event_in_a_repeated_hour_opens_the_footage_that_was_recorded(self):
-        """The shared case on which the app chooses the first of the two instants."""
+    def selection_of_shared_case(self, name, event):
+        """What --event takes from a shared case on a computer in London."""
         zone("Europe/London")
-        path = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases" / "event_repeated_hour.json"
+        path = Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "cases" / f"{name}.json"
         case = json.loads(path.read_text(encoding="utf-8"))
         with process_time_zone("Europe/London"), TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             for entry in case["files"]:
                 clip = root / entry["path"]
                 clip.parent.mkdir(parents=True, exist_ok=True)
-                clip.write_bytes(b"x")
+                clip.write_bytes(b"x" * entry.get("size", 1))
                 os.utime(clip, (entry["mtime"], entry["mtime"]))
             for entry in case["event_files"]:
-                (root / entry["path"]).write_text(json.dumps(entry["content"]), encoding="utf-8")
-            code, out, err = run_cli([temp_dir, "--event", "1", "--dry-run-json"])
+                target = root / entry["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(entry["content"]), encoding="utf-8")
+            code, out, err = run_cli([temp_dir, "--event", str(event), "--dry-run-json"])
         self.assertEqual(code, 0, err)
-        selected = json.loads(out)["selection"]["clip_sets"]
+        return json.loads(out)["selection"]["clip_sets"]
+
+    def test_an_event_in_a_repeated_hour_opens_the_footage_that_was_recorded(self):
+        """The shared case on which the app chooses the first of the two instants."""
+        selected = self.selection_of_shared_case("event_repeated_hour", 1)
         self.assertEqual([item["files"]["front"] for item in selected], ["SentryClips/a/2026-10-25_01-30-00-front.mp4"])
+
+        # With footage in both passes the event window covers both, whichever copy wins.
+        for name, used in (("smaller", "RecentClips"), ("larger", "SentryClips/b")):
+            for event in (1, 2):
+                with self.subTest(name, event=event):
+                    selected = self.selection_of_shared_case(f"event_both_passes_{name}_copy", event)
+                    self.assertEqual(
+                        [(item["files"]["front"], item["trim_start"], item["trim_end"]) for item in selected],
+                        [(f"{folder}/2026-10-25_01-30-00-front.mp4", 0.0, 40.0) for folder in ("SavedClips/a", used)],
+                    )
 
     def test_an_event_beside_a_clock_change_keeps_its_window(self):
         cases = {

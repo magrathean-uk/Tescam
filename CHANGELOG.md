@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late, or an hour early when another folder held a larger copy of its recording.
 - A folder without usable clips in which something could not be read is no longer called a folder without recordings: Tescam names what it could not read. While a folder is scanned, the count of clips no longer goes back.
 - A file that holds only sound no longer lengthens the timeline or the command line's movie; it counts as a clip that cannot be read.
 - The result of an export points to the manifest only when one was written, and no longer says that a recording had no telemetry or position after its CSV or GPX file was moved.
@@ -29,7 +30,6 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 - The command line covered good pictures with black after the hundredth gap in one clip, and FFmpeg could refuse a clip with fewer. Every picture between two gaps is now in the movie.
 - A long export is no longer lost when the drive fills up or the device stops the encoder. What was written up to about ten seconds before is kept as a partial video; an export that fails in its first seconds still leaves nothing.
 - When the command line rendered a part again because pictures did not decode, it kept FFmpeg's errors of that second render to itself. It now reports them, looks at the other cameras of the part as well, and shows what they lost as black.
-- An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late.
 - A clip turned by an angle other than a quarter turn got a cell of the wrong shape. Its cell now has the size of its picture, in the app and on the command line.
 - iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.
 - Stopping the command line while it checked clips could still start one more check and wait for it, on a slow drive for minutes. Nothing new starts now, and a check that does not end within three seconds is ended by force.
