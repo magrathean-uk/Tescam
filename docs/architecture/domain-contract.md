@@ -113,6 +113,8 @@ Both renderers resolve one constant export rate for the whole movie with the sam
 
 Intentional adapter difference: the app renders one continuous frame sequence at `index / fps`. The CLI encodes one part per clip set and joins them, so each part gets the difference of the rounded cumulative frame positions (`part_frame_counts`). A part or a joined movie with fewer frames than that is not published; black cells are frames as well. The joined movie therefore follows the selected intervals to within half a frame instead of gaining up to a frame per part. Genuine gaps between clip sets are not rendered by either path. The app rounds the length of the whole movie up to a whole frame, the CLI rounds it half up: 10 s at 36.027 fps are 361 frames in the app and 360 on the command line.
 
+The half frame does not hold for parts shorter than a frame. Every part has at least one frame and is cut at least one frame long for that, so such a part can take a frame more than its share. Later parts give the frame back as far as they are long enough for that. What they do not give back makes the movie longer than the selection, by up to a frame for each part that is shorter than one: 1 s and then 0.004 s at 25 fps give 25 and 1 frames, 26 in all, for 25.1. The one frame shows the picture that is on screen when the part starts. The app has no parts and never adds more than the rest of one frame. Every camera of a part gets the same number of frames, so the cameras stay in step. Pinned by `fixtures/domain/part_frames.json` and `tests/test_frame_rate.py`.
+
 ## Camera endpoints
 
 No renderer may show a camera's last picture indefinitely after that camera's footage ends, is absent, unreadable or fails. A camera is covered from the start of its clip to the end of its last sample plus the **normal end grace of 0.25 s** (`grace_seconds` in `fixtures/domain/end_grace.json`); beyond that its cell is black while the other cameras keep playing and the movie keeps its full duration. Warnings name the camera and the interval on the movie's clock.
@@ -239,6 +241,7 @@ The matching parity tests are:
 - `test_shared_cases_hold_for_the_command_line` (every block)
 - `test_shared_ranges_select_the_same_stretches` (`selection.json`)
 - `test_the_grid_follows_the_selected_clip_sets` (`selected_grid.json`)
+- `test_short_parts_get_the_frames_of_the_shared_cases` in `tests/test_frame_rate.py` (`part_frames.json`)
 
 `tests/test_scanner.py` pins the choice between copies and the clock-change
 rules a second time with expectations written by hand.
@@ -248,6 +251,7 @@ Native parity runs the app's own scan, timeline and export naming:
 - `DomainFixtureParityTests` (scan, start instants, selection, `selection.json`,
   `selected_grid.json`, default filename and suffixes, recorded events)
 - `sharedLayoutFixturesMatchNativeLayoutPlan` in `TescamTests/TescamTests.swift`
+- `theMovieLengthOfShortStretchesMatchesTheSharedCases` in `TescamTests/ExportFrameRateTests.swift` (`part_frames.json`)
 
 ## Implementation ownership
 

@@ -68,6 +68,31 @@ struct ExportFrameRateTests {
     }
   }
 
+  /// The command line gives every part at least one frame; the app has no parts.
+  @Test func theMovieLengthOfShortStretchesMatchesTheSharedCases() throws {
+    struct Lengths: Decodable {
+      struct Case: Decodable {
+        let name: String
+        let fps: Double
+        let seconds: [Double]
+        let appFrames: Int
+      }
+      let cases: [Case]
+    }
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("fixtures/domain/part_frames.json")
+    let lengths = try decoder.decode(Lengths.self, from: Data(contentsOf: url))
+    #expect(!lengths.cases.isEmpty)
+    for item in lengths.cases {
+      let frames = ExportFrameCount.frames(seconds: item.seconds.reduce(0, +), fps: item.fps)
+      #expect(frames == item.appFrames, "\(item.name)")
+    }
+  }
+
   @Test func singlePrecisionMetadataRoundsToTheNominalRate() {
     // AVAssetTrack.nominalFrameRate is a Float.
     #expect(ExportFrameRate.resolve([Double(Float(36.027))]).fps == 36.027)

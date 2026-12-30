@@ -1139,11 +1139,12 @@ def part_frame_counts(durations: Sequence[float], fps: float) -> List[int]:
     later against the footage (about 0.5 s over twenty 2-second parts at
     36.027 fps). Each part instead gets the difference of the rounded
     cumulative frame positions: the join of N parts is within half a frame of
-    the selected total, and no part is longer than its own duration plus one
-    frame. Rule: round half up, every part at least one frame. A position that is half
-    a frame apart from rounding noise counts as half: otherwise the noise could
-    ask a clip for one frame more than it has.
+    the selected total unless a part is shorter than a frame. Round half up
+    and give every part at least one frame. Ignore rounding noise at half a
+    frame so a clip is never asked for a frame it does not have.
     """
+    # Such a part can take a frame more than its share. Later parts give it back as
+    # far as they are long enough; what is left makes the movie longer (part_frames.json).
     counts: List[int] = []
     cumulative = 0.0
     emitted = 0
@@ -1213,7 +1214,12 @@ def build_part_command(
     labels: List[str] = []
     fps_text = _fmt_float(plan.fps)
     trim_start = _fmt_float(selected.trim_start)
-    trim_end = _fmt_float(selected.trim_end)
+    # A part shorter than one frame shows the picture at its start.
+    part_end = selected.trim_end - selected.trim_start
+    length = max(part_end, 1.0 / plan.fps)
+    is_short = length > part_end
+    trim_end = _fmt_float(selected.trim_start + length)
+    cut_from = _fmt_float(max(0.0, selected.trim_start - NORMAL_END_GRACE_SECONDS)) if is_short else trim_start
 
     for input_index, camera in enumerate(plan.layout.cameras):
         clip_path = selected.clip_set.files.get(camera)
@@ -1239,7 +1245,7 @@ def build_part_command(
                     # ``-t`` would round to the nearest frame. The source itself makes every
                     # frame that begins before the end, like the one behind a real clip.
                     f"color=size={cell.width}x{cell.height}:rate={fps_text}:color=black"
-                    f":duration={_fmt_float(selected.trim_end - selected.trim_start)}",
+                    f":duration={_fmt_float(length)}",
                 ]
             )
         label = f"v{input_index}"
@@ -1259,9 +1265,8 @@ def build_part_command(
             # ``fps`` repeats the last picture until the next one comes. Where that is
             # a hole, the black source shows through. The first picture after it can
             # land half a frame early.
-            length = selected.trim_end - selected.trim_start
             holes = _within_any([
-                (start, end if end >= length else end - 0.5 / plan.fps)
+                (start, end if end >= part_end else end - 0.5 / plan.fps)
                 for start, end, _ in hole_intervals(selected, (clip_holes or {}).get(clip_path, ()))
             ])
             # Short-stream tail policy (see the top of this file). The clip is
@@ -1273,17 +1278,20 @@ def build_part_command(
             # fills the time before it, which is black where that is a hole.
             filter_parts.append(
                 "color=c=black:s={w}x{h}:r={fps}:d={dur},format=yuv420p,{colour}[bg{i}];"
-                "[{i}:v]trim=start={ts}:end={te},"
-                "setpts='if(eq(N,0)*lt(T-{ts},{snap}),0,PTS-{ts}/TB)',fps={fps}:start_time=0,"
+                "[{i}:v]trim=start={cut}:end={te},"
+                "setpts='if(eq(N,0)*{after}lt(T-{ts},{snap}),0,PTS-{ts}/TB)',fps={fps}:start_time=0{round},"
                 "tpad=stop_mode=clone:stop_duration={grace},{fit}[raw{i}];"
                 "[bg{i}][raw{i}]overlay=eof_action=pass:repeatlast=0{shown},setsar=1[{label}]".format(
                     w=cell.width,
                     h=cell.height,
                     fps=fps_text,
-                    dur=_fmt_float(selected.trim_end - selected.trim_start),
+                    dur=_fmt_float(length),
                     i=input_index,
                     ts=trim_start,
                     te=trim_end,
+                    cut=cut_from,
+                    after=f"gte(T,{trim_start})*" if is_short else "",
+                    round=":round=up" if is_short else "",
                     snap=_fmt_float(TRIM_START_SNAP_SECONDS),
                     fit=fit,
                     colour=OUTPUT_COLOUR_LABEL,
