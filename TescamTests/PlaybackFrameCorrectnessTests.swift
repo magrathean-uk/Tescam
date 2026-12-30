@@ -584,6 +584,81 @@ struct PreviewFrameCacheSettlingTests {
     #expect(otherEpoch == nil)
   }
 
+  // MARK: A request that waits for its worker (#154)
+
+  @MainActor private final class ReadyCount {
+    var value = 0
+  }
+
+  /// Draws `snapshots` while no worker can start yet, lets the worker go and waits for the
+  /// request to redraw, as a paused view does: nothing asks the cache again meanwhile.
+  private func drawBeforeTheWorkerStarts(
+    _ snapshots: [PlaybackSnapshot], clock: TestClock = TestClock(), stepping: TimeInterval = 0, invalidating: Bool = false
+  ) async throws -> (cache: PreviewFrameCache, redraws: Int) {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let queue = DispatchQueue(label: "TescamTests.decode", attributes: .concurrent)
+    let cache = PreviewFrameCache(
+      textureLoader: MTKTextureLoader(device: device), device: nil, clock: { clock.now }, decodeQueue: queue
+    )
+    cache.setDisplaySize(CGSize(width: 128, height: 72), for: .front)
+    let ready = ReadyCount()
+    queue.suspend()
+    for (index, snapshot) in snapshots.enumerated() {
+      if index > 0 { clock.now += stepping }
+      if invalidating, index == snapshots.count - 1 { cache.invalidate(camera: .front) }
+      let shown = cache.frame(for: .front, snapshot: snapshot, onReady: { ready.value += 1 })
+      #expect(shown == nil)
+      #expect(cache.stats().pendingJobs == 1)
+    }
+    queue.resume()
+    for _ in 0..<400 where ready.value == 0 || cache.stats().pendingJobs > 0 { try await Task.sleep(nanoseconds: 25_000_000) }
+    // Drain the redraws already posted by the worker.
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.async { done.resume() }
+    }
+    return (cache, ready.value)
+  }
+
+  @Test func aSecondDrawBeforeTheWorkerStartsKeepsTheRequest() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let files: [Camera: URL] = [.front: fixture.front]
+    let a = snapshot(epoch: 1, generation: 1, seconds: 10, files: files)
+    let b = snapshot(epoch: 1, generation: 1, seconds: 20, files: files)
+    let replaced = snapshot(epoch: 2, generation: 1, seconds: 10, files: files)
+    for (name, draws, invalidating) in [
+      ("A A", [a, a], false), ("A B A", [a, b, a], false), ("retired, then A again", [a, a], true),
+      ("another recording", [a, replaced, replaced], false)
+    ] {
+      let (cache, redraws) = try await drawBeforeTheWorkerStarts(draws, invalidating: invalidating)
+      #expect(redraws == 1, "\(name)")
+      #expect(cache.stats().decodes == 1, "\(name)")
+      #expect(cache.stats().pendingJobs == 0, "\(name)")
+      let last = try #require(draws.last)
+      let shown = cache.frame(for: .front, snapshot: last, onReady: {})
+      let frame = try #require(shown, "\(name)")
+      #expect(FrameNumberedClip.number(of: frame.texture) == 300, "\(name)")
+    }
+  }
+
+  @Test func aWaitingScrubRequestIsRaisedToTheNativeSizeAtRest() async throws {
+    guard let fixture = try makeFixture() else { Issue.record("ffmpeg unavailable: frame-numbered fixture not generated"); return }
+    defer { try? fixture.dir.remove() }
+    let files: [Camera: URL] = [.front: fixture.front]
+    // The new seek generation makes the second draw a scrub; the third comes at rest.
+    let (cache, redraws) = try await drawBeforeTheWorkerStarts([
+      snapshot(epoch: 1, generation: 1, seconds: 40, files: files),
+      snapshot(epoch: 1, generation: 2, seconds: 10, files: files),
+      snapshot(epoch: 1, generation: 2, seconds: 10, files: files)
+    ], stepping: PreviewFrameCache.scrubHoldWindow + 0.05)
+    #expect(redraws >= 1)
+    #expect(cache.stats().decodes == 1)
+    let shown = cache.frame(for: .front, snapshot: snapshot(epoch: 1, generation: 2, seconds: 10, files: files), onReady: {})
+    let frame = try #require(shown)
+    #expect(frame.isFullQuality)
+    #expect(FrameNumberedClip.number(of: frame.texture) == 300)
+  }
+
   // MARK: Scrub decoding (#34)
 
   @Test func scrubDecodesAtTileSizeAndRestResolvesTheSameSampleAtFullQuality() async throws {

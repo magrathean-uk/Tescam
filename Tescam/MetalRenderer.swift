@@ -171,7 +171,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
   // Bound the per-URL generator dictionary (previously unbounded — one
   // AVAssetImageGenerator per clip ever opened). ~2 clip-sets of 6 cameras.
   private let maxGenerators = 14
-  private let decodeQueue = DispatchQueue(label: "com.magrathean.Tescam.preview-cache", qos: .userInitiated, attributes: .concurrent)
+  private let decodeQueue: DispatchQueue
   private let cacheLock = NSLock()
   private let generatorLock = NSLock()
   // Identity of the recording the cache currently serves. A different epoch means
@@ -190,7 +190,10 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     var isFull: Bool { maxSize == .zero }
   }
   private var wantedByCamera: [Camera: DecodeRequest] = [:]
+  // The request a worker has taken. One that is only waiting for a worker is not in here.
   private var runningByCamera: [Camera: (key: PreviewFrameKey, full: Bool)] = [:]
+  // Cameras with a worker that is scheduled or at work.
+  private var workers: Set<Camera> = []
   private var runningTasks: [Camera: Task<Void, Never>] = [:]
   private var cancelGeneration: [Camera: Int] = [:]
   // Cameras whose running decode was told to stop (superseded or retired).
@@ -234,9 +237,13 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     textureLoader: MTKTextureLoader,
     device: MTLDevice? = nil,
     clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    decodeQueue: DispatchQueue = DispatchQueue(
+      label: "com.magrathean.Tescam.preview-cache", qos: .userInitiated, attributes: .concurrent
+    ),
     makeSequentialDecoder: (() -> SequentialDecoding)? = nil
   ) {
     self.textureLoader = textureLoader
+    self.decodeQueue = decodeQueue
     self.makeSequentialDecoder = makeSequentialDecoder
     self.device = device
     self.clock = clock
@@ -811,17 +818,12 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     if wantedByCamera[camera] != nil { statsValue.droppedBeforeUpload += 1 }
     wantedByCamera[camera] = request
     statsValue.requests += 1
-    var startWorker = false
-    if let running = runningByCamera[camera] {
-      // Superseded by a different target: stop the decode that is running.
-      if running.key != request.key {
-        runningTasks[camera]?.cancel()
-        cancelledRunning.insert(camera)
-      }
-    } else {
-      runningByCamera[camera] = (request.key, request.isFull)
-      startWorker = true
+    // Superseded by a different target: stop the decode that is running.
+    if let running = runningByCamera[camera], running.key != request.key {
+      runningTasks[camera]?.cancel()
+      cancelledRunning.insert(camera)
     }
+    let startWorker = workers.insert(camera).inserted
     notePeaks()
     cacheLock.unlock()
 
@@ -835,6 +837,7 @@ nonisolated final class PreviewFrameCache: PreviewFrameCaching, @unchecked Senda
     while true {
       cacheLock.lock()
       guard let request = wantedByCamera.removeValue(forKey: camera) else {
+        workers.remove(camera)
         runningByCamera[camera] = nil
         runningTasks[camera] = nil
         cancelledRunning.remove(camera)
