@@ -165,7 +165,7 @@ struct ExportResultPlacementTests {
     let none = ExportEvidenceNotes.omissions(requested: true, files: [manifest])
     #expect(none.count == 1 && none[0].contains("none of the selected clips has telemetry samples"))
     // No manifest means the evidence step itself failed, which has its own message.
-    #expect(ExportEvidenceNotes.omissions(requested: true, files: []).isEmpty)
+    #expect(ExportEvidenceNotes.omissions(requested: true, files: [csv]).isEmpty)
   }
 
   @Test func resultShowsWhyTheCsvAndGpxAreMissingOnBothPlatforms() throws {
@@ -182,5 +182,74 @@ struct ExportResultPlacementTests {
     // A failed evidence step explains itself instead.
     let failed = job(output: movie, companions: [], reason: "Video exported. Evidence files failed.", evidence: true)
     #expect(failed.evidenceOmissionNotes.isEmpty)
+  }
+
+  @Test func onlyAWrittenManifestIsSaidToListTheMissingFootage() throws {
+    let folder = try directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movie = try write("movie.mp4", in: folder)
+    let manifest = try write("movie.mp4.manifest.json", in: folder)
+    let losses = (1...7).map { "Front: black from 0:0\($0).0 to 0:0\($0).5, its recording has a gap." }
+    func details(_ job: ExportJobSnapshot) -> [String] {
+      var job = job
+      job.missingFootage = losses
+      return [ExportResultPlacement.chosenDestination, .temporaryStorage].map { job.presentation(placement: $0, transfer: nil).detail }
+    }
+
+    for reason in ["Video exported. Evidence files failed.", "Video exported. Evidence files were cancelled."] {
+      for detail in details(job(output: movie, reason: reason, evidence: true)) {
+        #expect(detail.contains(losses[5]) && !detail.contains(losses[6]))
+        #expect(detail.contains("1 more."))
+        #expect(!detail.contains("manifest"))
+      }
+    }
+    let written = job(output: movie, companions: [manifest], evidence: true)
+    for detail in details(written) {
+      #expect(detail.contains("in the manifest") && !detail.contains("no longer"))
+    }
+    try FileManager.default.moveItem(at: manifest, to: folder.appendingPathComponent("moved.json"))
+    for detail in details(written) {
+      #expect(detail.contains("in the manifest") && detail.contains("no longer"))
+    }
+  }
+
+  @Test func aMovedCompanionIsNotTakenForMissingTelemetry() throws {
+    let folder = try directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movie = try write("movie.mp4", in: folder)
+    let manifest = try write("movie.mp4.manifest.json", in: folder)
+    let csv = try write("movie.mp4.telemetry.csv", in: folder)
+    let gpx = try write("movie.mp4.gpx", in: folder)
+    var all = job(output: movie, companions: [csv, gpx, manifest], evidence: true)
+    all.evidenceUnreadableClips = ["clip.mp4"]
+    let notes = all.evidenceOmissionNotes
+    #expect(notes.count == 1 && notes.first?.contains("clip.mp4") == true)
+    for moved in [gpx, csv, manifest] {
+      try FileManager.default.removeItem(at: moved)
+      #expect(all.evidenceOmissionNotes == notes, "without \(moved.lastPathComponent)")
+    }
+
+    // The same when the result is read from its session again, for example after a save.
+    let session = MutableExportSession(
+      id: UUID(), request: all.request, phase: .completed, progress: 1, phaseLabel: "Export complete", startedAt: base,
+      finishedAt: base, outputURL: movie, logFileURL: all.logFileURL, failureReason: nil, completedParts: 1, totalParts: 1,
+      completedDuration: 10, totalDuration: 10, isTerminal: true, canRevealOutput: true,
+      evidenceFileURLs: [csv, gpx, manifest], missingFootage: (1...7).map { "loss \($0)" }
+    )
+    let again = session.snapshot(fileManager: .default)
+    #expect(again.evidenceOmissionNotes.isEmpty)
+    #expect(again.presentation(placement: .chosenDestination, transfer: nil).detail
+      .contains("no longer"))
+    #expect(again.savedOutputURLs == [movie])
+
+    // What the export really did not write is still explained, wherever the rest is.
+    let noPosition = job(output: movie, companions: [csv, manifest], evidence: true)
+    #expect(noPosition.evidenceOmissionNotes.first?.contains("GPS position") == true)
+    let noSamples = job(output: movie, companions: [manifest], evidence: true)
+    #expect(noSamples.evidenceOmissionNotes.first?.contains("none of the selected clips has telemetry samples") == true)
+    // A clip that could not be read may have had a position.
+    var unread = noPosition
+    unread.incompleteTelemetry = ["clip.mp4"]
+    #expect(unread.evidenceOmissionNotes.first?.contains("could be read") == true)
   }
 }

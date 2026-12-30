@@ -1847,16 +1847,19 @@ nonisolated enum ExportEvidenceNotes {
   /// Why a companion file the user asked for is not among the results. The CSV
   /// is written from the first telemetry sample in range and the GPX track from
   /// the first sample with a GPS position, so a clip without them yields no file.
-  /// Empty unless evidence files were requested and the manifest was written.
+  /// `files` are the ones the export wrote. One that was moved since then says nothing
+  /// about the recording. Empty unless they were requested and the manifest was written.
   static func omissions(
     requested: Bool, files: [URL], telemetryIsIncomplete: Bool = false
   ) -> [String] {
-    guard requested, !files.isEmpty else { return [] }
+    guard requested, files.contains(where: { $0.lastPathComponent.lowercased().hasSuffix(".manifest.json") }) else { return [] }
     let hasCSV = files.contains { $0.pathExtension.lowercased() == "csv" }
     let hasGPX = files.contains { $0.pathExtension.lowercased() == "gpx" }
     switch (hasCSV, hasGPX) {
     case (true, true):
       return []
+    case (true, false) where telemetryIsIncomplete:
+      return ["No GPX track was written because the telemetry that could be read has no GPS position."]
     case (true, false):
       return ["No GPX track was written: the telemetry in this range has no GPS position."]
     case (false, true):
@@ -1883,19 +1886,24 @@ extension ExportJobSnapshot {
   var statusTitle: String { presentation.title }
   var statusDetail: String { presentation.detail }
 
-  /// Companion files that were asked for and are missing, with the reason.
+  /// The manifest this export wrote, wherever it is now. Nil when the evidence step
+  /// failed or was stopped, because then there never was one.
+  private var writtenManifest: URL? {
+    evidenceFileURLs.first { $0.lastPathComponent.lowercased().hasSuffix(".manifest.json") }
+  }
+
+  /// Companion files that were asked for and not written, with the reason.
   var evidenceOmissionNotes: [String] {
     if savedDuration != nil, request.evidenceFiles {
       return ["No evidence files were written, because the video is partial."]
     }
     guard phase == .completed, failureReason == nil else { return [] }
-    let files = evidenceFileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
     var notes = ExportEvidenceNotes.omissions(
       requested: request.evidenceFiles && request.evidenceTelemetry,
-      files: files,
+      files: evidenceFileURLs,
       telemetryIsIncomplete: !incompleteTelemetry.isEmpty
     )
-    if !files.isEmpty, !evidenceUnreadableClips.isEmpty {
+    if writtenManifest != nil, !evidenceUnreadableClips.isEmpty {
       notes.append("Could not be read to the end, so the manifest lists no hash for: \(ExportEvidenceNotes.clipList(evidenceUnreadableClips)).")
     }
     return notes
@@ -1910,7 +1918,12 @@ extension ExportJobSnapshot {
     guard !missingFootage.isEmpty else { return [] }
     let shown = missingFootage.prefix(6)
     let more = missingFootage.count - shown.count
-    let rest = "\(more) more\(request.evidenceFiles && phase == .completed ? ", all listed in the manifest" : "")."
+    var rest = "\(more) more"
+    if let manifest = writtenManifest {
+      rest += ", all listed in the manifest"
+      if !FileManager.default.fileExists(atPath: manifest.path) { rest += ", which is no longer beside the video" }
+    }
+    rest += "."
     return ["Missing from this video:"] + shown + (more > 0 ? [rest] : [])
   }
 
@@ -2186,7 +2199,9 @@ struct MutableExportSession {
       totalDuration: totalDuration,
       isTerminal: isTerminal,
       canRevealOutput: canRevealOutput && fileManager.fileExists(atPath: outputURL.path),
-      evidenceFileURLs: evidenceFileURLs.filter { fileManager.fileExists(atPath: $0.path) },
+      // Also those that were moved since: the result says what was written, and
+      // `savedOutputURLs` leaves out what is gone.
+      evidenceFileURLs: evidenceFileURLs,
       evidenceUnreadableClips: evidenceUnreadableClips,
       movieIsComplete: movieIsComplete,
       cancelRequested: cancelRequested,

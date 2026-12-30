@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- The result of an export points to the manifest only when one was written, and no longer says that a recording had no telemetry or position after its CSV or GPX file was moved.
 - Stopping while the evidence files are written no longer promises that none are left: a telemetry CSV or GPX track can stay without its manifest.
 - On the Mac, the controls under the player scroll when notices or a small screen leave too little height for them; the last rows were cut off.
 - The last picture of a recording with more than 30 frames per second can be selected and saved; dragging or stepping to the end stopped one picture or more before it.
