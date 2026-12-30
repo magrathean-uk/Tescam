@@ -668,7 +668,7 @@ def find_holes(shown: Sequence[float], end: float = 0.0) -> Tuple[PictureHole, .
     # The declared length of the picture in front of a hole often covers the hole.
     held = _usual_picture_length(steps) + NORMAL_END_GRACE_SECONDS
     holes: List[PictureHole] = []
-    if times[0] > NORMAL_END_GRACE_SECONDS + 0.001:
+    if times[0] > NORMAL_END_GRACE_SECONDS:
         holes.append(PictureHole(-1.0, 0.0, times[0]))
     for earlier, later in zip(times, times[1:]):
         if later - earlier > held + 0.001:

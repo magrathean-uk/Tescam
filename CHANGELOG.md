@@ -7,7 +7,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 ### Fixed
 
 - The preview, Save Picture and export agree on when a camera goes black. A short delay at the end still gets a quarter of a second of the last picture, even when the selection starts inside that time. A clip the scan could not read stays black until a new scan can read it.
-- Gaps in sparse footage no longer make a picture linger. The movie keeps the pictures between gaps, however many there are. The result and evidence manifest include each missing interval, even when a camera ends only slightly earlier than its file says.
+- Gaps in sparse footage no longer make a picture linger. A cut inside a gap stays black until the next picture arrives. The movie keeps the pictures between gaps, however many there are. The result and evidence manifest include each missing interval, even when a camera ends only slightly earlier than its file says.
 - The app and command line allow room for a rotated or mirrored picture, including one turned part of a quarter turn. They round odd cell sizes up to even dimensions.
 - A sound-only file no longer adds time to the recording. A damaged clip that claims to last over ten minutes no longer stretches the timeline. When copies have the same duration, the larger file wins.
 - Dragging and stepping reach the last picture even above 30 frames per second. Pausing updates the clock, vehicle readings and trim controls to match that picture. iPhone and iPad also remember the position when the app leaves the screen.

@@ -1,12 +1,15 @@
 {
-  "description": "The first picture can fill a small offset at the start of the clip. A trim leaves a known gap black up to the first picture. Times and the exclusive ends of black spans are in clip seconds, rounded to milliseconds.",
+  "description": "The first picture can fill a small offset at the start of the clip. A trim leaves a known gap black up to the first picture. Times and the exclusive ends of black spans are in clip seconds. The spacing cases round black spans to milliseconds.",
   "schema_version": 1,
   "starts": [
     {"first": 0.2, "trim": 0, "black": false},
     {"first": 0.25, "trim": 0.1, "black": false},
+    {"first": 0.2505, "trim": 0, "black": true},
     {"first": 0.6, "trim": 0, "black": true},
     {"first": 0.6, "trim": 0.4, "black": true},
     {"first": 0.6, "trim": 0.55, "black": true},
+    {"first": 0.6, "trim": 0.585, "black": true},
+    {"first": 0.6, "trim": 0.595, "black": true},
     {"first": 0.6, "trim": 0.6, "black": false}
   ],
   "reordered": [

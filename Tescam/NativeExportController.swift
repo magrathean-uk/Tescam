@@ -3386,7 +3386,11 @@ nonisolated struct ExportSampleHold {
   /// also shown a little early, by no more than the grace at the end of a clip, so
   /// a small offset at its start is no black flash.
   func mayShow(pts: Double, at target: Double, slack: Double = 1.0 / 120.0) -> Bool {
-    pts <= target + slack || (lastPTS == nil && pts <= Self.normalEndGrace)
+    if pts <= target + 0.000001 { return true }
+    guard let lastPTS else { return pts <= Self.normalEndGrace }
+    // Frame rounding is safe between adjacent pictures. It must never pull
+    // the first picture after a gap back into the gap.
+    return pts <= target + slack && pts - lastPTS <= Self.normalEndGrace
   }
 
   mutating func recordSample(pts: Double, duration: Double?) {

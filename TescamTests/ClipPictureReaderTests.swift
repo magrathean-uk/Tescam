@@ -98,7 +98,7 @@ struct ClipPictureReaderTests {
     let url = root.url.appendingPathComponent("hole.mov")
     try await makeClipWithHole(at: url)
 
-    for seconds in [1.45, 1.7, 1.76, 1.8, 1.9, 1.95] {
+    for seconds in [1.45, 1.7, 1.76, 1.8, 1.9, 1.95, 1.985, 1.995] {
       let continuous = makeReader(url)
       defer { continuous.close() }
       _ = continuous.newest(for: 0)
@@ -209,7 +209,8 @@ struct ClipPictureReaderTests {
       #expect(frames.allSatisfy { MovieCheck.grey(120).contains($0.tiles[.back] ?? -1) })
       let first = try #require(frames.first?.tiles[.front])
       #expect(start == 0 ? (60..<170).contains(first) : first < 30)
-      let inside = frames.filter { start + $0.time > 1.75 && start + $0.time < 1.96 }
+      // Include the last frame before 2 s, where the usual rounding could show the next picture early.
+      let inside = frames.filter { start + $0.time > 1.75 && start + $0.time < 2 }
       let after = frames.filter { start + $0.time > 2.04 }
       #expect(inside.count > 1 && after.count > 10)
       #expect(inside.allSatisfy { ($0.tiles[.front] ?? 255) < 30 })

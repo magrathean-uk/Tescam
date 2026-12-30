@@ -175,7 +175,7 @@ def coverage_gaps(
     offset = 0.0
     late = {
         path: [PictureHole(-1.0, 0.0, start)]
-        for path, start in (first_pictures or {}).items() if start > tolerance + 0.001
+        for path, start in (first_pictures or {}).items() if start > tolerance
     }
     for selected in selected_sets:
         part = selected.trim_end - selected.trim_start
@@ -217,7 +217,7 @@ def hole_intervals(selected: SelectedSet, holes: Iterable[PictureHole]) -> List[
         start = max(0.0, hole.black_from - selected.trim_start)
         end = min(hole.resumes, selected.trim_end) - selected.trim_start
         # A trim cannot turn the end of a known gap into an ordinary frame offset.
-        if end - start > 0.001:
+        if end - start > 0.000001:
             reason = "late" if hole.last_picture < 0.0 else "ended" if math.isinf(hole.resumes) else "hole"
             intervals.append((start, end, reason))
     return intervals
@@ -1286,10 +1286,10 @@ def build_part_command(
             if clip_path in untagged:
                 fit = UNTAGGED_IS_BT709 + fit
             # ``fps`` repeats the last picture until the next one comes. Where that is
-            # a hole, the black source shows through. The first picture after it can
-            # land half a frame early.
+            # a hole, the black source shows through up to the true start of the
+            # next picture, even when the resampler rounds it back a frame.
             holes = _within_any([
-                (start, end if end >= part_end else end - 0.5 / plan.fps)
+                (start, end)
                 for start, end, _ in hole_intervals(selected, (clip_holes or {}).get(clip_path, ()))
             ])
             # Cover a partial output frame as well. The overlay enforces

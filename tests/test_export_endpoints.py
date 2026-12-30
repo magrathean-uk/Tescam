@@ -300,7 +300,7 @@ class ShortStreamTailTests(unittest.TestCase):
             make_numbered_clip(front)
             make_numbered_clip(back, "lt(t,1)+gte(t,3)")
             self.assertEqual(probe_stream(back)["frames"], 30)
-            for trim in (1.1, 2.0):
+            for trim in (1.1, 2.0, 2.995):
                 output, layout, collector = self.render(
                     root, {Camera.FRONT: front, Camera.BACK: back},
                     fps=10.0, trim_start=trim, trim_end=5.0, set_duration=5.0,
@@ -320,7 +320,8 @@ class ShortStreamTailTests(unittest.TestCase):
                     values = frame_brightness(output, layout.cell_by_camera[camera])
                     self.assertEqual(len(values), 50 - start)
                     for frame, level in enumerate(values, start):
-                        if camera == Camera.BACK and 13 <= frame < 30:
+                        at = trim + (frame - start) / 10
+                        if camera == Camera.BACK and 1.25 <= at < 3:
                             self.assertLess(level, 25, f"hole at frame {frame}")
                         else:
                             picture = 9 if camera == Camera.BACK and frame < 13 else frame
