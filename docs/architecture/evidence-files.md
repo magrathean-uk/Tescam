@@ -33,7 +33,7 @@ Sorted keys, two-space indent, trailing newline. Only `exported_at` differs betw
 | `companion_files` | `kind` (`telemetry_csv`, `gpx`), `name`, `bytes`, `sha256` of each file written; the manifest itself is not listed |
 
 ## `<name>.telemetry.csv`
-Written only with "Include route and driving data" on and when the exported range has telemetry. UTF-8, CRLF line endings, header row, RFC 4180 quoting, `.` as the decimal separator whatever the locale, an empty cell for a missing or non-finite value. One row per telemetry sample inside the exported passages, passage after passage in movie order:
+Written only with "Include route and driving data" on and when the exported range has telemetry. UTF-8, CRLF line endings, header row, RFC 4180 quoting (including CRLF and punctuation followed by combining marks in a folder name), `.` as the decimal separator whatever the locale, an empty cell for a missing or non-finite value. One row per telemetry sample inside the exported passages, passage after passage in movie order:
 
 `timestamp_utc, speed_kmh, autopilot_state, accelerator_pedal_percent, brake_applied, steering_angle_deg, heading_deg, latitude, longitude, timestamp_local, time_estimated, time_zone, source_clip, camera, clip_seconds, movie_seconds, gear, indicator_left, indicator_right`
 
