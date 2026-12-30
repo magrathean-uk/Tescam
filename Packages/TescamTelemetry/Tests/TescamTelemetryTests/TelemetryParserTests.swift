@@ -23,23 +23,12 @@ struct TelemetryParserTests {
     #expect(frames.allSatisfy { !$0.isTimeEstimated })
   }
 
-  @Test func framesBeyondTheDurationTableAreEstimates() throws {
+  /// The table holds one entry. Claiming three must never extend it past the box.
+  @Test(arguments: [nil, 3] as [Int?])
+  func framesBeyondTheDurationTableAreEstimates(claimedEntries: Int?) throws {
     let clip = Clip.timed(
       durations: [(1, 1_000)],
-      units: (1...3).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
-    )
-
-    let frames = try TelemetryParser.parseTimeline(data: clip).frames
-
-    #expect(frames.map(\.timestampMs) == [0, 100, 100 + nominalMs])
-    #expect(frames.map(\.isTimeEstimated) == [false, true, true])
-  }
-
-  /// The table claims three entries but its box holds one. What follows the box is not a duration.
-  @Test func theDurationTableEndsWithItsBox() throws {
-    let clip = Clip.timed(
-      durations: [(1, 1_000)],
-      claimedEntries: 3,
+      claimedEntries: claimedEntries,
       units: (1...3).flatMap { [Clip.telemetry(sequence: $0), Clip.picture()] }
     )
 

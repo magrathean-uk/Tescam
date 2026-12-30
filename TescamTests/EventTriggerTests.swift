@@ -175,25 +175,20 @@ struct EventTriggerTests {
 
   // MARK: labels
 
-  @Test func minutesAloneAreEnoughWhenTheyAreUnique() {
-    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day1.addingTimeInterval(120))]
+  /// `later` is the second event's time in seconds after `day1`.
+  @Test(arguments: [
+    // Minutes alone are enough when they are unique.
+    (120, "22:13", "22:15"),
+    // Events in the same minute show seconds.
+    (25, "22:13:20", "22:13:45"),
+    // Events on two days with the same minute show the date.
+    (86_400, "14 Nov, 22:13", "15 Nov, 22:13"),
+  ] as [(TimeInterval, String, String)])
+  func labelsShowOnlyAsMuchAsTellsTwoEventsApart(later: TimeInterval, first: String, second: String) {
+    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day1.addingTimeInterval(later))]
     let labels = EventTimeLabels.labels(for: events, timeZone: utc)
-    #expect(labels["a"] == "22:13")
-    #expect(labels["b"] == "22:15")
-  }
-
-  @Test func eventsInTheSameMinuteShowSeconds() {
-    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day1.addingTimeInterval(25))]
-    let labels = EventTimeLabels.labels(for: events, timeZone: utc)
-    #expect(labels["a"] == "22:13:20")
-    #expect(labels["b"] == "22:13:45")
-  }
-
-  @Test func eventsOnTwoDaysWithTheSameMinuteShowTheDate() {
-    let events = [event("a", clip: 0, at: day1), event("b", clip: 1, at: day2)]
-    let labels = EventTimeLabels.labels(for: events, timeZone: utc)
-    #expect(labels["a"] == "14 Nov, 22:13")
-    #expect(labels["b"] == "15 Nov, 22:13")
+    #expect(labels["a"] == first)
+    #expect(labels["b"] == second)
     #expect(labels["a"] != labels["b"])
   }
 
