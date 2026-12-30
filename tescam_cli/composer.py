@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import accumulate
 from pathlib import Path
 from tempfile import gettempdir, mkdtemp
 from typing import (
@@ -782,7 +783,7 @@ class _ProgressMeter:
 
     def __init__(self, reporter: Optional[RenderReporter], frame_counts: Sequence[int], fps: float) -> None:
         self._reporter = reporter
-        self._counts = frame_counts
+        self._boundaries = list(accumulate(frame_counts, initial=0))
         self._fps = fps
         self._started: Optional[float] = None
         self._index = 0  # no part is being rendered
@@ -802,15 +803,15 @@ class _ProgressMeter:
     def frames_written(self, frames: int) -> None:
         if self._index == 0 or self._started is None or frames <= 0:
             return
-        done = sum(self._counts[: self._index - 1]) + min(frames, self._counts[self._index - 1])
-        total = sum(self._counts)
+        done = min(self._boundaries[self._index - 1] + frames, self._boundaries[self._index])
+        total = self._boundaries[-1]
         rate = done / max(0.001, time.monotonic() - self._started)
         self._reported = True
         emit_render_event(
             self._reporter,
             RenderProgress(
                 index=self._index,
-                total=len(self._counts),
+                total=len(self._boundaries) - 1,
                 fraction=done / total,
                 speed=rate / self._fps,
                 remaining_seconds=(total - done) / rate,
