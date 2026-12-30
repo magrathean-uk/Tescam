@@ -108,6 +108,42 @@ struct TelemetryParserTests {
     #expect(timeline.isComplete)
   }
 
+  /// Three pictures 40 ms apart, each cut into slices. The time of a reading is that of its
+  /// picture, whatever the number of slices, and nothing runs past the table.
+  @Test(arguments: [1, 2, 4])
+  func theSlicesOfOneH264PictureAreOnePicture(slices: Int) throws {
+    let units = (1...3).flatMap { picture in
+      [Clip.telemetry(sequence: picture), Clip.picture(type: picture == 1 ? 5 : 1)]
+        + Array(repeating: Clip.picture(type: picture == 1 ? 5 : 1, first: false), count: slices - 1)
+    }
+    let clip = Clip.timed(durations: [(3, 400)], units: units)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("telemetry-\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try clip.write(to: file)
+
+    for timeline in [try TelemetryParser.parseTimeline(data: clip), try TelemetryParser.parseTimeline(url: file)] {
+      #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2, 3])
+      #expect(timeline.frames.map(\.timestampMs) == [0, 40, 80])
+      #expect(timeline.frames.allSatisfy { !$0.isTimeEstimated })
+      #expect(timeline.isComplete)
+    }
+  }
+
+  /// The slices of the pictures that are there do not stand in for a lost one.
+  @Test func slicesDoNotHideALostH264PictureOrAMissingReading() throws {
+    let units = [
+      Clip.telemetry(sequence: 1), Clip.picture(), Clip.picture(first: false),
+      Clip.picture(), Clip.picture(first: false),   // a picture without a reading
+      Clip.telemetry(sequence: 3), Clip.picture(), Clip.picture(first: false),
+    ]
+
+    let timeline = try TelemetryParser.parseTimeline(data: Clip.timed(durations: [(4, 400)], units: units))
+
+    #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 3])
+    #expect(timeline.frames.map(\.timestampMs) == [0, 80])
+    #expect(!timeline.isComplete)
+  }
+
   @Test func otherUserDataDoesNotDiscardAnH265Reading() throws {
     let units = [
       Clip.hevcTelemetry(sequence: 1), Clip.otherUserData(), Clip.otherUserData(type: 40), Clip.hevcPicture(),
@@ -267,6 +303,7 @@ struct TelemetryParserTests {
   func onlySmallTelemetryUnitsAreRead(hasIndex: Bool) throws {
     var lookalike = Clip.telemetry(sequence: 99)
     lookalike[0] = 0x41
+    lookalike[1] = 0x85   // the first slice of a picture
     let units = [
       Clip.telemetry(sequence: 1), Clip.picture(size: 300_000),
       Clip.telemetry(sequence: 2, padding: 64 * 1024), Clip.picture(),
@@ -520,8 +557,9 @@ private enum Clip {
     Data([0x06, 0x05, 0x00, 0x42, 0x69]) + message + Data([0x80])
   }
 
-  static func picture(size: Int = 6) -> Data {
-    Data([0x41]) + Data(repeating: 0x9A, count: size - 1)
+  /// One H.264 slice; `first` sets the bit that says it starts at the first macroblock.
+  static func picture(size: Int = 6, type: UInt8 = 1, first: Bool = true) -> Data {
+    Data([0x40 | type, first ? 0x9A : 0x1A]) + Data(repeating: 0x9A, count: size - 2)
   }
 
   /// An H.265 prefix SEI unit with the car's framing around a sequence number.

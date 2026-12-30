@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- The speed and position of an H.264 recording whose pictures are cut into several slices are shown at their own time; each slice counted as a picture, so the readings fell behind the footage.
 - A preview picture that was still being prepared when an export started, or when Tescam left the screen, no longer takes its memory back afterwards.
 - A paused picture in a small tile could stay wrong after the graphics hardware refused one draw. It is now drawn again, and the attempts end when the hardware stays unavailable.
 - When the system refuses the graphics memory for the preview, the app no longer quits. It says that the preview is unavailable and offers to try again.

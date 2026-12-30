@@ -333,6 +333,12 @@ expected["untimed-with-slices"] = untimed(4)
 expected["untimed-moov-without-avc1"] = untimed(3)
 expected["untimed-empty-moov"] = untimed(3)
 
+# H.264 pictures of three slices each. Only the first slice starts at macroblock zero, a single set bit.
+seeds["video-h264-slices"] = FTYP + moov(entries=((4, 1001),)) + box(b"mdat", b"".join(
+    lp(sei_nal(sei_proto(i))) + lp(IDR if i == 0 else SLICE) + 2 * lp(b"\x65\x08\x84\x00\x33\xff" if i == 0 else b"\x41\x1a\x24\x6c\x42\x13")
+    for i in range(4)))
+expected["video-h264-slices"] = timed(4)
+
 # H.265: both sample entries, a short length size, and several slices with other user data between reading and picture.
 seeds["video-h265"] = hevc_mp4(5)
 seeds["video-h265-hev1"] = hevc_mp4(4, entry_kind=b"hev1", length_size=2)
