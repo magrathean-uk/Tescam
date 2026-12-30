@@ -394,15 +394,28 @@ class SmallerRepairsTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             staged, final = Path(temp_dir) / "staged.mp4", Path(temp_dir) / "out.mp4"
             staged.write_bytes(b"movie")
-            with patch("tescam_cli.safe_output.os.close", side_effect=KeyboardInterrupt), \
-                 self.assertRaises(KeyboardInterrupt):
-                _publish_by_reservation(staged, final)
-            self.assertFalse(final.exists())
-            self.assertEqual(staged.read_bytes(), b"movie")
-            final.write_bytes(b"")  # an empty file of somebody else stays
-            with self.assertRaises(FileExistsError):
-                _publish_by_reservation(staged, final)
-            self.assertTrue(final.exists())
+            close, closed = os.close, []
+
+            def interrupted_close(descriptor):
+                close(descriptor)
+                closed.append(descriptor)
+                raise KeyboardInterrupt
+
+            for _ in range(3):
+                with patch("tescam_cli.safe_output.os.close", interrupted_close), \
+                     self.assertRaises(KeyboardInterrupt):
+                    _publish_by_reservation(staged, final)
+                self.assertFalse(final.exists())
+                self.assertEqual(staged.read_bytes(), b"movie")
+                final.write_bytes(b"")  # an empty file of somebody else stays
+                with self.assertRaises(FileExistsError):
+                    _publish_by_reservation(staged, final)
+                self.assertEqual(final.read_bytes(), b"")
+                self.assertEqual(staged.read_bytes(), b"movie")
+                final.unlink()
+                with self.assertRaises(OSError):
+                    os.fstat(closed[-1])
+            self.assertEqual(len(closed), 3)
 
     def test_prompts_ask_for_a_destination_when_the_default_folder_is_a_link(self):
         with TemporaryDirectory() as temp_dir:

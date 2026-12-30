@@ -168,21 +168,28 @@ class ShortStreamTailTests(unittest.TestCase):
             make_clip(front, 4, "25")
             make_clip(back, 3.95, "25")   # 0.05 s short: held to the end
             make_clip(right, 3, "25")     # 1.0 s short: black after 3.25 s
+            self.assertEqual(probe_stream(back)["frames"], 99)  # one less than the movie
             output, layout, collector = self.render(
                 root, {Camera.FRONT: front, Camera.BACK: back, Camera.RIGHT_REPEATER: right},
                 fps=25.0, trim_start=0.0, trim_end=4.0, set_duration=4.0,
             )
             cells = layout.cell_by_camera
-            self.assertAlmostEqual(probe_stream(output)["duration"], 4.0, delta=0.05)
-            for at in (3.5, 3.9):
-                self.assertGreater(tile_brightness(output, at, cells[Camera.BACK]), 40, f"back held at {at}")
-            self.assertGreater(tile_brightness(output, 3.15, cells[Camera.RIGHT_REPEATER]), 40, "right held inside grace")
-            for at in (3.5, 3.9):
-                self.assertLess(tile_brightness(output, at, cells[Camera.RIGHT_REPEATER]), 25, f"right at {at}")
-            gaps = [event for event in collector.events if isinstance(event, RenderCoverageGaps)]
-            described = [gap.describe() for gap in gaps[0].gaps]
-            self.assertFalse(any(text.startswith("back camera") for text in described))
-            self.assertIn("right_repeater camera ended early (clip 2026-01-01_00-00-00): black from 0:03.3 to 0:04.0.", described)
+            stream = probe_stream(output)
+            self.assertAlmostEqual(stream["duration"], 4.0, delta=0.05)
+            self.assertEqual(stream["frames"], 100)
+            # The last back frame, number 99 at 3.96 s, is the only held one.
+            back_levels = frame_brightness(output, cells[Camera.BACK])
+            right_levels = frame_brightness(output, cells[Camera.RIGHT_REPEATER])
+            self.assertEqual((len(back_levels), len(right_levels)), (100, 100))
+            self.assertGreater(min(back_levels), 40)
+            # Frame 81 is at 3.24 s and frame 82 at 3.28 s.
+            self.assertGreater(min(right_levels[:82]), 40)
+            self.assertLess(max(right_levels[82:]), 25)
+            gaps, = [event.gaps for event in collector.events if isinstance(event, RenderCoverageGaps)]
+            self.assertCountEqual(
+                [(gap.camera, gap.reason, gap.start, gap.end) for gap in gaps],
+                [(Camera.LEFT_REPEATER, "absent", 0.0, 4.0), (Camera.RIGHT_REPEATER, "ended", 3.25, 4.0)],
+            )
 
     def test_camera_that_ended_before_the_trim_start_is_black_for_the_whole_part(self):
         with TemporaryDirectory() as temp:

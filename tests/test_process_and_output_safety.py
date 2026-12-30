@@ -327,7 +327,8 @@ class ProcessAndOutputSafetyTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = list(pool.map(writer, (b"one", b"two")))
             self.assertEqual({path.name for path in results}, {"out.mp4", "out-2.mp4"})
-            self.assertEqual({path.read_bytes() for path in results}, {b"one", b"two"})
+            # In the order of the writers: each one is told the name of its own movie.
+            self.assertEqual([path.read_bytes() for path in results], [b"one", b"two"])
             self.assertEqual(set(Path(temp_dir).iterdir()), set(results))
 
     def test_late_unique_collision_continues_original_numbering(self):

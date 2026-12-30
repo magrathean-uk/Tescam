@@ -1,5 +1,6 @@
 """The command line never publishes a movie that silently lacks footage."""
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import errno
 import json
@@ -14,7 +15,7 @@ from unittest.mock import patch
 from tests.test_cli import FakeMediaProbe, FakeRunner
 from tescam_cli import composer
 from tescam_cli.cli import main
-from tescam_cli.composer import _concurrent_probe, probe_dimensions_for_selection
+from tescam_cli.composer import _concurrent_probe, has_finished_parts, probe_dimensions_for_selection
 from tescam_cli.ffmpeg_tools import (
     FfmpegRuntimeError,
     PictureHole,
@@ -236,6 +237,27 @@ class PartWritingRunner(PartRunner):
             Path(args[-1]).write_bytes(b"p" * 100)
 
 
+class JoiningRunner(PartWritingRunner):
+    """Gives every part its own content and joins what the list for FFmpeg names."""
+
+    PARTS = [bytes([number]) * 100 for number in (1, 2, 3)]
+
+    def __init__(self, join_works=True):
+        super().__init__(join_works)
+        self.joins = 0
+
+    def run(self, args, cwd=None):
+        if "concat" in args:
+            self.joins += 1
+        super().run(args, cwd)
+        if "concat" not in args:
+            Path(args[-1]).write_bytes(self.PARTS[self.parts - 1])
+            return
+        listed = Path(args[args.index("-i") + 1]).read_text(encoding="utf-8").splitlines()
+        parts = [Path(line[len("file '"):-1]) for line in listed]
+        Path(args[-1]).write_bytes(b"".join(part.read_bytes() for part in parts))
+
+
 class LastStepTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -251,22 +273,36 @@ class LastStepTests(unittest.TestCase):
     def run_with(self, runner, *extra):
         return run_main([str(self.source), "-o", str(self.root / "out.mp4"), *extra], runner)
 
-    def test_a_failed_join_keeps_the_parts_and_a_repeated_run_only_joins(self):
-        code, _out, err = self.run_with(PartWritingRunner(join_works=False))
-        self.assertEqual(code, 1)
+    def test_finished_parts_are_not_joined_after_a_clip_changed(self):
+        self.assertEqual(self.run_with(PartWritingRunner(join_works=False))[0], 1)
         workdir, = self.temporary.iterdir()
-        self.assertIn(f"Work directory kept: {workdir}", err)
-        self.assertIn("--workdir", err)
-
-        runner = PartWritingRunner(join_works=False)
-        code, out, _err = self.run_with(runner, "--workdir", str(workdir))
-        self.assertEqual((code, runner.parts), (1, 0))
-        self.assertIn("Using the finished parts", out)
-
+        self.assertTrue(has_finished_parts(workdir))
         self.clips[0].write_bytes(b"another recording")
         runner = PartWritingRunner()
         code, _out, err = self.run_with(runner, "--workdir", str(workdir))
         self.assertEqual((code, runner.parts), (0, 3), err)
+
+    def test_a_failed_join_keeps_the_parts_and_a_repeated_run_only_joins(self):
+        movie = self.root / "out.mp4"
+        runner = JoiningRunner(join_works=False)
+        code, _out, err = self.run_with(runner)
+        self.assertEqual((code, runner.parts, runner.joins), (1, 3, 1), err)
+        self.assertIn("no space for the movie", err)
+        workdir, = self.temporary.iterdir()
+        self.assertIn(f"Work directory kept: {workdir}", err)
+        self.assertIn("--workdir", err)
+
+        for join_works in (False, True):
+            with self.subTest(join_works=join_works):
+                self.assertTrue(has_finished_parts(workdir))
+                self.assertFalse(movie.exists())
+                runner = JoiningRunner(join_works)
+                code, out, err = self.run_with(runner, "--workdir", str(workdir))
+                self.assertEqual((code, runner.parts, runner.joins), (0 if join_works else 1, 0, 1), err)
+                self.assertEqual("no space for the movie" in err, not join_works, err)
+                self.assertIn("Using the finished parts", out)
+        self.assertEqual(movie.read_bytes(), b"".join(JoiningRunner.PARTS))
+        self.assertFalse(has_finished_parts(workdir))
 
         runner = PartWritingRunner()
         self.run_with(runner, "--workdir", str(workdir))
@@ -479,21 +515,46 @@ class InterruptedPlanningTests(unittest.TestCase):
     def test_queued_probes_never_start_after_an_interrupt(self):
         release = Event()
         self.addCleanup(release.set)
-        started = []
+        started, timed_out, pools, futures = [], [], [], []
+        running = Event()
+
+        class ObservedPool(ThreadPoolExecutor):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                pools.append(self)
+
+            def submit(self, *args, **kwargs):
+                futures.append(super().submit(*args, **kwargs))
+                return futures[-1]
 
         def interrupted():
+            if not running.wait(5):
+                self.fail("no probe started")
             raise KeyboardInterrupt
 
         def blocked(index):
             started.append(index)
-            release.wait(10)
+            running.set()
+            if not release.wait(5):
+                timed_out.append(index)
+                release.set()  # the others need not wait as well
 
         jobs = [(-1, interrupted)] + [(index, (lambda i=index: blocked(i))) for index in range(20)]
-        with self.assertRaises(KeyboardInterrupt):
+        with patch("tescam_cli.composer.ThreadPoolExecutor", ObservedPool), self.assertRaises(KeyboardInterrupt):
             _concurrent_probe(jobs, max_workers=2)
-        self.assertFalse(release.is_set())
+        # The workers are still blocked here, so whatever is not cancelled now would run later.
+        kept = [index for index, future in enumerate(futures[1:]) if not future.cancelled()]
+        self.assertEqual(timed_out, [], "the interrupt waited for a running probe")
+        self.assertEqual(len(futures), len(jobs))
+        self.assertLessEqual(len(kept), 2)
         release.set()
-        self.assertLessEqual(len(started), 2)
+        pool, = pools
+        pool.shutdown()  # returns when nothing is left to run
+        # An already running future can meet the process group's cancellation
+        # check just before it would have called the probe.
+        self.assertIn(0, started)
+        self.assertTrue(set(started) <= set(kept))
+        self.assertTrue(all(future.done() for future in futures))
 
 
 class ToolSearchTests(unittest.TestCase):

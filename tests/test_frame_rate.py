@@ -181,15 +181,16 @@ class RealTimestampTests(unittest.TestCase):
                 else:
                     shutil.copyfile(clips[0][Camera.FRONT], front)
                 clips.append({Camera.FRONT: front})
-                parts.append(1.0)
+                parts.append(0.99)
             resolved, times = self.render(root, clips, parts)
             self.assertEqual(resolved.fps, 29.97)
             self.assertAlmostEqual(times[0], 0.0, places=3)
-            # 12 one-second parts at 29.97 fps: the movie follows the selected
-            # total to within a frame instead of adding a frame per part.
+            self.assertTrue(all(earlier < later for earlier, later in zip(times, times[1:])), times)
+            # A part of 0.99 s is 29.67 frames long. The movie follows the selected
+            # total of 11.88 s; rounding every part up would give 360 frames.
             total = times[-1] + 1 / resolved.fps
-            self.assertLessEqual(abs(total - 12.0), 1.0 / resolved.fps)
-            self.assertEqual(len(times), round(12.0 * resolved.fps))
+            self.assertLessEqual(abs(total - 11.88), 1.0 / resolved.fps)
+            self.assertEqual(len(times), 356)
 
     def test_a_part_shorter_than_a_frame_shows_its_own_pictures_in_every_cell(self):
         """Every clip has a grey of its own, so each cell says which clip it shows."""
