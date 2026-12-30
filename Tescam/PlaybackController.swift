@@ -135,10 +135,8 @@ final class MultiCamPlaybackController: ObservableObject {
     currentSecondsValue = 0
   }
 
-  func seek(to seconds: Double, exact: Bool = true) {
-    // Every seek, exact or live, is a new request: the renderer settles on the
-    // sample covering the final position, so `exact` needs no separate path.
-    let _ = exact
+  /// Every seek, live or settled, starts a new request.
+  func seek(to seconds: Double) {
     seekGeneration &+= 1
     currentSecondsValue = min(max(0, seconds), currentDuration)
     lastTickHostTime = timeProvider()
