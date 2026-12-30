@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- The last picture of a recording with more than 30 frames per second can be selected and saved; dragging or stepping to the end stopped one picture or more before it.
 - When Tescam cannot save its access to one of several opened folders, it says so at once and at the next launch. That launch showed the other folders as if they were the whole recording.
 - The note about the time zone of evidence files says when all times use one fixed offset, because a clip is named with an hour that the clock change skipped. It named the device's time zone, which those times do not follow.
 - The command line keeps the last picture for the remainder of its quarter-second hold when a range starts just after the camera ends. The video now matches the plan.
