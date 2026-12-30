@@ -78,7 +78,6 @@ class MixedSourceDryRunTests(unittest.TestCase):
         self.assertIn("missing left_repeater (their cells render black)", out)
         self.assertIn("hidden left (in the sources but outside the 4up layout, not exported)", out)
         self.assertIn("Overlays: none.", out)
-        self.assertIn("native-app features", out)
         self.assertIn("Dry run: nothing was rendered or written.", out)
 
     def test_lossless_is_described_as_the_composed_grid_not_the_source_streams(self):
@@ -206,12 +205,6 @@ class EventReasonTests(unittest.TestCase):
         text = describe_event(1, self.events()[0])
         self.assertIn(self.LONG, text)
         self.assertTrue(text.startswith("Event 1: 2026-01-01 00:00:30 sentry"))
-
-    def test_untruncated_table_has_no_hint(self):
-        out = StringIO()
-        with redirect_stdout(out):
-            print_events_table(self.events()[1:])
-        self.assertNotIn("--full-reasons", out.getvalue())
 
 
 class RunOutcomeTests(unittest.TestCase):

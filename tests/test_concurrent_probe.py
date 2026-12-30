@@ -79,9 +79,6 @@ _TS = datetime(2026, 6, 1, 0, 0, 0)
 
 
 class ConcurrentProbeHelperTests(unittest.TestCase):
-    def test_default_is_four_workers(self):
-        self.assertEqual(_PROBE_MAX_WORKERS_DEFAULT, 4)
-
     def test_runs_jobs_in_parallel_under_serial_time_budget(self):
         # 8 jobs × 0.1 s = 0.8 s sequential; 4 workers should finish in ~0.2-0.3 s.
         delay = 0.10

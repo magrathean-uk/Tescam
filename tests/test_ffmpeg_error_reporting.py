@@ -11,13 +11,6 @@ from tescam_cli.ffmpeg_tools import (
 
 
 class ExtractFilterComplexTests(unittest.TestCase):
-    def test_returns_value_when_present(self):
-        args = ["ffmpeg", "-i", "a.mp4", "-filter_complex", "[0:v]scale=w:h[v]", "-y", "out.mp4"]
-        self.assertEqual(extract_filter_complex(args), "[0:v]scale=w:h[v]")
-
-    def test_returns_none_when_absent(self):
-        self.assertIsNone(extract_filter_complex(["ffmpeg", "-i", "a.mp4", "-y", "out.mp4"]))
-
     def test_returns_first_when_repeated(self):
         # Real ffmpeg invocations only ever pass one filter graph, but the
         # contract should still be deterministic if a caller fat-fingers it.

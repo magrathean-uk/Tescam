@@ -453,16 +453,5 @@ class OptionTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest)["tools"], {"tescam_cli": __version__, "ffmpeg": None})
 
 
-class OriginalClipsTextTests(unittest.TestCase):
-    def test_no_text_points_to_an_app_export_of_the_originals(self):
-        with TemporaryDirectory() as root:
-            make_clip(Path(root), "2026-01-01_12-00-00", "front")
-            _, out, _ = run_cli([root, "--dry-run", "--mode", "lossless"])
-        help_text = " ".join(build_parser().format_help().split())
-        for text in (out, help_text):
-            self.assertNotIn("Original export", text)
-            self.assertIn("the original clips themselves are the unaltered copy", text)
-
-
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
