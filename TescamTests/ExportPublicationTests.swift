@@ -29,6 +29,114 @@ struct ExportPublicationTests {
     try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
   }
 
+  // MARK: The log of an attempt
+
+  /// A request that preflight refuses, because it would replace a recording.
+  private func blockedRequest(_ name: String, in root: URL) throws -> ExportRequest {
+    let recording = root.appendingPathComponent(name)
+    try old.write(to: recording)
+    var blocked = request(output: recording, replaces: true)
+    blocked.protectedRecordings = [recording]
+    return blocked
+  }
+
+  @Test func aBlockedAttemptHasALogOfItsOwn() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let logFile = root.url.appendingPathComponent("logs/export.log")
+    let controller = NativeExportController(logFileURL: logFile)
+    controller.exportFaults.allowSoftwareEncoder = true
+    let second = try blockedRequest("refused.mov", in: root.url)
+    let tried = AtomicFlag()
+    controller.exportTestHook = { [weak controller] stage in
+      if stage == "afterFirstFrame" {
+        DispatchQueue.main.sync { [weak controller] in
+          controller?.export(request: second)
+          tried.value = true
+        }
+      }
+    }
+    controller.export(request: request(output: root.url.appendingPathComponent("movie.mp4")))
+    #expect(await waitForTerminalExport(controller))
+    #expect(tried.value)
+    #expect(controller.currentJob?.phase == .completed)
+    #expect(!controller.log.contains("refused.mov"))
+    #expect(controller.log.contains("Export start"))
+    #expect(controller.savedLogText.contains("Done: movie.mp4"))
+    #expect(controller.savedLogText == controller.log)
+
+    for name in ["first.mov", "second.mov"] {
+      controller.export(request: try blockedRequest(name, in: root.url))
+      #expect(controller.currentJob?.isBlocked == true)
+      #expect(controller.log.hasPrefix("Export blocked: "))
+      #expect(controller.log.components(separatedBy: "Export blocked: ").count == 2)
+      #expect(controller.log.contains("Output: \(name)"))
+      #expect(!controller.log.contains("movie.mp4"))
+      #expect(controller.savedLogText == controller.log)
+    }
+    // The next launch reads the same file.
+    let relaunched = NativeExportController(logFileURL: logFile)
+    #expect(relaunched.savedLogText == controller.log)
+    #expect(relaunched.log.isEmpty && relaunched.shownLogText == controller.log)
+  }
+
+  /// A line of the export thread waits for the main thread, which may write one meanwhile.
+  @Test func theShownLogHasTheOrderOfTheFile() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let controller = NativeExportController(logFileURL: root.url.appendingPathComponent("export.log"))
+    func appendFromAnotherThread(_ text: String) {
+      let written = DispatchGroup()
+      DispatchQueue.global().async(group: written) { controller.appendLog(text) }
+      #expect(written.wait(timeout: .now() + 5) == .success)
+    }
+    controller.export(request: try blockedRequest("first.mov", in: root.url))
+    appendFromAnotherThread("export thread\n")
+    controller.appendLog("main thread\n")
+    #expect(controller.log.hasSuffix("export thread\nmain thread\n"))
+    #expect(controller.savedLogText == controller.log)
+
+    // A line that still waits does not move into the log of the next attempt.
+    appendFromAnotherThread("too late\n")
+    controller.export(request: try blockedRequest("second.mov", in: root.url))
+    #expect(!controller.log.contains("too late"))
+    #expect(controller.savedLogText == controller.log)
+  }
+
+  @Test func aLogFileThatCannotBeWrittenNeverStandsForThisAttempt() throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    // A file where the folder should be: nothing can be written below it.
+    let place = root.url.appendingPathComponent("logs")
+    try old.write(to: place)
+    let controller = NativeExportController(logFileURL: place.appendingPathComponent("export.log"))
+    controller.export(request: try blockedRequest("first.mov", in: root.url))
+    #expect(controller.savedLogText.hasPrefix("Export blocked: "))
+
+    // It works again for the next attempt, and that one goes into the file.
+    try FileManager.default.removeItem(at: place)
+    controller.export(request: try blockedRequest("second.mov", in: root.url))
+    #expect(try String(contentsOf: place.appendingPathComponent("export.log"), encoding: .utf8) == controller.log)
+    #expect(controller.log.contains("Output: second.mov"))
+
+    // The old log remains readable but its folder refuses replacement.
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let file = place.appendingPathComponent("export.log")
+    let blocked = NativeExportController(logFileURL: file, logDefaults: defaults)
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: place.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: place.path) }
+    blocked.export(request: try blockedRequest("third.mov", in: root.url))
+    #expect(blocked.savedLogText.contains("third.mov"))
+    #expect(try String(contentsOf: file, encoding: .utf8) == controller.log)
+    let relaunched = NativeExportController(logFileURL: file, logDefaults: defaults)
+    #expect(relaunched.savedLogText.isEmpty && relaunched.shownLogText.isEmpty)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: place.path)
+    relaunched.export(request: try blockedRequest("fourth.mov", in: root.url))
+    #expect(NativeExportController(logFileURL: file, logDefaults: defaults).savedLogText.contains("fourth.mov"))
+  }
+
   // MARK: Replace
 
   @Test func agreedReplacementPutsTheNewMovieInPlaceOfTheOldFile() async throws {

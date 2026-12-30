@@ -6,6 +6,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
+- An export that is blocked before it starts has a log of its own. Its lines used to be added to the log of the export before it.
 - When every original clip was copied but the new folder could not be renamed, Tescam said that nothing was copied. It now names the folder that holds the checked copies.
 - A video that iPhone and iPad offer again after a relaunch no longer looks free of warnings. The result says that they were not kept, or points to the manifest when there is one.
 - Save picture could save the frame before a gap while the camera showed none. It now saves only what the paused camera shows, and says when the recording has no picture at that time.
