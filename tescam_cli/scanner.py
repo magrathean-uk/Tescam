@@ -239,6 +239,7 @@ def scan_source(
         repeated_time_count=sum(clock.is_repeated(item.start_time) for item in clip_sets),
         skipped_time_count=sum(zone_clock.is_skipped(item.start_time) for item in clip_sets),
         encrypted_files=tuple(encrypted),
+        clip_files=tuple(clip.path for clip in clips),
     )
 
 
@@ -429,7 +430,13 @@ def _safe_size(path: Path) -> int:
 
 
 def named_like_a_recording(path: Path) -> bool:
-    """Whether a name is that of a clip, also of one that the scan leaves out."""
+    """Whether a name is that of a clip, also of one that the scan leaves out.
+
+    Any video in an EncryptedClips folder counts, because the scan knows those by
+    their place and not by their name.
+    """
+    if path.name.lower().endswith(_VIDEO_SUFFIXES) and in_encrypted_folder(path.absolute().parent):
+        return True
     return _FILENAME_RE.match(path.name.lstrip(".")) is not None
 
 

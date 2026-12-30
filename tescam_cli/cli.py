@@ -227,10 +227,8 @@ class RunPlanBuilder:
             copy_lengths=probe_copy_lengths(options.ffprobe, self.media_probe),
             copy_losses=probe_copy_losses(options.ffprobe, self.media_probe),
         )
-        all_clips = (scan_result if options.duplicate_policy == DuplicatePolicy.KEEP_ALL
-                     else scan_source(options.source_dir, duplicate_policy=DuplicatePolicy.KEEP_ALL))
-        protected_sources = [path for clip_set in all_clips.clip_sets for path in clip_set.files.values()]
-        protected_sources.extend(all_clips.encrypted_files)
+        # Every recording of the source, also the ones that this plan does not use.
+        protected_sources = [*scan_result.clip_files, *scan_result.encrypted_files]
         start_time, end_time, windows = self._range(options, scan_result.clip_sets)
 
         output_base = resolve_output_path(
