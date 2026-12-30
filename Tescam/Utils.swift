@@ -551,19 +551,10 @@ enum TescamTheme {
   }
 
   enum Metrics {
-    #if os(iOS)
     static let compactControlHeight: CGFloat = 32
-    #else
-    static let compactControlHeight: CGFloat = 32
-    #endif
 
-    #if os(iOS)
     static let cardCorner: CGFloat = MagraRadius.card
     static let compactCorner: CGFloat = MagraRadius.card
-    #else
-    static let cardCorner: CGFloat = MagraRadius.card
-    static let compactCorner: CGFloat = MagraRadius.card
-    #endif
 
     /// Minimum comfortable touch target on iOS (Apple HIG, 44pt).
     static let touchTarget: CGFloat = MagraLayout.minimumTapTarget
