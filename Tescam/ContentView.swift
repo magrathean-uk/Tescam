@@ -368,7 +368,7 @@ private struct IOSWorkspace: View {
         .safeAreaBar(edge: .bottom) {
           if !pinnedControlsStepAside { exportButton }
         }
-        .frame(width: isWide ? controlColumnWidth : nil)
+        .frame(width: controlColumnWidth)
         .frame(maxHeight: .infinity, alignment: .top)
     }
   }
@@ -894,9 +894,9 @@ private struct IOSWorkspace: View {
 
   /// Width of the control column in the wide (landscape / iPad) layout. The player
   /// takes all the rest, so keep this as narrow as the controls allow.
-  private var controlColumnWidth: CGFloat {
+  private var controlColumnWidth: CGFloat? {
     if case .sideColumn(let width) = decision.arrangement { return width }
-    return IOSWorkspaceSizing.controlColumnWidth(usableWidth: size.width)
+    return nil
   }
 
   /// The stacked picture: the camera plan's canvas fitted into what the window
