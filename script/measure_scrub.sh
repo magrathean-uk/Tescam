@@ -41,6 +41,7 @@ while IFS= read -r file; do
   esac
 done < <(find "$root/Tescam" -name '*.swift')
 swiftc -O -disable-sandbox -profile-generate -swift-version 6 -default-isolation MainActor \
+  -enable-upcoming-feature NonisolatedNonsendingByDefault -enable-upcoming-feature InferIsolatedConformances \
   -enable-upcoming-feature MemberImportVisibility -suppress-warnings -module-name Tescam \
   -I "$products" -F "$products/PackageFrameworks" -F "$products" \
   -Xlinker -rpath -Xlinker "$products/PackageFrameworks" -Xlinker -rpath -Xlinker "$products" \
