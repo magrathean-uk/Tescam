@@ -108,7 +108,7 @@ struct TelemetryParserTests {
       let alone = try TelemetryParser.parseTimeline(data: clip).frames
       #expect(alone.map(\.sei.frameSeqNo) == [1, 2, 3])
       #expect(alone.map(\.timestampMs) == [0, nominalMs, 2 * nominalMs])
-      #expect(alone.allSatisfy(\.isTimeEstimated))
+      #expect(alone.allSatisfy { $0.isTimeEstimated })
     }
 
     let before = try frames(readings + [Clip.picture(), Clip.telemetry(sequence: 4), Clip.picture()])
@@ -180,7 +180,7 @@ struct TelemetryParserTests {
       let timeline = try TelemetryParser.parseTimeline(data: clip)
 
       #expect(timeline.frames.map(\.sei.frameSeqNo) == [1, 2])
-      #expect(timeline.frames.allSatisfy(\.isTimeEstimated))
+      #expect(timeline.frames.allSatisfy { $0.isTimeEstimated })
       #expect(timeline.isComplete)
     }
   }
