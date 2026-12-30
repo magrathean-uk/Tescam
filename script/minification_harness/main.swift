@@ -190,6 +190,27 @@ func gpuTime(_ m: Method, tw: Int, th: Int, runs: Int = 150) -> (ms: Double, gpu
   return (times[times.count / 2], extra)
 }
 
+/// What the moving patterns report about one method, added up frame by frame.
+struct Score {
+  var sq = 0.0, n = 0.0, shimmer = 0.0, shimmerN = 0.0
+  var prevErr: [Double]? = nil
+  var cmin = 255.0, cmax = 0.0, rmin = 255.0, rmax = 0.0
+
+  mutating func add(_ out: [UInt8], reference: [Double]) {
+    var err = [Double](repeating: 0, count: reference.count)
+    var darkest = 255.0, rdarkest = 255.0
+    for i in 0..<reference.count {
+      let v = Double(out[i * 4]); err[i] = v - reference[i]
+      sq += err[i] * err[i]; n += 1
+      darkest = min(darkest, v); rdarkest = min(rdarkest, reference[i])
+    }
+    if let p = prevErr { for i in 0..<err.count { shimmer += abs(err[i] - p[i]) }; shimmerN += Double(err.count) }
+    prevErr = err
+    // Skip frames where the line has left the source or sits in the first/last tile column.
+    cmin = min(cmin, 255 - darkest); cmax = max(cmax, 255 - darkest); rmin = min(rmin, 255 - rdarkest); rmax = max(rmax, 255 - rdarkest)
+  }
+}
+
 // MARK: run
 let scales = [0.75, 0.5, 0.35, 0.25, 0.15]
 print("six-camera tile, source \(sw)x\(sh), \(frames) frames, pattern moves 1 source px per frame")
@@ -198,35 +219,21 @@ print("")
 print("scale tile      pattern  method  rmse  shimmer  contrast")
 for scale in scales {
   let tw = Int((Double(sw) * scale).rounded()), th = Int((Double(sh) * scale).rounded())
-  let shared = { (m: Method) -> (MTLTexture, MTLTexture, [MTLTexture], MTLTexture) in
-    (texture(sw, sh), texture(sw, sh, mips: true, shared: false),
-     stagedPlan(tw: tw, th: th).map { texture($0.0, $0.1, target: true, shared: false) }, texture(tw, th, target: true))
-  }
   for pattern in Pattern.allCases {
-    var refs: [[Double]] = []
-    var srcs: [[UInt8]] = []
-    for f in 0..<frames { let s = sourceBytes(pattern, frame: f); srcs.append(s); refs.append(areaReference(s, tw: tw, th: th)) }
-    for method in Method.allCases {
-      let tex = shared(method)
-      var sq = 0.0, n = 0.0, shimmer = 0.0, shimmerN = 0.0
-      var prevErr: [Double]? = nil
-      var cmin = 255.0, cmax = 0.0, rmin = 255.0, rmax = 0.0
-      for f in 0..<frames {
-        let out = gpuRender(method, sourceBytes: srcs[f], tw: tw, th: th, into: tex)
-        var err = [Double](repeating: 0, count: tw * th)
-        var darkest = 255.0, rdarkest = 255.0
-        for i in 0..<(tw * th) {
-          let v = Double(out[i * 4]); err[i] = v - refs[f][i]
-          sq += err[i] * err[i]; n += 1
-          darkest = min(darkest, v); rdarkest = min(rdarkest, refs[f][i])
-        }
-        if let p = prevErr { for i in 0..<err.count { shimmer += abs(err[i] - p[i]) }; shimmerN += Double(err.count) }
-        prevErr = err
-        // Skip frames where the line has left the source or sits in the first/last tile column.
-        cmin = min(cmin, 255 - darkest); cmax = max(cmax, 255 - darkest); rmin = min(rmin, 255 - rdarkest); rmax = max(rmax, 255 - rdarkest)
+    // One frame at a time: all of a pattern's sources and references together are about half a gigabyte.
+    // The methods take turns on one set of textures; each writes every pixel it reads.
+    let tex = (texture(sw, sh), texture(sw, sh, mips: true, shared: false),
+               stagedPlan(tw: tw, th: th).map { texture($0.0, $0.1, target: true, shared: false) }, texture(tw, th, target: true))
+    var scores = Method.allCases.map { _ in Score() }
+    for f in 0..<frames {
+      let src = sourceBytes(pattern, frame: f), ref = areaReference(src, tw: tw, th: th)
+      for (m, method) in Method.allCases.enumerated() {
+        scores[m].add(gpuRender(method, sourceBytes: src, tw: tw, th: th, into: tex), reference: ref)
       }
-      let rmse = (sq / n).squareRoot(), sh2 = shimmer / max(1, shimmerN)
-      let contrast = pattern.isIsolated ? String(format: "%3.0f..%3.0f [%3.0f..%3.0f]", cmin, cmax, rmin, rmax) : "-"
+    }
+    for (method, s) in zip(Method.allCases, scores) {
+      let rmse = (s.sq / s.n).squareRoot(), sh2 = s.shimmer / max(1, s.shimmerN)
+      let contrast = pattern.isIsolated ? String(format: "%3.0f..%3.0f [%3.0f..%3.0f]", s.cmin, s.cmax, s.rmin, s.rmax) : "-"
       print(String(format: "%.2f  %4dx%-4d %-8@ %-7@ %5.1f  %6.2f   %@", scale, tw, th, pattern.rawValue as NSString, method.rawValue as NSString, rmse, sh2, contrast as NSString))
     }
   }

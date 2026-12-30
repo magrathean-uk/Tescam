@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, Sequence, Tuple
 
@@ -61,18 +62,21 @@ def run_harness(
     harness: Path, clips: Path, mapping: Dict[str, str], dest: Path, composite: str, preset: str,
 ) -> Tuple[Tuple[float, ...], Dict[str, Tuple[float, ...]]]:
     """Export through the native exporter; the canvas and the cells it planned."""
+    # Each driver runs beside its shaders, even when given a relative path.
+    harness = harness.expanduser().absolute()
     args = [str(harness), "export", str(dest), composite, preset, "1"] + [f"{c}={clips / (n + '.mp4')}" for c, n in mapping.items()]
-    env = {"LLVM_PROFILE_FILE": "/dev/null", "PATH": "/usr/bin:/bin"}
     inputs = [clips / (name + ".mp4") for name in mapping.values()]
     before = [source.read_bytes() for source in inputs]
-    out = subprocess.run(args, check=True, capture_output=True, text=True, cwd=harness.parent, env=env).stdout
-    if mapping == SIX:
-        # Exercise the refusal on the actual driver, including a request that could not render.
-        previous = dest.read_bytes()
-        for request in (args, args[:6] + [f"front={clips / 'missing.mp4'}"]):
-            retry = subprocess.run(request, capture_output=True, text=True, cwd=harness.parent, env=env)
-            if retry.returncode != 2 or dest.name not in retry.stderr or dest.read_bytes() != previous:
-                raise SystemExit(f"{dest.name}: the driver did not preserve an earlier measurement")
+    with tempfile.TemporaryDirectory(prefix="tescam-measure-") as scratch:
+        env = {"LLVM_PROFILE_FILE": "/dev/null", "PATH": "/usr/bin:/bin", "TMPDIR": scratch}
+        out = subprocess.run(args, check=True, capture_output=True, text=True, cwd=harness.parent, env=env).stdout
+        if mapping == SIX:
+            # Exercise the refusal on the actual driver, including a request that could not render.
+            previous = dest.read_bytes()
+            for request in (args, args[:6] + [f"front={clips / 'missing.mp4'}"]):
+                retry = subprocess.run(request, capture_output=True, text=True, cwd=harness.parent, env=env)
+                if retry.returncode != 2 or dest.name not in retry.stderr or dest.read_bytes() != previous:
+                    raise SystemExit(f"{dest.name}: the driver did not preserve an earlier measurement")
     if before != [source.read_bytes() for source in inputs]:
         raise SystemExit(f"{dest.name}: a source clip changed")
     # The exporter draws on the CPU by itself when it cannot use Metal, for example
@@ -152,8 +156,6 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("folder", type=Path)
     parser.add_argument("--harness", type=Path)
     options = parser.parse_args(argv)
-    if options.harness:
-        options.harness = options.harness.expanduser().resolve()
     folder = options.folder.expanduser().resolve()
     with contextlib.redirect_stdout(io.StringIO()):
         status = samples.main(["make", str(folder / "clips")]) if not folder.exists() else 2
