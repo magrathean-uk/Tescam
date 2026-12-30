@@ -2872,14 +2872,12 @@ nonisolated final class ClipPictureReader: @unchecked Sendable {
     self.leadIn = leadIn
   }
 
-  /// Opens the clip at `seconds`. Its first picture may be shown a little early:
-  /// at most the end grace after `start`, which is `seconds` unless given.
-  func open(at seconds: Double, countingFrom start: Double? = nil) {
+  /// The first-picture allowance always starts at the beginning of the clip.
+  func open(at seconds: Double) {
     close()
     lastTime = -1
     position = seconds
     hold = ExportSampleHold()
-    hold.openedAt = start ?? seconds
     defer { isUnreadable = reader == nil }
     let asset = SourceAsset.open(url)
     guard let (track, pictureStart, usualInterval) = ExportVideoTrack.load(from: asset),
@@ -3157,8 +3155,6 @@ nonisolated struct ExportSampleHold {
   /// Time between the last two samples.
   private var spacing: Double?
   private(set) var ending: Ending = .none
-  /// Where reading began, in clip seconds.
-  var openedAt = 0.0
   /// How long a picture of this clip lasts on average, for as long as there are no
   /// two samples to measure.
   var usualInterval: Double?
@@ -3169,7 +3165,7 @@ nonisolated struct ExportSampleHold {
   /// also shown a little early, by no more than the grace at the end of a clip, so
   /// a small offset at its start is no black flash.
   func mayShow(pts: Double, at target: Double, slack: Double = 1.0 / 120.0) -> Bool {
-    pts <= target + slack || (lastPTS == nil && pts - openedAt <= Self.normalEndGrace)
+    pts <= target + slack || (lastPTS == nil && pts <= Self.normalEndGrace)
   }
 
   mutating func recordSample(pts: Double, duration: Double?) {

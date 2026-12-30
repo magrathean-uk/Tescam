@@ -1336,7 +1336,7 @@ nonisolated final class SequentialCameraDecoder: SequentialDecoding, @unchecked 
         reader?.close()
         let next = ClipPictureReader(url: request.url, settings: ClipPictureReader.metalSettings, bound: request.maxSize)
         // Only the first picture of the clip may be shown early, not the first one after a seek.
-        next.open(at: request.seconds, countingFrom: 0)
+        next.open(at: request.seconds)
         reader = next
       }
     }

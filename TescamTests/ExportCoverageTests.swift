@@ -65,19 +65,23 @@ struct ExportCoverageTests {
     #expect(hold.loss(at: 4) == .ended(at: nil))
   }
 
-  @Test func aSmallOffsetAtTheStartShowsTheFirstPictureEarly() {
+  @Test func aSmallOffsetAtTheStartShowsTheFirstPictureEarly() throws {
+    struct Start: Decodable {
+      let first, trim: Double
+      let black: Bool
+    }
+    struct Fixture: Decodable { let starts: [Start] }
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("fixtures/domain/picture_coverage.json")
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     var hold = ExportSampleHold()
-    #expect(hold.mayShow(pts: 0.2, at: 0))
-    #expect(!hold.mayShow(pts: 0.6, at: 0))
-    #expect(!hold.mayShow(pts: 0.6, at: 0.5), "a late start stays black until its picture")
-    #expect(hold.mayShow(pts: 0.6, at: 0.6))
-    // Only the first picture; the next ones wait for their time.
+    for item in fixture.starts {
+      #expect(hold.mayShow(pts: item.first, at: item.trim) == !item.black)
+    }
+    // Only the first picture can be shown early to fill a small offset.
     hold.recordSample(pts: 0.2, duration: 0.03)
     #expect(!hold.mayShow(pts: 0.23, at: 0.1))
-    // A trimmed clip counts from where reading began.
-    var trimmed = ExportSampleHold()
-    trimmed.openedAt = 30
-    #expect(trimmed.mayShow(pts: 30.1, at: 30))
   }
 
   @Test func theLogGivesTheEndOfTheClipAndThePlaceInTheMovie() {

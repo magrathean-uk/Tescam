@@ -224,8 +224,8 @@ def hole_intervals(selected: SelectedSet, holes: Iterable[PictureHole]) -> List[
         black_from = hole.black_from if hole.last_picture >= selected.trim_start else selected.trim_start
         start = max(0.0, black_from - selected.trim_start)
         end = min(hole.resumes, selected.trim_end) - selected.trim_start
-        snapped = start == 0.0 and end < TRIM_START_SNAP_SECONDS and hole.resumes < selected.trim_end
-        if end - start > 0.001 and not snapped:
+        # A trim cannot turn the end of a known gap into an ordinary frame offset.
+        if end - start > 0.001:
             reason = "late" if hole.last_picture < 0.0 else "ended" if math.isinf(hole.resumes) else "hole"
             intervals.append((start, end, reason))
     return intervals

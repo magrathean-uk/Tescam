@@ -435,6 +435,20 @@ class CoverageGapTests(unittest.TestCase):
             gaps = coverage_gaps([selected], [Camera.FRONT, Camera.BACK], readable, {front: 9.9, back: 6.0})
             self.assertEqual(gaps, [CoverageGap(Camera.BACK, "a", 2.25, 5.0, "ended")])
 
+    def test_a_trim_never_fills_a_known_late_start(self):
+        fixture = Path(__file__).resolve().parents[1] / "fixtures" / "domain" / "picture_coverage.json"
+        with TemporaryDirectory() as temp:
+            clip = Path(temp) / "back.mp4"
+            clip.touch()
+            for case in json.loads(fixture.read_text())["starts"]:
+                with self.subTest(case):
+                    selected = self.selected(Path(temp), {Camera.BACK: clip}, trim_start=case["trim"])
+                    gaps = coverage_gaps(
+                        [selected], [Camera.BACK], {clip: True}, {clip: 10.0}, first_pictures={clip: case["first"]}
+                    )
+                    expected = [CoverageGap(Camera.BACK, "a", 0.0, case["first"] - case["trim"], "late")]
+                    self.assertEqual(gaps, expected if case["black"] else [])
+
     def test_shared_end_grace_fixture(self):
         fixture = json.loads((Path(__file__).resolve().parent.parent / "fixtures" / "domain" / "end_grace.json").read_text())
         self.assertEqual(fixture["grace_seconds"], NORMAL_END_GRACE_SECONDS)

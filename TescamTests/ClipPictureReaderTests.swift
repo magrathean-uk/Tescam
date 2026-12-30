@@ -12,9 +12,11 @@ import Testing
 struct ClipPictureReaderTests {
   private let size = CGSize(width: 160, height: 120)
 
-  /// A clip with ten pictures a second, as far as `isThere` wants them.
+  /// A clip with ten pictures a second, as far as `isThere` wants them. They are
+  /// grey, and lighter from `lighterFrom` on.
   private func makeClip(
-    at url: URL, seconds: Double, indexFirst: Bool = false, where isThere: (Double) -> Bool = { _ in true }
+    at url: URL, seconds: Double, indexFirst: Bool = false, lighterFrom: Double = .infinity,
+    where isThere: (Double) -> Bool = { _ in true }
   ) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     writer.shouldOptimizeForNetworkUse = indexFirst
@@ -33,7 +35,7 @@ struct ClipPictureReaderTests {
       CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
-      memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
+      memset(CVPixelBufferGetBaseAddress(buffer), Double(index) / 10 < lighterFrom ? 120 : 220, CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
       #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 10)))
     }
@@ -43,9 +45,9 @@ struct ClipPictureReaderTests {
     if let error = writer.error { throw error }
   }
 
-  /// Three seconds long, with no pictures from 1 s to 2 s.
+  /// Three seconds long, with no pictures from 1 s to 2 s. Those after the hole are lighter.
   private func makeClipWithHole(at url: URL) async throws {
-    try await makeClip(at: url, seconds: 3) { $0 < 0.95 || $0 > 1.95 }
+    try await makeClip(at: url, seconds: 3, lighterFrom: 1.5) { $0 < 0.95 || $0 > 1.95 }
   }
 
   private func makeReader(_ url: URL) -> ClipPictureReader {
@@ -87,6 +89,37 @@ struct ClipPictureReaderTests {
     #expect(trimmed.loss(at: 1.6) == .hole)
     let next = try #require(trimmed.newest(for: 2.05))
     #expect(abs(next.shownFrom - 2) < 0.01)
+  }
+
+  /// The hole ends at 2 s. A reader opened less than the grace before that must not
+  /// take the picture after the hole for a small offset at the start of the clip.
+  @Test func aReaderOpenedInsideAHoleShowsNoLaterPicture() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let url = root.url.appendingPathComponent("hole.mov")
+    try await makeClipWithHole(at: url)
+
+    for seconds in [1.45, 1.7, 1.76, 1.8, 1.9, 1.95] {
+      let continuous = makeReader(url)
+      defer { continuous.close() }
+      _ = continuous.newest(for: 0)
+      let kept = continuous.newest(for: seconds)
+      #expect(abs((kept?.shownFrom ?? 0) - 0.9) < 0.01)
+      #expect(continuous.loss(at: seconds) == .hole)
+
+      // A fresh reader may meet the picture before the hole, never the one after it.
+      let fresh = makeReader(url)
+      defer { fresh.close() }
+      let early = fresh.newest(for: seconds)
+      let read = fresh.hold.lastPTS
+      #expect((read ?? 0) < 1.5, "read \(read ?? -1), shown from \(early?.shownFrom ?? -1)")
+      #expect(fresh.loss(at: seconds) == .hole)
+      for reader in [continuous, fresh] {
+        let next = try #require(reader.newest(for: 2.05))
+        #expect(abs(next.shownFrom - 2) < 0.01)
+        #expect(reader.loss(at: 2.05) == nil)
+      }
+    }
   }
 
   @Test func aFileThatCannotBeOpenedIsNotTriedForEveryPicture() async throws {
@@ -152,17 +185,34 @@ struct ClipPictureReaderTests {
       timestamp: "hole", date: base, duration: 3, files: [.front: front, .back: back],
       cameraDurations: [.front: 3, .back: 3], naturalSizes: [.front: size, .back: size]
     )
-    let controller = NativeExportController.forTests()
-    controller.exportFaults.forceCPUComposite = forceCPU
-    controller.export(request: ExportRequest(
-      sets: [clip], outputURL: root.url.appendingPathComponent("out.mp4"),
-      preset: .maxQualityH264, enabledCameras: [.front, .back], trimStartSeconds: 0, trimEndSeconds: 3,
-      trimStartDate: base, trimEndDate: base.addingTimeInterval(3), selectedRangeText: "synthetic", partialClipCount: 0
-    ))
-    _ = await waitForTerminalExport(controller)
-    let job = try #require(controller.currentJob)
-    #expect(job.phase == .completed)
-    #expect(job.missingFootage == ["Front: black from 0:01.3 to 0:02.0, its recording has a gap."])
+    for start in [0.0, 1.8] {
+      let request = ExportRequest(
+        sets: [clip], outputURL: root.url.appendingPathComponent("out-\(start).mp4"),
+        preset: .maxQualityH264, enabledCameras: [.front, .back], trimStartSeconds: start, trimEndSeconds: 3,
+        trimStartDate: base.addingTimeInterval(start), trimEndDate: base.addingTimeInterval(3),
+        selectedRangeText: "synthetic", partialClipCount: 0
+      )
+      let controller = NativeExportController.forTests()
+      controller.exportFaults.forceCPUComposite = forceCPU
+      controller.export(request: request)
+      try #require(await waitForTerminalExport(controller))
+      let job = try #require(controller.currentJob)
+      try #require(job.phase == .completed)
+      #expect(controller.log.contains(forceCPU ? "metal_frames=0 " : "cpu_frames=0 "))
+      #expect(job.missingFootage.count == 1)
+      let span = start == 0 ? "0:01.3 to 0:02.0" : "0:00.0 to 0:00.2"
+      #expect(job.missingFootage.first?.contains(span) == true)
+      let frames = try ExportCoverageTests().tileBrightness(of: request.outputURL, plan: ExportPlan(request: request))
+      try #require(frames.count > 12)
+      #expect(frames.allSatisfy { ($0.tiles[.back] ?? 0) > 60 })
+      let first = try #require(frames.first?.tiles[.front])
+      #expect(start == 0 ? (60..<170).contains(first) : first < 30)
+      let inside = frames.filter { start + $0.time > 1.75 && start + $0.time < 1.96 }
+      let after = frames.filter { start + $0.time > 2.04 }
+      #expect(inside.count > 1 && after.count > 10)
+      #expect(inside.allSatisfy { ($0.tiles[.front] ?? 255) < 30 })
+      #expect(after.allSatisfy { ($0.tiles[.front] ?? 0) > 170 })
+    }
   }
 
   @Test(.enabled(if: TestHardware.hasMetal, TestHardware.needsMetal))
@@ -259,12 +309,19 @@ struct ClipPictureReaderTests {
     let root = try TemporaryDirectory.make()
     defer { try? root.remove() }
     let late = root.url.appendingPathComponent("late.mov")
-    try await makeClip(at: late, seconds: 3) { $0 > 0.95 }
-    try await assertSavedPictures(of: late, duration: 3, [(0.05, nil), (0.6, nil), (1.02, 1)])
+    try await makeClip(at: late, seconds: 3) { $0 > 0.55 }
+    try await assertSavedPictures(of: late, duration: 3, [(0.05, nil), (0.4, nil), (0.62, 0.6), (1.02, 1)])
     // Less than the grace: shown early, and named after its own moment.
     let offset = root.url.appendingPathComponent("offset.mov")
     try await makeClip(at: offset, seconds: 3) { $0 > 0.15 }
     try await assertSavedPictures(of: offset, duration: 3, [(0.02, 0.2), (0.22, 0.2)])
+    for (url, moment) in [(late, 0.0), (late, 0.4), (offset, 0), (offset, 0.1)] {
+      let reader = makeReader(url)
+      defer { reader.close() }
+      let picture = reader.newest(for: moment)
+      #expect(reader.loss(at: moment) == (url == late ? .notStarted : nil))
+      #expect((picture != nil) == (url == offset))
+    }
   }
 
   @Test func aCameraThatEndsEarlySavesItsLastPictureWhileThatIsHeld() async throws {
