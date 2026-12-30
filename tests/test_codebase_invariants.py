@@ -47,43 +47,12 @@ def _format_hits(hits: list[tuple[Path, int, str]]) -> str:
 
 
 class ForbiddenPatternTests(unittest.TestCase):
-    """Patterns that must never appear in the shipping CLI source.
-
-    Each test pins one rule. If a pattern legitimately has to come
-    back (e.g. a documented exception), update the matching rule
-    here in the same commit.
-    """
-
-    def test_shell_true_is_never_used_in_subprocess_calls(self):
-        # Justification: every subprocess invocation in
-        # tescam_cli/process_tools.py builds an argv list and passes
-        # it to subprocess.Popen WITHOUT shell=True. Reintroducing
-        # shell=True would let user-controlled paths reach shell
-        # metacharacters.
-        pattern = re.compile(r"\bshell\s*=\s*True\b")
-        hits = _grep_lines(pattern, _shipping_python_files())
-        self.assertEqual(hits, [], f"shell=True must not appear in shipping CLI source:\n{_format_hits(hits)}")
-
-    def test_os_system_is_never_used(self):
-        # Justification: same reasoning as shell=True; os.system
-        # invokes /bin/sh -c with the input string and inherits
-        # injection risk.
-        pattern = re.compile(r"\bos\.system\(")
-        hits = _grep_lines(pattern, _shipping_python_files())
-        self.assertEqual(hits, [], f"os.system() must not appear in shipping CLI source:\n{_format_hits(hits)}")
-
-    def test_dynamic_eval_and_exec_are_never_used(self):
-        # Justification: the CLI never needs to evaluate user-supplied
-        # code; eval / exec on any string risks remote code execution
-        # if the input ever flows from a Tescam-derived path or env
-        # var. Limit to the literal call form `eval(` / `exec(` so
-        # words like "evaluate" and "execute" in comments are fine.
-        eval_pattern = re.compile(r"(?<![A-Za-z_])eval\(")
-        exec_pattern = re.compile(r"(?<![A-Za-z_])exec\(")
-        hits = _grep_lines(eval_pattern, _shipping_python_files()) + _grep_lines(
-            exec_pattern, _shipping_python_files()
-        )
-        self.assertEqual(hits, [], f"eval()/exec() must not appear in shipping CLI source:\n{_format_hits(hits)}")
+    def test_the_cli_never_passes_input_to_a_shell_or_evaluates_text(self):
+        # Paths may contain shell metacharacters. Execute argument lists directly.
+        for pattern in (r"\bshell\s*=\s*True\b", r"\bos\.system\(", r"(?<![A-Za-z_])(?:eval|exec)\("):
+            with self.subTest(pattern=pattern):
+                hits = _grep_lines(re.compile(pattern), _shipping_python_files())
+                self.assertEqual(hits, [], _format_hits(hits))
 
 
 class SwiftForbiddenPatternTests(unittest.TestCase):
