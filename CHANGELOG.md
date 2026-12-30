@@ -32,6 +32,7 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Changed
 
+- The app writes the evidence manifest faster for long recordings with many clips.
 - The command line package requires Python 3.11 or newer.
 - With `--dry-run-json` the command line writes questions to standard error so standard output contains only JSON.
 - Queued usage counts stop being sent as soon as the remote switch closes or the queue is deleted (magrathean-stats 0.5.2).

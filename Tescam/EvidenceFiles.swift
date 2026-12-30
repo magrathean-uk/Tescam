@@ -677,6 +677,10 @@ nonisolated enum EvidenceManifest {
   /// Stable bytes: sorted keys, fixed number rounding, sources sorted by path.
   /// Only `exported_at` changes between two exports of the same inputs.
   static func data(_ input: EvidenceManifestInput) throws -> Data {
+    let utcFormat = EvidenceFormat.formatter(timeZone: EvidenceFormat.utc, fractional: true)
+    let localFormat = EvidenceFormat.formatter(timeZone: input.timeZone, fractional: true)
+    func utc(_ date: Date) -> String { utcFormat.string(from: date) }
+    func local(_ date: Date) -> String { localFormat.string(from: date) }
     func ms(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
     func file(_ record: EvidenceFileRecord) -> [String: Any] {
       ["name": record.name, "bytes": record.byteCount, "sha256": record.sha256]
@@ -688,15 +692,13 @@ nonisolated enum EvidenceManifest {
           [
             "path": source.path,
             "camera": source.camera,
-            "clip_start_utc": EvidenceFormat.iso8601(source.clipStart, fractional: true),
-            "clip_start_local": EvidenceFormat.iso8601(source.clipStart, fractional: true, timeZone: input.timeZone),
+            "clip_start_utc": utc(source.clipStart),
+            "clip_start_local": local(source.clipStart),
             "bytes": source.byteCount,
             "sha256": source.sha256
           ]
         }
     }
-    func utc(_ date: Date) -> String { EvidenceFormat.iso8601(date, fractional: true) }
-    func local(_ date: Date) -> String { EvidenceFormat.iso8601(date, fractional: true, timeZone: input.timeZone) }
     func unread(_ records: [EvidenceUnreadableRecord]) -> [[String: Any]] {
       records
         .sorted { ($0.path, $0.camera) < ($1.path, $1.camera) }
@@ -761,10 +763,10 @@ nonisolated enum EvidenceManifest {
         "source": "Clip file names hold local wall-clock time. UTC values are derived from the assumed time zone, not recorded by the camera."
       ],
       "range": [
-        "start_utc": EvidenceFormat.iso8601(input.rangeStart, fractional: true),
-        "end_utc": EvidenceFormat.iso8601(input.rangeEnd, fractional: true),
-        "start_local": EvidenceFormat.iso8601(input.rangeStart, fractional: true, timeZone: input.timeZone),
-        "end_local": EvidenceFormat.iso8601(input.rangeEnd, fractional: true, timeZone: input.timeZone),
+        "start_utc": utc(input.rangeStart),
+        "end_utc": utc(input.rangeEnd),
+        "start_local": local(input.rangeStart),
+        "end_local": local(input.rangeEnd),
         "duration_seconds": clockSpan,
         "clock_span_seconds": clockSpan,
         "footage_seconds": footage,
