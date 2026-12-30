@@ -1372,7 +1372,11 @@ struct TescamTests {
 
     #expect(coverage.activeClipIndex(at: 5) == 1)
     #expect(coverage.nearestClipIndex(to: 20) == 1)
+    #expect(coverage.activeClipIndex(at: 29.999) == 1)
+    #expect(coverage.activeClipIndex(at: 30) == 0)
     #expect(coverage.activeClipIndex(at: 35) == 0)
+    #expect(coverage.activeClipIndex(at: 60) == 0)
+    #expect(TimelineCoverageMap(sets: []).activeClipIndex(at: 0) == nil)
   }
 
   @Test func timelineStoreOwnsCoverageAndTrimSelection() async throws {

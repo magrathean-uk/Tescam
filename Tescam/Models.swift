@@ -1230,7 +1230,6 @@ nonisolated struct TimelineCoverageMap {
   private let originalToSortedIndices: [Int]
   private let startOffsets: [Double]
   private let endOffsets: [Double]
-  private let prefixMaxEndOffsets: [Double]
   private let sourceStartDates: [Date]
   private let sourceEndDates: [Date]
 
@@ -1243,7 +1242,6 @@ nonisolated struct TimelineCoverageMap {
       originalToSortedIndices = []
       startOffsets = []
       endOffsets = []
-      prefixMaxEndOffsets = []
       sourceStartDates = []
       sourceEndDates = []
       return
@@ -1290,23 +1288,14 @@ nonisolated struct TimelineCoverageMap {
       sourceEndDates.append(set.date.addingTimeInterval(duration))
     }
 
-    var prefixMaxEndOffsets: [Double] = []
-    prefixMaxEndOffsets.reserveCapacity(endOffsets.count)
-    var coveredEnd = 0.0
-    for endOffset in endOffsets {
-      coveredEnd = max(coveredEnd, endOffset)
-      prefixMaxEndOffsets.append(coveredEnd)
-    }
-
     self.sortedOriginalIndices = sortedOriginalIndices
     self.sortedClipIDs = ordered.map(\.element.id)
     self.originalToSortedIndices = originalToSortedIndices
     self.startOffsets = startOffsets
     self.endOffsets = endOffsets
-    self.prefixMaxEndOffsets = prefixMaxEndOffsets
     self.sourceStartDates = sourceStartDates
     self.sourceEndDates = sourceEndDates
-    self.totalDuration = max(1.0 / 30.0, endOffsets.max() ?? 0)
+    self.totalDuration = recordedOffset
   }
 
   func date(forGlobalSeconds seconds: Double) -> Date? {
@@ -1349,19 +1338,11 @@ nonisolated struct TimelineCoverageMap {
   func activeClipIndex(at globalSeconds: Double, tolerance: Double = 0.001) -> Int? {
     guard !startOffsets.isEmpty else { return nil }
     let clamped = max(0, min(globalSeconds, totalDuration))
-    var candidate = upperBound(in: startOffsets, for: clamped) - 1
-
-    while candidate >= 0 {
-      if prefixMaxEndOffsets[candidate] + tolerance < clamped {
-        break
-      }
-      if endOffsets[candidate] + tolerance >= clamped {
-        return sortedOriginalIndices[candidate]
-      }
-      candidate -= 1
-    }
-
-    return nil
+    // Displayed intervals are contiguous even when their recording dates overlap.
+    // No earlier clip can end later than this candidate.
+    let candidate = upperBound(in: startOffsets, for: clamped) - 1
+    guard candidate >= 0, endOffsets[candidate] + tolerance >= clamped else { return nil }
+    return sortedOriginalIndices[candidate]
   }
 
   func nearestClipIndex(to globalSeconds: Double) -> Int {
