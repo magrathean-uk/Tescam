@@ -1043,21 +1043,9 @@ actor PreviewImageGeneratorBox {
   /// never serves two calls.
   nonisolated(unsafe) private let generator: AVAssetImageGenerator
   private let asset: AVAsset
-  private var native: CGSize??
+  private var native: CGSize?
   private var known: (firstPictureStart: Double, trackEnd: Double)?
   private var measuredInterval: Double?
-
-  /// Size of the images this asset yields (after the track transform).
-  private func nativeSize() async -> CGSize? {
-    if let native { return native }
-    var size: CGSize?
-    if let track = try? await asset.loadTracks(withMediaType: .video).first,
-       let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
-      size = PreviewOrientation.presentationSize(natural: natural, transform: transform)
-    }
-    native = .some(size)
-    return size
-  }
 
   init(asset: AVAsset) {
     self.asset = asset
@@ -1074,9 +1062,22 @@ actor PreviewImageGeneratorBox {
     if let known { return known }
     let found = await ExportVideoTrack.find(in: asset)
     var trackEnd = Double.infinity
-    if let track = found?.track,
-       let range = try? await track.load(.timeRange), range.end.isNumeric {
-      trackEnd = range.end.seconds
+    if let track = found?.track {
+      if let range = try? await track.load(.timeRange), range.end.isNumeric {
+        trackEnd = range.end.seconds
+      }
+      if let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+        let size = PreviewOrientation.displayedSize(natural: natural, transform: transform)
+        native = size
+        // Image generation by preferred transform only handles quarter turns.
+        if size != .zero, PreviewOrientation.isOblique(transform),
+           let (step, range) = try? await track.load(.minFrameDuration, .timeRange) {
+          generator.appliesPreferredTrackTransform = false
+          generator.videoComposition = PreviewOrientation.composition(
+            track: track, natural: natural, transform: transform, size: size, minFrameDuration: step, timeRange: range
+          )
+        }
+      }
     }
     let timing = (found?.firstPictureStart ?? 0, trackEnd)
     known = timing
@@ -1108,7 +1109,7 @@ actor PreviewImageGeneratorBox {
     let time = CMTime(seconds: startsLater ? start + interval / 2 : covered, preferredTimescale: 6000)
     let bound = maximumSize == .zero
       ? CGSize.zero
-      : PreviewDecodeSize.effective(bound: maximumSize, native: await nativeSize())
+      : PreviewDecodeSize.effective(bound: maximumSize, native: native)
     generator.maximumSize = bound
     guard let result = try? await generator.image(at: time), result.actualTime.isValid else { return nil }
     let actual = result.actualTime.seconds

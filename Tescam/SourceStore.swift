@@ -527,7 +527,7 @@ nonisolated final class ClipDetailsCache: @unchecked Sendable {
     var entries: [String: ClipAssetProbe]
   }
 
-  /// Version 3 accounts for late pictures in sparse recordings.
+  /// Version 3 stores the whole upright picture size and counts late pictures in sparse recordings.
   static let version = 3
 
   private let fileURL: URL?

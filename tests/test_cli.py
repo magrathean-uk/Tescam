@@ -35,6 +35,9 @@ class FakeMediaProbe:
     def duration(self, _ffprobe, _media_path):
         return 60.0
 
+    def oblique_rotation(self, ffprobe, media_path):
+        return None
+
     def file_start(self, _ffprobe, _media_path):
         return 0.0
 

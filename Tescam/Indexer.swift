@@ -538,8 +538,7 @@ final class ClipIndexer {
             let end = ClipLengthRule.endIncludingLastPicture(declared: declared, last: timing.last, usual: timing.usual)
             if end > declared { loaded.duration = CMTime(seconds: end, preferredTimescale: 600_000) }
           }
-          let transformed = naturalSize.applying(preferredTransform)
-          loaded.naturalSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+          loaded.naturalSize = PreviewOrientation.displayedSize(natural: naturalSize, transform: preferredTransform)
           loaded.frameRate = frameRate > 0 ? Double(frameRate) : nil
         }
         result.update { $0 = loaded }

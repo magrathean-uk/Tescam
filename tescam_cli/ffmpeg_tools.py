@@ -159,6 +159,16 @@ class MediaProbe:
     def dimensions(self, ffprobe: Path, media_path: Path) -> Optional[Dimensions]:
         return _dimensions_of(self._metadata(ffprobe, media_path))
 
+    def oblique_rotation(self, ffprobe: Path, media_path: Path) -> Optional[DisplayRotation]:
+        metadata = self._metadata(ffprobe, media_path)
+        m = _display_matrix(_video_stream(metadata))
+        if (m.b == m.c == 0) or (m.a == m.d == 0):
+            return None
+        size = _dimensions_of(metadata)
+        if size is None:
+            return None
+        return DisplayRotation(math.atan2(m.b, m.a), m.a * m.d < m.b * m.c, size)
+
     def fps_metadata(self, ffprobe: Path, media_path: Path) -> Optional[float]:
         return _fps_of(self._metadata(ffprobe, media_path))
 
@@ -269,7 +279,7 @@ def _probe_json(ffprobe: Path, media_path: Path, timeout_seconds: Optional[float
         media_path,
         "format=start_time,duration"
         ":stream=start_time,duration,codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,color_space"
-        ":stream_side_data=rotation",
+        ":stream_side_data=rotation,displaymatrix",
     )
 
     def query():
@@ -419,31 +429,51 @@ def resolve_tools(ffmpeg_arg: Optional[str], ffprobe_arg: Optional[str]) -> tupl
     return ffmpeg, ffprobe
 
 
+@dataclass(frozen=True)
+class DisplayRotation:
+    """An oblique rotation that needs more room than FFmpeg autorotation gives it."""
+
+    radians: float
+    flip_y: bool
+    size: Dimensions
+
+
+@dataclass(frozen=True)
+class _Matrix:
+    a: float
+    b: float
+    c: float
+    d: float
+
+    @classmethod
+    def from_angle(cls, rotation: Optional[float]) -> _Matrix:
+        degrees = rotation if rotation is not None and math.isfinite(rotation) else 0.0
+        angle = -math.radians(degrees % 360)
+        x, y = math.cos(angle), math.sin(angle)
+        if degrees % 90 == 0:
+            x, y = round(x), round(y)
+        return cls(x, y, -y, x)
+
+    def bounds(self, width: int, height: int, sar: Optional[str]) -> Dimensions:
+        ratio = _parse_ratio(sar) or 1.0
+        w = width * ratio if ratio > 1 else width
+        h = height / ratio if ratio < 1 else height
+        # Keep fractional pixel sizes through the rotation. The absolute
+        # projections of both sides give the bounds of all four corners.
+        def side(length: float) -> int:
+            return max(1, round(length)) if math.isfinite(length) else MAX_CLIP_SIDE_PIXELS + 1
+
+        return Dimensions(side(abs(self.a) * w + abs(self.c) * h), side(abs(self.b) * w + abs(self.d) * h))
+
+
 def presentation_dimensions(
     width: int,
     height: int,
     rotation: Optional[float] = None,
     sample_aspect_ratio: Optional[str] = None,
 ) -> Dimensions:
-    """Size of the picture as it is shown: square pixels, rotation applied once.
-
-    ``rotation`` is the display-matrix angle ffprobe reports (degrees; only whole
-    quarter turns matter, mirroring never changes the size). A sample aspect ratio
-    wider than 1:1 widens the picture, a narrower one makes it taller, so the
-    result is never smaller than the stored size. This is the size ffmpeg's own
-    autorotate and the fit filter in ``composer`` produce, so layout planning and
-    rendering agree.
-    """
-    shown_w, shown_h = width, height
-    ratio = _parse_ratio(sample_aspect_ratio)
-    if ratio is not None and ratio != 1.0:
-        if ratio > 1.0:
-            shown_w = max(1, int(round(width * ratio)))
-        else:
-            shown_h = max(1, int(round(height / ratio)))
-    if rotation is not None and rotation == rotation and int(round(rotation / 90.0)) % 2 != 0:
-        shown_w, shown_h = shown_h, shown_w
-    return Dimensions(width=shown_w, height=shown_h)
+    """The whole upright rectangle, in square pixels, just as in PreviewOrientation."""
+    return _Matrix.from_angle(rotation).bounds(width, height, sample_aspect_ratio)
 
 
 def _parse_ratio(value: Optional[str]) -> Optional[float]:
@@ -456,7 +486,8 @@ def _parse_ratio(value: Optional[str]) -> Optional[float]:
         return None
     if numerator <= 0 or denominator <= 0:
         return None
-    return numerator / denominator
+    ratio = numerator / denominator
+    return ratio if math.isfinite(ratio) and ratio > 0 else None
 
 
 def probe_dimensions(
@@ -468,23 +499,34 @@ def probe_dimensions(
     return _dimensions_of(_clip_metadata(ffprobe, media_path, timeout_seconds))
 
 
+def _display_matrix(stream: Dict[str, Any]) -> _Matrix:
+    """Use the fixed-point matrix. ffprobe truncates its rotation field to whole degrees."""
+    rotation = None
+    for entry in _entries(stream, "side_data_list"):
+        text = entry.get("displaymatrix")
+        if isinstance(text, str) and len(text) < 512:
+            rows = [line.partition(":")[2].split() for line in text.splitlines() if ":" in line]
+            if [len(row) for row in rows] == [3, 3, 3] and all(len(v) <= 11 for row in rows for v in row):
+                try:
+                    a, b, c, d = (int(value) / 65536 for row in rows[:2] for value in row[:2])
+                except ValueError:
+                    pass
+                else:
+                    if a * d != b * c:
+                        return _Matrix(a, b, c, d)
+        value = entry.get("rotation")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            rotation = float(value % 360) if isinstance(value, int) else value
+    return _Matrix.from_angle(rotation)
+
+
 def _dimensions_of(payload: Dict[str, Any]) -> Optional[Dimensions]:
     stream = _video_stream(payload)
     width = stream.get("width")
     height = stream.get("height")
-    if not isinstance(width, int) or not isinstance(height, int):
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
         return None
-    if width <= 0 or height <= 0:
-        return None
-    rotation: Optional[float] = None
-    side_data = stream.get("side_data_list")
-    if isinstance(side_data, list):
-        for entry in side_data:
-            value = entry.get("rotation") if isinstance(entry, dict) else None
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                rotation = float(value)
-                break
-    return presentation_dimensions(width, height, rotation, stream.get("sample_aspect_ratio"))
+    return _display_matrix(stream).bounds(width, height, stream.get("sample_aspect_ratio"))
 
 
 def probe_has_video_stream(

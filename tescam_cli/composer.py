@@ -26,6 +26,7 @@ from .ffmpeg_tools import (
     MAX_CLIP_SECONDS,
     MAX_CLIP_SIDE_PIXELS,
     NORMAL_END_GRACE_SECONDS,
+    DisplayRotation,
     FfmpegRunner,
     FfmpegRuntimeError,
     MediaProbe,
@@ -711,10 +712,13 @@ def compose(
         path: media_probe.file_start(plan.ffprobe, path)
         for selected in plan.selected_sets for path in _clips_in_use(plan, selected, clip_readability)
     }
+    rotations = {
+        path: turn for path in file_starts if (turn := media_probe.oblique_rotation(plan.ffprobe, path)) is not None
+    }
     frame_counts = part_frame_counts([item.trim_end - item.trim_start for item in plan.selected_sets], plan.fps)
     meter = _ProgressMeter(reporter, frame_counts, plan.fps)
     runner = plan.ffmpeg_runner or FfmpegRunner(on_frame=meter.frames_written)
-    key = _render_key(plan, clip_readability, untagged, file_starts, frame_counts)
+    key = _render_key(plan, clip_readability, untagged, file_starts, rotations, frame_counts)
     finished = _find_finished_parts(plan.workdir, key, frame_counts)
     if finished is not None:
         emit_render_event(reporter, RenderPartsReused(folder=finished.folder))
@@ -724,8 +728,8 @@ def compose(
             emit_render_event(reporter, RenderCoverageGaps(gaps=finished.gaps))
     else:
         finished = _render_parts(
-            plan, runner, media_probe, meter, frame_counts, untagged, file_starts, clip_readability, clip_durations, gaps,
-            target.parent,
+            plan, runner, media_probe, meter, frame_counts, untagged, file_starts, rotations, clip_readability,
+            clip_durations, gaps, target.parent,
         )
         _record_finished_parts(finished, key)
     emit_render_event(reporter, RenderConcatStarted())
@@ -851,6 +855,7 @@ def _render_parts(
     frame_counts: Sequence[int],
     untagged: Collection[Path],
     file_starts: Dict[Path, float],
+    rotations: Dict[Path, DisplayRotation],
     clip_readability: Dict[Path, bool],
     clip_durations: Dict[Path, Optional[float]],
     reported_gaps: Sequence[CoverageGap],
@@ -900,7 +905,7 @@ def _render_parts(
             command = build_part_command(
                 plan, selected, part_path, clip_readability,
                 frame_count=frame_counts[index - 1], untagged=untagged, file_starts=file_starts, clip_holes=holes,
-                clip_durations=ends_in_part,
+                clip_durations=ends_in_part, rotations=rotations,
             )
             command = with_graph_in_file(command, parts_dir)
             meter.start_part(index)
@@ -1020,6 +1025,7 @@ def _render_key(
     clip_readability: Dict[Path, bool],
     untagged: Collection[Path],
     file_starts: Dict[Path, float],
+    rotations: Dict[Path, DisplayRotation],
     frame_counts: Sequence[int],
 ) -> str:
     """The same for two runs exactly when they render the same parts from the same files."""
@@ -1036,7 +1042,7 @@ def _render_key(
         facts.append(
             build_part_command(
                 plan, selected, Path("part"), clip_readability,
-                frame_count=count, untagged=untagged, file_starts=file_starts,
+                frame_count=count, untagged=untagged, file_starts=file_starts, rotations=rotations,
             )
         )
         facts.append([signature(path) for path in selected.clip_set.files.values()])
@@ -1203,6 +1209,7 @@ def build_part_command(
     file_starts: Optional[Dict[Path, float]] = None,
     clip_holes: Optional[Dict[Path, Sequence[PictureHole]]] = None,
     clip_durations: Optional[Dict[Path, Optional[float]]] = None,
+    rotations: Optional[Dict[Path, DisplayRotation]] = None,
 ) -> List[str]:
     """FFmpeg command for one part.
 
@@ -1237,7 +1244,10 @@ def build_part_command(
             clip_path
             and (clip_readability.get(clip_path, True) if clip_readability is not None else True)
         )
+        turn = (rotations or {}).get(clip_path) if clip_path is not None else None
         if clip_is_usable and clip_path is not None:
+            if turn is not None:
+                input_args.extend(["-display_rotation:v:0", "0"])
             file_start = (file_starts or {}).get(clip_path, 0.0)
             if file_start > 0.0:
                 # FFmpeg moves the first thing in a file to the start; it belongs at its own time.
@@ -1259,11 +1269,15 @@ def build_part_command(
             )
         label = f"v{input_index}"
         labels.append(f"[{label}]")
-        # Orientation is applied once, by ffmpeg's autorotate on the input (rotation
-        # and mirroring of the display matrix). Pixels are then made square, so the
-        # fit below works on the picture as shown (``presentation_dimensions``).
+        # Whole quarter turns use autorotation. At other angles, FFmpeg
+        # would crop the corners. Turn the square pixels into the planned
+        # rectangle once, reversing the vertical axis first for a reflection.
+        rotate = ""
+        if turn is not None:
+            flip = "vflip," if turn.flip_y else ""
+            rotate = f"{flip}rotate={turn.radians:.12f}:ow={turn.size.width}:oh={turn.size.height}:c=black,"
         fit = (
-            SQUARE_PIXELS
+            SQUARE_PIXELS + rotate
             + "scale={}:{}:flags=lanczos:force_original_aspect_ratio=decrease,".format(cell.width, cell.height)
             + "pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,".format(cell.width, cell.height)
             + CONVERT_TO_OUTPUT_COLOUR

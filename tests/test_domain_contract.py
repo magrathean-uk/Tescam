@@ -63,6 +63,9 @@ class _StubMediaProbe:
     def has_video_stream(self, ffprobe, media_path):
         return True
 
+    def oblique_rotation(self, ffprobe, media_path):
+        return None
+
     def file_start(self, ffprobe, media_path):
         return 0.0
 

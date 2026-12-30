@@ -2801,13 +2801,13 @@ nonisolated private struct TimelineFrameSizeProbe {
   }
 }
 
-nonisolated private enum AssetVideoTrackLoader {
+nonisolated enum AssetVideoTrackLoader {
   static func presentationSize(for asset: AVURLAsset) -> CGSize? {
     BlockingLoad.value {
       guard let track = try? await asset.loadTracks(withMediaType: .video).first,
             let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) else { return nil }
-      let transformed = natural.applying(transform)
-      return CGSize(width: abs(transformed.width), height: abs(transformed.height))
+      let size = PreviewOrientation.displayedSize(natural: natural, transform: transform)
+      return size == .zero ? nil : size
     }
   }
 }

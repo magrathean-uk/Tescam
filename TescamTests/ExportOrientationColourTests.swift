@@ -287,6 +287,59 @@ struct ExportOrientationColourTests {
     try await assertCells(Self.sixMixed, forceCPU: true)
   }
 
+  @Test(.enabled(if: ExportOrientationColourTests.haveFFmpeg))
+  func obliquePicturesKeepTheirCornersFromTheIndexToTheEvidenceFile() async throws {
+    let root = try TemporaryDirectory.make()
+    defer { try? root.remove() }
+    let source = root.url.appendingPathComponent("clips", isDirectory: true)
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    let plain = try Self.makeMarksClip(try #require(Self.variants["upright"]), in: root.url)
+    for name in ["front", "back"] {
+      let file = source.appendingPathComponent("2026-04-08_12-30-00-\(name).mp4")
+      let reflection = name == "back" ? ["-display_hflip:v:0"] : []
+      try Self.ffmpeg(["-display_rotation:v:0", "45"] + reflection + ["-i", plain.path, "-c", "copy", file.path])
+    }
+    let anamorphic = source.appendingPathComponent("2026-04-08_12-30-00-left_repeater.mp4")
+    try Self.ffmpeg(["-i", plain.path, "-vf", "scale=320:270,setsar=4/3"] +
+      Self.tagFlags(matrix: "bt709", fullRange: false) + [anamorphic.path])
+
+    let index = try await Task.detached { try ClipIndexer.index(inputURLs: [source]) }.value
+    let set = try #require(index.sets.first)
+    let square = CGSize(width: 530, height: 530)
+    for camera in [Camera.front, .back, .left_repeater] {
+      let size = camera == .left_repeater ? CGSize(width: 427, height: 270) : square
+      #expect(set.naturalSizes[camera] == size)
+      let file = try #require(set.files[camera])
+      let fallback = await Task.detached {
+        AssetVideoTrackLoader.presentationSize(for: AVURLAsset(url: file))
+      }.value
+      #expect(fallback == size)
+    }
+
+    for cpu in TestHardware.hasMetal ? [true, false] : [true] {
+      let output = root.url.appendingPathComponent(cpu ? "cpu.mp4" : "metal.mp4")
+      let export = try TestExport(
+        sets: [set], cameras: Set(set.files.keys), from: 0, to: 0.5, output: output, evidenceRoots: [source]
+      )
+      #expect(export.plan.canvasSize == CGSize(width: 1060, height: 1060))
+      export.controller.exportFaults.forceCPUComposite = cpu
+      #expect(try await export.run().phase == .completed)
+      export.expectPath(forceCPU: cpu)
+      let frame = try firstFrame(of: output)
+      #expect(frame.width == 1060 && frame.height == 1060)
+      let centres = [(35, 332), (339, 14), (194, 513), (513, 202)]
+      for ((x, y), colour) in zip(centres, Self.upright) {
+        #expect(near(frame.rgb(x, y), colour, 40))
+        #expect(near(frame.rgb(frame.width - 1 - x, y), colour, 40))
+      }
+      let manifest = try Data(contentsOf: EvidenceExporter.manifestURL(for: output))
+      let json = try #require(JSONSerialization.jsonObject(with: manifest) as? [String: Any])
+      let details = try #require(json["export"] as? [String: Any])
+      let canvas = try #require(details["canvas"] as? [String: Int])
+      #expect(canvas == ["width": frame.width, "height": frame.height])
+    }
+  }
+
   // MARK: Decoder output (shared by preview playback and both export decoders)
 
   @Test func pixelAspectScaleIsIdentityForSquarePixelsAndStretchesAnamorphicClips() {
@@ -411,11 +464,11 @@ struct PresentationSizeTests {
       let parts = (item.sar ?? "1:1").split(separator: ":").compactMap { Double($0) }
       if parts.count == 2, parts[0] > 0, parts[1] > 0 {
         let ratio = parts[0] / parts[1]
-        if ratio > 1 { natural.width = (natural.width * ratio).rounded() }
-        if ratio < 1 { natural.height = (natural.height / ratio).rounded() }
+        if ratio > 1 { natural.width *= ratio }
+        if ratio < 1 { natural.height /= ratio }
       }
       let transform = CGAffineTransform(rotationAngle: -(item.rotation ?? 0) * .pi / 180)
-      let shown = PreviewOrientation.presentationSize(natural: natural, transform: transform)
+      let shown = PreviewOrientation.displayedSize(natural: natural, transform: transform)
       #expect(shown == CGSize(width: item.shown[0], height: item.shown[1]), "\(item.name)")
     }
   }

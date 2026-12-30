@@ -46,11 +46,11 @@ class PresentationDimensionsTests(unittest.TestCase):
     def test_quarter_turns_swap_and_mirroring_does_not(self):
         for rotation in (90, -90, 270, -270):
             self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "270x480", rotation)
-        for rotation in (0, 180, -180, None):
+        for rotation in (0, 180, -180, None, float("inf"), float("nan")):
             self.assertEqual(presentation_dimensions(480, 270, rotation).to_size(), "480x270", rotation)
 
     def test_unusable_sample_aspect_ratios_change_nothing(self):
-        for value in (None, "0:1", "1:1", "N/A", "", "x:y", "-1:2"):
+        for value in (None, "0:1", "1:1", "N/A", "", "x:y", "-1:2", "inf:1", "1:nan"):
             self.assertEqual(presentation_dimensions(480, 270, None, value).to_size(), "480x270", value)
 
 
@@ -79,6 +79,33 @@ class OrientationColourCliTests(unittest.TestCase):
             dims = probe_dimensions(ffprobe, self.clips / f"marks-{name}.mp4")
             self.assertIsNotNone(dims, name)
             self.assertEqual(dims.to_size(), size, name)
+
+        # ffprobe truncates the angle in the rotation field. Use real matrices.
+        turned = self.clips / "angled.mp4"
+        for angles, size in [
+            ((45, 135), "530x530"), ((50,), "515x541"), ((89.2, 90.8), "277x484"),
+            ((89.5, -89.5), "274x482"), ((89.6, 90.4), "273x482"),
+            ((89.9, -89.9, 270.1), "271x480"), ((180.4,), "482x273"), ((269.8,), "272x481"),
+        ]:
+            for angle in angles:
+                samples._run(["-display_rotation:v:0", str(angle), "-i", str(self.clips / "marks-upright.mp4"),
+                              "-c", "copy", str(turned)])
+                with self.subTest(angle=angle):
+                    self.assertEqual(probe_dimensions(ffprobe, turned).to_size(), size)
+
+    @unittest.skipUnless(_have_x265(), "libx265 required")
+    def test_an_oblique_picture_keeps_all_four_marks_and_its_mirror(self):
+        for name, flags in (("left", []), ("right", ["-display_hflip:v:0"])):
+            samples._run(["-display_rotation:v:0", "45", *flags, "-i", str(self.clips / "marks-upright.mp4"),
+                          "-c", "copy", str(self.clips / f"{name}.mp4")])
+        output = self._render({"front": "left.mp4", "back": "right.mp4"}, "legacy4", "oblique")
+        frame = measure.decode_frame(output, 0.3)
+        self.assertEqual((frame.width, frame.height), (1060, 1060))
+        centres = [(35, 332), (339, 14), (194, 513), (513, 202)]
+        for (x, y), mark in zip(centres, samples.MARKS):
+            for column in (x, frame.width - 1 - x):
+                actual = frame.pixel(column, y)
+                self.assertLess(max(abs(a - b) for a, b in zip(actual, mark[-1])), 40, (mark[0], column, y, actual))
 
     def _render(self, source_files, profile, name):
         source = self.root / f"src-{name}"
