@@ -6,70 +6,34 @@ Tescam for iPhone, iPad and Mac. Versions follow calendar versioning (year.month
 
 ### Fixed
 
-- A clip that could not be read when the source was opened stays black in the exported video, as in the preview and in the plan. When its file could be read again by then, the export showed it.
-- An export cannot replace any file in the folder of a source that was opened after the export was prepared, nor can its retry or the renaming of its partial video.
-- A typed clock time in a gap of a second or less between two clips is refused, like in a longer gap; it moved the range to other footage.
-- A clock time typed for the hour that comes twice in autumn finds the pass that was recorded. When both were, Tescam says so and gives the two positions; a time that the clocks skipped in spring is refused.
-- A time typed in the In or Out field and not applied yet no longer carries over to the next recording that is opened.
-- Pausing sets the clock, the vehicle readings and the In and Out buttons to the picture on screen; they could be several frames behind it, most of all at 4x. iPhone and iPad also save that position when Tescam leaves the screen.
-- After a reload, the event list shows a picture that was replaced or repaired in the same folder; it could keep the earlier one, or none.
-- For small videos, the export controls showed the engraved telemetry panel less tall than it is drawn; the diagram and the stated size now match the video.
-- Vehicle readings of H.264 clips with short unit lengths are read, and a clip with a part that cannot be read is named as incomplete, also when it gave no reading at all and the selection is a second or shorter.
-- In a clip without an index, as a power loss leaves it, a picture without a reading now takes its time too. The readings after it were shown and written to the evidence files too early.
-- The timeline of a recording shorter than one second ends where the footage ends, so a range can no longer be dragged past it.
-- Where recordings overlap, each end of the export range shows its own clock time while it is dragged, and the timeline names the right day around midnight.
-- On the Mac, closing the details popover with its Vehicle section open stops reading the telemetry of the clips that follow. It is read again when the popover opens.
-- On iPhone and iPad, videos and partial videos of an earlier launch can be opened, shared and deleted from the first screen; they were listed only once a recording or the Demo was open.
-- A folder name with a line break, or with a comma or quotation mark followed by a combining accent, no longer splits a row or adds a column in the telemetry CSV.
-- The speed and position of an H.264 recording whose pictures are cut into several slices are shown at their own time; each slice counted as a picture, so the readings fell behind the footage.
-- A preview picture that was still being prepared when an export started, or when Tescam left the screen, no longer takes its memory back afterwards.
-- A paused picture in a small tile could stay wrong after the graphics hardware refused one draw. It is now drawn again, and the attempts end when the hardware stays unavailable.
-- When the system refuses the graphics memory for the preview, the app no longer quits. It says that the preview is unavailable and offers to try again.
-- An event recorded in the hour that comes twice in autumn opens at its own moment; it could open an hour late, or an hour early when another folder held a larger copy of its recording.
-- A folder without usable clips in which something could not be read is no longer called a folder without recordings: Tescam names what it could not read. While a folder is scanned, the count of clips no longer goes back.
-- A file that holds only sound no longer lengthens the timeline or the command line's movie; it counts as a clip that cannot be read.
-- The result of an export points to the manifest only when one was written, and no longer says that a recording had no telemetry or position after its CSV or GPX file was moved.
-- Stopping while the evidence files are written no longer promises that none are left: a telemetry CSV or GPX track can stay without its manifest.
-- On the Mac, the controls under the player scroll when notices or a small screen leave too little height for them; the last rows were cut off.
-- The last picture of a recording with more than 30 frames per second can be selected and saved; dragging or stepping to the end stopped one picture or more before it.
-- When Tescam cannot save its access to one of several opened folders, it says so at once and at the next launch. That launch showed the other folders as if they were the whole recording.
-- The note about the time zone of evidence files says when all times use one fixed offset, because a clip is named with an hour that the clock change skipped. It named the device's time zone, which those times do not follow.
-- The command line keeps the last picture for the remainder of its quarter-second hold when a range starts just after the camera ends. The video now matches the plan.
-- The preview turns a camera that ended early black at the same moment as the export.
-- When a camera stops up to a quarter of a second before the end its file states, the export result, the log and the evidence manifest now name its black frames; they were left out.
-- Tescam and the command line no longer take long gaps for the usual time between pictures in a sparse recording. An old picture stays for at most 1.25 s, and in an ordinary clip for about 0.3 s, before the camera turns black.
-- A recording whose picture shows with an odd width or height gets a cell of the next even size. The command line stopped without a movie on one; Tescam and the command line plan the same size.
-- The command line stops at an empty `--start` or `--end`; it used to take the option as left out and export more than was asked for.
-- An export that is blocked before it starts has a log of its own. Its lines used to be added to the log of the export before it.
-- When every original clip was copied but the new folder could not be renamed, Tescam said that nothing was copied. It now names the folder that holds the checked copies.
-- A video that iPhone and iPad offer again after a relaunch no longer looks free of warnings. The result says that they were not kept, or points to the manifest when there is one.
-- Save picture could save the frame before a gap while the camera showed none. It now saves only what the paused camera shows, and says when the recording has no picture at that time.
-- A paused camera could stay black after a seek when the preview was drawn twice at that moment.
-- The command line compares every part with the planned number of frames and stops when one is short. It only compared the joined movie with its parts, so a short part went unnoticed.
-- The command line covered good pictures with black after the hundredth gap in one clip, and FFmpeg could refuse a clip with fewer. Every picture between two gaps is now in the movie.
-- A long export is no longer lost when the drive fills up or the device stops the encoder. What was written up to about ten seconds before is kept as a partial video; an export that fails in its first seconds still leaves nothing.
-- When the command line rendered a part again because pictures did not decode, it kept FFmpeg's errors of that second render to itself. It now reports them, looks at the other cameras of the part as well, and shows what they lost as black.
-- A clip turned by an angle other than a quarter turn got a cell of the wrong shape. Its cell now has the size of its picture, in the app and on the command line.
-- iPhone and iPad stay awake while original clips are copied. When Tescam leaves the screen for too long the copy stops, removes its unfinished folder and says so.
-- Stopping the command line while it checked clips could still start one more check and wait for it, on a slow drive for minutes. Nothing new starts now, and a check that does not end within three seconds is ended by force.
-- When a drive holds the same clip twice, Tescam and the command line use the larger of two equally long copies, so a copy that was cut off no longer wins over the whole one.
-- Stopping an export with engraved telemetry waited until the telemetry of the whole clip was read, which takes long on a slow drive. It now stops before the next unit and leaves the clip readable for a retry.
-- After Save to Files, Tescam compares the size of the saved video with its own copy before it deletes that one, and keeps it when they differ.
-- The command line stopped with an error, or left a frame out, when the range touched a clip for less than about half a frame. Such a clip now gives its one frame.
-- Exports of six-camera recordings from newer cars use less than half the memory for their frames, and an H.265 video is made smaller when the device cannot encode the full size.
-- A picture that was still being read when another recording was opened no longer asks where to save it, and no longer fails without a reason.
-- An H.264 export of such a recording stopped at once on an iPad, which accepts the full size and then refuses the first picture. Tescam now tries one picture first and makes the video as large as the device encodes.
-- On macOS and Linux, the command line can join its parts in a work folder with a backslash in its name; it stopped after the last part.
-- A damaged clip that claims to be longer than ten minutes no longer stretches the timeline; its pictures are still shown. The command line already ignored such a length.
-- After twenty gaps in one clip, the export result and the evidence manifest called everything up to the last gap missing, also the pictures that the video shows. Every gap is now listed by itself, with its own reason.
-- Tescam could freeze when the answer of the remote switch for statistics was stored at the wrong moment (magrathean-stats 0.5.3).
-- The command line explains that `--pre` and `--post` are too short instead of stopping with an internal error when they round to nothing.
+- The preview, Save Picture and export agree on when a camera goes black. A short delay at the end still gets a quarter of a second of the last picture, even when the selection starts inside that time. A clip the scan could not read stays black until a new scan can read it.
+- Gaps in sparse footage no longer make a picture linger. The movie keeps the pictures between gaps, however many there are. The result and evidence manifest include each missing interval, even when a camera ends only slightly earlier than its file says.
+- The app and command line allow room for a rotated or mirrored picture, including one turned part of a quarter turn. They round odd cell sizes up to even dimensions.
+- A sound-only file no longer adds time to the recording. A damaged clip that claims to last over ten minutes no longer stretches the timeline. When copies have the same duration, the larger file wins.
+- Dragging and stepping reach the last picture even above 30 frames per second. Pausing updates the clock, vehicle readings and trim controls to match that picture. iPhone and iPad also remember the position when the app leaves the screen.
+- A typed time must belong to the recording, even in a gap shorter than a second. In and Out follow their own clock times when recordings overlap. Midnight labels follow the recording day and a selection cannot extend past a subsecond clip.
+- Events in a repeated autumn hour open on the recorded occurrence, even when another folder holds a larger copy. If a typed time could mean either occurrence, the app gives both positions. It rejects a time skipped in spring. Evidence notes identify any fixed time offset used.
+- Opening another recording clears unfinished time edits and dismisses outstanding picture requests for the previous recording. Reloading refreshes event pictures that have been repaired or replaced.
+- Scanning reports unreadable items and keeps its progress count moving forwards. When the app cannot remember a folder, it identifies the folder now and at the next launch.
+- A paused preview recovers after a repeated seek or a failed draw. If the graphics hardware cannot set up the preview, the app offers another attempt. Work left over from a previous preview no longer takes memory back.
+- On a small Mac screen the controls below the player scroll when they need more room. Closing the Vehicle details stops reading ahead until the readings are needed again.
+- Telemetry stays in time when a picture has several slices or a damaged recording has no index. The reader also recognises short H.264 length fields. Incomplete readings are identified even on a short selection with no usable readings.
+- The export plan shows how much of the engraved panel fits on a small video. A stop request can interrupt the telemetry read while the panel is being prepared.
+- A long export can keep a partial video if the drive fills or the encoder stops. Up to about ten seconds of recent footage may be lost. A failure in the first few seconds can still leave no video.
+- Six-camera exports need less frame memory. For both H.265 and H.264 the app tries a picture before rendering and reduces the size if the device cannot encode the full grid.
+- Each export attempt has its own log, including one blocked before it starts. The result lists the files actually written, including a CSV or GPX left by a stopped export. Telemetry CSV rows preserve folder names with line breaks or punctuation followed by a combining accent.
+- After a relaunch on iPhone and iPad, Finished Videos on the first screen lets you save, share or delete a video without opening recordings. The result points to the manifest when one exists and says when earlier warnings are unavailable.
+- Save to Files compares the size of the saved video with the temporary copy before removing it. iPhone and iPad stay awake while copying original clips. An interrupted copy reports what happened, and a failed final rename leaves the checked copies in the folder named in the message.
+- The command line rejects empty `--start` and `--end` arguments and explains when `--pre` and `--post` round to an empty range. Each positive part gets at least one frame. A part shorter than its plan stops the join.
+- The command line can join parts in a folder containing a backslash on macOS and Linux. A render retry now reports further decoding problems and preserves the pictures that can still be shown.
+- Stopping command-line checks on a slow drive prevents further checks from starting. A check that has not stopped after three seconds is ended forcibly.
+- Tescam could freeze while saving the remote switch for statistics. The fix is in magrathean-stats 0.5.3.
 
 ### Changed
 
-- The command line package needs Python 3.11 or newer; 3.9 and 3.10 no longer get security fixes.
+- The command line package requires Python 3.11 or newer.
+- With `--dry-run-json` the command line writes questions to standard error so standard output contains only JSON.
 - Queued usage counts stop being sent as soon as the remote switch closes or the queue is deleted (magrathean-stats 0.5.2).
-- The command line asks its questions on standard error when `--dry-run-json` writes to standard output, so that output is always valid JSON.
 
 ## 2027.1.1 (build 15)
 
