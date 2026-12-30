@@ -215,6 +215,13 @@ struct PictureRequestTests {
     try #require(scans.count == 2)
     #expect(access.open.sorted() == ["first", "first", "second"])   // the open recording, the picture, the scan
 
+    let firstPicture = first.folder.appendingPathComponent("event.png")
+    let secondPicture = second.folder.appendingPathComponent("event.png")
+    let otherPicture = root.url.appendingPathComponent("other.png")
+    for file in [firstPicture, secondPicture, otherPicture] { try Data("picture".utf8).write(to: file) }
+    #expect(state.wouldReplaceRecordingPicture(at: secondPicture, request: request))
+    #expect(!state.wouldReplaceRecordingPicture(at: otherPicture, request: request))
+
     if theScanLandsFirst {
       scans[1](.success(second.index))
       try await until { !state.isIndexing }
@@ -229,6 +236,8 @@ struct PictureRequestTests {
       scans[1](.success(second.index))
       try await until { !state.isIndexing }
       #expect(access.open.sorted() == ["first", "second"])          // the panel is still open
+      #expect(state.wouldReplaceRecordingPicture(at: firstPicture, request: request))
+      #expect(state.wouldReplaceRecordingPicture(at: secondPicture, request: request))
       offers.done.first?()
     }
     #expect(access.open == ["second"])

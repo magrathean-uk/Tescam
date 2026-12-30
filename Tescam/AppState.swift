@@ -1348,7 +1348,7 @@ final class AppState: ObservableObject {
     let request = PictureRequest(
       camera: camera, clip: clip, seconds: snapshot.itemSeconds,
       frameRate: snapshot.cameraFrameRates[camera], duration: snapshot.cameraDurations[camera],
-      clipStart: clipSets[index].date, timeZone: indexTimeZone, sources: sourceURLs
+      clipStart: clipSets[index].date, timeZone: indexTimeZone, sources: loadedSourceRoots
     )
     savePicture(request, reading: { request in
       try await CameraPicture.read(
@@ -1414,11 +1414,7 @@ final class AppState: ObservableObject {
     ) { [weak self] url in
       defer { done() }
       guard let self else { return }
-      // The car keeps a picture of its own beside the clips of an event. Another
-      // source may have been opened behind the panel; both are protected.
-      let sources = request.sources + self.sourceURLs
-      if FileManager.default.fileExists(atPath: url.path),
-         OriginalClips.isInside(url.deletingLastPathComponent(), sources: OriginalClips.folders(of: sources)) {
+      if self.wouldReplaceRecordingPicture(at: url, request: request) {
         self.reportPictureError("The file to replace is in the folder of the recordings. Choose another name or folder.")
         return
       }
@@ -1444,6 +1440,13 @@ final class AppState: ObservableObject {
       try? FileManager.default.removeItem(at: folder)
     }
     #endif
+  }
+
+  /// An event can have a picture of its own alongside the clips.
+  func wouldReplaceRecordingPicture(at url: URL, request: PictureRequest) -> Bool {
+    FileManager.default.fileExists(atPath: url.path) && OriginalClips.isInside(
+      url.deletingLastPathComponent(), sources: OriginalClips.folders(of: request.sources + protectedSourceRoots)
+    )
   }
 
   /// What to say about a picture after Save to Files, or nil when nothing is wrong.
@@ -1525,9 +1528,11 @@ final class AppState: ObservableObject {
       let leftScreen = AtomicFlag()
       self.originalsLeftScreen = leftScreen
       let seam = self.originalsCopySeam
+      let protected = sources + self.protectedSourceRoots
       DispatchQueue.global(qos: .userInitiated).async {
         let status = Self.copyOriginals(
-          of: sets, sources: sources, into: destination, named: name, cancel: cancel, leftScreen: leftScreen
+          of: sets, sources: sources, protecting: protected, into: destination,
+          named: name, cancel: cancel, leftScreen: leftScreen
         ) { done, total in
           seam?(done, cancel)
           DispatchQueue.main.async {
@@ -1585,13 +1590,13 @@ final class AppState: ObservableObject {
   /// Runs in the background. Returns nil when the user cancelled the copy and the
   /// new folder is gone.
   nonisolated private static func copyOriginals(
-    of sets: [ClipSet], sources: [URL], into destination: URL, named name: String, cancel: AtomicFlag,
+    of sets: [ClipSet], sources: [URL], protecting roots: [URL], into destination: URL, named name: String, cancel: AtomicFlag,
     leftScreen: AtomicFlag, progress: @escaping (Int, Int) -> Void
   ) -> OriginalsCopyStatus? {
     func failure(_ message: String) -> OriginalsCopyStatus { .finished(message: message, isComplete: false) }
     let scoped = destination.startAccessingSecurityScopedResource()
     defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
-    guard !OriginalClips.isInside(destination, sources: sources) else {
+    guard !OriginalClips.isInside(destination, sources: roots) else {
       return failure("Nothing was copied. Choose a folder outside the open recordings.")
     }
     let files = OriginalClips.files(of: sets, sources: sources)
@@ -2503,8 +2508,13 @@ final class AppState: ObservableObject {
   /// selection belongs in the evidence.
   private func protectLoadedSource(in request: inout ExportRequest) {
     request.protectedRecordings.formUnion(clipSets.flatMap { $0.files.values })
-    request.protectedFolders.formUnion(loadedSourceRoots)
-    if let activeScan { request.protectedFolders.formUnion(activeScan.sources) }
+    request.protectedFolders.formUnion(protectedSourceRoots)
+  }
+
+  /// A destination chooser can outlast a change of recording. Include a scan
+  /// still in progress without adding its sources to the copy or evidence.
+  private var protectedSourceRoots: [URL] {
+    loadedSourceRoots + (activeScan?.sources ?? [])
   }
 
   private var loadedSourceRoots: [URL] {

@@ -204,6 +204,18 @@ struct OriginalsCopyLifetimeTests {
     let folder = drive.destination.appendingPathComponent(try #require(drive.folders.first))
     let copies = try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".mp4") }
     #expect(copies.map { ($0 as NSString).lastPathComponent }.sorted() == drive.clips.map(\.lastPathComponent).sorted())
+
+    // A second chooser returns a folder which has since become a source.
+    drive.state.clipSets = selected
+    drive.state.rebuildTimelineForTesting()
+    choose = nil
+    drive.state.copyOriginalClips { choose = $0 }
+    drive.state.sourceURLs = [drive.destination]
+    let second = try #require(choose)
+    second(drive.destination)
+    try await until { !drive.state.isCopyingOriginals }
+    #expect(message(drive)?.isComplete == false)
+    #expect(drive.folders == [folder.lastPathComponent])
     try expectUntouched(drive)
   }
 
