@@ -558,7 +558,7 @@ struct ExportCoverageTests {
   }
 
   /// A clip whose first picture comes `offset` seconds after its start.
-  private func makeLateVideo(at url: URL, offset: Double, end: Double, size: CGSize) throws {
+  private func makeLateVideo(at url: URL, offset: Double, end: Double, size: CGSize) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height)
@@ -566,24 +566,19 @@ struct ExportCoverageTests {
     input.expectsMediaDataInRealTime = false
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
-    #expect(writer.startWriting())
-    writer.startSession(atSourceTime: .zero)
+    try writer.startTestMovie()
     for index in 0..<Int(((end - offset) * 10).rounded()) {
-      while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
       var created: CVPixelBuffer?
       CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, nil, &created)
       let buffer = try #require(created)
       CVPixelBufferLockBaseAddress(buffer, [])
       memset(CVPixelBufferGetBaseAddress(buffer), 120, CVPixelBufferGetDataSize(buffer))
       CVPixelBufferUnlockBaseAddress(buffer, [])
-      #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64((offset * 10).rounded()) + Int64(index), timescale: 10)))
+      let time = CMTime(value: Int64((offset * 10).rounded()) + Int64(index), timescale: 10)
+      try await writer.appendTestPicture(to: input) { adaptor.append(buffer, withPresentationTime: time) }
     }
     input.markAsFinished()
-    let group = DispatchGroup()
-    group.enter()
-    writer.finishWriting { group.leave() }
-    group.wait()
-    if let error = writer.error { throw error }
+    try await writer.finishTestMovie()
   }
 
   @Test func aClipThatStartsLateIsReportedAndASmallOffsetIsNot() async throws {
@@ -592,8 +587,8 @@ struct ExportCoverageTests {
     let size = CGSize(width: 160, height: 120)
     let front = root.url.appendingPathComponent("front.mov")
     let back = root.url.appendingPathComponent("back.mov")
-    try makeLateVideo(at: front, offset: 0.6, end: 2, size: size)
-    try makeLateVideo(at: back, offset: 0.2, end: 2, size: size)
+    try await makeLateVideo(at: front, offset: 0.6, end: 2, size: size)
+    try await makeLateVideo(at: back, offset: 0.2, end: 2, size: size)
     let base = Date(timeIntervalSince1970: 1_775_650_200)
     let clip = ClipSet(
       timestamp: "late", date: base, duration: 2, files: [.front: front, .back: back],
